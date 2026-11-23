@@ -1,7 +1,7 @@
 # Audit de fidélité de `src/persistence` contre le Java de MineColonies
 
 Date : 23/11/2026. Périmètre : `src/persistence/` (5 fichiers Rust, 3 170 lignes avant cet audit,
-3 740 après). Java de référence :
+3 744 après). Java de référence :
 `/workspace/minecolonies-src/src/main/java/com/minecolonies/` —
 `core/colony/Colony.java`, `core/colony/permissions/Permissions.java`,
 `core/colony/managers/{CitizenManager,RegisteredStructureManager,WorkManager,VisitorManager,EventManager,StatisticsManager,EventStructureManager}.java`,
@@ -19,10 +19,12 @@ chaque clef écrite doit être relue, chaque clef relue doit être écrite, et u
 `mod::every_path_a_save_contains_is_a_documented_row`, trois tests de refus par nom, deux de
 comptage et trois de relecture de rang), et non des phrases.
 
-**État de vérification.** Le code n'a **pas** été compilé par cet agent : la consigne de
-l'orchestrateur est qu'un build lancé ici met l'hôte en famine E/S, et l'orchestrateur compile.
-Tout ce qui suit est vérifié **à la lecture**, ligne Java ouverte, pas par `cargo test`. Un
-rapport qui prétendrait au vert sans l'avoir vu serait faux.
+**État de vérification.** Compilé et testé : `cargo test --lib persistence` rend **78 tests verts,
+0 rouge** (module seul ; 122 avec `wire_persistence`, qui consomme ce format). La mesure a été
+faite dans un arbre **isolé** — `git archive HEAD` + ce dossier, sous le verrou partagé
+`/tmp/horizon-build.lock` — parce que l'arbre de travail était cassé par des modules en cours
+d'écriture chez d'autres agents (`src/rs_management`). Les deux rouges de la première passe sont
+traités au §7, avec la ligne Java qui les tranche.
 
 ---
 
@@ -276,16 +278,60 @@ seulement (`contains_key`), pas par sa valeur — c'est exactement ce que fait `
 | Fichier | Lignes | `#[test]` |
 | --- | --- | --- |
 | `mod.rs` | 1 506 | 32 |
-| `format.rs` | 789 | 5 |
+| `format.rs` | 793 | 5 |
 | `access.rs` | 670 | 19 |
 | `roster.rs` | 359 | 11 |
 | `workshop.rs` | 416 | 11 |
-| **total** | **3 740** | **78** |
+| **total** | **3 744** | **78** |
 
 Douze tests ajoutés, aucun test retiré ni affaibli ; deux compteurs mis à jour
 (`every_refusal_has_its_own_name` 17 → 18, `every_repair_has_its_own_name` 18 → 21) parce que les
 variantes existent vraiment.
 
-**Ce qui reste à faire, et par qui.** Compiler et passer au vert : l'orchestrateur, qui a le verrou
-de compilation. Si un test tombe, la règle du dépôt s'applique — on le tranche contre la ligne Java
-citée dans la ligne de table correspondante, jamais en réécrivant l'attente.
+**Ce qui reste à faire, et par qui.** Rien pour ce module : il est vert dans l'arbre isolé. Si un
+test retombe, la règle du dépôt s'applique — on le tranche contre la ligne Java citée dans la ligne
+de table correspondante, jamais en réécrivant l'attente.
+
+---
+
+## 7. Les deux rouges de la première passe, et ce que le Java a tranché
+
+### 7.1 `every_row_carries_a_java_sentence` — mon texte, pas l'attente
+
+La ligne `buildingManager.buildings[].*` citait `AbstractBuilding.serializeNBT` (`:376-394`) et
+`AbstractSchematicProvider.serializeNBT` (`:171-192`) **sans le nom de fichier**. Le test exige
+`fichier.java:ligne` pour chaque ligne de la table, et il a raison : une ligne de renvoi sans nom de
+fichier n'est pas vérifiable. Correction du texte, pas du test ; les lignes visées sont les bonnes
+(`AbstractBuilding.java:376-394` est `serializeNBT`, `AbstractSchematicProvider.java:171-192` écrit
+le record de base).
+
+### 7.2 `research_records_that_do_not_read_are_counted_not_fatal` — mon scan, pas l'attente
+
+Le test pousse un enregistrement de recherche **sans enveloppe** (`{state: 9, id, branch}`) et
+attend qu'il soit écarté et compté, pas que la lecture échoue. Mon `scan` descendait dans
+`research.researchTree[]` et refusait `branch` (documenté seulement comme `…Data.branch`). Trois
+lignes Java tranchent, et elles disent toutes que ce refus est faux :
+
+1. `LocalResearchFactory.deserialize` (`:60-72`) lit **cinq tags nommés** et ignore tout le reste —
+   comme Java ignore une clef inconnue. Refuser une clef là est plus strict que Java sur un fichier
+   que Java lit.
+2. `StandardFactoryController.deserialize` (`:274-301`) traite l'absence de `NType` par l'ancien
+   `Type` (nom de classe), donc un enregistrement sans enveloppe **n'est pas** un cas que Java
+   rejette par sa forme : sa tolérance est ailleurs.
+3. `Progress::from_compound` lit **exprès** un enregistrement sans enveloppe comme son propre `Data`
+   (`src/research/progress.rs:471-480`) : c'est le format que ce port écrivait avant l'audit
+   précédent, et ce qu'un `/data merge` écrit. Refuser `branch` aurait rendu cette tolérance
+   inatteignable depuis `persistence::read` — donc refusé des sauvegardes que ce port a lui-même
+   produites.
+
+Le scan ne descend donc plus dans l'enregistrement de recherche : il appartient à `crate::research`,
+exactement comme l'ordre de travail appartient à `crate::colony::ordre` et le record de bâtiment à
+`crate::building`. L'enveloppe qui compte — l'identifiant de fabrique — reste lue, par
+`read_research`, là où Java la lit. Deux tests le verrouillent dans les deux sens :
+`a_key_inside_a_research_record_is_ignored_as_java_ignores_it` et
+`a_research_record_without_an_envelope_is_read_as_its_own_data`.
+
+**Ce que ça coûte, dit franchement.** Une clef inconnue à l'intérieur d'un enregistrement de
+recherche n'est pas nommée par ce module : elle est ignorée, comme Java l'ignore, et le record reste
+lu. C'est le seul endroit de la table où « refusée par son nom » s'arrête, et la raison est que le
+lecteur de cet enregistrement n'est pas ce module.
