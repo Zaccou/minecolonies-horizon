@@ -390,3 +390,4 @@ mod register_tests {
 pub mod commands_general;
 pub mod visitors;
 pub mod pathfinding_proxy;
+pub mod citizen_handlers;
