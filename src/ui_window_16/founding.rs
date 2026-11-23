@@ -6,7 +6,7 @@
 //! les trois messages qui les ouvrent
 //! (`OpenColonyFoundingCovenantMessage.java:40`, `OpenCantFoundColonyWarningMessage.java:50`,
 //! `GetColonyInfoMessage.java:92-124`) et les deux qui repondent au clic
-//! (`CreateColonyMessage.java:105-198`, `PickUpTownhallMessage.java:61-93`).
+//! (`CreateColonyMessage.java:105-198`, `PickUpTownhallMessage.java:61-91`).
 //!
 //! **Ces deux fenetres ne sont pas des pages de l'hotel de ville.** Elles heritent
 //! d'`AbstractWindowSkeleton` (`:22`, `:30`) et non d'`AbstractWindowTownHall` : pas de
@@ -31,14 +31,19 @@
 //! 3. **Le pacte date la fondation en « annees apres creeper », et l'unite n'est pas une
 //!    annee.** `gameTime / 20 / 60 / 100` (`:55`), c'est-a-dire un jour de jeu (24 000
 //!    ticks) **divise par cinq** — 120 000 ticks par unite — avec un plancher de 13.
-//! 4. **Le refus de fonder ne vient pas de la fenetre.** Le six refus sont decides par
-//!    `GetColonyInfoMessage` avant l'ouverture (dont trois ouvrent l'autre fenetre) et par
-//!    `CreateColonyMessage` apres le clic. [`Refusal`] les nomme une fois pour les deux.
+//! 4. **Le refus de fonder ne vient pas de la fenetre.** Les six refus de fonder se
+//!    decident a deux endroits : `GetColonyInfoMessage` avant l'ouverture (trois ouvrent la
+//!    fenetre d'alerte, `:98`, `:102`, `:123`) et `CreateColonyMessage` apres le clic
+//!    (`:122`, `:167`, `:198`, qui refait aussi les trois de distance). Un septieme etat,
+//!    le bloc deja colonise, se dit au chat et n'ouvre rien (`:82`). [`Refusal`] les nomme
+//!    une fois pour les deux messages.
 //!
 //! Ce que la fenetre d'alerte ne fait pas, et qui surprend : son bouton `pickup` declare
 //! une texture `disabled` (`windowcantfoundcolony.xml:11`) que **personne ne desactive** —
 //! aucun `setEnabled(false)` n'existe dans la classe. Le bouton est toujours cliquable, et
-//! c'est le serveur qui refuse (`PickUpTownhallMessage.java:71`, `:76`, `:82-89`).
+//! c'est le serveur qui refuse (`PickUpTownhallMessage.java:71`, `:76`, `:82-89`). Le
+//! `create` du pacte est dans le meme cas (`windowcolonymanagement.xml:25`) : la classe ne
+//! le desactive jamais, alors que le champ du nom, lui, n'a aucun controle.
 
 use crate::ui::field::Value;
 
@@ -343,13 +348,20 @@ pub struct Payload {
     pub name: String,
     /// Vrai pour une reactivation (`claim` dans le message).
     pub reactivate: bool,
-    /// Le pack propose, `None` = la chaine vide que Java envoie.
+    /// Le nom de pack a envoyer, `None` quand il n'y en a aucun.
+    ///
+    /// Java ecrit `reactivate ? "" : StructurePacks.selectedPack.getName()` (`:82`) :
+    /// `None` **avec** `reactivate` est donc la chaine vide que Java envoie, et `None`
+    /// **sans** `reactivate` est l'etat ou Java appelle `getName()` sur un pack absent et
+    /// leve. Le meme `Option` suffit parce que `Payload::reactivate` separe les deux
+    /// cas ; c'est pourquoi la fenetre les lit ensemble.
     pub pack: Option<String>,
     /// Le chemin de blueprint du bloc (`TileEntityColonyBuilding.getBlueprintPath`).
     pub blueprint: String,
 }
 
-/// Les quatre panneaux de l'alerte (`windowcantfoundcolony.xml:7`).
+/// Le panneau de l'alerte (`windowcantfoundcolony.xml:7`) — **un seul** : la fenetre n'a
+/// ni titre, ni `text` de titre, ni second texte que la classe ecrive.
 pub static ALERT_PANES: [Pane; 1] = [Pane::new(
     ALERT_TEXT,
     Value::Text,
@@ -493,9 +505,11 @@ mod tests {
         assert!(payload.reactivate);
         assert_eq!(payload.pack, None);
         assert_eq!(payload.blueprint, "townhall1", "le chemin est toujours envoye");
-        // Aucun pack selectionne n'est pas None : c'est le pack qui manque.
+        // Aucun pack selectionne en fondation : Java leve a :82 (`getName()` sur un pack
+        // absent) ; le port rend `None`, et `reactivate` dit lequel des deux `None` c'est.
         let bare = Manage::new("", "Simon", false).payload(None, "");
         assert_eq!(bare.pack, None);
+        assert!(!bare.reactivate, "le pack manque, ce n'est pas une reactivation");
         assert_eq!(bare.blueprint, "");
     }
 

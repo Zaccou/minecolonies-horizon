@@ -68,10 +68,11 @@ pub const TAB_KEY: &str = "com.minecolonies.coremod.gui.townhalltab.settings";
 pub const TRIGGER: &str = "trigger";
 
 /// Le mot que la classe ecrit quand le reglage est vrai
-/// (`WindowConstants.java:1144` → `TranslationConstants.java:71`).
+/// (`WindowConstants.java:1144` → `TranslationConstants.java:70`).
 pub const ON_KEY: &str = "com.minecolonies.coremod.gui.workerhuts.retrieveon";
 
-/// Le mot qu'elle ecrit quand il est faux (`WindowConstants.java:1149`).
+/// Le mot qu'elle ecrit quand il est faux
+/// (`WindowConstants.java:1149` → `TranslationConstants.java:72`).
 pub const OFF_KEY: &str = "com.minecolonies.coremod.gui.workerhuts.retrieveoff";
 
 /// Le prefixe de l'infobulle du reglage, suivi de son id (`ISetting.java:117`).
@@ -239,7 +240,9 @@ impl Default for Board {
 }
 
 impl Board {
-    /// Les cinq valeurs par defaut : vraies (`BuildingModules.java:527-531`).
+    /// Le defaut d'un module **neuf** : cinq fois vrai (`BuildingModules.java:527-531`,
+    /// `new BoolSetting(true)`). Ce n'est pas l'etat d'une colonie qui a touche une
+    /// bascule — pour cela, [`Board::open`].
     pub fn new() -> Board {
         Board::default()
     }
@@ -247,15 +250,24 @@ impl Board {
     /// Le module **tel que la fenetre le trouve a l'ouverture**
     /// (`WindowSettings.java:29-38`).
     ///
+    /// L'argument porte les cinq couples `(id du reglage, valeur)` que le serveur a
+    /// synchronises : ce que `render` affiche est `setting.getValue()`
+    /// (`BoolSetting.java:105`), et cette valeur arrive par
+    /// `SettingsModuleView.deserialize` (`:40-69`, `copyValue` a `:66`), pas par le defaut
+    /// de `BuildingModules.java:527-531`. Une colonie dont le ruban de construction a ete
+    /// coupe rouvre donc la fenetre sur `OFF`.
+    ///
     /// Java ne verifie pas le `getSetting` de `@Nullable` : une cle absente du module
-    /// fait lever la construction de la fenetre. Le port nomme le refus.
-    pub fn open(keys: &[&str]) -> Result<Board, super::Refusal> {
-        for row in Row::ALL {
-            if !keys.contains(&row.unique_id()) {
-                return Err(super::Refusal::SettingsModuleMissing);
-            }
+    /// fait lever la construction de la fenetre. Le port nomme le refus. Une cle en
+    /// trop ne gene pas : le module en porte d'autres.
+    pub fn open(settings: &[(&str, bool)]) -> Result<Board, super::Refusal> {
+        let mut values = [false; 5];
+        for (index, row) in Row::ALL.iter().enumerate() {
+            let found =
+                settings.iter().find(|entry| entry.0 == row.unique_id()).map(|entry| entry.1);
+            values[index] = found.ok_or(super::Refusal::SettingsModuleMissing)?;
         }
-        Ok(Board::new())
+        Ok(Board { values })
     }
 
     /// La valeur d'une ligne.
@@ -395,7 +407,8 @@ mod tests {
 
     #[test]
     fn the_five_defaults_are_on_and_a_missing_key_stops_the_window() {
-        let all: Vec<&str> = Row::ALL.iter().map(|row| row.unique_id()).collect();
+        let all: Vec<(&str, bool)> =
+            Row::ALL.iter().map(|row| (row.unique_id(), true)).collect();
         let board = Board::open(&all).expect("le module porte ses cinq cles");
         for row in Row::ALL {
             assert!(board.on(row), "BuildingModules.java:527-531");
@@ -408,8 +421,39 @@ mod tests {
         assert_eq!(Board::open(&[]), Err(super::super::Refusal::SettingsModuleMissing));
         // Une cle en trop ne gene pas : le module en porte d'autres.
         let mut extra = all.clone();
-        extra.push("minecolonies:tavernsettings");
+        extra.push(("minecolonies:tavernsettings", true));
         assert!(Board::open(&extra).is_ok());
+    }
+
+    #[test]
+    fn the_window_opens_on_the_value_the_server_sent_not_on_the_module_default() {
+        // `BoolSetting.java:105` affiche `getValue()`, la valeur synchronisee par
+        // `SettingsModuleView.deserialize` (:40-69). Le `true` de
+        // `BuildingModules.java:527-531` n'est que le defaut d'un module neuf.
+        let mut settings: Vec<(&str, bool)> =
+            Row::ALL.iter().map(|row| (row.unique_id(), true)).collect();
+        settings[4].1 = false; // le ruban de construction a ete coupe
+        let board = Board::open(&settings).expect("les cinq cles");
+        assert!(!board.on(Row::Tape), "la fenetre relit le module, pas son defaut");
+        assert_eq!(board.text(Row::Tape), OFF_KEY);
+        assert_eq!(board.text(Row::AutoHiring), ON_KEY, "les autres gardent la leur");
+        // Les cinq a faux ne rendent pas cinq ON : c'est l'etat d'une colonie tout
+        // automatise desactive.
+        let all_off: Vec<(&str, bool)> =
+            Row::ALL.iter().map(|row| (row.unique_id(), false)).collect();
+        let board = Board::open(&all_off).expect("les cinq cles");
+        assert_eq!(
+            board.render(),
+            [
+                ("job", OFF_KEY),
+                ("movein", OFF_KEY),
+                ("housing", OFF_KEY),
+                ("entermessages", OFF_KEY),
+                ("tape", OFF_KEY),
+            ]
+        );
+        // Le defaut reste disponible, et il reste vrai (`:527-531`).
+        assert!(Board::new().on(Row::Tape));
     }
 
     #[test]

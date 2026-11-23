@@ -139,8 +139,8 @@ pub const CITIZEN_CAP_EFFECT: &str = "minecolonies:effects/citizencapaddition";
 /// (`WindowStatsPage.java:102`).
 pub const HEADROOM: f64 = 0.9;
 
-/// Les trois couleurs de la ligne des habitants (`AbstractWindowTownHall.java:19-25`,
-/// appliquees a `:104`, `:109`, `:122`).
+/// Les trois couleurs de la ligne des habitants (`AbstractWindowTownHall.java:23-24`
+/// pour `DARKGREEN` et `ORANGE`, `:22` pour `RED`, appliquees a `:104`, `:109`, `:122`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: trois branches, trois couleurs
 pub enum Colour {
@@ -453,6 +453,21 @@ pub fn stats_rows(state: &PageState, stats: &Stats, today: i32) -> Vec<(String, 
         .collect()
 }
 
+/// La liste de la population, telle que Java la cherche avant de la remplir
+/// (`WindowStatsPage.java:176`).
+///
+/// Java sort de `createAndSetStatistics` des que
+/// `findPaneOfTypeByID("citizen-stats", ScrollingList.class)` rend `null` (`:177-180`) : la
+/// population est abandonnee et les statistiques restent. Le port rend le meme etat par
+/// [`Refusal::NoPopulationList`] plutot qu'un `Option` que l'appelant ignorerait — et c'est
+/// le seul producteur de ce refus.
+pub fn citizen_list(window: &super::Window) -> Result<Pane, Refusal> {
+    window
+        .pane(CITIZEN_LIST)
+        .filter(|pane| pane.value == Value::Row)
+        .ok_or(Refusal::NoPopulationList)
+}
+
 /// Les cinq panneaux de la page.
 pub static PANES: [Pane; 5] = [
     Pane::labelled(
@@ -675,6 +690,24 @@ mod tests {
             },
             "l'onglet d'un batiment, lui, decoupe"
         );
+    }
+
+    #[test]
+    fn the_population_list_is_looked_up_and_its_absence_is_named() {
+        // `WindowStatsPage.java:176` cherche `citizen-stats` ; `:177-180` sort sans un mot
+        // quand elle manque. C'est le seul producteur de `NoPopulationList`.
+        let window = crate::ui_window_16::window_by_id(crate::ui_window_16::STATS_ID)
+            .expect("les statistiques");
+        let list = citizen_list(window).expect("la liste est declaree");
+        assert_eq!(list.id, CITIZEN_LIST);
+        assert_eq!(list.value, Value::Row);
+        assert_eq!(list.declared, ("layoutstats.xml", 5));
+        // Une fenetre de la table qui n'a pas cette liste rend le refus nomme.
+        let bare = crate::ui_window_16::window_by_id(crate::ui_window_16::ALERT_ID)
+            .expect("l'alerte");
+        assert_eq!(citizen_list(bare), Err(Refusal::NoPopulationList));
+        assert_eq!(Refusal::NoPopulationList.key(), None, "Java se tait");
+        assert_eq!(Refusal::NoPopulationList.kind(), super::super::Kind::Silence);
     }
 
     #[test]

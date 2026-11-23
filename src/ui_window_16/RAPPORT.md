@@ -10,9 +10,9 @@ Les quatre sources du brief, plus la classe mere qui leur donne leurs onglets :
 | `stats.rs` | `WindowStatsPage` (298 l.) | trois plafonds de population, un tableau de metiers, une periode sur les statistiques de la colonie |
 | `founding.rs` | `WindowTownHallColonyManage` (87 l.) | le nom du pacte, l'annee, la colonie voisine, un `CreateColonyMessage` |
 | `founding.rs` | `WindowTownHallCantCreateColony` (52 l.) | un texte d'alerte venu du message, un `PickUpTownhallMessage` |
-| `mod.rs` | `AbstractWindowTownHall` (70 l.) | les sept onglets, les trois panneaux par onglet (`id`, `id0`, `id1`, `idExt`) |
+| `mod.rs` | `AbstractWindowTownHall` (61 l.) | les sept onglets, les quatre panneaux par onglet (`id`, `id0`, `id1`, `idExt`) dont la classe en manipule trois |
 
-`pane.rs` (panneau et source) et `refusal.rs` (dix-sept refus en quatre especes) sont les
+`pane.rs` (panneau et source) et `refusal.rs` (dix-huit refus en quatre especes) sont les
 deux briques communes, de la meme forme que `src/ui` : un panneau est un
 `crate::ui::Field` (`Pane::to_ui`), un effet un `crate::ui::action::Effect`
 (`Click::effect`), une portee un `Scope`.
@@ -68,8 +68,8 @@ Si ce module bouge, celui-ci ne compile plus — c'est le prix du non-duplicata.
 ## Les comptes
 
 4 fenetres, 7 onglets (2 seulement mènent ici), 14 panneaux (2 listes), 9 boutons
-(7 envoient, 4 ferment), 17 refus (3 fautes de table, 2 plantages, 4 silences, 8 phrases),
-3 messages serveur nommes, 4 valeurs et 4 sources de `src/ui` employees, **35 tests**.
+(7 envoient, 4 ferment), 18 refus (3 fautes de table, 2 plantages, 5 silences, 8 phrases),
+3 messages serveur nommes, 4 valeurs et 4 sources de `src/ui` employees, **42 tests**.
 
 ## Ce qui n'est pas la, et ou c'est dit
 
@@ -81,7 +81,7 @@ reglages.
 
 ## Ecart assume sur la consigne de taille
 
-La consigne visait 500 a 900 lignes ; ce module en fait ~3 100 (dont un tiers de tests et
+La consigne visait 500 a 900 lignes ; ce module en fait ~3 400 (dont un quart de tests et
 un tiers de sources citees). Le volume vient du sujet, pas du remplissage : **quatre
 fenetres** et non un ecran, **sept onglets**, `n/max` a trois plafonds, et surtout **six
 decisions serveur** dont les refus sont disperses dans quatre classes

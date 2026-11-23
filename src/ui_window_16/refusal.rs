@@ -7,11 +7,12 @@
 //!   reglages qui ne porte pas une des cinq cles leve des la construction de la fenetre
 //!   (`WindowSettings.java:29-38`), et un nom de metier vide casse le `substring(0, 1)`
 //!   d'une ligne (`WindowStatsPage.java:204`) ;
-//! - quatre sont des **silences** : `SettingsModuleView.trigger` sort sans un mot quand
+//! - cinq sont des **silences** : `SettingsModuleView.trigger` sort sans un mot quand
 //!   le reglage n'est pas actif (`:120-121`), la liste des habitants absente fait
-//!   `return` avant de la remplir (`WindowStatsPage.java:177-180`), et le ramassage de
-//!   l'hotel de ville sort sur trois conditions (`PickUpTownhallMessage.java:66`, `:71`,
-//!   `:76`) ;
+//!   `return` avant de la remplir (`WindowStatsPage.java:177-180`), le message arrive
+//!   sans emetteur ou le joueur n'est plus a portee du bloc (`GetColonyInfoMessage.java:75`,
+//!   `CreateColonyMessage.java:110`), et le ramassage de l'hotel de ville sort sur ses
+//!   deux conditions (`PickUpTownhallMessage.java:71`, `:76`) ;
 //! - les huit autres sont des **phrases**, levees par le serveur ou par le message qui a
 //!   ouvert la fenetre. [`Refusal::key`] les rend, et c'est la seule espece qui a le
 //!   droit d'en avoir une : un appelant ne doit jamais imprimer [`Refusal::name`] comme
@@ -22,13 +23,15 @@
 
 /// Pourquoi une lecture ou un clic ne rend rien.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: les dix-sept refus de ces quatre fenetres et des deux messages qui les ouvrent
+// exhaustive: les dix-huit refus de ces quatre fenetres et des deux messages qui les ouvrent
 pub enum Refusal {
     /// Un id de fenetre qu'aucune ligne de [`super::WINDOWS`] ne porte.
     UnknownWindow,
     /// Un id de bouton que cette fenetre n'enregistre pas — dont celui de la liste
     /// deroulante (`layoutstats.xml:19`, que personne n'enregistre) et les deux
-    /// `trigger` d'une autre ligne que celle demandee.
+    /// `trigger` d'une autre ligne que celle demandee. **Rendu par
+    /// [`super::Window::button_by_id`]** : sans cette jointure, l'etat nomme ici
+    /// n'aurait aucun producteur.
     UnknownButton,
     /// Un id d'onglet que [`super::TABS`] ne porte pas.
     UnknownTab,
@@ -48,29 +51,37 @@ pub enum Refusal {
     /// La liste des habitants n'est pas dans la fenetre : la population est abandonnee
     /// et les statistiques restent (`WindowStatsPage.java:177-180`).
     NoPopulationList,
+    /// Le message est arrive sans emetteur, ou le joueur n'est plus a portee du bloc :
+    /// Java sort sans un mot (`GetColonyInfoMessage.java:75`, `CreateColonyMessage.java:110`).
+    /// Sur la fondation, la fenetre s'est deja fermee (`WindowTownHallColonyManage.java:85`) :
+    /// le clic est perdu en silence. Le ramassage a le meme test d'emetteur
+    /// (`PickUpTownhallMessage.java:66`) et range celui de portee avec le bloc, sur la
+    /// meme ligne (`:76`, [`Refusal::PickupWrongBlock`]).
+    OutOfRange,
     /// Une colonie possede deja le bloc : le ramassage sort sans un mot
     /// (`PickUpTownhallMessage.java:71-75`).
     PickupColonyHere,
-    /// Le bloc n'est pas un hotel de ville, ou le joueur est hors de portee
+    /// Le bloc n'est pas un hotel de ville, **ou** le joueur est hors de portee : Java
+    /// met les deux tests sur la meme ligne et sort sans un mot
     /// (`PickUpTownhallMessage.java:76-79`).
     PickupWrongBlock,
     /// Une colonie existe deja a cette position : le message le dit au chat et n'ouvre
     /// aucune fenetre (`GetColonyInfoMessage.java:80-84`).
     BlockAlreadyAColony,
     /// Trop pres du spawn du monde (`GetColonyInfoMessage.java:96-99`,
-    /// `CreateColonyMessage.java:147-152`).
+    /// `CreateColonyMessage.java:148-155`).
     TooCloseToSpawn,
     /// Trop loin du spawn du monde (`GetColonyInfoMessage.java:100-103`,
-    /// `CreateColonyMessage.java:153-158`).
+    /// `CreateColonyMessage.java:156-163`).
     TooFarFromSpawn,
     /// Trop pres d'une autre colonie, avant meme d'ouvrir le pacte
     /// (`GetColonyInfoMessage.java:120-123`).
     TooCloseToColony,
     /// Trop pres d'une autre colonie, au moment ou le serveur cree
-    /// (`CreateColonyMessage.java:164-168`).
+    /// (`CreateColonyMessage.java:165-169`).
     CreateDeniedTooClose,
     /// Le joueur possede deja une colonie : le serveur refuse de fonder
-    /// (`CreateColonyMessage.java:188-198`).
+    /// (`CreateColonyMessage.java:196-200`).
     FoundingFailed,
     /// Le bloc de l'hotel de ville n'a pas d'entite de colonie
     /// (`CreateColonyMessage.java:120-126`).
@@ -95,8 +106,8 @@ pub enum Kind {
 }
 
 impl Refusal {
-    /// Les dix-sept refus, dans l'ordre ou ce fichier les declare.
-    pub const ALL: [Refusal; 17] = [
+    /// Les dix-huit refus, dans l'ordre ou ce fichier les declare.
+    pub const ALL: [Refusal; 18] = [
         Refusal::UnknownWindow,
         Refusal::UnknownButton,
         Refusal::UnknownTab,
@@ -104,6 +115,7 @@ impl Refusal {
         Refusal::EmptyJobName,
         Refusal::SettingInactive,
         Refusal::NoPopulationList,
+        Refusal::OutOfRange,
         Refusal::PickupColonyHere,
         Refusal::PickupWrongBlock,
         Refusal::BlockAlreadyAColony,
@@ -127,6 +139,7 @@ impl Refusal {
             Refusal::EmptyJobName => "ui16.refusal.empty_job_name",
             Refusal::SettingInactive => "ui16.refusal.setting_inactive",
             Refusal::NoPopulationList => "ui16.refusal.no_population_list",
+            Refusal::OutOfRange => "ui16.refusal.out_of_range",
             Refusal::PickupColonyHere => "ui16.refusal.pickup_colony_here",
             Refusal::PickupWrongBlock => "ui16.refusal.pickup_wrong_block",
             Refusal::BlockAlreadyAColony => "ui16.refusal.block_already_a_colony",
@@ -148,17 +161,17 @@ impl Refusal {
         match self {
             // GetColonyInfoMessage.java:82
             Refusal::BlockAlreadyAColony => Some("com.minecolonies.coremod.gui.nobuilding"),
-            // GetColonyInfoMessage.java:98, CreateColonyMessage.java:150
+            // GetColonyInfoMessage.java:98, CreateColonyMessage.java:152
             Refusal::TooCloseToSpawn => Some("com.minecolonies.core.founding.tooclosetospawn"),
-            // GetColonyInfoMessage.java:102, CreateColonyMessage.java:155
+            // GetColonyInfoMessage.java:102, CreateColonyMessage.java:160
             Refusal::TooFarFromSpawn => Some("com.minecolonies.core.founding.toofarfromspawn"),
             // GetColonyInfoMessage.java:123
             Refusal::TooCloseToColony => Some("com.minecolonies.core.founding.tooclosetocolony"),
-            // CreateColonyMessage.java:166, TranslationConstants.java:566
+            // CreateColonyMessage.java:167, TranslationConstants.java:566
             Refusal::CreateDeniedTooClose => {
                 Some("com.minecolonies.coremod.gui.colony.denied.tooclose")
             }
-            // CreateColonyMessage.java:195, TranslationConstants.java:666
+            // CreateColonyMessage.java:198, TranslationConstants.java:666
             Refusal::FoundingFailed => Some("com.minecolonies.coremod.gui.colony.create.failed"),
             // CreateColonyMessage.java:122, TranslationConstants.java:660
             Refusal::NoTownHallEntity => {
@@ -173,6 +186,7 @@ impl Refusal {
             | Refusal::EmptyJobName
             | Refusal::SettingInactive
             | Refusal::NoPopulationList
+            | Refusal::OutOfRange
             | Refusal::PickupColonyHere
             | Refusal::PickupWrongBlock => None,
         }
@@ -185,6 +199,7 @@ impl Refusal {
             Refusal::SettingsModuleMissing | Refusal::EmptyJobName => Kind::Crash,
             Refusal::SettingInactive
             | Refusal::NoPopulationList
+            | Refusal::OutOfRange
             | Refusal::PickupColonyHere
             | Refusal::PickupWrongBlock => Kind::Silence,
             Refusal::BlockAlreadyAColony
@@ -223,20 +238,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn seventeen_refusals_in_four_kinds() {
+    fn eighteen_refusals_in_four_kinds() {
         let count = |kind: Kind| Refusal::ALL.iter().filter(|refusal| refusal.kind() == kind).count();
         assert_eq!(
             (count(Kind::Table), count(Kind::Crash), count(Kind::Silence), count(Kind::Said)),
-            (3, 2, 4, 8),
-            "3 fautes de table, 2 plantages, 4 silences, 8 phrases"
+            (3, 2, 5, 8),
+            "3 fautes de table, 2 plantages, 5 silences, 8 phrases"
         );
-        assert_eq!(Refusal::ALL.len(), 17);
+        assert_eq!(Refusal::ALL.len(), 18);
         for refusal in Refusal::ALL {
             assert_eq!(refusal.is_crash(), refusal.kind() == Kind::Crash);
             assert_eq!(refusal.is_said(), refusal.kind() == Kind::Said);
         }
-        // Les quatre silences, nommes un par un : deux sont dans le code d'une fenetre,
-        // deux dans le message de ramassage.
+        // Les cinq silences, nommes un par un : deux sont dans le code d'une fenetre,
+        // deux dans le message de ramassage, un dans les deux messages de fondation.
         let silences: Vec<&str> = Refusal::ALL
             .iter()
             .filter(|refusal| refusal.kind() == Kind::Silence)
@@ -247,10 +262,26 @@ mod tests {
             [
                 "ui16.refusal.setting_inactive",
                 "ui16.refusal.no_population_list",
+                "ui16.refusal.out_of_range",
                 "ui16.refusal.pickup_colony_here",
                 "ui16.refusal.pickup_wrong_block",
             ]
         );
+    }
+
+    #[test]
+    fn the_range_silence_of_the_two_founding_messages_is_named() {
+        // GetColonyInfoMessage.java:75 et CreateColonyMessage.java:110 sortent tous les
+        // deux sans un mot quand l'emetteur manque ou que le joueur a bouge ; la fenetre
+        // du pacte s'est deja fermee (WindowTownHallColonyManage.java:85).
+        assert_eq!(Refusal::OutOfRange.kind(), Kind::Silence);
+        assert_eq!(Refusal::OutOfRange.key(), None, "Java se tait");
+        assert_eq!(Refusal::OutOfRange.name(), "ui16.refusal.out_of_range");
+        assert!(Refusal::ALL.contains(&Refusal::OutOfRange));
+        // Le ramassage range le meme test de portee avec le bloc (:76) : un seul refus
+        // pour les deux conditions, parce que Java les ecrit sur la meme ligne.
+        assert_eq!(Refusal::PickupWrongBlock.kind(), Kind::Silence);
+        assert_ne!(Refusal::OutOfRange.name(), Refusal::PickupWrongBlock.name());
     }
 
     #[test]

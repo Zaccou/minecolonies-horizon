@@ -3,10 +3,11 @@
 //! **Meme forme que `src/ui`** : `(id, libelle, valeur, source, portee)` est
 //! `crate::ui::field::Field`, et [`Pane::to_ui`] le rend tel quel quand la source existe
 //! la-bas. Deux choses sont propres a ce module : [`Pane::declared`], le XML et la ligne
-//! qui **creent** l'id, et les trois sources que `src/ui` n'a pas — le module de
-//! reglages de la colonie n'est pas un module de batiment, et deux valeurs de ces quatre
-//! fenetres n'existent nulle part dans un modele : elles arrivent dans le message qui
-//! ouvre la fenetre.
+//! qui **creent** l'id, et les **quatre** sources que `src/ui` n'a pas
+//! ([`Source::Packet`], [`Source::Player`], [`Source::StructurePack`], [`Source::Clock`]) —
+//! le module de reglages de la colonie, lui, se range sous `src/ui::Source::Module`. Deux
+//! valeurs de ces quatre fenetres n'existent nulle part dans un modele : elles arrivent
+//! dans le message qui ouvre la fenetre.
 //!
 //! Java reference : `core/client/gui/townhall/` — les quatre sources du brief plus
 //! `AbstractWindowTownHall`, dont les deux pages heritent, et les quatre XML sous
@@ -98,7 +99,14 @@ impl Pane {
     }
 }
 
-/// D'ou la valeur d'un panneau vient.
+/// D'ou la valeur d'un panneau vient — ou d'un champ que la fenetre **envoie**.
+///
+/// Cinq des huit especes sont portees par un [`Pane`] de cette table (un test le compte) ;
+/// [`Source::Citizen`], [`Source::Hut`] et [`Source::StructurePack`] n'en portent aucun :
+/// elles nomment les lectures qui alimentent un compteur ou un message — les citoyens que
+/// compte `WindowStatsPage.java:161`, le chemin de blueprint et le pack que
+/// `WindowTownHallColonyManage.java:82-83` mettent dans `CreateColonyMessage`. Les
+/// declarer ici les nomme une fois plutot que trois fois dans les commentaires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 // exhaustive: les huit lecteurs de ces quatre fenetres, et aucun autre
 pub enum Source {
@@ -203,6 +211,35 @@ mod tests {
         // L'horloge n'est pas une donnee de colonie : elle ne survit a rien.
         assert!(!Source::Clock.is_colony_data());
         assert!(Source::Settings.is_colony_data());
+    }
+
+    #[test]
+    fn five_sources_carry_a_pane_and_three_name_a_field_the_window_sends() {
+        // `Source` a huit especes ; cinq seulement sont attachees a un panneau de la
+        // table. Les trois autres nomment des lectures reelles qui ne s'affichent pas.
+        let windows = super::super::WINDOWS;
+        let mut carried: Vec<Source> = windows
+            .iter()
+            .flat_map(|window| window.panes.iter().map(|pane| pane.source))
+            .collect();
+        carried.sort_unstable();
+        carried.dedup();
+        assert_eq!(
+            carried,
+            [Source::Colony, Source::Settings, Source::Packet, Source::Player, Source::Clock]
+        );
+        for absent in [Source::Citizen, Source::Hut, Source::StructurePack] {
+            assert!(
+                !windows.iter().any(|window| window.panes.iter().any(|pane| pane.source == absent)),
+                "{} porte un panneau alors que la doc dit le contraire",
+                absent.name()
+            );
+        }
+        // Les trois lisent bien quelque chose : les citoyens (`WindowStatsPage.java:161`),
+        // le chemin de blueprint et le pack (`WindowTownHallColonyManage.java:82-83`).
+        assert_eq!(Source::Citizen.name(), "citizen");
+        assert_eq!(Source::Hut.name(), "hut");
+        assert_eq!(Source::StructurePack.name(), "structure_pack");
     }
 
     #[test]
