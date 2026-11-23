@@ -2,21 +2,26 @@
 
 An unofficial Rust port of [MineColonies](https://github.com/ldtteam/minecolonies) to
 [Horizon](https://github.com/horizon-rust/horizon). Not made or endorsed by the MineColonies team
-(LDT Team): every block, texture, recipe, advancement and blueprint is theirs, under GPL-3.0, and this
-port keeps that licence. See `NOTICE`.
+(LDT Team).
+
+**Licence — and one thing this port does not ship.** MineColonies' **code** is GPL-3.0; its **art** is
+*All Rights Reserved* — `src/main/resources/assets/minecolonies/LICENSE` says exactly that. This port
+keeps GPL-3.0 for its code (see `NOTICE`) and regenerates everything under `assets/` before any public
+release. Until that is done, this repository stays private.
 
 ## Where it stands
 
-A **work in progress, ported but never executed**. Measured on 2026-11-17:
+A **work in progress, ported but never executed**. Measured on 2026-11-23:
 
 | | |
 |---|---|
-| Rust | ~305 000 lines, **95 modules** |
-| Tests | **5 492 passing** |
+| Rust | 514 159 lines, **165 modules** |
+| Tests | **9 846 passing** |
+| Java coverage | **315 of 321 packages** cited, 5 partial, 1 absent (JourneyMap, 12 lines) |
 | Content | 86 blocks · 112 items · 154 recipes · 146 loot tables · 372 models · 284 textures |
 | Blueprints | 9 515, as the Java mod ships them |
 
-The Java source is 313 960 lines, so the code volume is comparable — but volume is not the measure
+The Java source is 314 021 lines, so the code volume is comparable — but volume is not the measure
 that matters here, and this README does not pretend otherwise.
 
 ### What is ported
@@ -38,18 +43,23 @@ Every rule cites its Java source as `file.java:line`, in a comment or in a `sour
 **Nothing here has ever run in the game.** The port compiles and its tests pass; no one has seen a
 colony appear. Three things stand between this and a playable mod:
 
-1. **The wiring.** The rules are a library: `src/lib.rs` still registers one hut block and two
-   commands, from the first vertical slice. Connecting the modules to the game's hooks is in progress
-   (`wire_founding`, `wire_click`, `wire_tick`, `wire_persistence`, `wire_commands`).
-2. **A per-entity tick.** Horizon's entity tick hook is global, so the 36 AI goals — the largest single
-   piece of this port — can decide but are never called each tick.
-3. **The native build.** `horizon-launcher native-build` stops on
-   `The mod tools for nightly-2026-11-13 aren't ready yet`: the artefact is missing on their CI, not in
-   this repository. Until it exists, the module cannot be built for the game at all.
+1. **The package limit.** A native package may carry **511 source files**; this port has **682**. The
+   launcher refuses it before compiling a line: `native package exceeds its entry or size limit`. The
+   patch that lifts the limit to the content limit (65,536) is open as
+   [horizon-rust/horizon#20399](https://github.com/horizon-rust/horizon/pull/20399).
+2. **The wiring.** `src/lib.rs` implements seven hooks. Founding is connected (the town hall is in the
+   block entity type and its item carries the placement `Part`), and so are the commands. The tick, the
+   persistence and the colony panel are not: each says what it still needs in its own `MANQUANT.md`,
+   and `src/api_impl/API_MANQUANT.md` lists the **48 distinct API gaps** the whole port asks Horizon
+   for, each verified against the pinned SDK.
+3. **The screens.** The port's windows are data. Opening one from a click needs a menu a mod can
+   register, which the pinned SDK does not offer yet.
 
-And one caveat on quality: **fidelity audits are a work in progress.** Eight have been run over ~300
-Java methods, finding and fixing real divergences (7 in `compatibility`, 5 in `game_events`, 3 in
-`generation`) — but most of the 305 000 lines have not been compared line by line with the Java yet.
+And one caveat on quality: **fidelity audits are a work in progress.** Thirteen have been run, each
+rule opened against its `file.java:line`, and they have found real divergences — including a decay
+ported twice with two different delay types (`i32` against `f64`, where Java truncates) and a name
+split that loses the leading space the Java keeps, so the mourning cannot find its grave. Most of the
+514 000 lines have still not been compared line by line.
 
 ## Native mod, not WebAssembly
 
