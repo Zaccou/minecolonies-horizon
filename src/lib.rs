@@ -130,6 +130,7 @@ pub mod requests_factory;
 pub mod entity_mobs_api;
 pub mod commands_citizen;
 pub mod building_settings_api;
+pub mod jei_transfer;
 pub mod wiring;
 pub mod recipes_custom;
 pub mod crafter_recipes;
