@@ -23,14 +23,28 @@ use crate::entity_mobs::constants::{
 };
 use crate::entity_mobs::types as mtypes;
 
-/// The parent names a row may use without one of the 43 declaring them: two vanilla
-/// types and two engine-side ones.
-const FOREIGN_SUPERS: [&str; 4] = [
+/// The parent names a row may use without one of the 43 declaring them — three
+/// vanilla types and two engine-side ones. `CommandSource` is vanilla's
+/// `net.minecraft.commands.CommandSource`, imported at `IBarbarianEntity.java:3` and
+/// named as a parent at `:8`, and the same at `IEgyptianEntity.java:8`,
+/// `IPirateEntity.java:8` and `INorsemenEntity.java:8`.
+const FOREIGN_SUPERS: [&str; 5] = [
     "AbstractFastMinecoloniesEntity",
     "IThreatTableEntity",
     "Enemy",
+    "CommandSource",
     "ICapabilitySerializable<CompoundTag>",
 ];
+
+/// The numeric part of a fact value: `"2.3"` out of `"2.3, named PIRATE_SWIM_BONUS"`.
+/// A fact may carry prose after its number; the number is what a test compares, so
+/// the extraction stops at the first character that cannot be in a decimal.
+fn number_text(value: &str) -> &str {
+    let end = value
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(value.len());
+    &value[..end]
+}
 
 // --- the package: 43 files, their split, the folders -----------------------
 
@@ -296,16 +310,52 @@ fn the_raider_types_are_the_five_of_the_enum() {
     }
 }
 
-/// The drowned half answers `PIRATE`, and the two roots state no family at all.
+/// **The twelve family abstracts are the only rows that answer `getRaiderType()`** —
+/// `grep -rl "public RaiderType getRaiderType"` finds exactly those twelve: no
+/// interface and neither root — **and the drowned answer `PIRATE`**, the family Java
+/// keeps whole by reusing the pirates' markers and the pirates' enum value
+/// (`drownedpirate/AbstractDrownedEntityPirateRaider.java:108-111`,
+/// `RaiderType.java:9-13`). An interface declares no member at all
+/// (`pirates/IArcherPirateEntity.java:5`), so it states no family.
 #[test]
 fn the_drowned_answer_pirate() {
-    for group in [Group::DrownedPirate, Group::Pirates] {
-        for row in of_group(group) {
-            assert_eq!(row.value(What::RaiderType), Some("PIRATE"), "{}", row.name);
-        }
+    let port: Vec<&str> = mtypes::Family::ALL
+        .iter()
+        .map(|family| family.java_name())
+        .collect();
+
+    let abstracts: Vec<&Declaration> = abstract_classes()
+        .filter(|row| row.group != Group::Root)
+        .collect();
+    assert_eq!(abstracts.len(), 12, "the twelve getRaiderType() overrides");
+    for row in abstracts {
+        let stated = row
+            .value(What::RaiderType)
+            .unwrap_or_else(|| panic!("{} answers no RaiderType", row.name));
+        let family = row
+            .group
+            .raider_type()
+            .unwrap_or_else(|| panic!("{} is in no family folder", row.name));
+        assert_eq!(stated, family.java_name(), "{}", row.name);
+        assert!(port.contains(&stated), "{} states {stated}", row.name);
+    }
+
+    // The surprise: no sixth value, and no drowned marker of its own.
+    for row in of_group(Group::DrownedPirate) {
+        assert_eq!(row.value(What::RaiderType), Some("PIRATE"), "{}", row.name);
+    }
+    for row in of_group(Group::Pirates).filter(|row| row.kind == DeclKind::AbstractClass) {
+        assert_eq!(row.value(What::RaiderType), Some("PIRATE"), "{}", row.name);
+    }
+    for row in interfaces() {
+        assert!(
+            row.value(What::RaiderType).is_none(),
+            "{} declares no such method",
+            row.name
+        );
     }
     for row in abstract_classes().filter(|row| row.group == Group::Root) {
-        assert!(row.value(What::RaiderType).is_none());
+        assert!(row.value(What::RaiderType).is_none(), "{}", row.name);
     }
 }
 
@@ -316,11 +366,9 @@ fn the_swim_speeds_match_the_stock_table() {
         let expected = group.stock().expect("a family has a stock").swim_speed().v();
         for row in of_group(group).filter(|row| row.kind == DeclKind::AbstractClass) {
             let value = row.value(What::Swim).unwrap_or_else(|| panic!("{}", row.name));
-            let stated: f64 = value
-                .split_whitespace()
-                .next()
-                .and_then(|first| first.parse().ok())
-                .unwrap_or_else(|| panic!("{} states {value:?}", row.name));
+            let stated: f64 = number_text(value)
+                .parse()
+                .unwrap_or_else(|_| panic!("{} states {value:?}", row.name));
             assert!((stated - expected).abs() < f64::EPSILON, "{}", row.name);
         }
     }
@@ -335,12 +383,8 @@ fn the_six_speeds_are_the_measured_ones() {
             let row = of_group(*group)
                 .find(|row| row.kind == DeclKind::AbstractClass)
                 .expect("a family has an abstract");
-            row.value(What::Swim)
-                .expect("a family states its swim speed")
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_owned()
+            let value = row.value(What::Swim).expect("a family states its swim speed");
+            number_text(value).to_owned()
         })
         .collect();
     speeds.sort();
@@ -838,13 +882,18 @@ fn the_amazon_shares_are_eighty_fifteen_and_five() {
 }
 
 /// The two pirate captains share one pool of eleven entries: nothing, eight armour
-/// pieces, a scimitar and a tome.
+/// pieces, a scimitar and a tome. **The comparison is on the entries**, not on the
+/// table: `chiefpirate` and `drownedchiefpirate` differ by their path and by the
+/// `registerLoot(...)` line that writes them
+/// (`DefaultEntityLootProvider.java:108` against `:151`) and by nothing else.
 #[test]
 fn the_pirate_captains_have_the_same_eleven_entry_pool() {
     let chief = typedecl::loot_for("chiefpirate").expect("declared");
     let drowned = typedecl::loot_for("drownedchiefpirate").expect("declared");
     assert_eq!(chief.entries.len(), 11);
-    assert_eq!(chief, drowned);
+    assert_eq!(chief.entries, drowned.entries, "the two pools differ");
+    assert_ne!(chief.path, drowned.path);
+    assert_ne!(chief.source, drowned.source);
     let armour = chief
         .entries
         .iter()

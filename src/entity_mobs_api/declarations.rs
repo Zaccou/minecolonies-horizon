@@ -289,8 +289,14 @@ impl Declaration {
     /// Whether this row is one of the six **raid** abstracts — its superclass is
     /// `AbstractEntityMinecoloniesRaider`, the side that registers with a colony
     /// and walks to it.
+    ///
+    /// **The two roots are neither half.** `AbstractEntityMinecoloniesRaider` itself
+    /// extends `AbstractEntityMinecoloniesMonster` (`AbstractEntityMinecoloniesRaider.java:44`),
+    /// so a predicate that only reads `supers` files the raid base under the camp
+    /// half. The folder is what separates a *family half* from the *base*.
     pub fn is_raid_abstract(&self) -> bool {
         self.kind == Kind::AbstractClass
+            && self.group != Group::Root
             && self.supers.first() == Some(&"AbstractEntityMinecoloniesRaider")
     }
 
@@ -300,9 +306,12 @@ impl Declaration {
     /// **The class decides, not the folder name**: `amazons/AbstractEntityAmazon.java:17`,
     /// `barbarians/…Barbarian.java:15`, `drownedpirate/…DrownedEntityPirate.java:23`,
     /// `egyptians/…Egyptian.java:17`, `pirates/…Pirate.java:19`,
-    /// `vikings/…Norsemen.java:19`.
+    /// `vikings/…Norsemen.java:19`. The **root is excluded for the same reason as
+    /// above**: `AbstractEntityMinecoloniesRaider.java:44` names the same superclass
+    /// and is not a camp abstract — it is the base of the raid half.
     pub fn is_camp_abstract(&self) -> bool {
         self.kind == Kind::AbstractClass
+            && self.group != Group::Root
             && self.supers.first() == Some(&"AbstractEntityMinecoloniesMonster")
     }
 
@@ -884,14 +893,16 @@ pub const DECLARATIONS: &[Declaration] = &[
         core_impls: &["EntityShieldmaiden", "EntityNorsemenArcher", "EntityNorsemenChief"],
         facts: &[
             f(What::Stats, "10*(d+0.1), d+0.1, 2.0*d, in the constructor", "vikings/AbstractEntityNorsemen.java:40"),
-            f(What::Swim, "2.3, named PIRATE_SWIM_BONUS", "vikings/AbstractEntityNorsemen.java:24"),
+            f(What::Swim, "2.3", "vikings/AbstractEntityNorsemen.java:24"),
             f(What::Textures, "3", "vikings/AbstractEntityNorsemen.java:29"),
             f(What::RaiderType, "NORSEMAN", "vikings/AbstractEntityNorsemen.java:76"),
+            f(What::Ambient, "SAY, 1 in 100, no super call", "vikings/AbstractEntityNorsemen.java:44"),
             f(What::Pitch, "(r - r) * 0.1 + 1.0", "vikings/AbstractEntityNorsemen.java:55"),
             f(What::Navigation, "start swim 2.5, swim 1.1", "vikings/AbstractEntityNorsemen.java:68"),
         ],
         note: "The camp norsemen: three textures, not four, and the only family that overrides \
-               the voice pitch. The melee norseman is the shieldmaiden.",
+               the voice pitch. Its swim constant is named PIRATE_SWIM_BONUS (:24). The melee \
+               norseman is the shieldmaiden.",
     },
     Declaration {
         file: "vikings/AbstractEntityNorsemenRaider.java",
@@ -902,14 +913,16 @@ pub const DECLARATIONS: &[Declaration] = &[
         supers: &["AbstractEntityMinecoloniesRaider"],
         core_impls: &["EntityShieldmaidenRaider", "EntityNorsemenArcherRaider", "EntityNorsemenChiefRaider"],
         facts: &[
-            f(What::Swim, "2.3, named PIRATE_SWIM_BONUS", "vikings/AbstractEntityNorsemenRaider.java:24"),
+            f(What::Swim, "2.3", "vikings/AbstractEntityNorsemenRaider.java:24"),
             f(What::Textures, "3", "vikings/AbstractEntityNorsemenRaider.java:29"),
             f(What::RaiderType, "NORSEMAN", "vikings/AbstractEntityNorsemenRaider.java:75"),
+            f(What::Ambient, "SAY, 1 in 100, no super call", "vikings/AbstractEntityNorsemenRaider.java:43"),
             f(What::Pitch, "(r - r) * 0.1 + 1.0", "vikings/AbstractEntityNorsemenRaider.java:54"),
             f(What::Stats, "none here; chief and shieldmaiden override", "vikings/AbstractEntityNorsemenRaider.java:37"),
         ],
         note: "The raid norsemen, the family whose concrete classes rewrite stats most: the chief \
-               adds BASE_NORSE_ARMOR, the shieldmaiden divides health.",
+               adds BASE_NORSE_ARMOR, the shieldmaiden divides health. Its swim constant is also \
+               named PIRATE_SWIM_BONUS (:24).",
     },
     Declaration {
         file: "vikings/IArcherNorsemenEntity.java",

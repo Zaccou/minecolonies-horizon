@@ -119,9 +119,42 @@ par les 69 tests, dans l'ordre d'importance :
 
 ## 7. Dépassement de la cible de lignes
 
-Le brief visait 900–1 300 lignes ; le module en fait **~2 600** (43 lignes de table + 18 tables de
+Le brief visait 900–1 300 lignes ; le module en fait **2 653** (43 lignes de table + 18 tables de
 butin + 15 slots sonores + 69 tests). La cause est mesurable, pas rhétorique : 43 fichiers × ~6
 faits cités, plus 65 entrées de butin. J'ai compacté les valeurs au maximum sans perdre la
 vérifiabilité (chaque fait reste contrôlable contre sa ligne) ; descendre plus bas imposerait de
 supprimer des faits, donc des réponses. Chaque fichier reste sous le plafond de 3 000 lignes du
-dépôt (le plus gros, `declarations.rs`, en fait ~1 000).
+dépôt (le plus gros, `declarations.rs`, en fait ~1 030).
+
+## 8. Corrections après la première compilation (23/11/2026)
+
+Huit tests sont tombés au premier `cargo test --lib`. Trois défauts de code, deux tests dont la
+prémisse était fausse au regard du Java, et une extraction trop naïve :
+
+1. **`is_camp_abstract` comptait la racine raid.** `AbstractEntityMinecoloniesRaider` *étend*
+   `AbstractEntityMinecoloniesMonster` (`AbstractEntityMinecoloniesRaider.java:44`), donc un
+   prédicat qui ne lit que `supers` range la base raid dans la moitié camp : 7 abstraites au lieu
+   de 6, et sa ligne `Stats` (« 3 % de la vie max par point ») tombait dans le test des camps.
+   Corrigé : les deux racines ne sont ni camp ni raid (`group != Group::Root`), ce que la ligne 44
+   prouve.
+2. **Deux lignes norsemen avaient perdu leur fait `Ambient`** à la compaction, et leur vitesse
+   portait de la prose dans la colonne numérique (`"2.3, named PIRATE_SWIM_BONUS"`). Le Java a
+   bien `playAmbientSound` aux lignes `AbstractEntityNorsemen.java:44` et
+   `…NorsemenRaider.java:43` (SAY, 1 in 100) et la constante vaut 2,3 (`:24`) : les deux faits
+   sont rétablis, la valeur redevient un nombre, le quirk de nom reste dans la note. L'extraction
+   des tests lit désormais le préfixe numérique (`number_text`), pour qu'une prose future ne
+   casse pas la comparaison.
+3. **Le test des familles demandait un `getRaiderType()` à 27 interfaces.** Mesure : `grep -rl
+   "public RaiderType getRaiderType"` trouve **douze** fichiers, les douze abstraites de famille,
+   aucune interface et aucune racine (`pirates/IArcherPirateEntity.java:5` ne déclare aucun
+   membre). Le test vise ces douze, et la surprise des noyés reste affirmée : les deux fichiers de
+   `drownedpirate/` répondent `PIRATE`, pas un sixième valeur.
+4. **`CommandSource` manquait à la liste des parents étrangers.** Ce n'est pas le parent
+   enregistré qui était faux : `IBarbarianEntity.java:8` déclare bien
+   `extends Enemy, CommandSource, ICapabilitySerializable<CompoundTag>` (import `:3`), et les
+   quatre familles à `CommandSource` sont `IBarbarianEntity`, `IEgyptianEntity`, `IPirateEntity`
+   et `INorsemenEntity`. C'est la liste qui était incomplète.
+5. **La comparaison des deux capitaines pirates portait sur la table entière**, donc sur `path` et
+   `source` qui diffèrent par construction (`DefaultEntityLootProvider.java:108` contre `:151`).
+   Elle porte sur les entrées, et vérifie en plus que les deux tables *sont* distinctes par leur
+   chemin et leur ligne.
