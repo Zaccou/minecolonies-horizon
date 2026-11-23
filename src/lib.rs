@@ -351,11 +351,17 @@ impl Hooks for Mod {
         }
         let kind = registrar
             .block_entity_type(hut::TYPE_ID)
-            .blocks(&[hut::BLOCK_ID])
+            .blocks(&[hut::BLOCK_ID, wire_founding::TOWN_HALL_BLOCK])
             .build();
         registrar
             .block_entity_part(&kind, hut::Hut)
             .expect("a mod's own block entity type takes its Part");
+        // La mairie porte le meme type de block entity que la hutte, et c'est son
+        // item qui recoit le hook de pose (`wire_founding/hook.rs:22-40`). Sans ces
+        // deux lignes, poser une mairie ne fonde rien : `founding::found` refuse
+        // `NoTownHall` quand la cellule ne contient aucun block entity.
+        let town_hall_item = registrar.item_key(wire_founding::TOWN_HALL_BLOCK);
+        registrar.item_part(town_hall_item, wire_founding::Placed);
         let block = registrar.block_key(hut::BLOCK_ID);
         registrar.block_container(&block, hut::container());
     }
