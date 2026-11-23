@@ -1,6 +1,6 @@
 //! What a colony writes to disk, and what it reads back.
 //!
-//! Java reference: `core/colony/Colony.java:911-1005` (`write`) and `:760-795`
+//! Java reference: `core/colony/Colony.java:911-1009` (`write`) and `:760-894`
 //! (`read`), `core/colony/Colony.java:725-745` (`loadColony`, which gives up on
 //! one colony rather than on the save), and the managers that write into the
 //! colony's own compound — citizens, buildings, work orders, permissions, plus the
@@ -14,12 +14,18 @@
 //!   ranks: [ {id, name, is_initial, is_colony_manager, is_hostile} ]
 //!   owners: [ {id, rank} ]     permissionMap: [ {rank, flags: [name…]} ]
 //!   citizenManager: { citizens: [ {id, name, saturation, asleep, justAte} ] }
-//!   buildingManager: { buildings: [ …crate::building's record… ] }
+//!   buildingManager: { buildings: [ …crate::building's record… ], building_extensions, leisureSites }
 //!   work: { workOrders: [ …crate::colony::ordre's record… ], newsystem: byte }
 //!   research: { researchTree: [ {NType, Data: {state, id, branch, progress, depth}} ] }
 //!   // one element per record: `StandardFactoryController.serialize` wraps it
-//!   // (`:264-269`) and `LocalResearchFactory.serialize` fills `Data` (`:49-53`)
+//!   // (`:262-270`) and `LocalResearchFactory.serialize` fills `Data` (`:49-53`)
 //! ```
+//!
+//! **Every key is either read or named.** [`format::KEYS`] is what this module
+//! reads, [`format::JAVA_UNREAD`] is what Java writes and the port does not carry,
+//! and [`Refusal::UnknownKey`] is what a key outside both gets — with its full
+//! path. The audit of 23/11/2026 is what closed that gap: before it, four rank
+//! fields and the research envelope's factory id were written and never read.
 //!
 //! **Three questions, one answer each.** [`write`] produces the compound above
 //! from a `Colony`, its building records, one [`Needs`] per citizen and a
@@ -40,8 +46,9 @@
 //! record `crate::colony` already produces. This is the *per-colony* file, in
 //! Java's nesting, with the two things the flat record has no room for —
 //! permissions as Java writes them, and the research tree. `wiring` still anchors
-//! the flat record in the main building's block entity; connecting the two is one
-//! call in `wiring`, which this agent does not own (`MANQUANT.md`, last section).
+//! the flat record in the main building's block entity; `wire_persistence` is what
+//! puts *this* compound under an envelope beside it and reads it back
+//! (`MANQUANT.md` §10), so the two formats live side by side until `wiring` moves.
 //!
 //! **No host call, no clock, no file.** A wasm mod has no `std::fs`, so what is
 //! written is a `Compound` — the same shape Java's `colony<id>.dat` holds — and
@@ -63,7 +70,9 @@ use crate::building;
 use crate::citizens::Needs;
 use crate::colony::colonie;
 use crate::colony::ordre::WorkOrder;
+use crate::colony::permissions::Rank;
 use crate::colony::Colony;
+use crate::research::progress::{KEY_FACTORY, KEY_TREE as KEY_RESEARCH_TREE, TYPE_LOCAL_RESEARCH};
 use crate::research::Progress;
 
 /// `ColonyConstants.DATA_VERSION` (`api/util/constant/ColonyConstants.java:19`),
@@ -127,6 +136,16 @@ pub enum Refusal {
     /// The stored `level` (a port key) disagrees with the town hall's, which is
     /// what stands in for a colony's level (`CitizenManager.java:596`).
     LevelDisagrees { saved: i32, town_hall: i32 },
+    /// A key that is neither this module's nor Java's: no version of
+    /// MineColonies writes it into a colony compound. `Colony.write`
+    /// (`:911-1009`), `Permissions.savePermissions` (`:560-622`) and
+    /// `RegisteredStructureManager.write` (`:249-273`) are the whole list, and
+    /// `format::KEYS` plus `format::JAVA_UNREAD` are that list written down.
+    ///
+    /// Refused rather than ignored, which is the audit's rule: a key nobody
+    /// writes means the compound is not the file this reader thinks it is, and a
+    /// silent read would hand back a colony with a hole in it.
+    UnknownKey { path: String },
 }
 
 impl Refusal {
@@ -152,6 +171,7 @@ impl Refusal {
                 "persistence.refusal.unknown_permissions_version"
             }
             Self::LevelDisagrees { .. } => "persistence.refusal.level_disagrees",
+            Self::UnknownKey { .. } => "persistence.refusal.unknown_key",
         }
     }
 }
@@ -203,8 +223,9 @@ pub enum Repair {
     /// A claim on a hut that no longer stands, released on read
     /// (`WorkManager.java:269-272`).
     ClaimReleased { id: i32 },
-    /// Research records the tree refused (`LocalResearchTree.java:382-390` warns
-    /// on an unknown research and keeps the rest).
+    /// Research records this read did not keep: the tree refused them
+    /// (`LocalResearchTree.java:382-390` warns on an unknown research and keeps
+    /// the rest), or their `NType` names another factory than the local one.
     ResearchDropped { count: u32 },
     /// Two member records for one uuid: Java's map keeps the last
     /// (`Permissions.java:412`).
@@ -219,7 +240,22 @@ pub enum Repair {
     NoOwner,
     /// The save's `permissionMap` is not this port's table. The port keeps its
     /// compiled masks; an edited Java colony therefore loses its edits here.
-    RanksDiffer { rank: crate::colony::permissions::Rank },
+    RanksDiffer { rank: Rank },
+    /// Keys Java writes into a colony compound and this module does not read —
+    /// all of `format::JAVA_UNREAD`, counted in one answer. Not fatal: the colony
+    /// is real, the port does not carry that part, and a rewrite drops it
+    /// (`MANQUANT.md` §1 and §8).
+    UnmodelledKeys { count: usize },
+    /// A `ranks[]` record whose id is outside the five the port compiles.
+    /// `Permissions.java:1053-1080` lets a colony add ranks of its own
+    /// (`MANQUANT.md` §4); the record is dropped, and named, instead of becoming
+    /// a rank nobody can check.
+    RankDropped { id: i32 },
+    /// A `ranks[]` record whose name or three flags say something other than the
+    /// rank this port has compiled. `Permissions.java:344-352` reads all five
+    /// fields back into the rank it builds, so the record is real data — this
+    /// port just cannot apply it, and says so instead of pretending it did.
+    RankRecordDiffers { rank: Rank },
 }
 
 impl Repair {
@@ -244,6 +280,9 @@ impl Repair {
             Self::OwnerRestored => "persistence.repair.owner_restored",
             Self::NoOwner => "persistence.repair.no_owner",
             Self::RanksDiffer { .. } => "persistence.repair.ranks_differ",
+            Self::UnmodelledKeys { .. } => "persistence.repair.unmodelled_keys",
+            Self::RankDropped { .. } => "persistence.repair.rank_dropped",
+            Self::RankRecordDiffers { .. } => "persistence.repair.rank_record_differs",
         }
     }
 }
@@ -330,6 +369,12 @@ pub fn write(
 /// roster before the buildings (which hire from it), the town hall before the
 /// level (which is its level), and the permissions last, since they gate nothing
 /// a read needs.
+///
+/// **The two checks that come first are about the file itself**: the version,
+/// because a newer format must not be judged by this reader's key table, then
+/// [`check_keys`], because a key that neither this module nor Java writes means
+/// the compound is not a colony file at all and every question after it would be
+/// a guess about a stranger.
 pub fn read(data: &Compound) -> Result<Loaded, Refusal> {
     let mut repairs = Vec::new();
 
@@ -340,6 +385,7 @@ pub fn read(data: &Compound) -> Result<Loaded, Refusal> {
             known: DATA_VERSION,
         });
     }
+    check_keys(data, &mut repairs)?;
     let id = nbt::int(data, format::KEY_ID).ok_or(Refusal::MissingId)?;
     if id <= 0 {
         return Err(Refusal::IdNotPositive { id });
@@ -428,6 +474,78 @@ pub fn read(data: &Compound) -> Result<Loaded, Refusal> {
     })
 }
 
+/// Refuses a key of this save that is neither this module's nor Java's, and
+/// counts the ones that are Java's and unread.
+///
+/// **The two answers, and the line between them.** `format::KEYS` is what this
+/// module reads; `format::JAVA_UNREAD` is what `Colony.write`, the permissions and
+/// the structure manager write and this module does not carry. A key in the first
+/// is read, a key in the second is counted in [`Repair::UnmodelledKeys`], and a
+/// key in neither is [`Refusal::UnknownKey`] — **by its full path**, because "a
+/// key is missing" is useless to whoever has to look at the file.
+///
+/// **Where it stops.** The scan descends only into compounds this module reads
+/// whole: `citizenManager`, `buildingManager`, `work`, `research`, and the three
+/// permission lists. It does **not** descend into a record another module reads —
+/// a citizen, a building, a work order, a research — and that is `MANQUANT.md`
+/// §1, §6, §7 plus one rule: their readers ignore an unknown tag exactly as Java
+/// does (`LocalResearchFactory.deserialize` reads five named tags and nothing
+/// else, `:62-66`), so a refusal here would be stricter than Java over a file
+/// Java reads, and would repeal a sibling module's own tolerance — `Progress`
+/// reads a record with no envelope as its own `Data` on purpose
+/// (`src/research/progress.rs:471-480`), which this module lets through in
+/// `read_research`. The envelope that does matter — the factory id — is read
+/// there, where Java reads it too (`StandardFactoryController.java:274-305`).
+/// A record whose owner documents it with a `.*` row is never refused here, which
+/// is the same statement from the other side.
+fn check_keys(data: &Compound, repairs: &mut Vec<Repair>) -> Result<(), Refusal> {
+    let mut unread = 0usize;
+    scan(data, "", &mut unread)?;
+    if unread > 0 {
+        repairs.push(Repair::UnmodelledKeys { count: unread });
+    }
+    Ok(())
+}
+
+/// One compound of the scan. `prefix` is the path the compound sits at, empty at
+/// the colony root.
+fn scan(compound: &Compound, prefix: &str, unread: &mut usize) -> Result<(), Refusal> {
+    for (key, tag) in compound {
+        let key = key.to_string_lossy();
+        let path = if prefix.is_empty() {
+            key
+        } else {
+            format!("{prefix}.{key}")
+        };
+        if !format::modelled(&path) {
+            // Java's own, unread: the colony is real, this port just does not
+            // carry that part.
+            if format::java_writes(&path).is_some() {
+                *unread += 1;
+                continue;
+            }
+            return Err(Refusal::UnknownKey { path });
+        }
+        // A key this module reads whole: look at what it holds. Everything else
+        // is a leaf, a position or a record another module owns.
+        match (path.as_str(), tag) {
+            ("citizenManager" | "buildingManager" | "work" | "research", Tag::Compound(inner)) => {
+                scan(inner, &path, unread)?;
+            }
+            ("ranks" | "owners" | "permissionMap", Tag::List(items)) => {
+                let record = format!("{path}[]");
+                for item in items {
+                    if let Tag::Compound(inner) = item {
+                        scan(inner, &record, unread)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// `{work: {workOrders: […], newsystem: byte}}`.
 fn written_work(colony: &Colony) -> Compound {
     let records: Vec<Compound> = colony
@@ -499,7 +617,7 @@ fn read_orders(
 }
 
 /// `{research: {researchTree: […]}}`, the compound
-/// `LocalResearchTree.writeToNBT` produces (`:344-357`).
+/// `LocalResearchTree.writeToNBT` produces (`:344-356`).
 fn written_research(research: &Progress) -> Compound {
     Compound::from([(
         format::KEY_RESEARCH.into(),
@@ -510,15 +628,43 @@ fn written_research(research: &Progress) -> Compound {
 /// The research tree, read with Java's guard: no `research` key is a colony that
 /// researched nothing (`Colony.java:786`), and a record the tree refuses is
 /// counted by [`Progress::dropped`] rather than losing the colony.
+///
+/// **The envelope's factory id is read before the record is.** Every element is
+/// `{NType, Data}` and `StandardFactoryController.deserialize` reads the factory
+/// first (`:274-305`); `LocalResearchFactory.deserialize` would read a record of
+/// any other factory as a local research, and `GlobalResearch` — factory 28 —
+/// would arrive as `ILocalResearch` and throw in Java. A record whose `NType` is
+/// not `LOCAL_RESEARCH_ID` is therefore dropped here, in the same count as the
+/// records the tree refuses. An element with **no** `NType` is kept: that is the
+/// port's own first encoding and what a hand-written `/data merge` produces, and
+/// tolerance there costs nothing.
 fn read_research(data: &Compound, repairs: &mut Vec<Repair>) -> Progress {
     let Some(Tag::Compound(inner)) = data.get(&format::KEY_RESEARCH.into()) else {
         return Progress::new();
     };
-    let progress = Progress::from_compound(inner);
-    if progress.dropped() > 0 {
-        repairs.push(Repair::ResearchDropped {
-            count: progress.dropped(),
-        });
+    let Some(Tag::List(records)) = inner.get(&KEY_RESEARCH_TREE.into()) else {
+        return Progress::new();
+    };
+
+    let mut kept: Vec<Tag> = Vec::with_capacity(records.len());
+    let mut foreign = 0u32;
+    for record in records {
+        let factory = match record {
+            Tag::Compound(fields) => fields.get(&KEY_FACTORY.into()),
+            _ => None,
+        };
+        match factory {
+            Some(Tag::Short(id)) if *id == TYPE_LOCAL_RESEARCH => kept.push(record.clone()),
+            Some(_) => foreign += 1,
+            None => kept.push(record.clone()),
+        }
+    }
+    let mut local = Compound::new();
+    local.insert(KEY_RESEARCH_TREE.into(), Tag::List(kept));
+    let progress = Progress::from_compound(&local);
+    let dropped = progress.dropped() + foreign;
+    if dropped > 0 {
+        repairs.push(Repair::ResearchDropped { count: dropped });
     }
     progress
 }
@@ -817,7 +963,7 @@ mod tests {
         let data = written();
         for path in paths(&data) {
             assert!(
-                format::documented(&path),
+                format::modelled(&path),
                 "`{path}` is written and no row of format::KEYS describes it"
             );
         }
@@ -1111,6 +1257,146 @@ mod tests {
     }
 
     #[test]
+    fn a_key_no_version_of_java_writes_is_refused_by_its_name() {
+        let mut data = written();
+        data.insert("mystery".into(), Tag::Int(1));
+        assert_eq!(
+            refused(&data),
+            Refusal::UnknownKey {
+                path: String::from("mystery")
+            },
+            "a key neither Colony.write nor this module knows is a file that is not a colony"
+        );
+    }
+
+    #[test]
+    fn a_key_java_writes_and_this_module_does_not_read_is_counted() {
+        let mut data = written();
+        data.insert("waypoints".into(), Tag::List(Vec::new()));
+        data.insert("pack".into(), Tag::String("medieval".into()));
+        let read = read(&data).expect("a colony with waypoints is a colony");
+        assert_eq!(
+            read.repairs,
+            vec![Repair::UnmodelledKeys { count: 2 }],
+            "Colony.java:973 and :995 — counted, not refused, and one answer for both"
+        );
+        assert_eq!(read.colony.id, 7, "the rest of the colony reads as before");
+    }
+
+    #[test]
+    fn a_key_inside_the_citizen_manager_is_refused_by_its_path() {
+        // `CitizenManager.write` puts one key there (`:200-205`), so a second one
+        // is unknown to Java too.
+        let mut data = written();
+        let Some(Tag::Compound(manager)) = data.get_mut(&format::KEY_CITIZEN_MANAGER.into()) else {
+            panic!("citizenManager is a compound")
+        };
+        manager.insert("bonus".into(), Tag::Int(1));
+        assert_eq!(
+            refused(&data),
+            Refusal::UnknownKey {
+                path: String::from("citizenManager.bonus")
+            }
+        );
+    }
+
+    #[test]
+    fn a_key_inside_work_is_refused_by_its_path() {
+        // `WorkManager.write` puts two keys there (`:226-238`).
+        let mut data = written();
+        let Some(Tag::Compound(work)) = data.get_mut(&format::KEY_WORK.into()) else {
+            panic!("work is a compound")
+        };
+        work.insert("revision".into(), Tag::Int(2));
+        assert_eq!(
+            refused(&data),
+            Refusal::UnknownKey {
+                path: String::from("work.revision")
+            }
+        );
+    }
+
+    #[test]
+    fn a_key_inside_a_research_record_is_ignored_as_java_ignores_it() {
+        // The record belongs to `crate::research`, and its reader names the five
+        // tags it wants and nothing else (`LocalResearchFactory.java:62-66`), so an
+        // extra key there is not an error in Java either. Refusing it would be
+        // stricter than Java over a file Java reads.
+        let mut data = written();
+        let Some(Tag::Compound(research)) = data.get_mut(&format::KEY_RESEARCH.into()) else {
+            panic!("research is a compound")
+        };
+        let Some(Tag::List(items)) = research.get_mut(&"researchTree".into()) else {
+            panic!("researchTree is a list")
+        };
+        let Tag::Compound(first) = &mut items[0] else {
+            panic!("a research record is a compound")
+        };
+        first.insert("artefact".into(), Tag::Int(1));
+        let read = read(&data).expect("an extra key in a research record is not a refusal");
+        assert_eq!(read.research.len(), 2, "the record is read as it was");
+        assert!(read.repairs.is_empty(), "and nothing was dropped: {:?}", read.repairs);
+    }
+
+    #[test]
+    fn a_research_record_without_an_envelope_is_read_as_its_own_data() {
+        // `Progress::from_compound` keeps that tolerance on purpose
+        // (`src/research/progress.rs:471-480`): the port's own first encoding had
+        // no `{NType, Data}` envelope, and a hand-written `/data merge` has none
+        // either. The five tags are the same ones `LocalResearchFactory.serialize`
+        // writes (`:49-53`), so hoisting them one level changes nothing else.
+        let mut data = written();
+        let Some(Tag::Compound(research)) = data.get_mut(&format::KEY_RESEARCH.into()) else {
+            panic!("research is a compound")
+        };
+        let Some(Tag::List(items)) = research.get_mut(&"researchTree".into()) else {
+            panic!("researchTree is a list")
+        };
+        let Tag::Compound(first) = &mut items[0] else {
+            panic!("a research record is a compound")
+        };
+        let Some(Tag::Compound(fields)) = first.remove(&"Data".into()) else {
+            panic!("the record carries a Data compound")
+        };
+        first.remove(&"NType".into());
+        for (key, tag) in fields {
+            first.insert(key, tag);
+        }
+        let read = read(&data).expect("a bare record is a record");
+        assert_eq!(read.research.len(), 2, "both records survive");
+        assert!(read.repairs.is_empty(), "and nothing was dropped: {:?}", read.repairs);
+    }
+
+    #[test]
+    fn a_research_record_of_another_factory_is_dropped_and_counted() {
+        let mut data = written();
+        let Some(Tag::Compound(research)) = data.get_mut(&format::KEY_RESEARCH.into()) else {
+            panic!("research is a compound")
+        };
+        let Some(Tag::List(items)) = research.get_mut(&"researchTree".into()) else {
+            panic!("researchTree is a list")
+        };
+        // `GLOBAL_RESEARCH_ID` = 28 (`SerializationIdentifierConstants.java:36`):
+        // a global research has no place in a colony's own tree.
+        items.push(Tag::compound([
+            ("NType", Tag::Short(28)),
+            (
+                "Data",
+                Tag::compound([
+                    ("state", Tag::Int(2)),
+                    ("id", Tag::String("minecolonies:civilian/ghost".into())),
+                    ("branch", Tag::String("minecolonies:civilian".into())),
+                    ("progress", Tag::Int(0)),
+                    ("depth", Tag::Int(1)),
+                ]),
+            ),
+        ]));
+        let read = read(&data).expect("two local records are still a colony");
+        assert_eq!(read.research.len(), 2, "the two local records survive");
+        assert_eq!(read.repairs, vec![Repair::ResearchDropped { count: 1 }]);
+    }
+
+    #[test]
     fn every_refusal_has_its_own_name() {
         let all = [
             Refusal::MissingId,
@@ -1135,6 +1421,9 @@ mod tests {
                 saved: 4,
                 town_hall: 3,
             },
+            Refusal::UnknownKey {
+                path: String::from("mystery"),
+            },
         ];
         for (index, refusal) in all.iter().enumerate() {
             assert!(refusal.name().starts_with("persistence.refusal."));
@@ -1143,7 +1432,7 @@ mod tests {
                 assert_ne!(refusal.name(), other.name(), "two refusals share a name");
             }
         }
-        assert_eq!(all.len(), 17, "one refusal per rule this module states");
+        assert_eq!(all.len(), 18, "one refusal per rule this module states");
     }
 
     #[test]
@@ -1176,6 +1465,11 @@ mod tests {
             Repair::OwnerRestored,
             Repair::NoOwner,
             Repair::RanksDiffer { rank: Rank::Owner },
+            Repair::UnmodelledKeys { count: 1 },
+            Repair::RankDropped { id: 9 },
+            Repair::RankRecordDiffers {
+                rank: Rank::Officer,
+            },
         ];
         for (index, repair) in all.iter().enumerate() {
             assert!(repair.name().starts_with("persistence.repair."));
@@ -1184,7 +1478,7 @@ mod tests {
                 assert_ne!(repair.name(), other.name(), "two repairs share a name");
             }
         }
-        assert_eq!(all.len(), 18, "one repair per answer this module gives");
+        assert_eq!(all.len(), 21, "one repair per answer this module gives");
     }
 
     #[test]

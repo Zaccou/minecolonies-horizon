@@ -195,28 +195,70 @@ la seule fonction qui n'existait nulle part : `double` / `double_of` (une satié
 
 ---
 
-## 10. Le module n'est branché sur rien
+## 10. Le module est branché par `wire_persistence`, pas par `wiring`
 
-**Ce qui manque.** Un appelant.
+**Ce qui manque.** Rien côté appelant, depuis `wire_persistence` : `save`
+(`src/wire_persistence/mod.rs:348`) appelle `persistence::write`, et `restore` (`:406`) appelle
+`persistence::read`, les deux sous l'enveloppe `colonySave` d'un block entity. Ce paragraphe disait
+le contraire jusqu'au 23/11/2026 ; il était devenu faux, et un fichier de `MANQUANT.md` qui annonce
+un module inutilisé est pire qu'un fichier court.
 
-**D'où ça vient.** `wiring` ancre aujourd'hui le **record plat** de `crate::colony` dans le block
-entity du bâtiment principal (`src/wiring.rs:9-44`, `:152`), et `manager::persist` écrit le même
-record plat dans le fichier du monde (`src/manager/persist.rs:196-215`). Ni l'un ni l'autre ne
-connaît la forme imbriquée de Java, parce qu'aucun des deux ne porte la recherche ni les permissions
-telles que Java les écrit.
+**D'où ça vient.** `wiring` ancre encore le **record plat** de `crate::colony` dans le block entity
+du bâtiment principal (`src/wiring.rs:9-44`, `:152`), et `manager::persist` écrit le même record
+plat dans le fichier du monde (`src/manager/persist.rs:196-215`). Ni l'un ni l'autre ne connaît la
+forme imbriquée de Java, parce qu'aucun des deux ne porte la recherche ni les permissions telles que
+Java les écrit. `wire_persistence` est la troisième voie, et c'est celle qui tient le format de ce
+module.
 
-**Ce que fait le port.** Rien ne l'appelle : `write` et `read` sont testés et documentés, et c'est
-tout. Ce n'est pas un oubli, c'est une frontière : les deux fichiers à modifier ne sont pas dans mon
-dossier.
+**Ce que ça change pour ce module.** Deux choses, et elles vont dans le sens de l'audit du
+23/11/2026 :
 
-**Les deux lignes qui restent, et à qui elles appartiennent.**
+1. `check_keys` (`mod.rs`) s'exécute donc à chaque `restore` d'un vrai monde. Un fichier que
+   `persistence::write` a produit passe sans une réparation (c'est le test
+   `mod::a_colony_of_three_huts_and_five_citizens_round_trips`), et un fichier de Java rend un
+   `Repair::UnmodelledKeys` avant d'être réécrit — c'est-à-dire l'information qu'il faut avant de
+   l'écraser.
+2. Les deux lignes qui restaient appartiennent toujours à d'autres dossiers, mais elles ne sont plus
+   la seule voie : `wiring` et `manager::persist` devraient converger vers `wire_persistence` plutôt
+   que vers une seconde implémentation du même format.
 
-1. `wiring` : remplacer `colony.to_compound()` par `persistence::write(...)` et
-   `Colony::from_compound(inner)` par `persistence::read(inner)`. Coût : `wiring` doit tenir un
-   `Vec<building::Building>`, un `Needs` par citoyen et un `Progress` — c'est-à-dire être appelé par
-   un monde qui les a, ce qui n'est pas encore le cas (`wiring` vit sur un block entity seul).
-2. `manager::persist` : écrire la même forme par colonie, pour qu'il n'y ait qu'un format. C'est une
-   décision de `manager`, pas de ce module.
+**La sortie.** Un seul écrivain de colonie dans le crate. Aujourd'hui il y en a deux (`wiring` pour
+le record plat, `wire_persistence` pour le compound de Java), et ce module ne porte que le second.
 
-**La sortie.** Un propriétaire pour « où vit une colonie » qui tienne aussi la recherche : le module
-`colony_world` ressemble à cet endroit.
+---
+
+## 11. Trente-six clefs de Java sont écrites et pas relues, et le port le dit maintenant
+
+**Ce qui manque.** `Colony.write` (`:911-1009`), `Permissions.savePermissions`
+(`Permissions.java:560-622`) et `RegisteredStructureManager.write` (`:249-273`) écrivent
+**quarante-sept clefs** à la racine d'une colonie, plus trois clefs d'enregistrement que le port
+ne lit pas (`owners[].name`, `buildingManager.building_extensions`, `buildingManager.leisureSites`).
+Le port lit quatorze des clefs de racine. Les **trente-six** autres sont dans `format::JAVA_UNREAD`,
+chacune avec sa ligne Java. Un enregistrement de recherche n'y est pas : il est lu par
+`crate::research`, et son lecteur ignore les tags inconnus comme Java.
+
+**D'où ça vient.** Chacune demande un module que le port n'a pas (les visiteurs, les animaux, les
+tombes, les statistiques, les raids, les points de passage, le gestionnaire de requêtes, le style)
+ou une notion qu'il n'a pas (le nom du propriétaire, l'état « entièrement abandonnée »). Le §8
+ci-dessus est cette liste côté managers ; `JAVA_UNREAD` est la même liste côté clefs, et c'est
+elle que le lecteur consulte.
+
+**Ce que fait le port.** Trois réponses, et la ligne entre elles est nette :
+
+- une clef de `format::KEYS` est **lue** ;
+- une clef de `format::JAVA_UNREAD` est **comptée** (`Repair::UnmodelledKeys { count }`) : la
+  colonie est vraie, le port ne transporte pas cette partie, et une réécriture la perd ;
+- une clef qui n'est **ni l'une ni l'autre** est **refusée par son chemin complet**
+  (`Refusal::UnknownKey { path }`). Aucune version de MineColonies n'écrit une telle clef : le
+  fichier n'est pas celui que ce lecteur croit lire, et le lire quand même rendrait une colonie
+  trouée.
+
+**Ce que ça coûte, et c'est une divergence assumée.** Java ignore les clefs inconnues ; le port
+refuse. Sur un serveur qui ajoute un mod compagnon écrivant dans le compound de colonie, Java
+charge et le port refuse — c'est voulu : mieux vaut un refus nommé qu'une colonie amputée sans
+trace. La réciproque est vraie aussi : une sauvegarde de Java a toujours des clefs du §11, donc
+elle rend toujours au moins un `Repair::UnmodelledKeys`, et c'est exactement l'information qu'il
+faut avant de la réécrire.
+
+**La sortie.** Un `to_compound`/`from_compound` par manager, au fur et à mesure des tranches ; chaque
+entrée qui sort de `JAVA_UNREAD` entre dans `format::KEYS` avec sa ligne.

@@ -9,10 +9,12 @@
 //! **Three keys, three questions.** `ranks` is the ladder itself, `owners` is who
 //! holds which rank, and `permissionMap` is what a rank may do. The port's
 //! ladder is a closed enum of five (`src/colony/permissions.rs:36-43`), so
-//! `ranks` is written for a Java reader and read only to spot an id the port does
-//! not know; `owners` is what it actually loads; `permissionMap` is compared
-//! against [`Rank::mask`], never applied, because the port computes the mask from
-//! the fall-through switch instead of trusting a file.
+//! `ranks` is read **field by field and compared** — an id outside the five is
+//! dropped and named, and a name or a flag that says something other than the
+//! compiled rank is reported — where Java would build that rank out of the file
+//! (`Permissions.java:344-352`). `owners` is what the port actually loads, and
+//! `permissionMap` is compared against [`Rank::mask`], never applied, because the
+//! port computes the mask from the fall-through switch instead of trusting a file.
 //!
 //! **The version gate is Java's, and it changes what a `rank` field means.**
 //! `permissionVersion` 3 introduced integer rank ids; below it the field holds an
@@ -161,10 +163,33 @@ pub fn read(data: &Compound, repairs: &mut Vec<Repair>) -> Result<Members, Refus
     // The ladder: read to know which ranks this save's table holds, which is
     // what `ranks.get(...)` answers in `loadPermissions` (`Permissions.java:358`).
     // Without the key Java calls `loadRanks()` and gets the five (`:334-380`).
-    let mut known: Vec<Rank> = nbt::compounds(data, KEY_RANKS)
-        .into_iter()
-        .filter_map(|record| Rank::from_id(nbt::int(record, KEY_ID).unwrap_or(0)))
-        .collect();
+    //
+    // **All five fields of a record are read, as Java reads them.** `:344-352`
+    // builds `new Rank(id, 0L, name, isInitial, isColonyManager, isHostile)` out
+    // of the record, so a save can rename a rank or make one non-initial; this
+    // port's ladder is compiled and cannot take those edits, and says so instead
+    // of writing them away silently.
+    let mut known: Vec<Rank> = Vec::new();
+    for record in nbt::compounds(data, KEY_RANKS) {
+        let id = nbt::int(record, KEY_ID).unwrap_or(0);
+        let Some(rank) = Rank::from_id(id) else {
+            // `Permissions.java:1053-1080` lets a colony add a rank of its own.
+            repairs.push(Repair::RankDropped { id });
+            continue;
+        };
+        let name = nbt::text(record, KEY_NAME).unwrap_or_default();
+        let initial = nbt::boolean(record, KEY_IS_INITIAL).unwrap_or(false);
+        let manager = nbt::boolean(record, KEY_IS_COLONY_MANAGER).unwrap_or(false);
+        let hostile = nbt::boolean(record, KEY_IS_HOSTILE).unwrap_or(false);
+        if name != rank.name()
+            || !initial
+            || manager != rank.is_manager()
+            || hostile != rank.is_hostile()
+        {
+            repairs.push(Repair::RankRecordDiffers { rank });
+        }
+        known.push(rank);
+    }
     if known.is_empty() {
         known.extend(Rank::ALL.iter().copied());
     }
@@ -562,6 +587,63 @@ mod tests {
         let read = read(&data, &mut repairs).expect("reads");
         assert!(read.iter().next().is_none());
         assert_eq!(repairs, vec![Repair::NoOwner], "Java's getList answers empty");
+    }
+
+    #[test]
+    fn a_rank_record_that_renames_a_rank_is_reported() {
+        // `Permissions.java:344` reads the name back into the Rank it builds, so
+        // a save really can carry a renamed ladder; this port's names are an enum
+        // and cannot follow, and it says so rather than writing the name away.
+        let mut data = written();
+        let Some(Tag::List(items)) = data.get_mut(&KEY_RANKS.into()) else {
+            panic!("ranks is a list")
+        };
+        let Tag::Compound(officer) = &mut items[1] else {
+            panic!("a rank is a compound")
+        };
+        officer.insert(KEY_NAME.into(), Tag::String("Chef".into()));
+        let mut repairs = Vec::new();
+        let read = read(&data, &mut repairs).expect("reads");
+        assert_eq!(repairs, vec![Repair::RankRecordDiffers { rank: Rank::Officer }]);
+        assert_eq!(read.rank_of(OWNER), Rank::Owner, "the ladder is the compiled one");
+    }
+
+    #[test]
+    fn a_rank_record_that_clears_a_flag_is_reported() {
+        // `:348` reads `is_initial` as the rank's deletability: a save that says
+        // false describes a ladder the port cannot reproduce.
+        let mut data = written();
+        let Some(Tag::List(items)) = data.get_mut(&KEY_RANKS.into()) else {
+            panic!("ranks is a list")
+        };
+        let Tag::Compound(hostile) = &mut items[Rank::Hostile.id() as usize] else {
+            panic!("a rank is a compound")
+        };
+        hostile.insert(KEY_IS_HOSTILE.into(), nbt::boolean_tag(false));
+        let mut repairs = Vec::new();
+        let _ = read(&data, &mut repairs).expect("reads");
+        assert_eq!(repairs, vec![Repair::RankRecordDiffers { rank: Rank::Hostile }]);
+    }
+
+    #[test]
+    fn a_rank_id_outside_the_five_is_dropped_and_named() {
+        // `Permissions.java:1053-1080`: a colony may add ranks of its own. The
+        // record used to vanish in a `filter_map`; now it is named.
+        let mut data = written();
+        let Some(Tag::List(items)) = data.get_mut(&KEY_RANKS.into()) else {
+            panic!("ranks is a list")
+        };
+        items.push(Tag::Compound(Compound::from([
+            (KEY_ID.into(), Tag::Int(9)),
+            (KEY_NAME.into(), Tag::String("Builder".into())),
+            (KEY_IS_INITIAL.into(), nbt::boolean_tag(true)),
+            (KEY_IS_COLONY_MANAGER.into(), nbt::boolean_tag(false)),
+            (KEY_IS_HOSTILE.into(), nbt::boolean_tag(false)),
+        ])));
+        let mut repairs = Vec::new();
+        let read = read(&data, &mut repairs).expect("the five stock ranks still read");
+        assert_eq!(repairs, vec![Repair::RankDropped { id: 9 }]);
+        assert_eq!(read.rank_of(OWNER), Rank::Owner);
     }
 
     #[test]
