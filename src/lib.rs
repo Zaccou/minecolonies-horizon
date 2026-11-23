@@ -408,3 +408,4 @@ pub mod combat_threat;
 pub mod api_impl;
 pub mod compat_mods;
 pub mod buildings_core;
+pub mod building_events_api;
