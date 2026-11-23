@@ -7,12 +7,12 @@ port keeps that licence. See `NOTICE`.
 
 ## Where it stands
 
-A **work in progress, ported but never executed**. Measured on 2026-11-23:
+A **work in progress, ported but never executed**. Measured on 2026-11-17:
 
 | | |
 |---|---|
-| Rust | 378 629 lines, **106 modules** |
-| Tests | **6 867 passing** |
+| Rust | 390 788 lines, **111 modules** |
+| Tests | **7 140 passing** |
 | Content | 86 blocks · 112 items · 154 recipes · 146 loot tables · 372 models · 284 textures |
 | Blueprints | 9 515, as the Java mod ships them |
 
@@ -49,7 +49,7 @@ colony appear. Three things stand between this and a playable mod:
 
 And one caveat on quality: **fidelity audits are a work in progress.** Eight have been run over ~300
 Java methods, finding and fixing real divergences (7 in `compatibility`, 5 in `game_events`, 3 in
-`generation`) — but most of the 366 000 lines have not been compared line by line with the Java yet.
+`generation`) — but most of the 305 000 lines have not been compared line by line with the Java yet.
 
 ## Native mod, not WebAssembly
 

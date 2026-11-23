@@ -1,0 +1,37 @@
+{
+  "_source": {
+    "en_us": "minecolonies-src/src/main/resources/assets/minecolonies/lang/manual_en_us.json (le seul fichier de langue du depot ; en_us.json et fr_fr.json sont produits par datagen et ne sont pas versionnes)",
+    "fr_fr": "aucune source : le depot MineColonies ne contient aucun fichier francais (les traductions vivent sur Crowdin, voir crowdin.yml)"
+  },
+  "en_us": {
+    "block.minecolonies.blockhutkitchen": "Chef's Kitchen",
+    "block.minecolonies.blockhutlibrary": "Library",
+    "block.minecolonies.blockhutlumberjack": "Forester's Hut",
+    "block.minecolonies.blockhutmechanic": "Mechanic's Hut",
+    "block.minecolonies.blockhutminer": "Mine",
+    "block.minecolonies.blockhutmysticalsite": "Mystical Site",
+    "block.minecolonies.blockhutnetherworker": "Nether Mine",
+    "block.minecolonies.blockhutplantation": "Plantation",
+    "block.minecolonies.blockhutplantationfield": "Plantation Field",
+    "block.minecolonies.blockhutrabbithutch": "Rabbit Hutch",
+    "block.minecolonies.blockhutsawmill": "Sawmill",
+    "block.minecolonies.blockhutschool": "School",
+    "block.minecolonies.blockhutshepherd": "Shepherd's Hut",
+    "block.minecolonies.blockhutsifter": "Sifter",
+    "block.minecolonies.blockhutsmeltery": "Smeltery",
+    "block.minecolonies.blockhutstable": "Stable",
+    "block.minecolonies.blockhutstonemason": "Stonemason's Hut",
+    "block.minecolonies.blockhutstonesmeltery": "Brick yard",
+    "block.minecolonies.blockhutswineherder": "Swineherd's Hut",
+    "block.minecolonies.blockhuttavern": "Tavern",
+    "block.minecolonies.blockhuttownhall": "Town Hall",
+    "block.minecolonies.blockhutuniversity": "University",
+    "block.minecolonies.blockhutwarehouse": "Warehouse",
+    "block.minecolonies.blockminecoloniesrack": "Rack",
+    "block.minecolonies.blockpostbox": "Postbox",
+    "block.minecolonies.blockstash": "Stash",
+    "block.minecolonies.composted_dirt": "Composted Dirt",
+    "block.minecolonies.mediumquarry": "Medium Quarry"
+  },
+  "fr_fr": {}
+}
