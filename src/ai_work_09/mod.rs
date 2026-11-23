@@ -291,59 +291,10 @@ fn register_handover(machine: &mut Machine<WorkState, WorkScene>) {
     ));
 }
 
-/// Ce qu'une action de métier a décidé, dans les deux moitiés que Java garde séparées :
-/// l'état qu'elle rend (`return getState()` quand elle ne peut pas aller plus loin) et
-/// la branche qui a refusé.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Decision {
-    /// L'état rendu, `None` pour « on reste dans l'état courant » — la même forme que
-    /// le `Option` d'`Action::Run`.
-    pub next: Option<WorkState>,
-    /// Pourquoi il s'est arrêté, quand il s'est arrêté.
-    pub refusal: Option<WorkRefusal>,
-}
+pub type Decision = crate::decisions::Decision<WorkState, WorkRefusal>;
 
-impl Decision {
-    /// Aller en `state`.
-    pub fn go(state: WorkState) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: None,
-        }
-    }
 
-    /// `return getState()` : aucun changement d'état, aucune plainte.
-    pub fn stay() -> Decision {
-        Decision {
-            next: None,
-            refusal: None,
-        }
-    }
 
-    /// `return getState()` avec la raison notée.
-    pub fn refuse(refusal: WorkRefusal) -> Decision {
-        Decision {
-            next: None,
-            refusal: Some(refusal),
-        }
-    }
-
-    /// Aller en `state` **et** noter pourquoi.
-    pub fn go_after(state: WorkState, refusal: WorkRefusal) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: Some(refusal),
-        }
-    }
-
-    /// Ajouter une raison à une décision qui n'en a pas.
-    pub fn because(mut self, refusal: WorkRefusal) -> Decision {
-        if self.refusal.is_none() {
-            self.refusal = Some(refusal);
-        }
-        self
-    }
-}
 
 /// Ce qu'un tick de ces trois buts a décidé : le but en vigueur, la règle qui l'a
 /// choisi, et le refus s'il n'est pas allé plus loin — les trois mêmes réponses

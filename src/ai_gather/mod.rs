@@ -358,59 +358,10 @@ pub fn register_handover(machine: &mut Machine<GatherState, GatherScene>, trade:
     }
 }
 
-/// What one trade action decided, in the two halves Java keeps apart: the state it
-/// returns (`return getState()` when it can go no further) and the branch that
-/// refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Decision {
-    /// The state the action returns, `None` for "stay in the state we are in" — the
-    /// same shape as `Action::Run`'s `Option`.
-    pub next: Option<GatherState>,
-    /// Why it stopped, when it did.
-    pub refusal: Option<GatherRefusal>,
-}
+pub type Decision = crate::decisions::Decision<GatherState, GatherRefusal>;
 
-impl Decision {
-    /// Move to `state`.
-    pub fn go(state: GatherState) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: None,
-        }
-    }
 
-    /// `return getState()`: no state change, no complaint.
-    pub fn stay() -> Decision {
-        Decision {
-            next: None,
-            refusal: None,
-        }
-    }
 
-    /// `return getState()` with the reason recorded.
-    pub fn refuse(refusal: GatherRefusal) -> Decision {
-        Decision {
-            next: None,
-            refusal: Some(refusal),
-        }
-    }
-
-    /// Move to `state` and record why.
-    pub fn go_after(state: GatherState, refusal: GatherRefusal) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: Some(refusal),
-        }
-    }
-
-    /// Add a reason to a decision that has none.
-    pub fn because(mut self, refusal: GatherRefusal) -> Decision {
-        if self.refusal.is_none() {
-            self.refusal = Some(refusal);
-        }
-        self
-    }
-}
 
 /// What one tick of a harvest AI decided: the goal now in force, the rule that chose
 /// it, and the refusal if it went no further — the same three answers as

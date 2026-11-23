@@ -292,42 +292,10 @@ impl fmt::Display for WorkRefusal {
     }
 }
 
-/// Ce qu'une action a décidé, dans les deux moitiés que Java garde séparées : l'état
-/// qu'elle rend et la branche qui a refusé.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Decision {
-    /// L'état rendu ; `None` pour « reste dans l'état courant », comme le `null` de
-    /// `NO_CHANGE` (`AbstractEntityAICrafting.java:68`).
-    pub next: Option<WorkState>,
-    /// Pourquoi elle s'est arrêtée, quand elle s'est arrêtée.
-    pub refusal: Option<WorkRefusal>,
-}
+pub type Decision = crate::decisions::Decision<WorkState, WorkRefusal>;
 
-impl Decision {
-    /// Aller à `state`.
-    pub fn go(state: WorkState) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: None,
-        }
-    }
 
-    /// `return getState()` : aucun changement, aucune plainte.
-    pub fn stay() -> Decision {
-        Decision {
-            next: None,
-            refusal: None,
-        }
-    }
 
-    /// `return getState()` avec la raison notée.
-    pub fn refuse(refusal: WorkRefusal) -> Decision {
-        Decision {
-            next: None,
-            refusal: Some(refusal),
-        }
-    }
-}
 
 /// Ce qu'un tick de ces trois IA a décidé : le but en vigueur, la règle qui l'a choisi
 /// et le refus éventuel — les trois réponses de `crate::ai::worker::Outcome`.

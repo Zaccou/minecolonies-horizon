@@ -171,50 +171,10 @@ impl fmt::Display for HerdTrade {
     }
 }
 
-/// Ce qu'une règle de ce module répond : l'état suivant (`None` = « je reste ») et, quand
-/// elle s'arrête, pourquoi.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Decision {
-    /// L'état rendu, `None` pour « on reste dans l'état courant » — la même forme que
-    /// le `Option` d'`Action::Run`.
-    pub next: Option<HerdState>,
-    /// Pourquoi elle s'est arrêtée, quand elle s'est arrêtée.
-    pub refusal: Option<TradeRefusal>,
-}
+pub type Decision = crate::decisions::Decision<HerdState, TradeRefusal>;
 
-impl Decision {
-    /// Aller en `state`.
-    pub fn go(state: HerdState) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: None,
-        }
-    }
 
-    /// `return getState()` : aucun changement d'état, aucune plainte.
-    pub fn stay() -> Decision {
-        Decision {
-            next: None,
-            refusal: None,
-        }
-    }
 
-    /// `return getState()` avec la raison notée.
-    pub fn refuse(refusal: TradeRefusal) -> Decision {
-        Decision {
-            next: None,
-            refusal: Some(refusal),
-        }
-    }
-
-    /// Aller en `state` **et** noter pourquoi.
-    pub fn go_after(state: HerdState, refusal: TradeRefusal) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: Some(refusal),
-        }
-    }
-}
 
 /// Ce qu'un tick de cette machine a décidé.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

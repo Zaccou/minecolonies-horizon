@@ -412,66 +412,10 @@ pub struct ResearchAdvance {
     pub concludes: bool,
 }
 
-/// What one pass decided, in the three halves Java keeps apart: the state it returns
-/// (`return getState()` when it can go no further), the branch that refused, and the
-/// orders it gives.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Decision {
-    /// The state the pass returns, `None` for "stay in the state we are in" — the same
-    /// shape as `Action::Run`'s `Option`.
-    pub next: Option<EduState>,
-    /// Why it stopped, or which side of the pass was degraded.
-    pub refusal: Option<EduRefusal>,
-    /// What the caller must do, in the order Java did it.
-    pub effects: Vec<Effect>,
-}
+pub type Decision = crate::decisions::DecisionWithEffects<EduState, EduRefusal, Effect>;
 
-impl Decision {
-    /// Move to `state`.
-    pub fn go(state: EduState) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: None,
-            effects: Vec::new(),
-        }
-    }
 
-    /// `return getState()`: no state change, no complaint.
-    pub fn stay() -> Decision {
-        Decision::default()
-    }
 
-    /// `return getState()` with the reason recorded.
-    pub fn refuse(refusal: EduRefusal) -> Decision {
-        Decision {
-            next: None,
-            refusal: Some(refusal),
-            effects: Vec::new(),
-        }
-    }
-
-    /// Move to `state`, keeping the refusal and the effects already recorded.
-    pub fn going(mut self, state: EduState) -> Decision {
-        self.next = Some(state);
-        self
-    }
-
-    /// Record a reason, if none is recorded yet: Java's first failing branch is the one
-    /// a player should see, and the paper request of `decide` runs before the pupil
-    /// search of the same pass.
-    pub fn because(mut self, refusal: EduRefusal) -> Decision {
-        if self.refusal.is_none() {
-            self.refusal = Some(refusal);
-        }
-        self
-    }
-
-    /// Add an order for the caller.
-    pub fn effect(mut self, effect: Effect) -> Decision {
-        self.effects.push(effect);
-        self
-    }
-}
 
 /// What one tick of an education AI decided: the goal now in force, the rule that chose
 /// it, the refusal if it went no further, and the orders it left.
