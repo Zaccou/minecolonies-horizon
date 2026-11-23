@@ -1,0 +1,162 @@
+# Ce qui manque à ces permissions, et ce que chaque manque coûte
+
+Chaque entrée est une chose que le port **ne peut pas exprimer**, ou qu'il exprime
+autrement, avec l'endroit exact où la différence se paie. Aucune n'est une note
+d'intention.
+
+---
+
+## 1. Le masque est **calculé**, pas stocké : aucun rang n'est modifiable
+
+`Rank::mask` (`crate::colony::permissions`) est une fonction du rang, et rien dans le port
+n'écrit de masque. Trois méthodes de `IPermissions` n'ont donc pas de forme :
+
+| Méthode | Ligne | Ce qu'elle fait |
+| --- | ---: | --- |
+| `setPermission(Rank, Action, boolean)` | 173 | ajoute ou retire un bit (`Permissions.java:271-289`) |
+| `alterPermission(actor, rank, action, enable)` | 110 | la même, après `canAlterPermission` (`:303-312`) |
+| `addRank(String)` / `removeRank(Rank)` | 182, 188 | crée un rang de plus (`:1053-1090`) |
+
+**Conséquence.** `ui_window_15::permissions::can_alter` décide correctement qui *aurait* le
+droit de changer un bit (`Permissions.java:315-323`), mais rien ne peut ensuite changer le
+bit : l'écran de permissions du port est en lecture seule de fait. C'est déjà écrit dans
+`ui_window_15/refusal.rs:74-79` (« le port n'a pas de rang personnalisé ») — ce module ne
+le redit pas, il le cite.
+
+**Coût.** Un serveur qui a personnalisé les droits de ses rangs dans le Java verra le port
+appliquer la table par défaut. Le correctif est un `Rank` qui porte un `u64` **stocké**,
+lu du NBT (`Permissions.java:353-378`) et écrit à `:588-608` ; il touche
+`colony::permissions`, qui n'est pas à ce module.
+
+## 2. Pas de noms de joueurs
+
+`ColonyPlayer` (`api/colony/permissions/ColonyPlayer.java:10-12`) porte `id`, `name` et
+`rank`. `Members` ne porte que `id → rank` (`colony::permissions`, et son `MANQUANT.md` §10
+le dit).
+
+**Conséquence.** `getOwnerName()` (`IPermissions.java:90`, `Permissions.java:894-907`),
+`addPlayer(String, Rank, Level)` (`:804-844`) et la ligne de journal
+`PermissionEvent.playerName` (`:195-197`) n'ont pas de source. `policy::fully_abandoned`
+prend donc le nom en `&str` : la règle est portée, la donnée vient de l'appelant.
+
+**Coût.** Le journal des refus (`PermissionEvent`) affichera `-` ou l'uuid là où le Java
+affiche le pseudo ; et un `addPlayer` par nom demande une résolution profile-cache que le
+SDK n'expose pas.
+
+## 3. `getPlayersByRank` n'a pas d'accesseur dédié
+
+`IPermissions.getPlayersByRank(Rank)` et `(Set<Rank>)` (`:30`, `:32`) se font avec
+`Members::iter().filter(...)` chez l'appelant. Aucune règle ne s'y ajoute : `equals` de
+`Rank` compare `id` **et** `name` (`Rank.java:113-126`), et le port compare l'énumération,
+ce qui est la même chose pour les cinq rangs de stock.
+
+**Coût.** Un appelant qui veut `getPlayersByRank(getRankOwner())` écrit un filtre ; une
+ligne oubliée ne casse rien, elle rend une liste vide.
+
+## 4. `setOwner` et `restoreOwnerIfNull` demandent le cache de profils
+
+`Permissions.setOwner` (`:498-512`) et `restoreOwnerIfNull` (`:453-469`) résolvent un
+`GameProfile` par `ServerLifecycleHooks.getCurrentServer().getProfileCache().get(uuid)`.
+Le port n'a pas de cache de profils ; `game_events::attacking_player` a déjà rencontré le
+même mur (`crate::commands::rules::owner`, un seul lecteur).
+
+**Conséquence.** `setOwnerAbandoned` (`:517-529`) écrit un `UUID.randomUUID()` et le nom
+`[abandoned]` : le port porte le **nom** et la **condition** (`policy::fully_abandoned`),
+pas l'uuid. Un propriétaire abandonné est donc « celui dont le nom est `[abandoned]` ».
+
+**Coût.** Une colonie abandonnée du Java se relit avec un uuid aléatoire que le port ne
+sauvegarde pas ; l'abandon se reconnaît au nom, ce qui suffit tant que rien d'autre
+n'écrit ce nom.
+
+## 5. Les drapeaux d'un rang ne sont pas sauvegardés par nom
+
+`Permissions.savePermissions` écrit `permissionMap` comme une liste de listes d'**noms**
+d'actions (`:588-608`, `Action.valueOf` à la relecture `:371`). `colony::permissions` ne
+sauvegarde que `owners` (id + rang).
+
+**Conséquence.** `permissions_api::action_name` / `action_from_name` fournissent la
+correspondance nom ↔ action, mais la structure `permissionMap` elle-même n'est écrite
+nulle part. Un fichier du Java relu par le port garde ses rangs et perd ses
+personnalisations — ce qui est le §1 vu depuis le disque.
+
+**Coût.** Le jour où le masque devient stocké (§1), ce module a déjà la table des noms.
+
+## 6. `FakePlayer` : la règle est portée, le déroulement ne l'est pas
+
+`EntityUtils.getPlayerOfFakePlayer` (`:131`, `:460`) transforme une pseudo-entité en son
+joueur avant de tester la permission, pour qu'une machine qui casse un bloc soit jugée sur
+son propriétaire.
+
+**Conséquence.** Le port reçoit directement `u128` dans [`Attempt`](policy.rs) : il ne sait
+pas qu'une entité peut être une machine. Ce n'est pas une perte de règle, c'est un
+déroulement qui appartient à l'appelant.
+
+Le corollaire est plus important qu'il n'y paraît : `checkBlockEventDenied` refuse
+seulement **si l'entité est un joueur** (`:129`) et rend `false` pour tout le reste
+(`:143-148`). Un bloc posé par un entonnoir, un dispenser ou un piston n'est donc **jamais**
+refusé par la permission, dans aucune colonie. `Rules::place` prend un [`Attempt`](policy.rs),
+c'est-à-dire toujours un joueur : un appelant qui veut le comportement du Java pour une
+machine **ne doit pas appeler** `place`, ou doit lui passer le propriétaire de la machine
+(`getPlayerOfFakePlayer`, `:131`) — jamais l'uuid de la machine, qui serait `Neutral`.
+
+**Coût.** Un appelant qui passerait l'uuid de la machine au lieu de celui du propriétaire
+obtiendrait `Neutral` — et `Neutral` a `ACCESS_TOGGLEABLES`, donc certaines portes
+s'ouvriraient. Le refus n'aurait pas l'air d'une erreur, d'où cette entrée.
+
+## 7. `isFreeToInteractWith` demande deux registres que le port n'a pas
+
+`ColonyPermissionEventHandler.isFreeToInteractWith` (`:417-420`) est
+`colony.getFreeBlocks().contains(block) || block.defaultBlockState().is(ModTags.colonyProtectionException) || colony.getFreePositions().contains(pos)`.
+
+**Conséquence.** Le port reçoit `Touch::free: bool` et `touch_entity(free, tagged)`. Il ne
+décide pas si un bloc est dans `minecraft:doors` (`BlockTags.DOORS`, `:362`) ni s'il est un
+`BaseEntityBlock` (`:375`) : ces trois questions demandent le registre de blocs et les
+tables de tags, que le SDK expose à l'ouverture du monde (`parts/shared.rs:404-410`) et
+non par clic.
+
+**Coût.** Un appelant qui répond `free: false` par défaut rend les blocs déclarés libres
+par le joueur protégés comme les autres : plus strict que le Java, jamais moins.
+
+## 8. L'explosion : la décision est là, la liste ne l'est pas
+
+`ExplosionEvent.Detonate` (`:276-313`) retire des entrées de `event.getAffectedEntities()`
+et `event.getAffectedBlocks()`. Le hook du SDK existe et **rend les listes**
+(`explosion_detonate`, contrat `collect`, `blocks`) : `explosions::spares` répond pour une
+victime, l'appelant retire.
+
+**Conséquence.** Le port ne peut pas écrire la boucle `event.getAffectedEntities().removeAll(...)`
+lui-même : il ne détient pas les listes.
+
+**Coût.** Aucun, si l'appelant applique `spares` à chaque entrée **avant** de rendre la
+liste ; un appelant qui n'appelle `spares` que pour les blocs reproduit le bug du Java
+d'origine, il ne le corrige pas.
+
+## 9. `getValidBreak` dépend d'un compteur de minage non porté
+
+`BlockHutTownHall.getValidBreak()` (`:150`) lit `validTownHallBreak`, que seul
+`getDestroyProgress` met à `true`, et seulement en pvp, quand `breakProgressOnTownHall`
+atteint `hardness - 1` (`:83-118`).
+
+**Conséquence.** `Rules::break_hut` prend `valid_break: bool`. `crate::blocks::break_progress`
+porte la **vitesse** (`AbstractColonyBlock.java:105-115`) mais pas le compteur
+`breakProgressOnTownHall`, qui vit dans le bloc et non dans sa vitesse.
+
+**Coût.** Hors pvp, `validTownHallBreak` est toujours vrai (`:122-127`) : l'appelant qui ne
+sait pas répondre doit passer `valid_break: true` hors pvp, et `false` en pvp tant que le
+compteur n'est pas porté, sinon n'importe qui casse l'hôtel de ville et supprime la
+colonie (`:252-255`).
+
+## 10. Les quinze hooks existent, le câblage n'est pas ici
+
+Chacun des quinze événements que `ColonyPermissionEventHandler` écoute a son hook dans
+`crates/horizon-mod-vocab/src/hooks/` : `entity_place`, `break_block`, `explosion_detonate`,
+`explosion_start`, `right_click_block`, `entity_interact`, `entity_interact_specific`,
+`item_toss`, `item_picked_up` / `player_pick_item`, `fill_bucket`, `arrow_loose`,
+`living_damage_pre`, `attack_entity`.
+
+**Conséquence.** Le port des règles est complet ; ce qui manque est le corps d'`impl Hooks`,
+qui vit dans `src/lib.rs` — un fichier que ce module n'a pas le droit d'éditer.
+
+**Coût.** Tant que le câblage n'est pas fait, les règles sont testées et **inertes** : un
+joueur peut casser les blocs d'une colonie. C'est le seul manque de cette liste qui change
+le jeu aujourd'hui.
