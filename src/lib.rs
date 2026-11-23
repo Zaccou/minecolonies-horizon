@@ -403,3 +403,7 @@ pub mod workorders_view;
 pub mod plantation_specific;
 pub mod rs_factory;
 pub mod registries;
+pub mod camps;
+pub mod combat_threat;
+pub mod api_impl;
+pub mod compat_mods;
