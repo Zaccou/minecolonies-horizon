@@ -395,3 +395,4 @@ pub mod raider_models;
 pub mod model_registry;
 pub mod entity_mobs_behaviour;
 pub mod workorders_view;
+pub mod plantation_specific;

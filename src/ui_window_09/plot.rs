@@ -145,8 +145,15 @@ pub const FIELDS: &[Pane] = &[
     // `:264` / `:290` : la clé du libellé dépend de l'état, donc elle n'est pas ici. Voir
     // [`FarmerText`].
     Pane::new(PANE_FARMER, Value::Name, super::Source::CITIZEN),
+    // `:128` : `Component.translatable("com.minecolonies.core.biome").append(…)`. Le
+    // préfixe est **un composant à part**, écrit une fois avant la valeur : c'est bien un
+    // libellé, et [`BIOME_KEY`] est sa clé.
     Pane::labelled(PANE_BIOME, BIOME_KEY, Value::Text, super::Source::Biome),
-    Pane::labelled(PANE_CLIMATE, CROP_CLIMATE, Value::Text, super::Source::Tag),
+    // `:140` : ici le préfixe [`CROP_CLIMATE`] n'est pas écrit une fois avant le texte, il
+    // est **répété dans chaque clé** (`CROP_CLIMATE + "." + chemin`), et les clés sont
+    // jointes par une virgule. Il n'y a donc pas de libellé à côté de ce panneau :
+    // l'audit du 23/11 a retiré celui que le port lui prêtait.
+    Pane::new(PANE_CLIMATE, Value::Text, super::Source::Tag),
     Pane::new(PANE_SEED, Value::Icon, super::Source::Extension),
     Pane::new(PANE_CENTER, Value::Icon, super::Source::Window),
     Pane::new("dir-resize-north", Value::Count, super::Source::BlockEntity),
@@ -157,6 +164,20 @@ pub const FIELDS: &[Pane] = &[
 
 /// Les cinq boutons, dans l'ordre du XML : la graine (`windowfield.xml:14`), puis les
 /// quatre flèches (`:20`, `:22`, `:24`, `:26`).
+///
+/// # Deux refus par flèche, pas trois, et les quatre pareilles
+///
+/// `onDirectionalButtonClick` teste trois choses — `isEnabled()` (`:171-174`), la
+/// résolution du nom en direction (`:176-182`), le modulo (`:189`) — mais la deuxième ne
+/// peut pas échouer ici : `registerButton(DIRECTIONAL_BUTTON_ID_PREFIX + dir.getName(), …)`
+/// (`:119-122`) attache le gestionnaire à **chaque id exact**, donc un nom qui n'est pas
+/// une des quatre directions n'atteint jamais la méthode. La résolution est donc un refus
+/// du **répartiteur** ([`Snapshot::click`], qui rend [`Refusal::UnknownDirection`] et
+/// [`Refusal::UnknownButton`]), pas d'un bouton.
+///
+/// L'audit du 23/11 a retiré `UnknownDirection` de deux des quatre flèches, où le 17/11
+/// l'avait ajouté : une liste par bouton qui n'est pas la même pour les quatre côtés n'a
+/// aucune raison dans le source, et celui qui est inatteignable ne doit pas y figurer.
 pub const BUTTONS: &[Button] = &[
     Button {
         id: BUTTON_SELECT_SEED,
@@ -170,24 +191,15 @@ pub const BUTTONS: &[Button] = &[
         id: "dir-resize-north",
         label: "",
         effect: Effect::Sends(RESIZE_MESSAGE),
-        // Les trois refus de ce clic, dans l'ordre de Java : `isEnabled` (`:171-174`),
-        // puis la direction introuvable (`:179-182`), puis le modulo (`:189`).
-        refusals: &[
-            Refusal::ButtonDisabled,
-            Refusal::UnknownDirection,
-            Refusal::FieldSizeDivideByZero { face: Face::North },
-        ],
+        // `isEnabled` (`:171-174`), puis le modulo (`:189`) : l'ordre de Java.
+        refusals: &[Refusal::ButtonDisabled, Refusal::FieldSizeDivideByZero { face: Face::North }],
         naming: Naming::Xml,
     },
     Button {
         id: "dir-resize-south",
         label: "",
         effect: Effect::Sends(RESIZE_MESSAGE),
-        refusals: &[
-            Refusal::ButtonDisabled,
-            Refusal::UnknownDirection,
-            Refusal::FieldSizeDivideByZero { face: Face::South },
-        ],
+        refusals: &[Refusal::ButtonDisabled, Refusal::FieldSizeDivideByZero { face: Face::South }],
         naming: Naming::Xml,
     },
     Button {
@@ -245,16 +257,27 @@ pub fn left_over(sizes: Sizes) -> i32 {
     MAX_RANGE - sum(sizes)
 }
 
-/// La largeur que le clic écrit, ou le refus quand le diviseur n'est pas strictement
-/// positif (`:189`).
+/// La largeur que le clic écrit, ou le refus quand le diviseur vaut zéro (`:189`).
 ///
-/// Java ne lève `ArithmeticException` qu'à **exactement** zéro ; un diviseur négatif, venu
-/// d'un composé dont une case serait négative, donnerait une largeur négative que
-/// `setFieldSize` écrirait telle quelle. Le port refuse les deux.
+/// Java écrit `(currentValue % Math.min(currentValue + leftOver, MAX_RANGE)) + 1`. Le
+/// `%` de Java garde le signe du **dividende** et ne lève que sur un diviseur nul
+/// (`ArithmeticException: / by zero`) : un diviseur **négatif**, venu d'un composé dont
+/// une autre case dépasse `MAX_RANGE`, se calcule très bien et ne rend jamais de largeur
+/// négative tant que `current` est positif. Le port refuse donc **exactement** le cas qui
+/// lève, et calcule les autres — `%` de Rust tronque vers zéro comme celui de Java.
+///
+/// Conséquence fidèle au source : la largeur rendue peut dépasser [`MAX_RANGE`] (`20 % -80
+/// + 1` vaut 21). Java l'**envoie** telle quelle dans `FarmFieldPlotResizeMessage`
+/// (`:193`) et son texte de bouton l'affiche (`:191`), mais c'est `setFieldSize` qui la
+/// borne (`:190` → `TileEntityScarecrow.java:106`). [`set_width`] fait la même chose, et
+/// c'est pour cela que [`Sizes`] et le `value` de [`Step::Resize`] peuvent différer d'un
+/// cran.
 pub fn next_width(sizes: Sizes, face: Face) -> Result<i32, Refusal> {
     let current = width(sizes, face);
     let modulus = (current + left_over(sizes)).min(MAX_RANGE);
-    if modulus <= 0 {
+    // Le seul diviseur que Java ne sait pas calculer. Un diviseur négatif n'est pas une
+    // erreur : c'est le cas d'un composé bricolé dont une case est hors bornes.
+    if modulus == 0 {
         return Err(Refusal::FieldSizeDivideByZero { face });
     }
     Ok((current % modulus) + 1)
@@ -613,6 +636,31 @@ mod tests {
     }
 
     #[test]
+    fn the_four_arrows_are_refused_in_the_same_two_ways() {
+        // `:119-122` attache le gestionnaire à **chaque id exact** : pour un bouton qui
+        // existe, la résolution du nom en direction (`:176-182`) réussit toujours, donc
+        // `UnknownDirection` n'est le refus d'aucune des quatre flèches — il est celui du
+        // répartiteur quand l'id ne vient pas du XML.
+        for face in Face::ALL {
+            let id = direction_button(face);
+            let arrow = BUTTONS.iter().find(|button| button.id == id).copied();
+            let Some(arrow) = arrow else {
+                panic!("{id} n'est pas un bouton de la table");
+            };
+            assert_eq!(
+                arrow.refusals,
+                &[Refusal::ButtonDisabled, Refusal::FieldSizeDivideByZero { face }][..],
+                "{id} : les quatre côtés sont refusés de la même façon"
+            );
+        }
+        // Le répartiteur, lui, rend bien la direction introuvable (`:176-182`).
+        match opened().click("dir-resize-up") {
+            Ok(_) => panic!("un id sans direction valide a été accepté"),
+            Err(refusal) => assert_eq!(refusal, Refusal::UnknownDirection),
+        }
+    }
+
+    #[test]
     fn the_default_field_is_already_full_so_the_first_click_shrinks_it() {
         // TileEntityScarecrow.java:47 : quatre fois 5, et MAX_RANGE vaut 20.
         assert_eq!(DEFAULT_SIZES, [5, 5, 5, 5]);
@@ -655,6 +703,40 @@ mod tests {
         // Les autres côtés, eux, se calculent : 20 % 20 + 1 = 1.
         assert_eq!(next_width(broken, Face::West), Ok(1));
         assert_eq!(Refusal::FieldSizeDivideByZero { face: Face::North }.key(), None);
+    }
+
+    #[test]
+    fn a_negative_divisor_is_computed_like_java_and_not_refused() {
+        // Un composé bricolé dont l'est dépasse MAX_RANGE : la somme vaut 110, donc
+        // `leftOver` vaut -90 (`:185`) et le diviseur du nord vaut `min(0 - 90, 20)` = -90.
+        // Java ne lève pas là — `%` ne lève que sur un diviseur **nul** — et rend
+        // `0 % -90 + 1` = 1 (`:189`).
+        let over: Sizes = [0, 0, 0, 110];
+        assert_eq!(sum(over), 110);
+        assert_eq!(left_over(over), MAX_RANGE - 110);
+        assert_eq!(
+            next_width(over, Face::North),
+            Ok(1),
+            "un diviseur négatif se calcule : `0 % -90 + 1` (:189)"
+        );
+        // L'est, lui, retombe sur un diviseur de 20 : `min(110 - 90, 20)`, donc
+        // `110 % 20 + 1` = 11 — le `min` borne avant le modulo dans les deux langages.
+        assert_eq!(next_width(over, Face::East), Ok(11));
+
+        // La largeur rendue peut dépasser MAX_RANGE : `20 % min(20 - 100, 20) + 1` =
+        // `20 % -80 + 1` = 21. Java l'**envoie** (`:193`) et son texte de bouton
+        // l'affiche (`:191`), puis `setFieldSize` la borne à 20 (`:190`,
+        // `TileEntityScarecrow.java:106`) : le port sépare donc la valeur envoyée de la
+        // valeur écrite, exactement comme le source.
+        let sizes: Sizes = [0, 0, 20, 100];
+        let sent = match next_width(sizes, Face::North) {
+            Ok(value) => value,
+            Err(refusal) => panic!("le calcul de Java a été refusé : {refusal}"),
+        };
+        assert_eq!(sent, MAX_RANGE + 1, "20 % -80 + 1 : le message part avec 21");
+        let mut written = sizes;
+        assert_eq!(set_width(&mut written, Face::North, sent), MAX_RANGE);
+        assert_eq!(width(written, Face::North), MAX_RANGE, "le champ, lui, dit 20");
     }
 
     #[test]
@@ -738,6 +820,17 @@ mod tests {
         );
         assert_eq!(CROP_BIOME_TAGS[0], "minecolonies:coldbiomes");
         assert_eq!(biome_path(CROP_BIOME_TAGS[0]), "coldbiomes");
+        // Le préfixe du climat est **dans** chaque clé (`:140`), pas écrit une fois
+        // devant : le panneau n'a donc pas de libellé, contrairement à celui du biome.
+        assert_eq!(
+            climate_text(&CROP_BIOME_TAGS),
+            climate_keys(&CROP_BIOME_TAGS).join(","),
+            "le préfixe est répété par clé, ce n'est pas un libellé"
+        );
+        let climate = FIELDS.iter().find(|pane| pane.id == PANE_CLIMATE).copied();
+        assert_eq!(climate.and_then(|pane| pane.label), None);
+        let biome = FIELDS.iter().find(|pane| pane.id == PANE_BIOME).copied();
+        assert_eq!(biome.and_then(|pane| pane.label), Some(BIOME_KEY), ":128, un préfixe");
     }
 
     #[test]

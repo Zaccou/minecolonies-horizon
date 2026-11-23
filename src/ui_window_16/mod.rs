@@ -4,7 +4,7 @@
 //! Java reference : `core/client/gui/townhall/` —
 //! `WindowSettings.java` (70 lignes), `WindowStatsPage.java` (298),
 //! `WindowTownHallColonyManage.java` (87), `WindowTownHallCantCreateColony.java` (52),
-//! la classe mere qui porte les sept onglets (`AbstractWindowTownHall.java`, 70 lignes),
+//! la classe mere qui porte les sept onglets (`AbstractWindowTownHall.java`, 61 lignes),
 //! les quatre XML sous `src/main/resources/assets/minecolonies/gui/townhall/` et les cinq
 //! messages qui les ouvrent ou leur repondent.
 //!
@@ -13,7 +13,7 @@
 //! une portee un [`Scope`], un effet un [`crate::ui::action::Effect`]. Ce qui est propre a
 //! ce module est ce qu'aucune table n'a : [`Click::Closes`] (le mot que `Effect` n'a pas),
 //! [`Tab`] (la barre d'onglets de l'hotel de ville, sept entrees dont deux seulement sont
-//! decrites ici), [`Pane::declared`] (le XML et la ligne qui creent l'id), et trois
+//! decrites ici), [`Pane::declared`] (le XML et la ligne qui creent l'id), et quatre
 //! sources que `src/ui` n'a pas.
 //!
 //! | Fichier | Question |
@@ -22,7 +22,7 @@
 //! | [`settings`] | cinq bascules booleennes, deux infobulles chacune, un message par clic |
 //! | [`stats`] | trois plafonds de population, un tableau de metiers, une periode |
 //! | [`founding`] | le pacte, son annee, la colonie voisine, et les six refus de fonder |
-//! | [`refusal`] | dix-sept refus en quatre especes, dont deux plantages et quatre silences |
+//! | [`refusal`] | dix-huit refus en quatre especes, dont deux plantages et cinq silences |
 //!
 //! # Les comptes, mesures
 //!
@@ -39,7 +39,7 @@
 //! | boutons qui ferment la fenetre | 4 | 2 croix, 1 ramassage, 1 fondation |
 //! | valeurs de `src/ui` employees | 4 | `Text`, `Row`, `Occupancy`, `Input` |
 //! | sources de `src/ui` employees | 4 sur 9 | `Colony`, `Citizen`, `Hut`, `Module` |
-//! | refus | **17** | [`Refusal::ALL`] |
+//! | refus | **18** | [`Refusal::ALL`] |
 //! | messages serveur nommes | 3 | `TriggerSettingMessage`, `CreateColonyMessage`, `PickUpTownhallMessage` |
 //!
 //! # Les quatre premisses du brief que le source corrige
@@ -205,12 +205,13 @@ pub enum Target {
     Java(&'static str),
 }
 
-/// Un onglet de la barre laterale (`AbstractWindowTownHall.java:20-26`,
+/// Un onglet de la barre laterale (`AbstractWindowTownHall.java:36-42`,
 /// `windowtownhall.xml:5-70`).
 ///
 /// L'id est celui de la **pastille de cire** ; le ruban ouvert est `id1`, l'image
-/// cachee `id0` et le ruban au survol `idExt` — trois panneaux par onglet, que
-/// `AbstractWindowTownHall.java:29-34` manipule pour n'en laisser qu'un ouvert.
+/// cachee `id0` et le ruban au survol un `onHoverId` du XML — quatre panneaux par onglet,
+/// dont la classe ne touche que les trois premiers (`AbstractWindowTownHall.java:44-47`)
+/// pour n'en laisser qu'un ouvert ; le survol reste a BlockUI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tab {
     /// L'id du bouton (`windowtownhall.xml:57-70`).
@@ -221,32 +222,46 @@ pub struct Tab {
     pub target: Target,
     /// La ligne du bouton dans le XML.
     pub declared: u32,
+    /// L'id du ruban au survol, **lu dans le XML** et non compose : six des sept valent
+    /// `{id}Ext`, mais la pastille `infopage` porte `infoExt`
+    /// (`windowtownhall.xml:59`), un id qui ne se deduit pas du sien. Il n'est pas
+    /// touche par la classe : c'est BlockUI qui lit `onHoverId`.
+    pub hover: &'static str,
 }
 
 impl Tab {
-    /// L'image cachee de l'onglet courant, `getWindowId() + "0"` (`:31`).
+    /// L'image cachee de l'onglet courant, `getWindowId() + "0"`
+    /// (`AbstractWindowTownHall.java:44`).
     pub fn image_id(self) -> String {
         format!("{}0", self.id)
     }
 
-    /// La pastille, cachee elle aussi (`:32`).
+    /// La pastille, cachee elle aussi (`AbstractWindowTownHall.java:45`).
     pub fn button_id(self) -> String {
         self.id.to_owned()
     }
 
-    /// Le ruban ouvert de l'onglet courant, `getWindowId() + "1"` (`:34`).
+    /// Le ruban ouvert de l'onglet courant, `getWindowId() + "1"`
+    /// (`AbstractWindowTownHall.java:47`).
     pub fn ribbon_id(self) -> String {
         format!("{}1", self.id)
     }
 
-    /// Le ruban au survol (`onHoverId`, `windowtownhall.xml:57`).
+    /// Le ruban au survol (`onHoverId`, `windowtownhall.xml:57-70`). C'est le seul des
+    /// quatre que la classe ne compose pas : il faut le lire.
     pub fn hover_id(self) -> String {
-        format!("{}Ext", self.id)
+        self.hover.to_owned()
     }
 }
 
-/// Les sept onglets, dans l'ordre ou `AbstractWindowTownHall` les enregistre
-/// (`:20-26`).
+/// Les sept onglets, **dans l'ordre ou le XML les dessine** (`windowtownhall.xml:57-69`,
+/// la suite des `pos`) : c'est celui que la barre laterale montre.
+///
+/// Java les **enregistre** dans un autre ordre (`AbstractWindowTownHall.java:36-42`) :
+/// `settings` a `:41`, `alliances` a `:42`, donc les reglages avant les alliances. Cet
+/// ordre-la ne cable que les clics ; la place des rubans vient du `pos` de chaque
+/// panneau, donc de l'XML. C'est le meme fait que `ui_window_15::page::TABS`, qui porte
+/// les cinq autres pages.
 ///
 /// **Deux seulement menent a une fenetre decrite ici.** Les cinq autres sont des pages
 /// de l'hotel de ville que ce module ne porte pas, nommees par leur classe plutot que
@@ -261,42 +276,50 @@ pub const TABS: [Tab; 7] = [
         label: "com.minecolonies.coremod.gui.townhalltab.actions",
         target: Target::Java("WindowMainPage"),
         declared: 57,
+        hover: "actionsExt",
     },
     Tab {
         id: "infopage",
         label: "com.minecolonies.coremod.gui.townhalltab.information",
         target: Target::Java("WindowInfoPage"),
         declared: 59,
+        // `windowtownhall.xml:59` : `id="infopage"` mais `onHoverId="infoExt"`.
+        hover: "infoExt",
     },
     Tab {
         id: "permissions",
         label: "com.minecolonies.coremod.gui.townhalltab.permissions",
         target: Target::Java("WindowPermissionsPage"),
         declared: 61,
+        hover: "permissionsExt",
     },
     Tab {
         id: "citizens",
         label: "com.minecolonies.coremod.gui.townhalltab.citizens",
         target: Target::Java("WindowCitizenPage"),
         declared: 63,
+        hover: "citizensExt",
     },
     Tab {
         id: stats::TAB_ID,
         label: stats::TAB_KEY,
         target: Target::Page(STATS_ID),
         declared: 65,
+        hover: "happinessExt",
     },
     Tab {
         id: "alliances",
         label: "com.minecolonies.coremod.gui.townhalltab.alliances",
         target: Target::Java("WindowAlliancePage"),
         declared: 67,
+        hover: "alliancesExt",
     },
     Tab {
         id: settings::TAB_ID,
         label: settings::TAB_KEY,
         target: Target::Page(SETTINGS_ID),
         declared: 69,
+        hover: "settingsExt",
     },
 ];
 
@@ -344,6 +367,16 @@ impl Window {
     /// Le bouton de cet id, copie.
     pub fn button(&self, id: &str) -> Option<Button> {
         self.buttons.iter().find(|button| button.id == id).copied()
+    }
+
+    /// Le bouton de cet id, ou [`Refusal::UnknownButton`].
+    ///
+    /// La jointure nommee de [`Window::button`], pour les ids que le XML declare et
+    /// qu'aucune classe n'enregistre : le `button` de la liste deroulante
+    /// (`layoutstats.xml:19`) et le `trigger` d'une autre ligne de reglage que celle
+    /// demandee. Sans elle, [`Refusal::UnknownButton`] n'aurait aucun producteur.
+    pub fn button_by_id(&self, id: &str) -> Result<Button, Refusal> {
+        self.button(id).ok_or(Refusal::UnknownButton)
     }
 
     /// Vrai quand la fenetre montre au moins un panneau de ce genre.
@@ -539,7 +572,7 @@ mod tests {
                 "WindowCitizenPage",
                 "WindowAlliancePage",
             ],
-            "AbstractWindowTownHall.java:20-26"
+            "AbstractWindowTownHall.java:36-42"
         );
         // Le piege du nom : l'onglet des statistiques s'appelle happiness.
         assert_eq!(TABS[4].id, "happiness");
@@ -551,16 +584,77 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 7);
-        for tab in TABS {
+        // Les sept rubans au survol, tels que le XML les declare (`windowtownhall.xml:57-70`).
+        let hovers = [
+            "actionsExt",
+            "infoExt",
+            "permissionsExt",
+            "citizensExt",
+            "happinessExt",
+            "alliancesExt",
+            "settingsExt",
+        ];
+        for (tab, hover) in TABS.iter().zip(hovers) {
             assert_eq!(tab.image_id(), format!("{}0", tab.id));
             assert_eq!(tab.ribbon_id(), format!("{}1", tab.id));
-            assert_eq!(tab.hover_id(), format!("{}Ext", tab.id));
+            assert_eq!(tab.hover_id(), hover);
             assert_eq!(tab.button_id(), tab.id);
             assert!(tab.declared > 0);
             assert_eq!(tab_by_id(tab.id).map(|found| found.id), Ok(tab.id));
         }
         assert_eq!(tab_by_id("happiness0"), Err(Refusal::UnknownTab));
         assert_eq!(tab_by_id("statistics"), Err(Refusal::UnknownTab));
+    }
+
+    #[test]
+    fn the_hover_ribbon_of_infopage_is_not_its_own_id_with_ext() {
+        // `windowtownhall.xml:59` : `<button id="infopage" ... onHoverId="infoExt">`.
+        // L'id du ruban au survol est **lu**, pas compose depuis l'id de la pastille —
+        // c'est le seul des sept qui ne suive pas `{id}Ext`, et le composer invente un
+        // panneau qu'aucune ligne du XML ne declare.
+        let infopage = tab_by_id("infopage").expect("la deuxieme pastille");
+        assert_eq!(infopage.hover_id(), "infoExt");
+        assert_ne!(infopage.hover_id(), format!("{}Ext", infopage.id));
+        assert_ne!(infopage.hover_id(), infopage.image_id());
+        assert_ne!(infopage.hover_id(), infopage.ribbon_id());
+        // Les six autres suivent bien la regle de composition.
+        let composed: Vec<String> = TABS
+            .iter()
+            .filter(|tab| tab.id != "infopage")
+            .map(|tab| format!("{}Ext", tab.id))
+            .collect();
+        let declared: Vec<String> = TABS
+            .iter()
+            .filter(|tab| tab.id != "infopage")
+            .map(|tab| tab.hover_id())
+            .collect();
+        assert_eq!(composed, declared);
+    }
+
+    #[test]
+    fn the_tab_bar_follows_the_xml_and_not_the_registration_order() {
+        // `windowtownhall.xml:57-69` : le bouton de chaque pastille, dans l'ordre des
+        // `pos` (73, 97, 121, 145, 169, 193, 217). La table suit cet ordre-la, et
+        // `declared` doit donc croitre.
+        let mut previous = 0;
+        for tab in TABS {
+            assert!(tab.declared > previous, "{} sort de l'ordre du XML", tab.id);
+            previous = tab.declared;
+        }
+        let drawn: Vec<&str> = TABS.iter().map(|tab| tab.id).collect();
+        assert_eq!(
+            drawn,
+            ["actions", "infopage", "permissions", "citizens", "happiness", "alliances", "settings"]
+        );
+        // L'ordre d'enregistrement, lu dans la classe (`AbstractWindowTownHall.java:36-42`),
+        // n'est **pas** celui-la : `settings` y passe a `:41`, avant `alliances` a `:42`.
+        // Une table qui suivrait la classe mettrait les reglages sixieme.
+        let registered =
+            ["actions", "infopage", "permissions", "citizens", "happiness", "settings", "alliances"];
+        assert_ne!(drawn.as_slice(), registered.as_slice(), ":41 enregistre settings avant :42");
+        assert_eq!(drawn[5], "alliances");
+        assert_eq!(drawn[6], settings::TAB_ID);
+        assert_eq!(registered[5], settings::TAB_ID);
     }
 
     #[test]
@@ -679,12 +773,48 @@ mod tests {
         assert_eq!(stats.pane(stats::DROPDOWN), None, "la liste deroulante n'est pas un panneau");
         assert_eq!(stats.button(stats::DROPDOWN), None);
         assert_eq!(stats.button(stats::DROPDOWN_BUTTON), None);
+        // Et la jointure nommee rend le refus que la doc de `UnknownButton` decrit.
+        assert_eq!(stats.button_by_id(stats::DROPDOWN_BUTTON), Err(Refusal::UnknownButton));
+        assert_eq!(stats.button_by_id(stats::DROPDOWN), Err(Refusal::UnknownButton));
+        assert_eq!(
+            stats.button_by_id(stats::DROPDOWN_BUTTON).err().map(|refusal| refusal.kind()),
+            Some(Kind::Table)
+        );
         let manage = window_by_id(MANAGE_ID).expect("le pacte");
         assert_eq!(manage.pane(founding::NAME_INPUT).map(|pane| pane.value), Some(Value::Input));
         assert_eq!(manage.pane(founding::COVENANT_YEAR).map(|pane| pane.source), Some(Source::Clock));
         let alert = window_by_id(ALERT_ID).expect("l'alerte");
         assert_eq!(alert.panes.len(), 1);
         assert_eq!(alert.pane(founding::ALERT_TEXT).map(|pane| pane.source), Some(Source::Packet));
+    }
+
+    #[test]
+    fn the_unknown_button_refusal_has_a_producer_and_the_two_settings_triggers_are_scoped() {
+        // `layoutstats.xml:19` declare un `<button id="button">` dans la liste deroulante ;
+        // `WindowStatsPage.java:263-280` ne l'enregistre jamais. C'est l'etat que
+        // `UnknownButton` nomme, et il faut une jointure pour l'atteindre.
+        let stats = window_by_id(STATS_ID).expect("les statistiques");
+        assert_eq!(stats.button_by_id(stats::DROPDOWN_BUTTON), Err(Refusal::UnknownButton));
+        // Les cinq `trigger` des reglages existent, mais chacun dans sa view : le meme id
+        // dans cinq portees (`layoutsettings.xml:5`, `:11`, `:17`, `:23`, `:29`).
+        let settings = window_by_id(SETTINGS_ID).expect("les reglages");
+        let trigger = settings.button_by_id(settings::TRIGGER).expect("le premier trigger");
+        assert_eq!(trigger.scope, Scope::Row(settings::Row::ALL[0].view()));
+        for row in settings::Row::ALL {
+            let scoped: Vec<Scope> = settings
+                .buttons
+                .iter()
+                .filter(|button| button.id == settings::TRIGGER && button.scope == Scope::Row(row.view()))
+                .map(|button| button.scope)
+                .collect();
+            assert_eq!(scoped.len(), 1, "{} : une seule bascule par view", row.view());
+        }
+        // Un id qui n'existe nulle part est le meme refus, et un id d'une autre fenetre
+        // ne traverse pas la jointure : chaque table ne repond que de ses boutons.
+        assert_eq!(settings.button_by_id("pickup"), Err(Refusal::UnknownButton));
+        let alert = window_by_id(ALERT_ID).expect("l'alerte");
+        assert_eq!(alert.button_by_id(founding::PICKUP).map(|button| button.id), Ok(founding::PICKUP));
+        assert_eq!(alert.button_by_id(settings::TRIGGER), Err(Refusal::UnknownButton));
     }
 
     #[test]
@@ -758,7 +888,7 @@ mod tests {
     }
 
     #[test]
-    fn four_doors_and_the_reactivation_opens_the_pact_from_another_window() {
+    fn five_doors_and_the_reactivation_opens_the_pact_from_another_window() {
         let doors: usize = WINDOWS.iter().map(|window| window.doors.len()).sum();
         assert_eq!(doors, 5, "2 onglets + 1 message + 2 portes du pacte");
         for window in WINDOWS {

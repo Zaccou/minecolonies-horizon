@@ -35,7 +35,7 @@ ete `is_computed()`.
 ## 3. Les deux compteurs de citoyens n'ont pas de source
 
 `WindowStatsPage.java:159-171` compte les enfants (`iCitizenDataView.isChild()`) et les
-chomeurs (`getJobView() == null`). `crate::colony::Citizen` (`colonie.rs:61-66`) ne porte
+chomeurs (`getJobView() == null`). `crate::colony::Citizen` (`colonie.rs:114-117`) ne porte
 qu'un `id` et un `name` : ni age, ni metier, ni famille. `stats::population` prend donc
 `children` et `unemployed` en argument.
 
@@ -67,9 +67,10 @@ volontaire.
 
 Les cinq reglages de l'hotel de ville sont cinq `BoolSetting`, et le module ne sait rendre
 que cela : `setupHandler` cherche un `trigger` et `render` ecrit `ON`/`OFF`
-(`BoolSetting.java:92`, `:103-105`). Un sixieme reglage d'un autre type — il y en a douze
-sortes dans `core/colony/buildings/modules/settings/` — demanderait un `StringSetting`, un
-`IntSetting`, un `BlockSetting` ou un `RecipeSetting`, chacun avec son XML
-(`layoutboolsetting.xml`, `layoutstringsetting.xml`, …). `settings::Row` est donc une
-enumeration fermee de cinq, et `Refusal::SettingInactive` le seul refus qu'un reglage
-compose rendrait atteignable.
+(`BoolSetting.java:92`, `:103-105`). Un sixieme reglage d'un autre type — le repertoire
+`core/colony/buildings/modules/settings/` porte **treize** classes concretes, de
+`BlockSetting` a `GuardTaskSetting`, plus `SettingKey` et `SettingsFactories` qui ne sont
+pas des reglages — demanderait un `StringSetting`, un `IntSetting`, un `BlockSetting` ou un
+`RecipeSetting`, chacun avec son XML (`layoutboolsetting.xml`, `layoutstringsetting.xml`, …).
+`settings::Row` est donc une enumeration fermee de cinq, et `Refusal::SettingInactive` le
+seul refus qu'un reglage compose rendrait atteignable.
