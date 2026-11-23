@@ -394,3 +394,4 @@ pub mod citizen_handlers;
 pub mod raider_models;
 pub mod model_registry;
 pub mod entity_mobs_behaviour;
+pub mod workorders_view;
