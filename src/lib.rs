@@ -414,3 +414,4 @@ pub mod util_api;
 pub mod requestable_api;
 pub mod navigation;
 pub mod manager_views;
+pub mod research_api;
