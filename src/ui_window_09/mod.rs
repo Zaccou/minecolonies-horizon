@@ -15,8 +15,8 @@
 //! | [`crafting`] | un établi 2×2 ou 3×3, et deux drapeaux qui peuvent se contredire |
 //! | [`furnace`] | deux cases, un titre qui vient du paquet, trois emplacements pour deux |
 //! | [`plot`] | un épouvantail : six valeurs, cinq boutons, un modulo qui divise par zéro |
-//! | [`grave`] | deux titres, zéro bouton, et trois branches mortes |
-//! | [`refusal`] | pourquoi rien ne se passe — et pourquoi aucune de ces fenêtres ne parle |
+//! | [`grave`] | deux titres, zéro bouton, et quatre branches mortes |
+//! | [`refusal`] | pourquoi rien ne se passe — et pourquoi aucune ne l'explique au joueur |
 //!
 //! # Aucune de ces quatre fenêtres n'est un écran de hutte
 //!
@@ -42,7 +42,7 @@
 //! | écrans de conteneur | **3** | [`Menu`] |
 //! | formes de titre différentes | **3** pour **4** titres | [`Title`] : une clé en dur, un libellé de XML, deux littéraux |
 //! | refus nommés | **13** | [`Refusal::ALL`], dont **aucun** n'est dit au joueur |
-//! | branches de dessin mortes | **3** | [`grave`] : deux seuils et une texture |
+//! | branches de dessin mortes | **4** | [`grave`] : deux seuils, une texture et un `blit` |
 //!
 //! # Les trois prémisses du brief que le source contredit
 //!
@@ -82,6 +82,18 @@
 //!   lieu de la calculer (`MANQUANT.md` §0).
 //! - **le registre de langue** : `I18n.exists` décide si le biome s'écrit par son nom ou par
 //!   son chemin (`MANQUANT.md` §3).
+//!
+//! # Ce que l'audit du 23/11/2026 a corrigé
+//!
+//! Quatre fenêtres auditées ligne par ligne contre le Java, neuf écarts trouvés et corrigés :
+//! la citation du refus `MatrixTooSmall` qui ne nommait pas son fichier, un refus du champ
+//! plus large que `ArithmeticException`, une branche morte de la tombe que le compte
+//! ignorait, un libellé de panneau que Java n'écrit pas, deux flèches qui annonçaient un
+//! refus inatteignable, l'ordre des refus des flèches qui n'était pas celui du code, trois
+//! citations de conteneurs qui pointaient la ligne de la **fenêtre**, la phrase « aucun texte
+//! ne vient du client » que l'infobulle de `WindowField` démentit, et deux noms —
+//! `UNIQUE_KEY` pour `UNABLE_TO_ADD_RECIPE_MESSAGE`, une « loupe » qui n'existe pas. Le
+//! détail, l'écart par écart, est dans `src/ui_window_09/RAPPORT_AUDIT.md`.
 
 pub mod crafting;
 pub mod furnace;
@@ -242,12 +254,16 @@ pub enum Menu {
     /// Pas un écran de conteneur : le champ est une `BOWindow`
     /// (`WindowField.java:59`, `AbstractWindowSkeleton`).
     None,
-    /// `ContainerCrafting` (`:40`), ouvert par `OpenCraftingGUIMessage` en dernier recours
-    /// (`:113-135`).
+    /// `ContainerCrafting` (`ContainerCrafting.java:27`), ouvert par
+    /// `OpenCraftingGUIMessage` en dernier recours (`:113-135`). La fenêtre qui l'affiche
+    /// est `WindowCrafting`, et c'est **elle** qui est en `:40` — les deux lignes ne sont
+    /// pas interchangeables.
     CraftingTable,
-    /// `ContainerCraftingFurnace` (`:43`), ouvert quand le module enseigne `smelting`.
+    /// `ContainerCraftingFurnace` (`ContainerCraftingFurnace.java:30`), ouvert quand le
+    /// module enseigne `smelting` (`OpenCraftingGUIMessage.java:76-92`).
     Furnace,
-    /// `ContainerGrave` (`:16`), ouvert par `TileEntityGrave.createMenu`.
+    /// `ContainerGrave` (`ContainerGrave.java:22`), ouvert par
+    /// `TileEntityGrave.createMenu` (`:204-211`).
     Grave,
 }
 

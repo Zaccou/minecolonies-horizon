@@ -5,25 +5,29 @@
 //! `api/inventory/container/ContainerGrave.java:59-116`, `core/tileentities/
 //! TileEntityGrave.java:204-219` et `api/tileentities/AbstractTileEntityGrave.java:42`.
 //!
-//! # Une tombe a toujours six rangées, donc deux des trois branches sont mortes
+//! # Une tombe a toujours six rangées, donc quatre branches sur dix sont mortes
 //!
 //! Le seul inventaire de tombe du mod est celui d'`AbstractTileEntityGrave` :
 //! `super(tileEntityTypeIn, pos, state, DEFAULT_SIZE * 2)` (`:42`), et `DEFAULT_SIZE` vaut
 //! **27** (`Constants.java:143`) — soit **54 emplacements**, donc
-//! `54 / SLOTS_EACH_ROW = 6` rangées (`WindowGrave.java:93`), toujours. Or la classe a trois
-//! branches qui dépendent des rangées :
+//! `54 / SLOTS_EACH_ROW = 6` rangées (`WindowGrave.java:93`), toujours. Or la classe a
+//! quatre branches qui dépendent des rangées :
 //!
 //! | Branche | Seuil | Atteinte à 6 rangées ? |
 //! | --- | --- | --- |
 //! | `getCorrectTextureForSlots` (`:150-160`) | `rows <= 8` → `generic_108.png` | le `else` **jamais** |
 //! | l'offset du titre d'inventaire (`:109`) | `rows > 6 ? 110 : 94` | `94`, et `110` **jamais** |
 //! | l'élargissement de l'image (`:96-99`) | `rows > 8` | **jamais** |
+//! | le `blit` du grand inventaire (`:123`, `:129-141`) | `rows < 9 ? petit : grand` | le petit, et le grand **jamais** |
 //!
 //! Les quatre textures du `else` existent pourtant dans le dépôt — `gui81.png`, `gui90.png`,
 //! `gui99.png`, `gui108.png`, c'est-à-dire 9 à 12 rangées — et au-delà de douze la classe
-//! demanderait `gui117.png`, qui n'existe pas. Aucune des deux ne peut arriver : le port
-//! garde la fonction complète et dit, ici et par un test, que la tombe de ce mod n'en prend
-//! qu'un chemin.
+//! demanderait `gui117.png`, qui n'existe pas. Aucune de ces branches ne peut arriver : le
+//! port garde les fonctions complètes et dit, ici et par des tests, que la tombe de ce mod
+//! n'en prend qu'un chemin. La quatrième est celle que l'audit du 17/11 avait manquée :
+//! `:123` teste `inventoryRows < SLOTS_EACH_ROW`, donc six rangées prennent le **petit**
+//! `blit` et le `else` de `:129` — celui qui décale la texture de `EXTRA_OFFSET` et ajoute
+//! `EXTRA_HEIGHT` — ne s'exécute pas.
 //!
 //! # Le titre vient du bloc, pas du conteneur
 //!
@@ -66,6 +70,10 @@ pub const LABEL_OFFSET_HIGH: i32 = 110;
 pub const GRAVE_SLOTS: usize = 54;
 /// Les rangées d'une tombe, toujours : `GRAVE_SLOTS / SLOTS_EACH_ROW`.
 pub const GRAVE_ROWS: i32 = 6;
+/// Les quatre branches qui dépendent des rangées, comptées une fois pour que le module
+/// puisse dire « quatre » sans nombre en l'air : la texture (`:150-160`), l'offset du
+/// libellé (`:109`), l'élargissement (`:96-99`) et le `blit` (`:123`).
+pub const ROW_BRANCHES: usize = 4;
 
 /// Aucun panneau nommé.
 ///
@@ -97,6 +105,16 @@ pub fn texture(rows: i32) -> String {
     }
 }
 
+/// Laquelle des deux mises en page `renderBg` prend (`:123`).
+///
+/// `if (inventoryRows < SLOTS_EACH_ROW)` : le petit `blit` pour huit rangées ou moins, le
+/// grand — celui qui décale la texture de `EXTRA_OFFSET` et ajoute `EXTRA_HEIGHT`
+/// (`:129-141`) — au-delà. Une tombe de six rangées prend toujours le petit, et cette
+/// fonction rend donc `false` pour elle : c'est la quatrième branche morte de la classe.
+pub fn uses_large_blit(rows: i32) -> bool {
+    rows >= SLOTS_EACH_ROW as i32
+}
+
 /// L'offset vertical du titre d'inventaire (`:109`) : `imageHeight - (rows > 6 ? 110 : 94)`.
 /// Le port rend l'écart à soustraire, pas la position, qui est du dessin.
 pub fn player_label_offset(rows: i32) -> i32 {
@@ -124,10 +142,13 @@ pub struct Layout {
     pub texture: String,
     /// L'offset du titre d'inventaire.
     pub label_offset: i32,
+    /// Si `renderBg` prend le grand `blit` (`:123`). Faux pour toute tombe réelle.
+    pub large_blit: bool,
 }
 
 impl Layout {
-    /// La disposition d'une tombe de ce nombre d'emplacements (`:93-99`, `:109`, `:150`).
+    /// La disposition d'une tombe de ce nombre d'emplacements (`:93-99`, `:109`, `:123`,
+    /// `:150`).
     pub fn of(slots: usize) -> Layout {
         let rows = rows(slots);
         Layout {
@@ -135,6 +156,7 @@ impl Layout {
             rows,
             texture: texture(rows),
             label_offset: player_label_offset(rows),
+            large_blit: uses_large_blit(rows),
         }
     }
 
@@ -152,6 +174,11 @@ impl Layout {
     /// Si le titre d'inventaire est descendu.
     pub fn pushes_label_down(&self) -> bool {
         self.rows > LABEL_ROW_SPLIT
+    }
+
+    /// Si `renderBg` prend le grand `blit` de `:129-141`.
+    pub fn blits_large(&self) -> bool {
+        self.large_blit
     }
 }
 
@@ -192,6 +219,31 @@ mod tests {
         // Au-delà de douze, le nom se forme et le fichier n'existe pas.
         assert_eq!(texture(13), "minecolonies:textures/gui/gui117.png");
         assert!(Layout::of(117).uses_large_texture());
+    }
+
+    #[test]
+    fn the_four_row_branches_all_take_their_small_side_for_a_real_grave() {
+        // Les quatre branches de la classe qui lisent `inventoryRows`, et la seule que
+        // chacune prend à six rangées. C'est le compte du tableau du module.
+        assert_eq!(ROW_BRANCHES, 4);
+        let layout = Layout::grave();
+        // 1. la texture (`:152`) : `rows <= GOOD_SIZE` ;
+        assert_eq!(layout.texture, TEXTURE_DEFAULT);
+        // 2. l'offset du libellé (`:109`) : `rows > 6` est faux ;
+        assert_eq!(layout.label_offset, LABEL_OFFSET_LOW);
+        // 3. l'élargissement de l'image (`:96`) : `rows > 8` est faux, donc `imageWidth`
+        //    n'est pas touché ;
+        assert!(!layout.uses_large_texture(), "le même seuil que la texture, une autre ligne");
+        // 4. le `blit` (`:123`) : `rows < 9` est vrai, donc le **petit** blit.
+        assert!(
+            !layout.blits_large(),
+            "WindowGrave.java:123 : six rangées prennent le petit blit, jamais le grand"
+        );
+        assert_eq!(GRAVE_ROWS, SLOTS_EACH_ROW as i32 - 3);
+        // Et la quatrième branche bascule à neuf rangées, pas à six ni à huit.
+        assert!(!uses_large_blit(SLOTS_EACH_ROW as i32 - 1));
+        assert!(uses_large_blit(SLOTS_EACH_ROW as i32));
+        assert!(Layout::of(81).blits_large());
     }
 
     #[test]

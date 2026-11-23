@@ -1,19 +1,33 @@
-//! Pourquoi un clic de ces quatre fenêtres ne fait rien — et le fait qu'aucune ne parle.
+//! Pourquoi un clic de ces quatre fenêtres ne fait rien — et le fait qu'aucune ne
+//! l'explique au joueur.
 //!
 //! Java reference : `core/client/gui/containers/{WindowCrafting (283 lignes),
 //! WindowFurnaceCrafting (195), WindowField (374), WindowGrave (169)}.java`.
 //!
-//! **Ces quatre classes n'écrivent pas un mot au joueur.** Pas un `MessageUtils.format`,
-//! pas un `player.sendSystemMessage`, pas un `Component` de refus : elles désactivent un
-//! bouton (`WindowCrafting.java:170`), le rendent invisible (`:178`, `:187`,
-//! `WindowFurnaceCrafting.java:132`), ou sortent en silence (`WindowField.java:173`,
-//! `:181`, `:214`). [`Refusal::key`] répond donc `None` **treize fois sur treize**,
-//! et c'est un fait de ce groupe de fenêtres, pas un oubli : le seul texte que le joueur
-//! voit venir d'un de ces écrans est écrit par le **serveur**, dans
-//! `AddRemoveRecipeMessage.java:180` (`UNIQUE_KEY`, déjà portée par
-//! [`crate::ui_window_08::refusal::UNABLE_KEY`]) et `:186` (le succès). Un appelant qui
-//! veut une phrase va la chercher là ; il ne doit pas se rabattre sur
-//! [`Refusal::name`], qui est un nom de code (`ui09.refusal.…`) et jamais une phrase.
+//! **Ces quatre classes ne disent pas un mot au joueur pour expliquer un refus.** Pas un
+//! `MessageUtils.format`, pas un `player.sendSystemMessage`, pas un `Component` de refus :
+//! elles désactivent un bouton (`WindowCrafting.java:170`), le rendent invisible (`:178`,
+//! `:187`, `WindowFurnaceCrafting.java:132`), ou sortent en silence
+//! (`WindowField.java:173`, `:181`, `:213`). [`Refusal::key`] répond donc `None`
+//! **treize fois sur treize**, et c'est un fait de ce groupe de fenêtres, pas un oubli.
+//!
+//! **Ce qu'elles écrivent quand même, et que le 17/11 avait manqué** : `WindowField` est la
+//! seule des quatre à composer du texte **côté client**, et deux fois. Le biome et le
+//! climat, d'abord (`:127-143`), que le port porte ([`super::plot::biome_text`],
+//! [`super::plot::climate_text`]). Les **infobulles des quatre flèches**, ensuite :
+//! `PaneBuilders.tooltipBuilder().hoverPane(button).append(…)` (`:325-329`) écrit deux
+//! clés (`PARTIAL_BLOCK_HUT_FIELD_DIRECTION_ABSOLUTE`, `:738`, et le nom relatif,
+//! `:518-526`) sans passer par le serveur. Ce ne sont pas des refus — l'infobulle est là
+//! pour dire où pointe la flèche —, mais la phrase « le seul texte que le joueur voit
+//! venir d'un de ces écrans est écrit par le serveur » était fausse, et elle est corrigée
+//! ici plutôt que supprimée.
+//!
+//! Le seul texte **de refus** que le joueur voit jamais vient donc du serveur, dans
+//! `AddRemoveRecipeMessage.java:180` (`UNABLE_TO_ADD_RECIPE_MESSAGE`,
+//! `TranslationConstants.java:274`, dont la valeur est déjà portée par
+//! [`crate::ui_window_08::refusal::UNABLE_KEY`]) et `:186` (`MESSAGE_RECIPE_SAVED`, le
+//! succès). Un appelant qui veut une phrase va la chercher là ; il ne doit pas se rabattre
+//! sur [`Refusal::name`], qui est un nom de code (`ui09.refusal.…`) et jamais une phrase.
 //!
 //! **Trois refus ne sont pas des branches de Java, et le disent** :
 //! [`Refusal::NoFurnaceInput`] refuse ce que Java lit puis envoie sans regarder
@@ -83,8 +97,10 @@ pub enum Refusal {
     /// bouton n'est pas grisé, il est en dehors de l'écran.
     JeiMissing,
     /// La colonie n'est pas connue du client : `getCurrentColony()` répond `null`
-    /// (`WindowField.java:339-346`) et la fenêtre cache alors l'exploitant, la graine et
-    /// la loupe (`:253-256`) au lieu de les écrire. Silencieux.
+    /// (`WindowField.java:339-346`) et la fenêtre cache alors quatre choses
+    /// (`:253-256`) au lieu de les écrire — l'exploitant, le bouton de choix de graine,
+    /// l'icône de la graine et l'icône constante du centre. Silencieux : les quatre
+    /// panneaux disparaissent, rien ne les remplace.
     NoColony,
     /// Aucune extension de champ ne correspond au bloc de l'épouvantail :
     /// `updateFarmField` laisse `farmField` à `null` (`WindowField.java:237-243`). Les
@@ -103,10 +119,15 @@ pub enum Refusal {
     UnknownDirection,
     /// La largeur à écrire n'existe pas : Java calcule
     /// `currentValue % Math.min(currentValue + leftOver, MAX_RANGE)` (`:189`) et lève une
-    /// `ArithmeticException` quand le diviseur vaut zéro — c'est-à-dire quand ce côté
+    /// `ArithmeticException` quand le **diviseur vaut zéro** — c'est-à-dire quand ce côté
     /// est à `0` alors que les quatre côtés totalisent déjà `MAX_RANGE`. Atteignable
     /// seulement depuis un composé bricolé (`TileEntityScarecrow.java:93-97` relit le
     /// tableau sans vérifier sa longueur ni ses valeurs). Le port refuse.
+    ///
+    /// **Un diviseur négatif n'est pas ce cas** : `%` de Java ne lève que sur zéro et
+    /// garde le signe du dividende, donc un composé dont une case dépasse `MAX_RANGE` se
+    /// calcule et ne rend pas de largeur négative. [`super::plot::next_width`] le calcule
+    /// au lieu de le refuser ; l'audit du 23/11 a corrigé un refus trop large ici.
     FieldSizeDivideByZero {
         /// Le côté cliqué, celui dont la largeur ne peut pas être calculée.
         face: crate::network::building_modules::Face,
@@ -138,11 +159,15 @@ impl Refusal {
         }
     }
 
-    /// La clé du **message** que la fenêtre envoie au joueur, quand elle en envoie un.
+    /// La clé du **message de refus** que la fenêtre envoie au joueur, quand elle en
+    /// envoie un.
     ///
-    /// Toujours `None` pour ces quatre fenêtres : aucune n'écrit au joueur. `None` ne veut
-    /// pas dire « pas de raison », il veut dire « la fenêtre n'a rien dit », et un appelant
-    /// ne doit donc pas imprimer [`Self::name`] à la place d'une phrase.
+    /// Toujours `None` pour ces quatre fenêtres : aucune ne dit au joueur pourquoi un clic
+    /// n'a rien fait. `None` ne veut pas dire « pas de raison » ni « pas de texte » — les
+    /// deux textes du biome et les infobulles des flèches de `WindowField`
+    /// (`:127-143`, `:325-329`) sont bien écrits, mais ils ne refusent rien —, il veut
+    /// dire « la fenêtre n'a rien dit **de cet échec** », et un appelant ne doit donc pas
+    /// imprimer [`Self::name`] à la place d'une phrase.
     pub fn key(self) -> Option<&'static str> {
         match self {
             Refusal::CraftingTypeNotTaught
@@ -242,13 +267,24 @@ mod tests {
     }
 
     #[test]
-    fn not_one_of_these_four_windows_speaks_to_the_player() {
+    fn not_one_of_these_four_windows_explains_a_refusal_to_the_player() {
         let spoken: Vec<&str> = Refusal::ALL
             .iter()
             .filter(|refusal| refusal.key().is_some())
             .map(|refusal| refusal.name())
             .collect();
-        assert!(spoken.is_empty(), "aucune de ces quatre classes n'écrit au joueur");
+        assert!(spoken.is_empty(), "aucun de ces treize refus n'est dit au joueur");
+        // Ce que `WindowField` écrit quand même est composé côté client, et ce n'est pas
+        // un refus : le biome et le climat (`:127-143`), les infobulles (`:325-329`).
+        assert_eq!(
+            crate::ui_window_09::plot::DIRECTION_ABSOLUTE,
+            "com.minecolonies.coremod.gui.field."
+        );
+        assert_eq!(
+            crate::ui_window_09::plot::BIOME_KEY,
+            "com.minecolonies.core.biome",
+            "WindowField.java:128, écrit par la classe et non par le paquet"
+        );
         // Le seul texte du groupe vient du serveur, et il est déjà nommé ailleurs.
         assert_eq!(
             crate::ui_window_08::refusal::UNABLE_KEY,

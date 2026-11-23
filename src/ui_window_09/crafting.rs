@@ -85,10 +85,15 @@ pub const BUTTONS: &[Button] = &[
         id: BUTTON_DONE,
         label: DONE_KEY,
         effect: Effect::Sends("AddRemoveRecipeMessage"),
-        // L'ordre du corps de Java : `canLearn(SMALL_CRAFTING)` (`:225`), puis la boucle
-        // qui lit la matrice (`:229` — c'est de là que sort `MatrixTooSmall`), puis la
-        // sortie vide (`:241`). `MatrixTooSmall` n'est pas une branche : c'est
-        // l'`IndexOutOfBoundsException` que le port nomme au lieu de la laisser filer.
+        // L'ordre du corps de Java : `canLearn(SMALL_CRAFTING)`
+        // (`WindowCrafting.java:225`), puis la boucle qui lit la matrice
+        // (`WindowCrafting.java:229` — c'est de là que sort `MatrixTooSmall`), puis la
+        // sortie vide (`WindowCrafting.java:241`). `MatrixTooSmall` n'est pas une
+        // branche : c'est l'`IndexOutOfBoundsException` que le port nomme au lieu de la
+        // laisser filer. Le fichier est nommé et pas seulement la ligne, parce que ce
+        // module cite six classes : `OpenCraftingGUIMessage.java` fait 138 lignes et n'a
+        // pas de `:225`, c'est `WindowCrafting.java` qui porte les trois
+        // (`src/ui_window_09/RAPPORT_AUDIT.md` §1).
         refusals: &[
             Refusal::CraftingTypeNotTaught,
             Refusal::MatrixTooSmall { wanted: LARGE_SLOTS, have: SMALL_SLOTS },
@@ -212,13 +217,14 @@ impl State {
         output: Option<&'static str>,
         secondary: &[Option<&'static str>],
     ) -> Result<Storage, Refusal> {
-        // `:225` : tout le clic est sous `if (module.canLearn(SMALL_CRAFTING))`.
+        // `WindowCrafting.java:225` : tout le clic est sous
+        // `if (module.canLearn(SMALL_CRAFTING))`.
         if !self.can_learn(Teaching::SmallCrafting) {
             return Err(Refusal::CraftingTypeNotTaught);
         }
         let wanted = self.matrix_slots();
         if matrix.len() < wanted {
-            // `:229` lirait au-delà : voir la note du module.
+            // `WindowCrafting.java:229-231` lirait au-delà : voir la note du module.
             return Err(Refusal::MatrixTooSmall { wanted, have: matrix.len() });
         }
         let Some(output) = output else {
