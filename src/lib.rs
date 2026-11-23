@@ -429,3 +429,4 @@ pub mod misc_api;
 pub mod building_utils;
 pub mod pathfinding_api;
 pub mod interaction_registry;
+pub mod requestsystem_location;
