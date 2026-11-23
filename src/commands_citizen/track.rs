@@ -490,14 +490,25 @@ mod tests {
 
     #[test]
     fn walk_in_another_dimension_answers_one_and_does_nothing() {
-        // `:72` — the whole body is inside `if (level == entity.level)`.
+        // **The reference has to be `@mine`, and that is Java's rule, not a
+        // convenience.** `:72` guards the body —
+        // `if (context.getSource().getLevel() == entityCitizen.level)` — so a
+        // colony that resolves but lives elsewhere is reached and skipped. A
+        // **number** never gets there: `ColonyIdArgument.getColony` looks the id
+        // up with `getColonyByWorld(colonyId, source.getLevel())`
+        // (`ColonyIdArgument.java:107`) and throws `COMMAND_COLONY_ID_NOT_FOUND`
+        // when the id is not in *that* world (`:109-113`) — the capability it
+        // reads is the world's (`ColonyManager.java:233-243`). The owner options
+        // go through `resolveByOwner` (`:122-128`) →
+        // `getIColonyByOwner(w, uuid)` → `getColonyByOwner(owner)` on a server
+        // (`ColonyManager.java:518-521`), which ignores `w` entirely.
         let nether = Session::new(Fleet::new(vec![colony()]), "minecraft:the_nether")
             .with_sheet(
                 7,
                 Sheet::new(1, [0, 64, 0]).with_entity(Loaded::new([1, 64, 1], 20.0, 20.0)),
             );
         let answer = run(
-            &["walk", "7", "1", "10", "64", "10"],
+            &["walk", "@mine", "1", "10", "64", "10"],
             &nether,
             Actor::player(OWNER),
             Config::all_enabled(),
@@ -505,6 +516,22 @@ mod tests {
         assert!(answer.success);
         assert_eq!(answer.lines, Vec::new());
         assert_eq!(answer.effect, Effect::None);
+
+        // The same words with the number are refused by the argument, before
+        // `:72` is reached — the other half of the same Java rule.
+        assert_eq!(
+            run(
+                &["walk", "7", "1", "10", "64", "10"],
+                &nether,
+                Actor::player(OWNER),
+                Config::all_enabled()
+            ),
+            Answer::refused(&Refusal::Ported(citizen_admin::Refusal::Colony(
+                crate::commands::Refusal::UnknownColony {
+                    reference: "7".to_owned()
+                }
+            )))
+        );
     }
 
     #[test]

@@ -530,7 +530,9 @@ pub enum Effect {
     /// dimension (`:72` guards the whole body) and a silent source.
     None,
     /// The sibling's effect, passed through untouched: a kill, a teleport, a
-    /// respawn, a reload.
+    /// respawn, a reload. **Its `None` never arrives here** — [`ported_effect`]
+    /// collapses it into this enum's own [`Effect::None`], because a refusal and
+    /// a command that changed nothing are the same answer for a caller.
     Ported(citizen_admin::Effect),
     /// `setSaturation` / `increaseSaturation` / `decreaseSaturation`
     /// (`CommandCitizenModify.java:61-72`), with the value that rule produced.
@@ -814,7 +816,7 @@ fn execute(
             Ok(Answer {
                 success: answer.success,
                 lines: answer.lines,
-                effect: Effect::Ported(answer.effect),
+                effect: ported_effect(answer.effect),
             })
         }
         Command::Modify {
@@ -838,6 +840,24 @@ fn execute(
         // `IMCOPCommand`, checked inside: the operator clause comes before the
         // "is there a player at all" question (`IMCOPCommand.java:22-38`).
         Command::TrackType { name } => track::execute_track_type(actor, name),
+    }
+}
+
+/// The sibling's effect, in this module's vocabulary — **with its own "nothing"
+/// left as this module's `None`**.
+///
+/// `citizen_admin::Effect::None` and this module's `Effect::None` are the same
+/// fact, and a refusal is exactly that fact: `citizen_admin::Answer::refused`
+/// builds `effect: Effect::None` for every rule that fired
+/// (`src/commands/citizen_admin/mod.rs`, `impl Answer`), and Java returns `0`
+/// having changed nothing (`IMCCommand.java:96-98`). Wrapping that `None` in
+/// `Ported(..)` would say "the sibling did something, and it is nothing" — a
+/// second shape for the same answer, which is what a caller comparing answers
+/// cannot afford.
+fn ported_effect(effect: citizen_admin::Effect) -> Effect {
+    match effect {
+        citizen_admin::Effect::None => Effect::None,
+        other => Effect::Ported(other),
     }
 }
 

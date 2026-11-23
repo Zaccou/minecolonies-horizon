@@ -154,40 +154,26 @@ appelé tel quel (`a_ported_refusal_keeps_the_siblings_wording`).
 
 ---
 
-## 6. Vérification : ce que je n'ai pas fait, et pourquoi
+## 6. Vérification : l'état réel, tour par tour
 
-**Je n'ai lancé aucune compilation**, comme la consigne de cette session l'exige (« Tu ne lances AUCUNE
-compilation. L'orchestrateur compile et te renverra les erreurs exactes »). Il y a donc **aucun
-« test result: ok » à citer**, et je ne prétends pas que ce dossier est vert.
+**Premier tour.** Je n'avais lancé aucune compilation (consigne de session). L'orchestrateur a compilé :
+**le module compile**, et 5 tests sont sortis rouges. Ils sont réparés (§8), toujours sans compilation
+de ma part — je ne prétends donc pas avoir vu « test result: ok », je dis ce que l'orchestrateur a
+mesuré et ce que j'ai changé.
 
-C'est en tension avec `AGENTS.md` du dépôt, qui dit « tu peux et tu DOIS vérifier ton travail
-toi-même… Tu n'as pas fini tant que ce n'est pas vert ». J'ai suivi la consigne de session parce
-qu'elle est explicite et qu'elle décrit le contrat : vous compilez, je corrige sur vos erreurs. Si
-vous préférez que je passe `port-check`, dites-le et je le fais au tour suivant.
+**Deuxième tour.** Les cinq corrections ont été faites en retournant au Java et au frère, jamais en
+réécrivant une attente pour qu'elle passe.
 
-**Ce que j'ai fait à la place :** lecture croisée de chaque symbole contre les modules existants
-(`Actor`, `Fleet`, `Colony`, `Sheet`, `Loaded`, `Job::Builder`, `citizen_admin::*`, `commands::reply::Msg`),
-équilibre des accolades/parenthèses/crochets vérifié sur les quatre fichiers, et aucune API inventée
-(tout ce que j'appelle existe dans `.horizon/sdk/api/crates/` ou dans `src/`).
-
-**Commande à lancer :**
+**Commande, à lancer par l'orchestrateur :**
 
 ```sh
 ssh deb '/home/zaccou/bin/port-check commands_citizen'
 ```
 
-**Les points où la première compilation risque de mordre** (ordre de probabilité, dit franchement) :
-
-1. `spec_of` / `spec_for` rendent `&'static Spec` depuis un `const [Spec; 10]` — c'est la forme exacte
-   du voisin (`commands/citizen_admin/mod.rs`), donc ça devrait passer, mais c'est le motif le plus
-   subtil du fichier.
-2. `Session::with_online` / `with_sheet` déstructurent `self` par valeur pour rendre la session du
-   voisin modifiée ; si un champ est ajouté plus tard, la déstructuration casse (c'est voulu : le
-   compilateur réclame le nouveau champ).
-3. `track::execute_track_type(actor, name)` reçoit `&String` de `mod.rs` : la coercition vers `&str`
-   est automatique, mais c'est un point à regarder si la signature bouge.
-4. Les comparaisons `&str == String` (`session.level() != colony.dimension`) : `impl PartialEq<String>
-   for &str` existe, c'est légal.
+**Ce qui a été vérifié à la place d'une compilation :** chaque symbole croisé contre les modules
+existants (`Actor`, `Fleet`, `Colony`, `Sheet`, `Loaded`, `Job::Builder`, `citizen_admin::*`,
+`commands::reply::Msg`), équilibre des accolades/parenthèses/crochets sur les quatre fichiers, zéro
+`unwrap()`, zéro API inventée.
 
 ---
 
@@ -200,3 +186,56 @@ ssh deb '/home/zaccou/bin/port-check commands_citizen'
   `src/network` (`MANQUANT.md` §7).
 - Il ne prétend pas que les neuf manques sont des détails : trois d'entre eux (§3, §4, §6) seraient
   nécessaires à un `walk`/`modify` réellement jouable.
+
+---
+
+## 8. Les cinq tests rouges du premier tour, et pourquoi ils l'étaient
+
+### Cause 1 — un refus qui passe par le frère gardait `Ported(None)` (4 tests)
+
+| Test | Fichier |
+| --- | --- |
+| `a_ported_command_answers_with_the_siblings_words` | `mod.rs` |
+| `a_ported_command_keeps_the_siblings_rank_rule` | `mod.rs` |
+| `spawn_new_stays_operator_only` | `mod.rs` |
+| `the_kill_switch_is_forwarded_to_the_sibling` | `mod.rs` |
+
+`citizen_admin::run` ne rend jamais d'erreur : il rend une `Answer` dont `success` vaut `false` et dont
+**l'effet est son propre `Effect::None`** (`citizen_admin::Answer::refused`, déjà vert et déjà relu).
+Mon bras `Command::Ported` enveloppait cet effet tel quel :
+
+```rust
+effect: Effect::Ported(answer.effect),   // → Ported(None)
+```
+
+alors que `Answer::refused` construit `Effect::None`. Deux formes pour le même fait : un refus n'a rien
+changé, ni au monde ni à l'enregistrement. C'est la forme du frère qui est juste ; le correctif s'aligne
+sur elle **à un seul endroit** (`ported_effect`), et les effets qui font vraiment quelque chose
+(`KillCitizen`, `TeleportCitizen`, …) restent enveloppés — `a_ported_kill_carries_the_siblings_effect`
+le vérifie toujours.
+
+### Cause 2 — le test de dimension était faux, pas le code (1 test)
+
+| Test | Fichier |
+| --- | --- |
+| `walk_in_another_dimension_answers_one_and_does_nothing` | `track.rs` |
+
+Le test demandait un **succès** pour `walk 7 …` tapé depuis le nether, colonie 7 en overworld. Le Java
+dit l'inverse, et il le dit en deux endroits qui se complètent :
+
+1. `CommandCitizenTriggerWalkTo.java:72` — `if (context.getSource().getLevel() == entityCitizen.level)`
+   : le corps est sauté, la commande rend 1 sans message. C'est bien la règle que le test voulait
+   couvrir.
+2. Mais avant d'y arriver, `IMCColonyOfficerCommand.checkPreCondition` appelle
+   `ColonyIdArgument.getColony` (`:39`), qui résout un **numéro** par
+   `getColonyByWorld(colonyId, source.getLevel())` (`ColonyIdArgument.java:107`) et lève
+   `COMMAND_COLONY_ID_NOT_FOUND` si la colonie n'est pas dans **ce** monde (`:109-113`) ; la capacité
+   lue est celle du monde (`ColonyManager.java:233-243`).
+
+Donc `walk 7 …` depuis le nether est refusé par **l'argument de colonie**, avant `:72`. Les options
+« propriétaire » (`@mine`, uuid, nom) passent par `resolveByOwner` (`ColonyIdArgument.java:122-128`) →
+`getIColonyByOwner(w, uuid)` → `getColonyByOwner(owner)` côté serveur
+(`ColonyManager.java:518-521`), qui ignore le monde : **c'est par là que `:72` est atteignable**.
+
+Le test est donc corrigé (pas l'attente) : il tape `@mine` et vérifie le succès silencieux, puis
+vérifie que le même `7` est refusé — les deux moitiés de la même règle Java, dans le même test.
