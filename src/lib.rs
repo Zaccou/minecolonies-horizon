@@ -431,3 +431,4 @@ pub mod pathfinding_api;
 pub mod interaction_registry;
 pub mod requestsystem_location;
 pub mod client_models;
+pub mod compat_journeymap;
