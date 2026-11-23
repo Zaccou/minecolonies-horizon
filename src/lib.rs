@@ -126,6 +126,7 @@ pub mod wire_click;
 pub mod wire_tick;
 pub mod hook_placed;
 pub mod wire_founding;
+pub mod requests_factory;
 pub mod entity_mobs_api;
 pub mod commands_citizen;
 pub mod wiring;
