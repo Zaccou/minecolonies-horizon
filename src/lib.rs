@@ -404,3 +404,4 @@ pub mod plantation_specific;
 pub mod rs_factory;
 pub mod registries;
 pub mod camps;
+pub mod combat_threat;
