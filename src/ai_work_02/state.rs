@@ -316,64 +316,16 @@ impl fmt::Display for TradeRefusal {
     }
 }
 
-/// Ce qu'une règle a décidé : l'état qu'elle rend et le refus qu'elle nomme, les deux
-/// moitiés que Java sépare entre un `return state` et une interaction.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Decision {
-    /// L'état rendu, `None` pour `return getState()`.
-    pub next: Option<WorkState>,
-    /// Pourquoi elle s'est arrêtée, quand elle le nomme.
-    pub refusal: Option<TradeRefusal>,
-}
+pub type Decision = crate::decisions::Decision<WorkState, TradeRefusal>;
+
+
 
 impl Decision {
-    /// Aller dans `state`.
-    pub fn go(state: WorkState) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: None,
-        }
-    }
-
-    /// `return getState()`.
-    pub fn stay() -> Decision {
-        Decision {
-            next: None,
-            refusal: None,
-        }
-    }
-
-    /// `return getState()` avec la raison.
-    pub fn refuse(refusal: TradeRefusal) -> Decision {
-        Decision {
-            next: None,
-            refusal: Some(refusal),
-        }
-    }
-
-    /// Aller dans `state` et dire pourquoi.
-    pub fn go_after(state: WorkState, refusal: TradeRefusal) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: Some(refusal),
-        }
-    }
-
-    /// Ajouter une raison à une décision qui n'en a pas.
-    pub fn because(mut self, refusal: TradeRefusal) -> Decision {
-        if self.refusal.is_none() {
-            self.refusal = Some(refusal);
-        }
-        self
-    }
-
-    /// La forme qu'une `Action::Run` attend : `Some(state)` pour un état rendu, et
-    /// `Some(current)` pour un `return getState()` — Java rend l'état courant, ce qui
-    /// arrête le tick sans le déplacer (`BasicStateMachine.java:199-236`).
     pub fn into_option(self, current: WorkState) -> Option<WorkState> {
         Some(self.next.unwrap_or(current))
     }
 }
+
 
 /// Ce qu'un tick a décidé : l'état en vigueur, la transition qui a tiré, le refus
 /// nommé et le délai demandé — les quatre réponses que Java éparpille entre

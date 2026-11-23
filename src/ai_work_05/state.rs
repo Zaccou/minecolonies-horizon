@@ -230,59 +230,10 @@ impl PupilRefusal {
     }
 }
 
-/// Ce qu'une action a décidé, dans les deux moitiés que Java garde séparées : l'état
-/// qu'elle rend (`return getState()` quand elle ne peut pas aller plus loin) et la
-/// branche qui a refusé.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Decision {
-    /// L'état rendu par l'action, `None` pour « je reste dans l'état courant » — la
-    /// même forme que l'`Option` d'`Action::Run`.
-    pub next: Option<PupilState>,
-    /// Pourquoi elle s'est arrêtée, quand elle s'est arrêtée.
-    pub refusal: Option<PupilRefusal>,
-}
+pub type Decision = crate::decisions::Decision<PupilState, PupilRefusal>;
 
-impl Decision {
-    /// Aller vers `state`.
-    pub fn go(state: PupilState) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: None,
-        }
-    }
 
-    /// `return getState()` : aucun changement d'état, aucune plainte.
-    pub fn stay() -> Decision {
-        Decision {
-            next: None,
-            refusal: None,
-        }
-    }
 
-    /// `return getState()` avec la raison notée.
-    pub fn refuse(refusal: PupilRefusal) -> Decision {
-        Decision {
-            next: None,
-            refusal: Some(refusal),
-        }
-    }
-
-    /// Aller vers `state` et noter pourquoi.
-    pub fn go_after(state: PupilState, refusal: PupilRefusal) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: Some(refusal),
-        }
-    }
-
-    /// Ajouter une raison à une décision qui n'en a pas.
-    pub fn because(mut self, refusal: PupilRefusal) -> Decision {
-        if self.refusal.is_none() {
-            self.refusal = Some(refusal);
-        }
-        self
-    }
-}
 
 #[cfg(test)]
 mod tests {

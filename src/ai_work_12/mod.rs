@@ -531,65 +531,10 @@ pub enum Effect {
     WalkToHut,
 }
 
-/// Ce qu'une passe décide, dans les trois moitiés que Java garde séparées : l'état qu'elle
-/// rend (`return getState()` quand elle ne peut pas aller plus loin), la branche qui a
-/// refusé, et les ordres qu'elle donne.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Decision {
-    /// L'état que la passe rend, `None` pour « rester dans l'état courant » — la forme de
-    /// l'`Option` d'`Action::Run`.
-    pub next: Option<ServiceState>,
-    /// Pourquoi elle s'est arrêtée, ou quel côté de la passe est dégradé.
-    pub refusal: Option<ServiceRefusal>,
-    /// Ce que l'appelant doit faire, dans l'ordre où Java l'a fait.
-    pub effects: Vec<Effect>,
-}
+pub type Decision = crate::decisions::DecisionWithEffects<ServiceState, ServiceRefusal, Effect>;
 
-impl Decision {
-    /// Aller en `state`.
-    pub fn go(state: ServiceState) -> Decision {
-        Decision {
-            next: Some(state),
-            refusal: None,
-            effects: Vec::new(),
-        }
-    }
 
-    /// `return getState()` : aucun changement d'état, aucune plainte.
-    pub fn stay() -> Decision {
-        Decision::default()
-    }
 
-    /// `return getState()` avec la raison notée.
-    pub fn refuse(refusal: ServiceRefusal) -> Decision {
-        Decision {
-            next: None,
-            refusal: Some(refusal),
-            effects: Vec::new(),
-        }
-    }
-
-    /// Aller en `state` en gardant le refus et les ordres déjà notés.
-    pub fn going(mut self, state: ServiceState) -> Decision {
-        self.next = Some(state);
-        self
-    }
-
-    /// Noter une raison, si aucune ne l'est encore : la première branche qui échoue est
-    /// celle qu'un joueur doit voir.
-    pub fn because(mut self, refusal: ServiceRefusal) -> Decision {
-        if self.refusal.is_none() {
-            self.refusal = Some(refusal);
-        }
-        self
-    }
-
-    /// Ajouter un ordre pour l'appelant.
-    pub fn effect(mut self, effect: Effect) -> Decision {
-        self.effects.push(effect);
-        self
-    }
-}
 
 /// Ce qu'un tick d'une de ces trois IA a décidé : le but en vigueur, la règle qui l'a
 /// choisi, le refus s'il n'a pas avancé, et les ordres qu'il laisse.
