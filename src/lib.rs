@@ -411,3 +411,6 @@ pub mod buildings_core;
 pub mod building_events_api;
 pub mod moduleviews;
 pub mod util_api;
+pub mod requestable_api;
+pub mod navigation;
+pub mod manager_views;
