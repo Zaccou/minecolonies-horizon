@@ -422,3 +422,4 @@ pub mod settings_factories;
 pub mod workorders_core;
 pub mod worldgen_workers;
 pub mod colony_commands;
+pub mod buildings_api;
