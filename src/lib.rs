@@ -413,3 +413,4 @@ pub mod moduleviews;
 pub mod util_api;
 pub mod requestable_api;
 pub mod navigation;
+pub mod manager_views;
