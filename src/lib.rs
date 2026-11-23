@@ -126,6 +126,8 @@ pub mod wire_click;
 pub mod wire_tick;
 pub mod hook_placed;
 pub mod wire_founding;
+pub mod entity_mobs_api;
+pub mod commands_citizen;
 pub mod wiring;
 pub mod recipes_custom;
 pub mod crafter_recipes;
