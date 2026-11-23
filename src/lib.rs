@@ -132,6 +132,7 @@ pub mod commands_citizen;
 pub mod building_settings_api;
 pub mod jei_transfer;
 pub mod rs_management;
+pub mod job_views;
 pub mod wiring;
 pub mod recipes_custom;
 pub mod crafter_recipes;
