@@ -1,0 +1,22 @@
+{
+  "en_us": {
+    "item.minecolonies.pirate_hat": "Pirate Hat",
+    "item.minecolonies.pirate_top": "Pirate Top",
+    "item.minecolonies.pirate_legs": "Pirate Pants",
+    "item.minecolonies.pirate_boots": "Pirate Boots",
+    "item.minecolonies.pirate_cap": "Pirate Cap",
+    "item.minecolonies.pirate_chest": "Pirate Shirt",
+    "item.minecolonies.pirate_leggins": "Pirate Leggings",
+    "item.minecolonies.pirate_shoes": "Pirate Shoes",
+    "item.minecolonies.plate_armor_chest": "Plate Armor Chestplate",
+    "item.minecolonies.plate_armor_legs": "Plate Armor Pants",
+    "item.minecolonies.plate_armor_boots": "Plate Armor Boots",
+    "item.minecolonies.plate_armor_helmet": "Plate Armor Helmet",
+    "item.minecolonies.santa_hat": "Santa Hat",
+    "item.minecolonies.sifter_mesh_string": "String Mesh",
+    "item.minecolonies.sifter_mesh_flint": "Flint Mesh",
+    "item.minecolonies.sifter_mesh_iron": "Iron Mesh",
+    "item.minecolonies.sifter_mesh_diamond": "Diamond Mesh"
+  },
+  "fr_fr": {}
+}

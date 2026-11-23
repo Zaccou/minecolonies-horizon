@@ -1,0 +1,5 @@
+{
+  "template": "minecraft:white_banner",
+  "max_stack_size": 16,
+  "block": "minecolonies:colony_banner"
+}

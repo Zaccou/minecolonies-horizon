@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "S": "minecraft:stick",
+    "W": "#minecraft:wool"
+  },
+  "pattern": [
+    "SWS",
+    "S S",
+    "S S"
+  ],
+  "result": {
+    "id": "minecolonies:blockconstructiontape"
+  },
+  "show_notification": true
+}

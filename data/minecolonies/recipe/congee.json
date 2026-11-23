@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "minecolonies:cabbage",
+    "minecolonies:garlic",
+    "minecraft:bowl",
+    "minecolonies:cooked_rice"
+  ],
+  "result": {
+    "id": "minecolonies:congee"
+  }
+}

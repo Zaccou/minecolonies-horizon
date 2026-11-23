@@ -1,0 +1,25 @@
+{
+  "template": "minecraft:farmland",
+  "properties": {
+    "hardness": 0.6,
+    "explosion_resistance": 0.6,
+    "requires_tool": false,
+    "sounds": "minecraft:gravel",
+    "map_color": 10
+  },
+  "state_properties": {
+    "waterlogged": {
+      "type": "boolean"
+    }
+  },
+  "default_state": {
+    "waterlogged": "true",
+    "moisture": "0"
+  },
+  "shapes": {
+    "default": [[0.0, 0.0, 0.0, 1.0, 0.8125, 1.0]]
+  },
+  "collision_shapes": {
+    "default": [[0.0, 0.0, 0.0, 1.0, 0.8125, 1.0]]
+  }
+}

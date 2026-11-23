@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "B": "minecraft:barrel",
+    "D": "minecraft:iron_pickaxe",
+    "T": "structurize:sceptergold",
+    "X": "#minecraft:planks"
+  },
+  "pattern": [
+    "XTX",
+    "XDX",
+    "XBX"
+  ],
+  "result": {
+    "id": "minecolonies:simplequarry"
+  },
+  "show_notification": true
+}

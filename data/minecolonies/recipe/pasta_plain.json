@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "minecolonies:raw_noodle",
+    "minecolonies:butter",
+    "minecraft:bowl",
+    "minecolonies:garlic"
+  ],
+  "result": {
+    "id": "minecolonies:pasta_plain"
+  }
+}

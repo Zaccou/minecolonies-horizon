@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "minecolonies:garlic",
+    "minecolonies:onion",
+    "minecolonies:durum",
+    "#minecraft:fishes",
+    "minecraft:potato"
+  ],
+  "result": {
+    "id": "minecolonies:fish_n_chips"
+  }
+}

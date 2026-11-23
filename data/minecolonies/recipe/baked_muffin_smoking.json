@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:smoking",
+  "category": "food",
+  "cookingtime": 100,
+  "experience": 0.35,
+  "ingredient": "minecolonies:muffin_dough",
+  "result": "minecolonies:muffin"
+}

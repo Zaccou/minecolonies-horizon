@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "minecolonies:rice",
+    "minecraft:bowl"
+  ],
+  "result": {
+    "id": "minecolonies:cooked_rice"
+  }
+}

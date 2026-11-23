@@ -1,0 +1,31 @@
+{
+  "template": "minecraft:oak_planks",
+  "properties": {
+    "hardness": 1.5,
+    "explosion_resistance": 5.0,
+    "requires_tool": false,
+    "sounds": "minecraft:stone",
+    "map_color": 11,
+    "occludes": false
+  },
+  "state_properties": {
+    "facing": {
+      "type": "enum",
+      "values": ["north", "south", "east", "west"]
+    },
+    "variant": {
+      "type": "enum",
+      "values": ["blockgravedefault", "blockgravedecayed"]
+    }
+  },
+  "default_state": {
+    "facing": "north",
+    "variant": "blockgravedefault"
+  },
+  "shapes": {
+    "default": [[0.1, 0.1, 0.1, 0.9, 0.9, 0.9]]
+  },
+  "collision_shapes": {
+    "default": []
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "type": "minecraft:chest",
+  "pools": [
+    {
+      "bonus_rolls": 0.0,
+      "entries": [
+        {
+          "type": "minecraft:item",
+          "condition": {
+            "type": "minecraft:random_chance",
+            "chance": 0.01
+          },
+          "modifier": [
+            {
+              "type": "minecraft:set_nbt",
+              "tag": "{Placement:\"instant\"}"
+            },
+            {
+              "type": "minecraft:set_name",
+              "name": {
+                "translate": "item.minecolonies.supply.free",
+                "with": [
+                  {
+                    "translate": "item.minecolonies.supplychestdeployer"
+                  }
+                ]
+              }
+            }
+          ],
+          "name": "minecolonies:supplychestdeployer"
+        },
+        {
+          "type": "minecraft:item",
+          "condition": {
+            "type": "minecraft:random_chance",
+            "chance": 0.1
+          },
+          "modifier": [
+            {
+              "type": "minecraft:set_count",
+              "add": false,
+              "count": 4.0
+            }
+          ],
+          "name": "minecolonies:scroll_buff"
+        }
+      ],
+      "rolls": 1.0
+    }
+  ],
+  "random_sequence": "minecolonies:chests/supplyship"
+}

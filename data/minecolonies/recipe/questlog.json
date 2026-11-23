@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "L": "minecraft:leather",
+    "P": "minecraft:paper",
+    "T": "structurize:sceptergold",
+    "X": "minecraft:stick"
+  },
+  "pattern": [
+    "XTX",
+    "LPL",
+    "XPX"
+  ],
+  "result": {
+    "id": "minecolonies:questlog"
+  },
+  "show_notification": true
+}

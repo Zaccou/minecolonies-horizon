@@ -1,0 +1,13 @@
+{
+  "en_us": {
+    "block.minecolonies.blockminecoloniesgrave": "Grave",
+    "block.minecolonies.blockminecoloniesnamedgrave": "Named Grave",
+    "block.minecolonies.decorationcontroller": "Decoration Controller",
+    "block.minecolonies.gate_iron": "Iron Gate",
+    "block.minecolonies.gate_iron.name": "Iron Gate",
+    "block.minecolonies.gate_wood": "Wooden Gate",
+    "block.minecolonies.gate_wood.name": "Wooden Gate",
+    "block.minecolonies.floodedfarmland": "Flooded Soil"
+  },
+  "fr_fr": {}
+}

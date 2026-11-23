@@ -1,0 +1,33 @@
+{
+  "en_us": {
+    "item.minecolonies.tofu": "Tofu",
+    "item.minecolonies.polenta": "Polenta",
+    "item.minecolonies.potato_soup": "Potato Soup",
+    "item.minecolonies.veggie_ravioli": "Veggie Ravioli",
+    "item.minecolonies.yogurt": "Yogurt",
+    "item.minecolonies.squash_soup": "Squash Soup",
+    "item.minecolonies.tortillas": "Tortillas",
+    "item.minecolonies.spicy_grilled_chicken": "Spicy Grilled Chicken",
+    "item.minecolonies.pottage": "Pottage",
+    "item.minecolonies.yogurt_with_berries": "Yogurt With Berries",
+    "item.minecolonies.pepper_hummus": "Pepper Hummus",
+    "item.minecolonies.pierogi": "Pierogi",
+    "item.minecolonies.plain_cheesecake": "Plain Cheesecake",
+    "item.minecolonies.veggie_soup": "Veggie Soup",
+    "item.minecolonies.veggie_quiche": "Veggie Quiche",
+    "item.minecolonies.rice_ball": "Rice Ball",
+    "item.minecolonies.raw_noodle": "Raw Noodles",
+    "item.minecolonies.soysauce": "Soysauce",
+    "item.minecolonies.questlog": "Quest Log",
+    "item.minecolonies.raw_pumpkin_pie": "Raw Pumpkin Pie",
+    "item.minecolonies.resourcescroll": "Resource Scroll",
+    "item.minecolonies.supplycampdeployer": "Supply Camp",
+    "item.minecolonies.supplychestdeployer": "Supply Ship",
+    "item.minecolonies.spear": "Spear",
+    "block.minecolonies.rice": "Rice",
+    "block.minecolonies.soybean": "Soybean",
+    "block.minecolonies.tomato": "Tomato",
+    "block.minecolonies.simplequarry": "Simple Quarry"
+  },
+  "fr_fr": {}
+}

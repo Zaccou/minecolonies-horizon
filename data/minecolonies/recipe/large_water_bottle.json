@@ -1,0 +1,11 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    "minecolonies:large_empty_bottle",
+    "minecraft:water_bucket"
+  ],
+  "result": {
+    "id": "minecolonies:large_water_bottle"
+  }
+}

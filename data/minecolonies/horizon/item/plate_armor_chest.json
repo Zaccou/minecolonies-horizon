@@ -1,0 +1,34 @@
+{
+  "template": "minecraft:iron_chestplate",
+  "max_stack_size": 1,
+  "components": {
+    "minecraft:max_damage": 592,
+    "minecraft:enchantable": {
+      "value": 9
+    },
+    "minecraft:equippable": {
+      "asset_id": "minecolonies:plate_armor",
+      "slot": "chest",
+      "equip_sound": "minecraft:item.armor.equip_iron"
+    },
+    "minecraft:attribute_modifiers": [
+      {
+        "type": "minecraft:armor",
+        "amount": 8.0,
+        "id": "minecraft:armor.chestplate",
+        "operation": "add_value",
+        "slot": "chest"
+      },
+      {
+        "type": "minecraft:armor_toughness",
+        "amount": 0.0,
+        "id": "minecraft:armor.chestplate",
+        "operation": "add_value",
+        "slot": "chest"
+      }
+    ],
+    "minecraft:repairable": {
+      "items": "minecraft:iron_ingot"
+    }
+  }
+}

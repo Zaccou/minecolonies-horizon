@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:smoking",
+  "category": "food",
+  "cookingtime": 100,
+  "experience": 0.35,
+  "ingredient": "minecolonies:raw_pumpkin_pie",
+  "result": "minecraft:pumpkin_pie"
+}
