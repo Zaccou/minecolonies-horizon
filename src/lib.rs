@@ -388,3 +388,4 @@ mod register_tests {
 }
 
 pub mod commands_general;
+pub mod visitors;
