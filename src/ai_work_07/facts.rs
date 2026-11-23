@@ -26,6 +26,7 @@
 use core::fmt;
 
 use crate::ai::facts::{Pos, WorldFacts};
+use crate::ai::state::WorkerState;
 use crate::ai::worker::{JobStatus, Memory};
 use crate::jobs::tool::ToolKind;
 
@@ -70,8 +71,12 @@ impl WorkBlock {
 /// with the nether's vocabulary.
 ///
 /// Java reads the level; this port reads what a hook wrote down. A position nobody
-/// recorded is [`WorkBlock::Air`] — Java's answer for a position with no block — and a
-/// position the caller marks unloaded is *not* air.
+/// recorded is [`WorkBlock::Air`] — and so is a position in a chunk that is not loaded:
+/// `Level.getBlockState(pos)` answers `Blocks.VOID_AIR.defaultBlockState()` when the
+/// chunk is absent, which is neither a portal nor solid, i.e. [`WorkBlock::Air`] for the
+/// three questions this module asks. [`is_loaded`](WorkBlocks::is_loaded) is carried for
+/// the rule that needs the distinction (a block **entity** read, which the composter
+/// asks at `EntityAIWorkComposter.java:115`); no nether rule consults it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkBlocks {
     entries: Vec<(Pos, WorkBlock)>,
@@ -316,14 +321,44 @@ impl NetherRecipe {
     }
 }
 
+/// What `super.decide()` answered, as much of it as this port can name.
+///
+/// Java reference: `EntityAIWorkNether.java:201-206` — `IAIState crafterState =
+/// super.decide();` then `if (crafterState != IDLE && crafterState != START_WORKING)
+/// return crafterState;`. `AbstractEntityAICrafting.decide` (`:271-291`) can answer
+/// `IDLE` and `START_WORKING` (which fall through), `INVENTORY_FULL` (`:308`) and, from
+/// `getNextCraftingState` (`:298-317`), `QUERY_ITEMS` (`:313`) and `GET_RECIPE`
+/// (`:316`).
+///
+/// `INVENTORY_FULL` is a state this port names, so it is carried and returned as Java
+/// returns it. The other two are crafting states `crate::ai::state` has no variant for:
+/// they are named [`CrafterState::Crafting`] and the nether miner stays where it is,
+/// which is the one shape of this branch the port cannot reproduce.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+// exhaustive: the three kinds of answer `:203-206` distinguishes
+pub enum CrafterState {
+    /// `IDLE` or `START_WORKING` (`:203`): the nether miner's own rules run.
+    #[default]
+    FallsThrough,
+    /// A state the base table owns — `INVENTORY_FULL` (`AbstractEntityAICrafting.java:308`)
+    /// — answered unchanged (`:205`).
+    Base(WorkerState),
+    /// `QUERY_ITEMS` (`:313`) or `GET_RECIPE` (`:316`): a crafting state, which this
+    /// module cannot name (`RAPPORT.md` §2).
+    Crafting,
+}
+
 /// Everything `EntityAIWorkNether` reads that the base facts do not carry.
 ///
 /// The six numbers of the fight (`:403-432`, `:955-980`) are here rather than in a
 /// separate struct because they all come from the same two objects Java holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetherFacts {
-    /// The worker's own position, for the distance checks (`:407`). Duplicated from
-    /// `WorkerFacts::at` on purpose: the rules read it without a second lookup.
+    /// The worker's own position, for the three `walkToWorkPos` checks Java makes
+    /// (`:343` the portal before the trip, `:663` the portal to light it, `:697` the
+    /// portal to put it out) and for the tool search of a mined block (`:520`, `:538`),
+    /// which reads `worker.blockPosition()`. Duplicated from `WorkerFacts::at` on
+    /// purpose: the rules read it without a second lookup.
     pub at: Pos,
     /// `worker.getCitizenData().getColony().getTravellingManager()
     /// .isTravelling(citizenData)` (`:186`): the colony is walking the citizen; no
@@ -365,10 +400,14 @@ pub struct NetherFacts {
     pub walking: bool,
     /// `checkForItems(currentRecipeStorage)` (`:297`).
     pub craft_check: CraftCheck,
-    /// The crafting half's answer at `:201`: `true` when `super.decide()` returned
-    /// something that is neither `IDLE` nor `START_WORKING` (`:203`). The port does not
-    /// name that state — it belongs to `src/crafting`.
-    pub crafter_busy: bool,
+    /// The crafting half's answer at `:201`: `super.decide()` and the three kinds of
+    /// answer that are not `IDLE`/`START_WORKING` (`:203-206`).
+    pub crafter_state: CrafterState,
+    /// `worker.isInvisible()` (`:167`), which `canBeInterrupted()` overrides
+    /// (`:164-167`). The citizen is set invisible when the colony respawns it away from
+    /// home (`core/colony/CitizenData.java:980`) and visible again in
+    /// `returnFromNether` (`:645`).
+    pub worker_invisible: bool,
     /// `worker.isDeadOrDying()` (`:409`, `:479`, `:570`).
     pub worker_dead: bool,
     /// `getSecondarySkillLevel()` (`:407`), the citizen's secondary skill: the fight's
@@ -408,13 +447,14 @@ pub struct SwordDamage {
 }
 
 impl Default for NetherFacts {
-    /// A hired nether miner at the origin: not travelling, no portal, no recipe, no
-    /// food, no tool, an empty sword slot and full health — the shortest way to write
-    /// one fact.
+    /// A hired nether miner at the origin: not travelling, visible, no portal, a recipe
+    /// the hut can fulfil, sixteen edibles, **no tool missing** (`missing_tools` is the
+    /// list of the ones that are absent, so an empty list is the happy case), an empty
+    /// sword slot and full health — the shortest way to write one fact.
     ///
-    /// "No tool" is the default because `checkForToolOrWeapon` runs before anything
-    /// else a trip needs (`:248-258`); a test that wants a trip must put the five tools
-    /// back, which makes the default the *refusal* case rather than the happy one.
+    /// The default still cannot leave for the nether, because `portal` is `None`:
+    /// `:238-244` refuses before the tools are read, which makes `NoPortal` the bare
+    /// default's answer and a test that wants a trip must say where the portal is.
     fn default() -> NetherFacts {
         NetherFacts {
             at: Pos::new(0, 64, 0),
@@ -431,7 +471,8 @@ impl Default for NetherFacts {
             missing_tools: Vec::new(),
             walking: false,
             craft_check: CraftCheck::Craft,
-            crafter_busy: false,
+            crafter_state: CrafterState::FallsThrough,
+            worker_invisible: false,
             worker_dead: false,
             secondary_skill: 1,
             sword: None,
@@ -451,8 +492,9 @@ pub struct BeekeeperFacts {
     /// `worker.blockPosition()`: where the walk to the hive or to the bee is measured
     /// from (`:364`, `:428`).
     pub at: Pos,
-    /// `building.getBuildingLevel()` (`:134`, `:756`): the bee budget is
-    /// `level * BEES_PER_LEVEL`.
+    /// `building.getBuildingLevel()` (`:134`): the bee budget is
+    /// `level * BEES_PER_LEVEL`. It is the only building-level read of this trade —
+    /// `getToolSlot` asks `getMaxEquipmentLevel()` instead (`:527`).
     pub building_level: i32,
     /// `building.getHarvestTypes()` (`:164`), default honeycomb.
     pub harvest_type: HarvestType,
@@ -473,15 +515,27 @@ pub struct BeekeeperFacts {
     /// `equipItem(..., new ItemStack(Items.GLASS_BOTTLE))` can find one (`:352`, `:384`).
     pub has_bottle: bool,
     /// `equipBreedItem(MAIN_HAND)` can put a flower of the hut's list in the worker's
-    /// hand (`:559-569`): `findFirstSlotInItemHandlerWith(inventory, flowersModule
-    /// ::isItemInList)` returned a slot (`:565`).
+    /// hand (`:559-569`). **The gate is a stack of at least
+    /// [`super::beekeeper::NUM_OF_FLOWERS_TO_BREED`] flowers, not one flower**:
+    /// `equipBreedItem` starts with
+    /// `checkIfRequestForTagExistOrCreateAsync(ItemTags.FLOWERS, 2)` (`:561`), whose rule
+    /// is `hasItemInItemHandler(inv, stack -> stack.is(tag) && stack.getCount() >= count)`
+    /// — a transfer of two from the hut also satisfies it
+    /// (`AbstractEntityAIBasic.java:1764-1772`). A caller that sets this on a single
+    /// flower makes the beekeeper breed where Java answers `START_WORKING` (`:296-299`).
     pub has_flower: bool,
     /// `getBeesInHives()` (`:144-154`): the sum of every hive's occupant count.
     pub bees_in_hives: i32,
-    /// `building.getHives()` (`:316`), in the order the hut lists them.
+    /// `building.getHives()` (`:316`), in the order the caller lists them. Java's own
+    /// order is a `HashSet`'s (`core/colony/buildings/workerbuildings/BuildingBeekeeper
+    /// .java:65`, copied at `:149-152`), i.e. unspecified: "the first full hive" is any
+    /// full hive, and only the caller decides which.
     pub hives: Vec<Hive>,
     /// `searchForAnimals(world, building)` (`:228`, `:270`): every bee within
-    /// `HIVE_BEE_RADIUS` of a hive.
+    /// `HIVE_BEE_RADIUS` of a hive. Java builds one box per hive and flat-maps them
+    /// (`:593-600`), so a bee in two boxes is listed twice; a caller that wants Java's
+    /// counts exactly should keep the duplicates, `hasMaxAnimals` reads `.size()`
+    /// (`:133`).
     pub bees: Vec<Bee>,
     /// `getPrimarySkillLevel()` (`:399`): how likely the bees are to be angered.
     pub primary_skill: i32,
@@ -561,14 +615,23 @@ pub enum CraftedResult {
     /// (`:389-390`).
     Adventure(AdventureToken),
     /// A `BlockItem` (`:516-553`): its loot table is rolled once per item, with a tool.
+    /// A `count` of zero is an empty stack, which Java skips entirely (`:513`).
     Block {
         /// `currStack.getCount()` (`:525`).
         count: u32,
         /// `findTool(...).getItem() instanceof TieredItem` (`:521`): without a tiered
         /// tool the whole stack costs one `TICK_DELAY` and drops nothing (`:549-553`).
         has_tool: bool,
+        /// What the caller rolled from `world.getServer().getLootData()
+        /// .getLootTable(block.getLootTable())` for **one** mining (`:528`). Java rolls
+        /// that table once per mined item, inside the loop over `count` (`:525-531`), and
+        /// adds each roll, so `stay_in_nether` repeats this list `count` times. The port
+        /// does not roll a loot table, the same boundary as an adventure token's
+        /// [`AdventureToken::loot`].
+        loot: Vec<ProcessedItem>,
     },
     /// Any other item (`:555-560`): copied straight to the processed queue.
+    /// A `count` of zero is an empty stack, which Java skips entirely (`:513`).
     Plain {
         /// `currStack.getCount()` (`:559`).
         count: u32,
@@ -621,15 +684,17 @@ pub struct ProcessedItem {
 
 /// What the nether job carries between two ticks — the two queues and the flag.
 ///
-/// Java reference: `JobNetherWorker.craftedResults` (`JobNetherWorker.java:30`),
-/// `.processedResults` (`:35`) and `.citizenInNether` (`:40`, `:147-158`); the recipe
-/// slot is `AbstractEntityAICrafting.currentRecipeStorage`
+/// Java reference: `JobNetherWorker.citizenInNether` (`JobNetherWorker.java:25`),
+/// `.craftedResults` (`:30`) and `.processedResults` (`:35`), written and read by
+/// `setInNether` / `isInNether` (`:147-159`); the recipe slot is
+/// `AbstractEntityAICrafting.currentRecipeStorage`
 /// (`AbstractEntityAICrafting.java:98`), which `EntityAIWorkNether` sets at `:263` and
 /// clears at `:301`, `:648`, `:711`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetherMemory {
-    /// `citizenInNether` (`JobNetherWorker.java:40`): written `true` at
-    /// `EntityAIWorkNether.java:348` and `false` at `:199`, `:326`, `:646`.
+    /// `citizenInNether` (`JobNetherWorker.java:25`, set by `setInNether` `:147-151`):
+    /// written `true` at `EntityAIWorkNether.java:348` and `false` at `:199`, `:326`,
+    /// `:646`.
     pub in_nether: bool,
     /// `currentRecipeStorage != null` (`EntityAIWorkNether.java:260`).
     pub recipe_set: bool,
@@ -742,9 +807,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_unrecorded_position_is_air_and_an_unloaded_one_is_not() {
+    fn an_unrecorded_position_and_an_unloaded_one_both_read_as_air() {
         // Java reads the level (`EntityAIWorkNether.java:341`); this port reads what a
-        // hook wrote down, and silence is "nothing here".
+        // hook wrote down, and silence is "nothing here". A chunk that is not loaded is
+        // the same answer: `Level.getBlockState` gives `VOID_AIR`, which is not a portal
+        // and not solid, so `WorkBlock::Air` (`:78-84`).
         let mut blocks = WorkBlocks::new();
         assert_eq!(blocks.at(Pos::new(1, 2, 3)), WorkBlock::Air);
         blocks.set(Pos::new(1, 2, 3), WorkBlock::Portal);
@@ -754,10 +821,12 @@ mod tests {
         blocks.set(Pos::new(1, 2, 3), WorkBlock::Solid);
         assert_eq!(blocks.len(), 1);
         assert!(!blocks.at(Pos::new(1, 2, 3)).is_portal());
-        // Unloaded is a separate answer: `WorldUtil.isBlockLoaded`
-        // (`EntityAIWorkComposter.java:115`).
+        // Unloaded is a separate answer for a rule that reads a block entity
+        // (`WorldUtil.isBlockLoaded`, `EntityAIWorkComposter.java:115`), and it does not
+        // change what `at` reads.
         blocks.mark_unloaded(Pos::new(4, 5, 6));
         assert!(!blocks.is_loaded(Pos::new(4, 5, 6)));
+        assert_eq!(blocks.at(Pos::new(4, 5, 6)), WorkBlock::Air);
         assert!(blocks.is_loaded(Pos::new(1, 2, 3)));
     }
 
@@ -823,8 +892,9 @@ mod tests {
 
     #[test]
     fn the_nether_defaults_are_the_refusal_case() {
-        // The default has every trip input, no portal and no tool: a test that wants a
-        // trip must say so, and `MissingTool` is reachable from a bare default.
+        // The default has every trip input, **no tool missing** and no portal: the bare
+        // default is refused by `:238-244` (`NoPortal`), not by `:248-258`, because
+        // `missing_tools` is the list of absent tools and it starts empty.
         let facts = NetherFacts::default();
         assert!(facts.missing_tools.is_empty());
         assert!(facts.portal.is_none());

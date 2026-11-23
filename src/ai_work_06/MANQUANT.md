@@ -35,7 +35,7 @@ les quatorze cibles de `AbstractEntityAIBasic.java:204-259` sur
 
 **Coût — c'est le seul coût réel du module, et il est de temps, pas de justesse.**
 `setDelay(STUDY_DELAY)` (`EntityAIWorkResearcher.java:103`) **est enregistré** mais pas
-**dépensé** : `waitingForSomething` (`AbstractEntityAIBasic.java:496-517`) est une cible
+**dépensé** : `waitingForSomething` (`AbstractEntityAIBasic.java:497-517`) est une cible
 de la table de base. Un appelant qui ne fait tourner que la machine d'éducation voit un
 chercheur enchaîner une passe par 4 ticks machine au lieu d'une par minute. Un appelant qui
 fait tourner les deux tables — `JobAi` puis `EduAi` sur le **même** `WorldFacts` — retrouve
@@ -142,13 +142,20 @@ Stack(new ItemStack(Items.PAPER, PAPER_TO_REQUEST)))`,
 
 **Ce qui existe.** Rien de tel dans `host/` : la recherche et les requêtes sont des données
 du mod. Dans ce crate, les deux existent déjà :
-`crate::research::Progress::advance(tree, id, effects)` (`src/research/progress.rs:291-318`,
+`crate::research::Progress::advance(tree, id, effects)` (`src/research/progress.rs:291-317`,
 qui répond exactement le booléen dont `onSuccess` dépend) et `crate::requests`.
 
-**Fait à la place.** `Effect::AdvanceResearch { id, concludes }` et
-`Effect::RequestPaper { count }`. Le champ `concludes` est
-`progress + 1 >= ticks_total` (`LocalResearch.java:56-75`, `InProgress::next_concludes`), et
+**Fait à la place.** `Effect::Studied { xp, research: Some(ResearchAdvance { id, concludes }) }`
+et `Effect::RequestPaper { count }`. Le champ `concludes` est
+`progress + 1 >= ticks_total` (`LocalResearch.java:55-73`, `InProgress::next_concludes`), et
 un test le tient ; l'appelant n'a plus qu'à passer l'`id` à `Progress::advance`.
+
+**Ce que cette section ne couvre pas, et qui compte.** Le chercheur n'est **pas** le seul
+avanceur de recherche : `BuildingUniversity.onColonyTick` (`:131-156`) avance lui aussi
+un point par chercheur assigné, tous les 500 ticks de colonie (`Colony.java:409`), sans
+regarder la mana. Le port ne le porte pas — c'est une horloge de bâtiment, pas une
+décision d'IA — mais un appelant qui branche `Effect::Studied` sur `Progress::advance`
+sans brancher `onColonyTick` fera avancer la recherche **plus lentement** que le jeu.
 
 **Coût.** Aucun : c'est le découpage que `src/research/mod.rs:60-64` annonce déjà (« Java's
 researcher picks any in-progress research at random … `progress::Progress::advance` takes

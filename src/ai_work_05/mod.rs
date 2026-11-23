@@ -20,12 +20,16 @@
 //! `crafting/AbstractEntityAIRequestSmelter.java` (`:71-82`, sept cibles de plus).
 //!
 //! **Où ces deux tables sont déjà portées.** `crate::ai_build::crafter` porte
-//! `AbstractEntityAICrafting` en entier (ses six cibles, les quatre sorties de
-//! `getRecipe`, les sept de `craft`, la formule de durée) et c'est stable : c'est le
-//! module auquel ce fichier se raccorde. La table du `RequestSmelter` est écrite par
-//! des modules voisins en cours d'écriture (`src/ai_work_01`, `_02`, `_03`) ; ce
-//! module **n'en ajoute pas une quatrième copie** — voir [`crafting_shop`], qui porte
-//! ce que ces deux métiers ont **en propre** et rend la main pour le reste.
+//! `AbstractEntityAICrafting` en entier (ses six cibles, les **huit** sorties de
+//! `getRecipe` — l'enum `Recipe` —, les **huit** de `craft` — l'enum `Craft` —, la
+//! formule de durée) et c'est stable : c'est le module auquel ce fichier se raccorde.
+//! Les deux chiffres sont mesurés sur `src/ai_build/crafter.rs` (`Recipe` à `:496`,
+//! `Craft` à `:663`) et un test d'ici les épingle
+//! (`the_crafter_carries_eight_recipe_outputs_and_eight_craft_outputs`), parce qu'un
+//! « quatre » et un « sept » y ont longtemps traîné. La table du `RequestSmelter` est
+//! écrite par des modules voisins en cours d'écriture (`src/ai_work_01`, `_02`, `_03`) ;
+//! ce module **n'en ajoute pas une quatrième copie** — voir [`crafting_shop`], qui
+//! porte ce que ces deux métiers ont **en propre** et rend la main pour le reste.
 //!
 //! ## Ce que ce module porte
 //!
@@ -53,7 +57,8 @@
 //! `crate::ai::worker::register_base`, sur `crate::ai::state::WorkerState`. Une
 //! `Machine<S, F>` ne peut pas en contenir une autre (deux types d'état, deux types de
 //! faits), donc [`pupil`] déclare les trois états de base où Java renvoie l'écolier et
-//! les trois retours vers `IDLE` : c'est le même pont que `crate::ai_gather`.
+//! la sortie de chacun, avec la cadence et la condition de la cible Java : c'est le
+//! même pont que `crate::ai_gather`.
 //!
 //! ```ignore
 //! use ai_work_05::{PupilAi, PupilFacts, PupilScene, PupilState, Seat};
@@ -80,11 +85,11 @@ use crate::jobs::job::Job;
 
 pub use crafting_shop::{
     active_fuels, bench_machine, chain, check_gate, delta, job_sounds, machine, Chain, Errand,
-    ErrandGuard, FuelRefusal, FurnaceRecipe, GateRefusal, PreGuard, RecipeGate, RecipePath,
-    SoundRequest, TradeDelta, ACCELERATE_TICKS, BASE_XP_GAIN, BURNING_WAIT_TICKS,
-    CRAFTING_TARGETS, ERRAND_ORDER, FUEL_CHECK_TICKS, FURNACE_VISIT_TICKS, LEFTOVER_CHECK_TICKS,
-    NO_FURNACES_MESSAGE, NO_FUEL_MESSAGE, NO_FURNACE_DELAY, PRE_GUARDS, STACKSIZE,
-    STONEMASON_TAG, STONE_SMELTERY_TAG,
+    ErrandGuard, FuelRefusal, FurnaceRecipe, GateRefusal, GateTags, PreGuard, RecipeGate,
+    RecipePath, SoundRequest, TagVerdict, TradeDelta, ACCELERATE_TICKS, BASE_XP_GAIN,
+    BURNING_WAIT_TICKS, CRAFTING_TARGETS, ERRAND_ORDER, FUEL_CHECK_TICKS, FURNACE_VISIT_TICKS,
+    LEFTOVER_CHECK_TICKS, NO_FURNACES_MESSAGE, NO_FUEL_MESSAGE, NO_FURNACE_DELAY, PRE_GUARDS,
+    STACKSIZE, STONEMASON_KEY, STONEMASON_TAGS, STONE_SMELTERY_KEY, STONE_SMELTERY_TAGS,
 };
 pub use facts::{PupilFacts, PupilMemory, PupilScene, Seat};
 pub use pupil::{
@@ -193,7 +198,7 @@ impl Trade {
             Trade::Pupil => &[
                 "AbstractEntityAIBasic.java:204-259",
                 "AbstractEntityAIInteract.java:110-113",
-                "EntityAIWorkPupil.java:72-79",
+                "EntityAIWorkPupil.java:72-78",
             ],
         }
     }

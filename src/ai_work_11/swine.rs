@@ -49,7 +49,7 @@ use crate::ai_work_09::Decision;
 
 use super::facts::{Scene, SwineFacts, TradeJob};
 use super::state::{Refusal, TradeState};
-use super::{add_target, STANDARD_DELAY, TICKS_SECOND};
+use super::{add_target, TICKS_SECOND};
 
 /// `AbstractEntityAIHerder.BUTCHERING_ATTACK_DAMAGE` (`:71`) : les dégâts de la classe
 /// mère, que **l'éleveur de porcs ne garde pas** — voir [`butchering_attack_damage`].
@@ -113,7 +113,7 @@ pub fn render_meta(idle: bool, carrot_in_inventory: bool) -> String {
     meta
 }
 
-/// `BuildingSwineHerder.canEat` (`BuildingSwineHerder.java:59-66`) : la carotte n'est pas
+/// `BuildingSwineHerder.canEat` (`BuildingSwineHerder.java:54-62`) : la carotte n'est pas
 /// de la nourriture pour un éleveur de porcs — c'est son item d'accouplement, et le
 /// laisser la manger viderait l'enclos. Tout le reste passe par `super.canEat`.
 pub fn can_eat(item_is_carrot: bool) -> bool {
@@ -310,46 +310,52 @@ pub fn register(machine: &mut Machine<TradeState, Scene>) {
     register_handover(machine);
 }
 
-/// Les quatre chemins de retour d'un état de base vers `IDLE`.
+/// Les quatre chemins de retour d'un état de base vers le sien.
 ///
 /// `crate::ai_work_09::register_handover` les porte déjà pour ses trois métiers ; ce
 /// module ayant un type d'état différent, il doit les redire — quatre lignes, avec les
-/// mêmes sources — sinon un `INVENTORY_FULL` serait un piège
-/// (`BasicStateMachine.java:220-228`) au lieu d'un retour.
+/// mêmes sources **et les mêmes cadences**, qui ne sont pas `STANDARD_DELAY` :
+/// `20` (`:226`), `40` (`:238`), `20` (`:251`), `20` (`:242`).
 fn register_handover(machine: &mut Machine<TradeState, Scene>) {
-    let idle = TradeState::Herd(HerdState::Base(WorkerState::Idle));
-    // `afterDump` (`AbstractEntityAIBasic.java:1213-1222`) : un éleveur dont le sac est
-    // plein (`:411-416`) revient de `INVENTORY_FULL` en `IDLE`.
+    let start_working_state = TradeState::Herd(HerdState::Base(WorkerState::StartWorking));
+    // `new AITarget(INVENTORY_FULL, this::dumpInventory, 20)` (`:226`), dont la dernière
+    // ligne est l'`afterDump()` qui répond `IDLE` (`:1213-1222`). Cadence **20**, pas 5.
     machine.add(crate::ai::Transition::goto(
         TradeState::Herd(HerdState::Base(WorkerState::InventoryFull)),
-        idle,
+        TradeState::Herd(HerdState::Base(WorkerState::Idle)),
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:226,:1213-1222",
+        TICKS_SECOND,
     ));
-    // `waitForRequests` (`:238`, `:605-640`).
+    // `new AITarget(NEEDS_ITEM, this::waitForRequests, 40)` (`:238`), qui rend `IDLE`
+    // par `afterRequestPickUp()` (`:736-739`). Cadence **40**, la seule du module.
     machine.add(crate::ai::Transition::goto(
         TradeState::Herd(HerdState::Base(WorkerState::NeedsItem)),
-        idle,
+        TradeState::Herd(HerdState::Base(WorkerState::Idle)),
         "waitForRequests",
-        "AbstractEntityAIBasic.java:238",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:238,:736-739",
+        crate::ai_work_09::WAIT_FOR_REQUESTS_DELAY,
     ));
-    // `bePaused` (`:251`) : le joueur relance.
+    // `new AITarget(PAUSED, () -> !this.isPaused(), () -> IDLE, TICKS_SECOND)` (`:251`) :
+    // c'est **cette** cible qui quitte `PAUSED` quand le joueur relance. La voisine
+    // `bePaused` (`:255`, cadence 10) fait flâner le citoyen et rend `null`
+    // (`:1851-1870`) : elle ne change jamais d'état, elle n'est donc pas une sortie.
     machine.add(crate::ai::Transition::goto(
         TradeState::Herd(HerdState::Base(WorkerState::Paused)),
-        idle,
-        "bePaused",
+        TradeState::Herd(HerdState::Base(WorkerState::Idle)),
+        "resumeFromPause",
         "AbstractEntityAIBasic.java:251",
         TICKS_SECOND,
     ));
-    // `getNeededItem` (`:242`, `:323-326`).
+    // `new AITarget(GATHERING_REQUIRED_MATERIALS, this::getNeededItem, TICKS_SECOND)`
+    // (`:242`) finit sur `getStateAfterPickUp()` : `START_WORKING` (`:323-326`), que
+    // l'éleveur ne surcharge pas. **Pas `IDLE`** — et cadence **20**, pas 5.
     machine.add(crate::ai::Transition::goto(
         TradeState::Herd(HerdState::Base(WorkerState::GatheringRequiredMaterials)),
-        idle,
-        "getNeededItem",
-        "AbstractEntityAIBasic.java:242",
-        STANDARD_DELAY,
+        start_working_state,
+        "getStateAfterPickUp",
+        "AbstractEntityAIBasic.java:242,:323-326",
+        TICKS_SECOND,
     ));
 }
 
@@ -389,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_pig_herder_does_not_eat_its_breeding_item() {
-        // `BuildingSwineHerder.java:59-66`.
+        // `BuildingSwineHerder.java:54-62`.
         assert!(!can_eat(true), "la carotte est exclue");
         assert!(can_eat(false), "le reste passe par super.canEat");
     }
@@ -413,5 +419,52 @@ mod tests {
         // `AbstractEntityAIHerder.java:152-156`, que la classe du porc ne surcharge pas.
         assert_eq!(actions_until_dumping(), 10);
         assert_eq!(actions_until_dumping(), herder::ACTIONS_FOR_DUMP);
+    }
+
+    #[test]
+    fn the_four_base_handovers_use_the_java_s_targets_and_rates() {
+        // `AbstractEntityAIBasic.java:226` (20), `:238` (40), `:251` (20), `:242` (20) :
+        // aucune des quatre n'est `STANDARD_DELAY`, et la dernière ne rend pas `IDLE`.
+        let ai = super::super::TradeAi::new(super::super::Trade::SwineHerder);
+        let machine = ai.machine();
+        let rate = |rule: &str| {
+            machine
+                .transitions()
+                .iter()
+                .find(|transition| transition.rule == rule)
+                .unwrap_or_else(|| panic!("{rule} manque"))
+                .tick_rate
+        };
+        assert_eq!(rate("afterDump"), 20, "`:226` `new AITarget(INVENTORY_FULL, …, 20)`");
+        assert_eq!(
+            rate("waitForRequests"),
+            40,
+            "`:238` : `new AITarget(NEEDS_ITEM, this::waitForRequests, 40)`"
+        );
+        assert_eq!(rate("resumeFromPause"), 20, "`:251` est en `TICKS_SECOND`");
+        assert_eq!(rate("getStateAfterPickUp"), 20, "`:242` est en `TICKS_SECOND`");
+        // `bePaused` (`:255`) rend `null` : elle ne sort d'aucun état, elle n'est pas ici.
+        assert!(
+            !machine
+                .transitions()
+                .iter()
+                .any(|transition| transition.rule == "bePaused"),
+            "`bePaused` (`:255`, cadence 10) ne change jamais d'état"
+        );
+        // Et `GATHERING_REQUIRED_MATERIALS` rend `START_WORKING` (`:323-326`), pas `IDLE`.
+        let pickup = machine
+            .transitions()
+            .iter()
+            .find(|transition| transition.rule == "getStateAfterPickUp")
+            .expect("getStateAfterPickUp");
+        match pickup.action {
+            crate::ai::Action::Fixed(to) => assert_eq!(
+                to,
+                Some(TradeState::Herd(HerdState::Base(
+                    WorkerState::StartWorking
+                )))
+            ),
+            _ => panic!("un retour d'état de base est une constante"),
+        }
     }
 }

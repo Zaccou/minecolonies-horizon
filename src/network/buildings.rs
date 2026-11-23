@@ -10,7 +10,7 @@
 //! — and every one inherits the same two rules: a gate of `MANAGE_HUTS`
 //! (`AbstractColonyServerMessage.java:60-64`) and a **five-block** range
 //! (`AbstractBuildingServerMessage.java:70-73`), shorter than the fifteen a
-//! location-only message gets (`IRangeRestrictedPacket.java:11`).
+//! location-only message gets (`IRangeRestrictedPacket.java:13`).
 //!
 //! **The envelope is why these are cheap to port and dangerous to fake.** A
 //! message here says "this hut" and then one value; the hut is found by position
@@ -778,9 +778,11 @@ impl Message for TriggerSetting {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
         super::common::envelope(&mut data, &self.dimension, self.colony_id);
+        // `TriggerSettingMessage.java:79-84`: the module id first, then the key, the
+        // factory-serialized value, and the building position.
+        data.insert("moduleID".into(), int(self.module_id));
         data.insert("key".into(), text(&self.key));
         data.insert("value".into(), super::common::bytes(&self.value));
-        data.insert("moduleID".into(), int(self.module_id));
         data.insert("buildingPos".into(), position(self.building_pos));
         data
     }

@@ -155,10 +155,15 @@ impl ToolKind {
     /// `[min, max]`.
     ///
     /// Java's answer is `ItemStackUtils.hasEquipmentLevel(stack, type, min, max)`
-    /// (`api/colony/requestsystem/requestable/Tool.java:172-188`): the lower and
-    /// upper bounds are **inclusive**, and a hand-level (`-1`) item fails a `0`
-    /// floor. The port has no stack, so this is the comparison alone — what a
-    /// later hook will call once it has one.
+    /// (`api/colony/requestsystem/requestable/Tool.java:181`): the lower and upper
+    /// bounds are **inclusive**, and a hand-level (`-1`) item fails a `0` floor.
+    ///
+    /// **`level` must be the *effective* level**, not the bare tier: Java adds the
+    /// item's best enchantment, minus one, floored at zero, before comparing
+    /// (`verifyEquipmentLevel`, `ItemStackUtils.java:264-271`, with
+    /// `getMaxEnchantmentLevel` at `:279-300`). The port has no stack, so it cannot
+    /// compute that term and takes it from the caller — a caller that hands in the
+    /// tier of an enchanted pickaxe is answering a different question than Java's.
     pub fn accepts(self, level: i32, min: i32, max: i32) -> bool {
         level >= min && level <= max
     }
@@ -231,16 +236,24 @@ pub fn request(kind: ToolKind, building_level: i32, max_building_level: i32) -> 
 /// The quality a tool level names.
 ///
 /// `Compatibility.LEVEL_TO_TIER` has **six** slots for 0..=5
-/// (`api/compatibility/Compatibility.java:46-49`) and the last two are both
+/// (`api/compatibility/Compatibility.java:47-49`) and the last two are both
 /// netherite: level 5 is only reachable through `durabilityBasedLevel`, which
 /// clamps `maxDamage / vanillaDurability` to `5` (`ModEquipmentTypes.java:107`,
-/// `:196-206`). `None` below `0`: a hand is not a quality.
+/// `:196-206`).
+///
+/// **Java's lookup clamps, it does not index**:
+/// `LEVEL_TO_TIER[Math.min(Math.max(level, 0), LEVEL_TO_TIER.length - 1)]`
+/// (`Compatibility.java:51-54`), so a level above five names netherite rather than
+/// nothing. The one level that has no quality is the **hand**, `-1`
+/// (`EquipmentLevelConstants.java:14`), which Java never feeds to that lookup —
+/// it is the port's own guard, and it is why the enum below starts at `0`.
 pub fn quality(level: i32) -> Option<&'static str> {
     const NAMES: [&str; 6] = ["wood", "stone", "iron", "diamond", "netherite", "netherite"];
     if level < 0 {
         return None;
     }
-    NAMES.get(level as usize).copied()
+    let index = (level as usize).min(NAMES.len() - 1);
+    NAMES.get(index).copied()
 }
 
 #[cfg(test)]
@@ -363,6 +376,12 @@ mod tests {
             Some("netherite"),
             "the sixth slot repeats the fifth"
         );
-        assert_eq!(quality(6), None, "and there is no seventh");
+        // Java clamps at `LEVEL_TO_TIER.length - 1` instead of indexing past the
+        // end (`Compatibility.java:51-54`), so a level above five still names
+        // netherite. The port keeps the clamp — a diamond tool of a mod that
+        // reports level 7 is not "no tier at all".
+        assert_eq!(quality(6), Some("netherite"), "clamped, not absent");
+        assert_eq!(quality(99), Some("netherite"));
+        assert_eq!(quality(i32::MAX), Some("netherite"));
     }
 }

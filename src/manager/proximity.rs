@@ -4,7 +4,7 @@
 //! (`isFarEnoughFromColonies`), `:566-571` (`getMinimumDistanceBetweenTownHalls`),
 //! `core/util/ChunkDataHelper.java:135-139` (the box a colony claims, and the
 //! doubled box a deletion releases), `:174-207` (`canClaimChunksInRange`),
-//! `:218-262` (the ceiling on a building's claim) and
+//! `:218-269` (the ceiling on a building's claim) and
 //! `api/util/BlockPosUtil.java:453-481` (the distances).
 //!
 //! **Three of these four numbers already exist** in `crate::founding::Rules` (the
@@ -34,7 +34,7 @@ use super::claims::Chunk;
 pub enum Reach {
     /// The chunk is further from the colony's centre than `maxColonySize` chunks.
     /// Both numbers are **squared chunk distances**, which is what Java compares
-    /// (`BlockPosUtil.chunkDistanceSquared`, `:487-492`), and they are `i64` because
+    /// (`BlockPosUtil.chunkDistanceSquared`, `:1237-1242`), and they are `i64` because
     /// two far-apart chunk coordinates squared do not fit an `i32`.
     TooFarFromCentre { chunk: Chunk, distance: i64, max: i64 },
 }

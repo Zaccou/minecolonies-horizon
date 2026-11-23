@@ -1,9 +1,10 @@
 //! How long one block takes: the mining delay, the placing delay, and the hits a
 //! crafter needs before its recipe fires.
 //!
-//! Java reference: `AbstractEntityAIInteract.java:308-343` (the mining delay and
-//! its two branches), `EntityAIStructureBuilder.java:278-282` (the builder's speed
-//! buff, applied **after** the parent truncated), `AbstractEntityAIStructure.java:
+//! Java reference: `AbstractEntityAIInteract.java:308-343` (the mining delay and its
+//! three branches: the empty main hand at `:317-320`, PvP mode at `:322-324`, and the
+//! skill formula at `:334-343`), `EntityAIStructureBuilder.java:278-282` (the
+//! builder's speed buff, applied **after** the parent truncated), `AbstractEntityAIStructure.java:
 //! 531-532` (the placing delay set at the end of every structure step),
 //! `AbstractEntityAIStructure.java:86` (`BUILD_BLOCK_DELAY`),
 //! `CitizenConstants.java:261` (`PROGRESS_MULTIPLIER`) and
@@ -14,21 +15,27 @@
 //! formula of its own, and all three are *integer* formulas written in Java: the
 //! order of the truncations is part of the answer, not a rounding detail. Java
 //! computes `(int)(a / b * c)`, and `a / b` is already an `int` division in
-//! `place_ticks` (`:532`) — so `place_level = 19` gives 7, not the 7.89 a
-//! calculator says. A port that used doubles and truncated at the end would quietly
-//! make every builder 12 % faster at the top of the scale. Every function below
-//! therefore says **where** the truncation happens.
+//! `place_ticks` (`:532`) — so `place_level = 19` gives 7, not the 7.8 a calculator
+//! says. The order of the two truncations matters on the *odd* levels, where
+//! `getPlaceSpeedLevel() / 2` loses a half the double version would keep: level 11 is
+//! `150 / (5 + 10) = 10` with Java's `int` halves, and `150 / (5.5 + 10) = 9` with
+//! doubles. Every function below therefore says **where** the truncation happens, and
+//! the tests pin one level of each parity instead of trusting a percentage.
 //!
-//! **The two numbers that look like bugs, copied as they are.**
+//! **The three numbers that look like bugs, copied as they are.**
 //!
-//! - `getBlockMiningTime` in PvP mode answers a flat `BLOCK_MINING_DELAY / 2` —
-//!   250 ticks — whatever the block, the tool or the level (`:322-324`). The
-//!   hardness is never read. It is the server's "fast mining" switch and it is not
-//!   this port's business to make it clever.
+//! - `getBlockMiningTime` reads the main hand **before** anything else: with nothing
+//!   in it, the delay is the block's own destroy speed (`:317-320`) — no level, no
+//!   research, no PvP switch.
+//! - In PvP mode it answers a flat `BLOCK_MINING_DELAY / 2` — 250 ticks — whatever
+//!   the block, the tool or the level (`:322-324`). The hardness is never read. It is
+//!   the server's "fast mining" switch and it is not this port's business to make it
+//!   clever.
 //! - `craft_hits` divides an `int` **before** multiplying: `10 / n * 3`
-//!   (`AbstractEntityAICrafting.java:737`). From skill level 18 on, `10 / (18 / 2 +
-//!   1) = 10 / 19 = 0`, so the crafter needs **zero** hits and the recipe fires on
-//!   the first `CRAFT` tick. That is what Java does; the test
+//!   (`AbstractEntityAICrafting.java:737`). The divisor is `level / 2 + 1`, so it
+//!   passes 10 at craft speed level 20: `10 / 11 = 0`, and from there the crafter
+//!   needs **zero** hits and the recipe fires on the first `CRAFT` tick (level 18
+//!   still gives `10 / 10 * 3 = 3`). That is what Java does; the test
 //!   `the_craft_progress_is_an_integer_division_and_can_reach_zero` holds it.
 //!
 //! **What is not here.** The delay *machine*: `setDelay` stores a counter and
@@ -92,7 +99,7 @@ pub const HITTING_TIME: u32 = 3;
 
 /// Where the numbers above come from, as one string, so a log line or a doc page
 /// can print the provenance instead of restating it.
-pub const SOURCE: &str = "AbstractEntityAIInteract.java:100,:54,:322-324 · \
+pub const SOURCE: &str = "AbstractEntityAIInteract.java:100,:54,:317-324 · \
 AbstractEntityAIStructure.java:86,:531-532 · CitizenConstants.java:261 · \
 EntityAIStructureBuilder.java:45,:278-282 · AbstractEntityAICrafting.java:73-88,:734-738";
 
@@ -112,7 +119,8 @@ pub enum Refusal {
     /// caller skipped that guard.
     Unbreakable { hardness: f64 },
     /// A tool whose `getDestroySpeed` is zero would divide the formula by zero
-    /// (`:339-341`).
+    /// (`:339-341`). An empty main hand never reaches this test — `:317` answers
+    /// first — so this is a caller handing over a tool of speed 0.
     ToolSpeedNotPositive { tool_speed: f64 },
     /// A skill level below zero. Java's skill handler never reports one
     /// (`AbstractEntityAIBasic.getPrimarySkillLevel`); a fact that does is a broken
@@ -169,6 +177,12 @@ pub struct MiningTime {
     /// `this instanceof EntityAIStructureBuilder` (`EntityAIStructureBuilder.java:
     /// 278-282`): the builder halves the answer of its parent.
     pub builder_buff: bool,
+    /// `worker.getMainHandItem() == null` (`:317`): the hand is empty, so the delay is
+    /// the block's destroy speed and no formula runs at all. Default `false` — on
+    /// 1.20.1 `getMainHandItem()` answers `ItemStack.EMPTY`, never `null`, so Java's
+    /// branch is a guard the game does not reach; the fact stays because the branch is
+    /// in the method the port copies.
+    pub empty_hand: bool,
 }
 
 impl Default for MiningTime {
@@ -182,6 +196,7 @@ impl Default for MiningTime {
             pvp: false,
             reduction: 0.0,
             builder_buff: false,
+            empty_hand: false,
         }
     }
 }
@@ -189,52 +204,67 @@ impl Default for MiningTime {
 /// `getBlockMiningTime` (`AbstractEntityAIInteract.java:315-325`) followed by the
 /// builder's override (`EntityAIStructureBuilder.java:278-282`).
 ///
-/// The order is Java's, and it matters twice:
+/// The order is Java's, and it matters four times:
 ///
-/// 1. PvP mode answers `BLOCK_MINING_DELAY / 2` and **stops** (`:322-324`): the
+/// 1. An **empty main hand** answers the block's own destroy speed and stops
+///    (`:317-320`): the level, the research and the PvP switch are not read.
+/// 2. PvP mode answers `BLOCK_MINING_DELAY / 2` and **stops** (`:322-324`): the
 ///    hardness, the tool and the level are not read at all.
-/// 2. Otherwise the formula is `500 × 0.85^(level/2) × hardness / tool_speed ×
+/// 3. Otherwise the formula is `500 × 0.85^(level/2) × hardness / tool_speed ×
 ///    (1 - reduction)` (`:338-342`), truncated once as a whole.
-/// 3. A builder then halves the **truncated** integer (`:281`). For a halving the
-///    two truncations agree, so the test asserts the composition rather than the
-///    order — and says so.
+/// 4. A builder then halves the **truncated** integer (`:281`) — and it halves
+///    whichever of the three answers it got, because Java's override multiplies the
+///    return value of `super`, not the formula. For a halving the two truncations
+///    agree, so the test asserts the composition rather than the order — and says so.
 pub fn mining_ticks(time: MiningTime) -> Result<u32, Refusal> {
-    // `:322-324` first: PvP mode never looks at the block.
-    if time.pvp {
-        return Ok(BLOCK_MINING_DELAY / PVP_DIVISOR);
-    }
-    if time.hardness < 0.0 {
-        // Vanilla's "unbreakable" sentinel; `:160-166` is where the AI refuses it.
-        return Err(Refusal::Unbreakable {
-            hardness: time.hardness,
-        });
-    }
-    if time.tool_speed <= 0.0 {
-        return Err(Refusal::ToolSpeedNotPositive {
-            tool_speed: time.tool_speed,
-        });
-    }
-    if time.break_level < 0 {
-        return Err(Refusal::NegativeLevel {
-            level: time.break_level,
-        });
-    }
-    if !(0.0..=1.0).contains(&time.reduction) {
-        return Err(Refusal::ReductionOutOfRange {
-            strength: time.reduction,
-        });
-    }
-    // `getBreakSpeedLevel() / 2.0` (`:338`) — a double division, unlike the placing
-    // skill's `placeLevel / 2` (`AbstractEntityAIStructure.java:532`).
-    let exponent = f64::from(time.break_level) / 2.0;
-    let factor = LEVEL_MODIFIER.powf(exponent);
-    // One truncation, at the end, as Java's single `(int)` cast (`:338`).
-    let ticks =
-        f64::from(BLOCK_MINING_DELAY) * factor * time.hardness / time.tool_speed * (1.0 - time.reduction);
-    let ticks = ticks as u32;
+    // `:317-320` first: an empty hand has no tool speed to divide by.
+    let ticks = if time.empty_hand {
+        if time.hardness < 0.0 {
+            // Same sentinel as below: `:160-166` is where the AI refuses to mine.
+            return Err(Refusal::Unbreakable {
+                hardness: time.hardness,
+            });
+        }
+        time.hardness as u32
+    } else if time.pvp {
+        // `:322-324` next: PvP mode never looks at the block.
+        BLOCK_MINING_DELAY / PVP_DIVISOR
+    } else {
+        if time.hardness < 0.0 {
+            // Vanilla's "unbreakable" sentinel; `:160-166` is where the AI refuses it.
+            return Err(Refusal::Unbreakable {
+                hardness: time.hardness,
+            });
+        }
+        if time.tool_speed <= 0.0 {
+            return Err(Refusal::ToolSpeedNotPositive {
+                tool_speed: time.tool_speed,
+            });
+        }
+        if time.break_level < 0 {
+            return Err(Refusal::NegativeLevel {
+                level: time.break_level,
+            });
+        }
+        if !(0.0..=1.0).contains(&time.reduction) {
+            return Err(Refusal::ReductionOutOfRange {
+                strength: time.reduction,
+            });
+        }
+        // `getBreakSpeedLevel() / 2.0` (`:338`) — a double division, unlike the
+        // placing skill's `placeLevel / 2` (`AbstractEntityAIStructure.java:532`).
+        let exponent = f64::from(time.break_level) / 2.0;
+        let factor = LEVEL_MODIFIER.powf(exponent);
+        // One truncation, at the end, as Java's single `(int)` cast (`:338`).
+        let ticks = f64::from(BLOCK_MINING_DELAY) * factor * time.hardness
+            / time.tool_speed
+            * (1.0 - time.reduction);
+        ticks as u32
+    };
     if time.builder_buff {
         // `(int) (super.getBlockMiningTime(state, pos) * SPEED_BUFF_0)`
-        // (`EntityAIStructureBuilder.java:281`).
+        // (`EntityAIStructureBuilder.java:281`) — `super` is the whole method above,
+        // so the PvP constant and the empty-hand answer are halved too.
         Ok((f64::from(ticks) * SPEED_BUFF_0) as u32)
     } else {
         Ok(ticks)
@@ -356,7 +386,9 @@ mod tests {
     }
 
     /// `:322-324`: PvP mode is a flat `BLOCK_MINING_DELAY / 2`, and it is checked
-    /// *before* anything else — so a negative hardness is not even looked at.
+    /// *before* anything else — so a negative hardness is not even looked at. A
+    /// **builder** still halves that constant (`EntityAIStructureBuilder.java:281`,
+    /// which multiplies what `super` returned), hence 125 and not 250.
     #[test]
     fn pvp_mode_is_a_flat_250_ticks_whatever_the_block() {
         let pvp = MiningTime {
@@ -365,10 +397,18 @@ mod tests {
             break_level: -5,
             pvp: true,
             reduction: 7.0,
-            builder_buff: true,
+            ..MiningTime::default()
         };
         assert_eq!(mining_ticks(pvp), Ok(250));
         assert_eq!(mining_ticks(MiningTime { pvp: true, ..MiningTime::default() }), Ok(250));
+        assert_eq!(
+            mining_ticks(MiningTime {
+                builder_buff: true,
+                ..pvp
+            }),
+            Ok(125),
+            "`super.getBlockMiningTime(...) * SPEED_BUFF_0` applies to the PvP constant too"
+        );
     }
 
     /// Vanilla's `-1` hardness is refused instead of becoming a negative delay; the
@@ -455,6 +495,50 @@ mod tests {
         assert_eq!(place_ticks(2, 0.5), Ok(6));
         assert_eq!(place_ticks(0, 0.5), Ok(7)); // 15 × 0.5
         assert_eq!(place_ticks(0, 1.0), Ok(0)); // fully researched
+    }
+
+    /// `:317-320`: an empty main hand answers the block's own destroy speed — no
+    /// level, no research, and **not** the PvP switch, because Java tests the hand
+    /// first. The `(int)` cast truncates, the builder's halving still applies
+    /// (`EntityAIStructureBuilder.java:281`), and the unbreakable sentinel is still
+    /// refused instead of being cast to a huge `u32`.
+    #[test]
+    fn an_empty_hand_answers_the_blocks_destroy_speed() {
+        let bare = MiningTime {
+            hardness: 3.0,
+            tool_speed: 0.0, // there is no tool to divide by
+            break_level: 12,
+            reduction: 0.5,
+            empty_hand: true,
+            ..MiningTime::default()
+        };
+        assert_eq!(mining_ticks(bare), Ok(3));
+        assert_eq!(mining_ticks(MiningTime { pvp: true, ..bare }), Ok(3));
+        assert_eq!(mining_ticks(MiningTime { hardness: 2.5, ..bare }), Ok(2));
+        assert_eq!(
+            mining_ticks(MiningTime {
+                builder_buff: true,
+                ..bare
+            }),
+            Ok(1)
+        );
+        assert_eq!(
+            mining_ticks(MiningTime {
+                hardness: -1.0,
+                ..bare
+            }),
+            Err(Refusal::Unbreakable { hardness: -1.0 })
+        );
+    }
+
+    /// `:532`: `getPlaceSpeedLevel() / 2` is an **`int`** division, so level 11
+    /// divides by 15 and answers 10 — a double would have divided by 15.5 and
+    /// answered 9. The odd levels are where the two disagree.
+    #[test]
+    fn the_placing_delay_halves_the_level_before_it_divides() {
+        assert_eq!(place_ticks(10, 0.0), Ok(10)); // 150 / (5 + 10)
+        assert_eq!(place_ticks(11, 0.0), Ok(10)); // 11 / 2 = 5, so 150 / 15
+        assert_eq!(place_ticks(12, 0.0), Ok(9)); // 150 / 16 = 9.375 → 9
     }
 
     /// `AbstractEntityAICrafting.java:737`: `10 / (level/2 + 1) * 3`, the division

@@ -48,8 +48,8 @@ use super::Refusal;
 // ---------------------------------------------------------------------------
 
 /// `ItemAssistantHammer`: the cooldown one use puts on the item, in ticks
-/// (`ItemAssistantHammer.java:236`), a quarter of a second — long enough that a
-/// held right click places five blocks a second, not twenty.
+/// (`ItemAssistantHammer.java:236`), a quarter of a second — so a held right
+/// click places four blocks a second, not twenty.
 pub const HAMMER_COOLDOWN: i32 = 5;
 
 /// `ItemAssistantHammer`: the wear of **one placed block**
@@ -108,7 +108,11 @@ pub const SCIMITAR_ATTACK_SPEED: f64 = -2.4;
 pub const PHARAO_DURABILITY: i32 = 384;
 
 /// `ItemPharaoScepter`: the arrow's velocity scale, `speed * 3.0F`
-/// (`ItemPharaoScepter.java:77`) — one and a half times vanilla's bow.
+/// (`ItemPharaoScepter.java:77`).
+///
+/// The literal is the mod's; whether vanilla's own `BowItem` also multiplies by
+/// `3.0F` is **`a verifier`** — no line of this tree carries `BowItem`, so the
+/// port states the number and claims no ratio against vanilla.
 pub const PHARAO_ARROW_VELOCITY: f64 = 3.0;
 
 /// The two scepters that state a durability: `durability(2)`, and no repair
@@ -145,8 +149,9 @@ pub struct Hammer {
     pub item: &'static str,
     /// `properties.durability(n)` (`ModItemsInitializer.java:66-68`).
     pub durability: i32,
-    /// The reach, i.e. the radius of the ball the hammer looks through
-    /// (`ItemAssistantHammer.java:69`, third constructor argument).
+    /// The reach, i.e. the radius of the ball the hammer looks through: the third
+    /// constructor argument, stored in `this.reach`
+    /// (`ItemAssistantHammer.java:72-75`), which the loop reads at `:238`.
     pub reach: i32,
     /// The material the name gives it.
     pub material: &'static str,
@@ -227,19 +232,30 @@ pub fn reach_points(reach: i32) -> i32 {
     count
 }
 
-/// Why a hammer may not assist — the three messages Java sends instead of placing
-/// (`ItemAssistantHammer.java:100-140`).
+/// Why a hammer may not assist — three of the five branches of
+/// `useOnBlock`/`placeBlock` that return without placing anything
+/// (`ItemAssistantHammer.java:83-192`).
+///
+/// **Two of the five Java outcomes are not here**, and they are the two that need
+/// a world: the blueprint that is not loaded yet, silently reloaded
+/// (`:102-106`) or refused with "notloaded" (`:162-168`), and the build that
+/// finds blocks to place but no item to place them with, refused with "noitems"
+/// (`:128`, `:183`). They are listed in `MANQUANT.md` §2, not modelled by a
+/// boolean.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: Java refuses for exactly three reasons, and each has its own message
+// exhaustive: the three refusals this module states, not the five Java outcomes
 pub enum AssistRefusal {
-    /// No colony claims this position: `view == null` (`:106`), and the permission
-    /// check that follows it.
+    /// No colony claims this position, or the player may not place blocks there:
+    /// `view == null || level == null || !hasPermission(player, PLACE_BLOCKS)`
+    /// (`:88-91`). **Silent** — Java sends no message on this branch.
     NotAColony,
-    /// Not a claimed work order of a builder: Java walks the work orders for a
-    /// claimed one whose building is a builder (`:110-116`).
+    /// No claimed work order of a builder covers this position: Java walks the
+    /// claimed orders, keeps the one whose building is a builder and whose
+    /// bounding box, inflated by 2, contains the clicked position
+    /// (`:94-101`), and says "onlyactive" when none matched (`:135-138`).
     NoBuilderOrder,
     /// The work order is still clearing: `stage == CLEAR || stage == CLEAR_NON_SOLIDS`
-    /// refuses with "not cleared" (`:155-160`).
+    /// refuses with "notcleared" (`:154-159`).
     StillClearing,
 }
 
@@ -287,7 +303,10 @@ pub struct ToolStats {
     pub item: &'static str,
     /// The durability, when Java states a number.
     pub durability: Option<i32>,
-    /// The bonus attack damage over the empty hand.
+    /// The `attackDamageModifier` argument of `SwordItem` — vanilla then adds it
+    /// to its own base 3 and the tier's bonus, which no MineColonies line states:
+    /// `3` here is *not* a total, and a caller that wants one has to bring the
+    /// vanilla constants (`MANQUANT.md` §3).
     pub damage: Option<i32>,
     /// The attack speed modifier.
     pub attack_speed: Option<f64>,

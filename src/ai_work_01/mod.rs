@@ -137,12 +137,12 @@ pub const STACKSIZE: u32 = 64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 // exhaustive: les trois classes que cette tranche porte
 pub enum Trade {
-    /// `EntityAIWorkAlchemist` (`crafting/EntityAIWorkAlchemist.java:65`).
+    /// `EntityAIWorkAlchemist` (`crafting/EntityAIWorkAlchemist.java:61`).
     Alchemist,
     /// `EntityAIWorkBaker` (`crafting/EntityAIWorkBaker.java:25`), sur
     /// `AbstractEntityAIRequestSmelter`.
     Baker,
-    /// `EntityAIWorkBlacksmith` (`crafting/EntityAIWorkBlacksmith.java:19`).
+    /// `EntityAIWorkBlacksmith` (`crafting/EntityAIWorkBlacksmith.java:15`).
     Blacksmith,
 }
 
@@ -164,7 +164,7 @@ impl Trade {
         match self {
             Trade::Alchemist => "BuildingAlchemist", // `:352-355`
             Trade::Baker => "BuildingBaker",         // `EntityAIWorkBaker.java:44-48`
-            Trade::Blacksmith => smith::BUILDING,    // `:110-114`
+            Trade::Blacksmith => smith::BUILDING,    // `:27-31`
         }
     }
 

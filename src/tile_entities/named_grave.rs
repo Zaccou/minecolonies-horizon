@@ -1,7 +1,7 @@
 //! La tombe nommée : trois lignes de texte sur une plaque, et rien d'autre.
 //!
-//! Référence Java : `api/tileentities/AbstractTileEntityNamedGrave.java` (94
-//! lignes). La classe de `core/` (`TileEntityNamedGrave.java`, 30 lignes) ne fait
+//! Référence Java : `api/tileentities/AbstractTileEntityNamedGrave.java` (114
+//! lignes). La classe de `core/` (`TileEntityNamedGrave.java`, 31 lignes) ne fait
 //! que choisir le type d'enregistrement : tout est dans l'abstraite.
 //!
 //! **Une seule clé**, `content` (`:20`, écrite à `:78`), une liste de chaînes.

@@ -52,9 +52,13 @@ pub enum AgriState {
 }
 
 impl AgriState {
-    /// Tous les états que ce module peut nommer, dans l'ordre de déclaration de
-    /// `AIWorkerState` : les vingt-neuf de `crate::ai_gather`, puis les deux du
-    /// fleuriste (déclarés bien plus loin dans le fichier Java, `:585` et `:590`).
+    /// Tous les états que ce module peut nommer : les vingt-neuf de `crate::ai_gather`,
+    /// repris **dans l'ordre de `GatherState::ALL`**, puis les deux du fleuriste
+    /// (déclarés bien plus loin dans le fichier Java, `:585` et `:590`).
+    ///
+    /// Cet ordre n'est pas celui de l'enum `AIWorkerState`, qui déclare `IDLE`, `INIT`,
+    /// `INVENTORY_FULL`, `PREPARING`… Aucune règle n'en dépend : `ALL` sert à énumérer et
+    /// à tester, pas à décider.
     pub const ALL: [AgriState; 31] = [
         AgriState::Gather(GatherState::Base(WorkerState::Idle)),
         AgriState::Gather(GatherState::Base(WorkerState::Preparing)),
@@ -90,7 +94,8 @@ impl AgriState {
     ];
 
     /// L'identifiant Java de l'état — celui d'une trace ou du nom flottant au-dessus du
-    /// citoyen (`AbstractEntityAIBasic.java:475`).
+    /// citoyen (`AbstractEntityAIBasic.java:477` : `job.setNameTag(getState().toString())`,
+    /// dans `updateVisualState`).
     pub fn java(self) -> &'static str {
         match self {
             AgriState::Gather(state) => state.java(),
@@ -117,7 +122,7 @@ impl AgriState {
     }
 
     /// `AIWorkerState`'s `isOkayToEat` flag, que `canBeInterrupted()` lit
-    /// (`AbstractAISkeleton.java:126-131`) et que `inventoryNeedsDump` refuse de
+    /// (`AbstractAISkeleton.java:126-129`) et que `inventoryNeedsDump` refuse de
     /// franchir (`AbstractEntityAIBasic.java:411`).
     pub fn okay_to_eat(self) -> bool {
         match self {
@@ -251,8 +256,10 @@ impl fmt::Display for Phase {
 /// croissance d'une terre (`:236`) et la cueillette d'une fleur (`:272-282`). Le port
 /// les rend à l'appelant : une décision qui n'exécute rien est une décision testable.
 ///
-/// Une liste, pas un seul élément : `decide` peut créer une requête **et** partir
-/// cueillir dans le même tick (`:183`, puis `:187-191`).
+/// Une liste, pas un seul élément, pour deux raisons : `decide` peut créer une requête
+/// **et** partir cueillir dans le même tick (`:183`, puis `:187-191`), ou créer cette
+/// requête **et** rendre les terres à retirer de la liste de la hutte (`:183`, puis
+/// `:381` / `WorkerUtil.java:326`) — la requête est écrite avant les parcours.
 #[derive(Clone, Debug, PartialEq)]
 // exhaustive : les trois ordres que ce module nomme
 pub enum AgriWork {
@@ -273,11 +280,14 @@ pub enum AgriWork {
         chance: f64,
     },
     /// Une fleur à cueillir : `mineBlock(harvestPosition)` (`:272`), l'expérience
-    /// (`:277`) et la statistique (`:279-282`).
+    /// (`AbstractEntityAIInteract.java:234` puis `EntityAIWorkFlorist.java:277`) et la
+    /// statistique (`:279-282`).
     Harvest {
         /// La position de la fleur, c'est-à-dire `pos.above()` de la terre (`:354`).
         position: crate::ai::facts::Pos,
-        /// `XP_PER_FLOWER` (`:96`), deux points.
+        /// `XP_PER_BLOCK` + `XP_PER_FLOWER` : deux `addExperience` dans le même tick, celui
+        /// de `mineBlock` (`AbstractEntityAIInteract.java:49`, `:234`) et celui du métier
+        /// (`:96`, `:277`). [`super::florist::harvest_experience`] les additionne.
         experience: f64,
     },
     /// `building.removePlantableGround(pos)` (`:381`, et `WorkerUtil.java:326` pour
@@ -408,18 +418,22 @@ pub enum AgriRefusal {
     /// rien d'autre (`:223-226`, `:265-268`).
     NotAtTarget,
     /// `mineBlock(...)` n'a pas fini — Java demande de sortir du tick et de rappeler
-    /// (`AbstractEntityAIInteract.java:141-149`, `EntityAIWorkFlorist.java:272-275`).
+    /// (`AbstractEntityAIInteract.java:116-121`, `:172-175` ;
+    /// `EntityAIWorkFlorist.java:272-275`).
     MiningIncomplete,
-    /// Le transfert avec le coffre de la hutte n'est pas fini : `walkToWorkPos` en cours
-    /// (`AbstractEntityAIBasic.java:1230-1235`).
+    /// Le transfert avec le coffre de la hutte n'est pas fini : `walkToWorkPos` est en
+    /// cours, dans un sens (`AbstractEntityAIBasic.java:300-311`) comme dans l'autre
+    /// (`:1230-1235`).
     TransferIncomplete,
     /// **Pas un appel Java.** Les ciseaux se sont cassés pendant le tick
-    /// (`CitizenItemUtils.damageItemInHand`, `EntityAIWorkFlorist.java:294-298`) : Java
+    /// (`AbstractEntityAIInteract.java:230-233` : `inventoryTick` de l'outil dans
+    /// `mineBlock`, puis `EntityAIWorkFlorist.java:309` qui les redemande) : Java
     /// ne distingue pas « cassé » de « jamais eu », et le port demande la réponse au
     /// appelant plutôt que de la deviner.
     ToolBroken,
     /// La scène n'est pas celle du métier qui tique — une erreur d'appelant, nommée pour
-    /// ne jamais ressembler à « rien à faire ».
+    /// ne jamais ressembler à « rien à faire ». Aucune ligne Java : c'est une garde du
+    /// port (`super::AgriAi::tick`).
     SceneForAnotherTrade,
 }
 
@@ -442,9 +456,9 @@ impl AgriRefusal {
             AgriRefusal::NoFlowerToHarvest => "EntityAIWorkFlorist.java:258",
             AgriRefusal::NotAtTarget => "EntityAIWorkFlorist.java:223",
             AgriRefusal::MiningIncomplete => "EntityAIWorkFlorist.java:272",
-            AgriRefusal::TransferIncomplete => "AbstractEntityAIBasic.java:1230",
-            AgriRefusal::ToolBroken => "EntityAIWorkFlorist.java:294",
-            AgriRefusal::SceneForAnotherTrade => "EntityAIWorkFlorist.java:151",
+            AgriRefusal::TransferIncomplete => "AbstractEntityAIBasic.java:1232",
+            AgriRefusal::ToolBroken => "AbstractEntityAIInteract.java:230",
+            AgriRefusal::SceneForAnotherTrade => "port: AgriAi::tick (aucune ligne Java)",
         }
     }
 

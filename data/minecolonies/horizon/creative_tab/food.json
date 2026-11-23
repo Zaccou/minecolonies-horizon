@@ -3,6 +3,7 @@
   "icon": "minecolonies:tomato",
   "items": [
     "minecolonies:farmland",
+    "minecolonies:floodedfarmland",
     "minecolonies:bell_pepper",
     "minecolonies:cabbage",
     "minecolonies:chickpea",

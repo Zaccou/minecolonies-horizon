@@ -49,7 +49,9 @@
 use crate::ai::Pos;
 use crate::ai_build::{CraftFacts, CraftState};
 
-use super::facts::{Furnace, Scene, SmelterFacts, FUEL_SLOT, STACKSIZE};
+use super::facts::{
+    Furnace, Scene, SmelterFacts, FUEL_SLOT, RESULT_SLOT, SMELTABLE_SLOT, STACKSIZE,
+};
 use super::furnace::{self, OutputScan, UnrelatedScan};
 use super::state::{base, Decision, TradeAction, TradeRefusal, TradeState};
 use super::{STANDARD_DELAY, TICKS_SECOND};
@@ -100,26 +102,32 @@ pub fn check_furnace_fuel(facts: &SmelterFacts) -> Option<TradeAction> {
 }
 
 /// `accelerateFurnaces` (`:120-142`) : les ticks de four que la compétence secondaire
-/// offre, un par four **chargé et allumé**.
+/// offre, à **tous** les fours chargés et allumés de la hutte, dans une seule passe.
 ///
-/// Java boucle `accelerationTicks` fois et n'appelle `serverTick` que sur un four qui
-/// brûle (`:131-136`) ; un four éteint reçoit donc zéro tick, et une compétence sous 10
-/// n'en offre aucun. Le port ne rend pas d'action pour zéro tick : une action qui ne
-/// fait rien n'est pas une action.
-pub fn accelerate_furnaces(facts: &SmelterFacts, secondary_skill: u8) -> Vec<TradeAction> {
+/// Java parcourt la liste des fours (`:124`), ne lit un block entity que si son chunk
+/// est chargé (`:126`), et n'appelle `serverTick` que tant que le four est allumé
+/// (`:133`) — `accelerationTicks` fois, une boucle interne qui **re-test** `isLit`
+/// (`:131-137`). Une compétence sous 10 n'offre aucun tick (`:122`).
+///
+/// La liste est donc l'action, et pas une action par four : Java ne fait qu'un appel
+/// pour toute la hutte, et `Scene` ne porte qu'une action par tick — une action par four
+/// en perdrait tous sauf le premier.
+pub fn accelerate_furnaces(facts: &SmelterFacts, secondary_skill: u8) -> Option<TradeAction> {
     let ticks = furnace::acceleration_ticks(secondary_skill); // `:122`
     if ticks == 0 {
-        return Vec::new(); // `:131` — the loop body never runs
+        return None; // `:131` — the loop body never runs
     }
-    facts
+    let furnaces: Vec<Pos> = facts
         .furnaces
         .iter()
         .filter(|four| four.loaded && four.lit) // `:126`, `:133`
-        .map(|four| TradeAction::Accelerate {
-            at: four.at,
-            ticks,
-        })
-        .collect()
+        .map(|four| four.at)
+        .collect();
+    if furnaces.is_empty() {
+        // A furnace that is unloaded or unlit receives nothing (`:126`, `:133`).
+        return None;
+    }
+    Some(TradeAction::AccelerateFurnaces { furnaces, ticks })
 }
 
 /// `checkForLeftOvers` (`:89-98`) : la passe de fond qui envoie vers
@@ -176,13 +184,21 @@ fn output_position(smelter: Option<&SmelterFacts>) -> Option<Pos> {
 }
 
 /// Le four que la mémoire désigne, s'il est encore là.
+///
+/// **Un four déchargé compte comme disparu.** Java ne lit un four qu'à travers
+/// `world.getBlockEntity(pos)` suivi d'un `instanceof FurnaceBlockEntity` (`:205`,
+/// `:234`, `:292`, `:382`) : dans un chunk déchargé la lecture rend `null`, donc la même
+/// branche qu'une position qui n'est plus un four. C'est ce que rend `None` ici.
 fn chosen_furnace<'a>(
     smelter: Option<&'a SmelterFacts>,
     at: Option<Pos>,
 ) -> Option<(Pos, &'a Furnace)> {
     let at = at?;
     let facts = smelter?;
-    let four = facts.furnaces.iter().find(|four| four.at == at)?;
+    let four = facts
+        .furnaces
+        .iter()
+        .find(|four| four.at == at && four.loaded)?;
     Some((at, four))
 }
 
@@ -251,7 +267,9 @@ pub fn execute_crafting_action(scene: &mut Scene) -> Decision {
     let Some(facts) = scene.smelter.as_ref() else {
         return Decision::refuse(TradeRefusal::NoFactsForTrade);
     };
-    if furnace::has_spare_fuel(facts.fuel_in_building, facts.fuel_in_inventory) {
+    // `:477` — the two facts here are the **raw** list (`getAllowedFuel()`, `:455`), not
+    // the active one that `:105` and `:180` filter. See `SmelterFacts`.
+    if furnace::has_spare_fuel(facts.raw_fuel_in_building, facts.raw_fuel_in_inventory) {
         // `:477-484`
         if let Some(index) = furnace::without_fuel(&facts.furnaces) {
             if let Some(four) = facts.furnaces.get(index) {
@@ -286,17 +304,25 @@ pub fn execute_crafting_action(scene: &mut Scene) -> Decision {
 /// quand le compteur atteint le maximum demandé, la tâche est finalisée
 /// (`:264-267`). Ce qui n'est pas le produit de la recette part en sortie secondaire
 /// (`:270-272`) — et c'est le cas du verre d'une autre recette.
+///
+/// **Les deux échecs rendent `START_WORKING`, ils ne tiennent pas l'état.** `:237` remet
+/// `furnacePos` à `null` et `:238` rend `START_WORKING`, exactement comme le `:298-299`
+/// de `retrieveUnrelatedProductFromFurnace`. Le port gardait l'état : cette cible est son
+/// seul moyen d'en sortir, donc un four disparu y figeait le citoyen pour de bon.
+/// Corrigé ; `RETRIEVING_END_PRODUCT_FROM_FURNACE` n'a plus de sortie piégée.
 pub fn retrieve_product(scene: &mut Scene) -> Decision {
     if scene.memory.furnace_pos.is_none() || !scene.base.has_recipe || !scene.base.has_request {
         return Decision::go(base(CraftState::StartWorking)); // `:229-232`
     }
     let Some((at, four)) = chosen_furnace(scene.smelter.as_ref(), scene.memory.furnace_pos) else {
         scene.memory.furnace_pos = None; // `:237`
-        return Decision::refuse(TradeRefusal::FurnaceGone); // `:235-239`
+        // `:238` — `return START_WORKING`, not `getState()`.
+        return Decision::go_after(base(CraftState::StartWorking), TradeRefusal::FurnaceGone);
     };
-    let Some(result) = four.result.clone() else {
+    let Some(result) = four.slot(RESULT_SLOT).cloned() else {
         scene.memory.furnace_pos = None; // `:237`
-        return Decision::refuse(TradeRefusal::ResultSlotEmpty); // `:235`
+        // `:235` guards the same block: an empty result slot is `START_WORKING` too.
+        return Decision::go_after(base(CraftState::StartWorking), TradeRefusal::ResultSlotEmpty);
     };
     if !scene.at_chosen_furnace() {
         return Decision::stay().asking(TradeAction::WalkToFurnace(at)); // `:241-244`
@@ -316,7 +342,9 @@ pub fn retrieve_product(scene: &mut Scene) -> Decision {
         count: result.count,
     };
     if !ours {
-        scene.memory.secondary_outputs += 1; // `:271`
+        // `:271` — `getSecondaryOutputs().addTo(new ItemStorage(stack), stack.getCount())` :
+        // Java accumule la **quantité** sortie, pas le nombre de stacks.
+        scene.memory.secondary_outputs += result.count;
         return Decision::go(base(CraftState::StartWorking)).asking(extraction);
     }
     // `:255-267` — the request takes the delivery, the counters move.
@@ -335,17 +363,22 @@ pub fn retrieve_product(scene: &mut Scene) -> Decision {
 ///
 /// Le stack part en sortie secondaire et l'inventaire est vidé dans la foulée
 /// (`:314-315`), parce qu'il vient d'arriver quelque chose qui n'a rien à y faire.
+///
+/// **Les trois conditions d'abandon de `:293-297` rendent `START_WORKING` (`:299`)** :
+/// un four disparu, une entrée vide, ou notre propre entrée. Le port les rendait comme
+/// des refus tenus, c'est-à-dire une auto-transition sur cet état — qui n'a pas d'autre
+/// sortie. Corrigé.
 pub fn retrieve_unrelated(scene: &mut Scene) -> Decision {
     if scene.memory.furnace_pos.is_none() {
         return Decision::go(base(CraftState::StartWorking)); // `:287-290`
     }
     let Some((at, four)) = chosen_furnace(scene.smelter.as_ref(), scene.memory.furnace_pos) else {
         scene.memory.furnace_pos = None; // `:298`
-        return Decision::refuse(TradeRefusal::FurnaceGone); // `:293-300`
+        return Decision::go_after(base(CraftState::StartWorking), TradeRefusal::FurnaceGone);
     };
-    let Some(input) = four.smeltable.clone() else {
+    let Some(input) = four.slot(SMELTABLE_SLOT).cloned() else {
         scene.memory.furnace_pos = None; // `:298`
-        return Decision::refuse(TradeRefusal::SmeltableNotEmpty); // `:294`
+        return Decision::go_after(base(CraftState::StartWorking), TradeRefusal::SmeltableNotEmpty);
     };
     // `:295-296` — our own input is not a leftover.
     let ours = scene
@@ -356,13 +389,15 @@ pub fn retrieve_unrelated(scene: &mut Scene) -> Decision {
         .unwrap_or(false);
     if ours {
         scene.memory.furnace_pos = None; // `:298`
-        return Decision::refuse(TradeRefusal::SmeltableNotEmpty);
+        return Decision::go_after(base(CraftState::StartWorking), TradeRefusal::SmeltableNotEmpty);
     }
     if !scene.at_chosen_furnace() {
         return Decision::stay().asking(TradeAction::WalkToFurnace(at)); // `:302-305`
     }
     scene.memory.furnace_pos = None; // `:306`
-    scene.memory.secondary_outputs += 1; // `:314`
+    // `:314` — `addTo(new ItemStorage(stack), stack.getCount())`: the quantity, not the
+    // number of stacks.
+    scene.memory.secondary_outputs += input.count;
     Decision::go(base(CraftState::InventoryFull)).asking(TradeAction::ExtractUnrelated {
         at,
         key: input.key,
@@ -384,8 +419,11 @@ pub fn fill_up(scene: &mut Scene) -> Decision {
         scene.base.max_crafting_count = scene.base.request_count; // `:334-337`
     }
     let Some((at, four)) = chosen_furnace(scene.smelter.as_ref(), scene.memory.furnace_pos) else {
+        // `:380-382` — the position is no longer a furnace: Java saute le bloc de
+        // transfert et rend quand même `CRAFT` (`:423`). Rester dans
+        // `FILL_UP_FURNACES` ferait tourner la machine sur elle-même.
         scene.memory.furnace_pos = None;
-        return Decision::refuse(TradeRefusal::FurnaceGone);
+        return Decision::go_after(base(CraftState::Craft), TradeRefusal::FurnaceGone);
     };
     let Some(facts) = scene.smelter.as_ref() else {
         return Decision::refuse(TradeRefusal::NoFactsForTrade);
@@ -408,11 +446,16 @@ pub fn fill_up(scene: &mut Scene) -> Decision {
     let pending = remaining - i64::from(in_furnaces) - i64::from(result_in_furnaces);
     if pending <= 0 {
         scene.memory.furnace_pos = None;
-        return Decision::refuse(TradeRefusal::AlreadySmelting); // `:348-351`
+        // `:348-351` — `return START_WORKING`. The task is covered by what is already
+        // in the furnaces; the state has nothing left to do and must let `decide` look
+        // at the queue again.
+        return Decision::go_after(base(CraftState::StartWorking), TradeRefusal::AlreadySmelting);
     }
     if in_inventory == 0 {
-        // `:353-358` — ask the hut for the input, and forget the furnace.
-        let target = pending - i64::from(in_inventory); // `:346`
+        // `:353-358` — Java pose son `needsCurrently` et rend
+        // `GATHERING_REQUIRED_MATERIALS` **avant** de lire le compte de fours qui brûlent
+        // (`:360`) : ce chemin ne connaît donc pas le refus « tous les fours cuisent ».
+        let target = pending; // `:346` — `smeltableInInventory` vaut zéro ici
         let action = facts
             .smeltable
             .clone()
@@ -420,23 +463,11 @@ pub fn fill_up(scene: &mut Scene) -> Decision {
                 key,
                 count: u32::try_from(target).unwrap_or(0),
             });
-        let burning = furnace::count_of_burning(&facts.furnaces); // `:360`
-        let primary = scene
-            .trade
-            .primary_skill()
-            .map(|skill| scene.skills.level(skill))
-            .unwrap_or(0);
-        let max_furnaces = furnace::max_usable_furnaces(primary, &facts.furnaces); // `:361`
-        let busy = furnace::more_burning_than_usable(burning, max_furnaces); // `:362`
         scene.memory.furnace_pos = None; // `:356`
-        let decision = if busy {
-            Decision::go_after(base(CraftState::StartWorking), TradeRefusal::AllFurnacesBusy)
-        } else {
-            Decision::go_after(
-                base(CraftState::GatheringRequiredMaterials),
-                TradeRefusal::NoSmeltableForTheHut,
-            )
-        };
+        let decision = Decision::go_after(
+            base(CraftState::GatheringRequiredMaterials), // `:357`
+            TradeRefusal::NoSmeltableForTheHut,
+        );
         return match action {
             Some(action) => decision.asking(action),
             None => decision,
@@ -451,7 +482,8 @@ pub fn fill_up(scene: &mut Scene) -> Decision {
     let max_furnaces = furnace::max_usable_furnaces(primary, &facts.furnaces); // `:361`
     if furnace::more_burning_than_usable(burning, max_furnaces) {
         scene.memory.furnace_pos = None;
-        return Decision::refuse(TradeRefusal::AllFurnacesBusy); // `:362-365`
+        // `:362-365` — `return START_WORKING`, not `getState()`.
+        return Decision::go_after(base(CraftState::StartWorking), TradeRefusal::AllFurnacesBusy);
     }
     if !scene.at_chosen_furnace() {
         return Decision::stay().asking(TradeAction::WalkToFurnace(at)); // `:367-370`
@@ -515,19 +547,22 @@ pub fn add_fuel(scene: &mut Scene) -> Decision {
         };
     }
     if scene.memory.furnace_pos.is_none() {
-        return Decision::refuse(TradeRefusal::NoFurnaceChosen); // `:193-196`
+        // `:193-196` — `return START_WORKING`, not `getState()`: the state has nothing
+        // to do without a position, and holding it would re-enter this rule forever.
+        return Decision::go_after(base(CraftState::StartWorking), TradeRefusal::NoFurnaceChosen);
     }
     let Some((at, four)) = chosen_furnace(scene.smelter.as_ref(), scene.memory.furnace_pos) else {
         scene.memory.furnace_pos = None;
         return Decision::go_after(base(CraftState::StartWorking), TradeRefusal::FurnaceGone);
     };
     let empty_slot = four.is_empty(FUEL_SLOT); // `:208`
-    let loaded = four.loaded; // `:203`
+    // `:203`'s `WorldUtil.isBlockLoaded(furnacePos)` is `chosen_furnace`'s job now: an
+    // unloaded furnace is a furnace Java cannot see, so it never gets here.
     if !scene.at_chosen_furnace() {
         return Decision::stay().asking(TradeAction::WalkToFurnace(at)); // `:198-201`
     }
     scene.memory.furnace_pos = None; // `:217`
-    if loaded && empty_slot {
+    if empty_slot {
         return Decision::go(base(CraftState::StartWorking)).asking(TradeAction::TransferFuel {
             at,
             count: STACKSIZE, // `:211`
@@ -537,14 +572,12 @@ pub fn add_fuel(scene: &mut Scene) -> Decision {
 }
 
 /// `finalizeCraftingTask` (`AbstractEntityAICrafting.java:636-646`) : la demande est
-/// servie, les compteurs repartent à zéro (`resetValues`, `:668-677`) et l'inventaire
-/// passe au vidage (`:646`).
+/// servie, la recette est lâchée (`:638`), les compteurs repartent à zéro (`:639`,
+/// `resetValues` `:668-677`) et l'inventaire passe au vidage (`:645`).
 fn finalize(base_facts: &mut CraftFacts) -> Decision {
-    base_facts.max_crafting_count = 0; // `:670`
-    base_facts.progress = 0; // `:671`
-    base_facts.craft_counter = 0; // `:672`
-    base_facts.dumped = false; // `:676`
-    Decision::go(base(CraftState::InventoryFull)) // `:646`
+    base_facts.has_recipe = false; // `:638` — `currentRecipeStorage = null`
+    super::reset_values(base_facts); // `:639`
+    Decision::go(base(CraftState::InventoryFull)) // `:645`
 }
 
 /// Enregistrer les sept cibles de `AbstractEntityAIRequestSmelter.java:73-81`.
@@ -633,13 +666,13 @@ fn accelerate_action(scene: &mut Scene, _: TradeState) -> Option<TradeState> {
         .secondary_skill()
         .map(|skill| scene.skills.level(skill))
         .unwrap_or(0);
-    let first = scene
+    // One action for the whole hut: Java's loop (`:124-140`) walks every furnace in a
+    // single call, so the action carries the list instead of one furnace per tick.
+    let asked = scene
         .smelter
         .as_ref()
-        .and_then(|facts| accelerate_furnaces(facts, secondary).into_iter().next());
-    if let Some(action) = first {
-        // One action per tick is what `scene.action` holds; a caller walks the rest
-        // with `accelerate_furnaces`, which is pure and needs no machine.
+        .and_then(|facts| accelerate_furnaces(facts, secondary));
+    if let Some(action) = asked {
         scene.ask(action);
     }
     None

@@ -1,6 +1,6 @@
 //! L'enchanter : le livre qui s'ouvre quand un joueur approche. Côté client.
 //!
-//! Référence Java : `core/tileentities/TileEntityEnchanter.java` (133 lignes).
+//! Référence Java : `core/tileentities/TileEntityEnchanter.java` (122 lignes).
 //! La classe étend `TileEntityColonyBuilding` (`:17`) : le côté serveur, c'est
 //! la hutte de [`super::building`], et `tick()` lui délègue d'abord
 //! (`super.tick()`, `:52`). Ce fichier ne porte que l'animation, qui ne tourne

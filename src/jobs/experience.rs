@@ -70,6 +70,73 @@ pub fn xp_needed_for_next_level(level: i32) -> f64 {
     if cost < 1.0 { 1.0 } else { cost }
 }
 
+/// What a **loss** of `xp` does to a skill at `level` holding `into_level` — the
+/// loop of `CitizenSkillHandler.removeXpFromSkill` (`:220-240`).
+///
+/// ```java
+/// double xpToRemove = xp;
+/// while (xpToRemove > 0)
+/// {
+///     if (skillData.experience >= xpToRemove || skillData.level <= 1)
+///     {
+///         skillData.experience = Math.max(0, skillData.experience - xpToRemove);
+///         break;
+///     }
+///     xpToRemove -= skillData.experience;
+///     skillData.experience = ExperienceUtils.getXPNeededForNextLevel(skillData.level - 1);
+///     skillData.level--;
+/// }
+/// ```
+///
+/// **This is where the adverse half of [`super::kinds::xp_grant`] lands**: an
+/// `Athletics` grant takes a tenth off `Dexterity`, through this function and not
+/// through [`gain`]. It is a rule of its own and not `gain` negated, on four
+/// counts:
+///
+/// - **there is no cap and no home gate** — Java checks neither here, so a loss
+///   can take a skill below its house;
+/// - **it stops at level 1**, not at level 0: `skillData.level <= 1` takes the
+///   first branch, so a level-1 skill loses experience but never its last level;
+/// - **the leftover of the level it leaves is the *previous* level's cost** —
+///   `getXPNeededForNextLevel(level - 1)` is read **before** the decrement, so
+///   descending from level 5 with an empty into-level restores level 4's cost,
+///   `21.32`, and not level 3's. Read literally it is Java's, and the port keeps
+///   it: a big loss can therefore *add* experience on the way down and clamp it
+///   in the same pass;
+/// - the experience is floored at `0`, never negative.
+///
+/// A zero or negative loss changes nothing (the loop never runs); the port also
+/// refuses a non-finite one, for the same reason [`gain`] does.
+pub fn lose(level: i32, into_level: f64, xp: f64) -> Progress {
+    let unchanged = Progress {
+        level,
+        into_level,
+        gained: 0,
+    };
+    if xp <= 0.0 || !xp.is_finite() {
+        return unchanged;
+    }
+    let mut level = level;
+    let mut held = into_level;
+    let mut left = xp;
+    while left > 0.0 {
+        if held >= left || level <= 1 {
+            held = (held - left).max(0.0);
+            break;
+        }
+        left -= held;
+        // Java reads the cost of `level - 1` and only then decrements.
+        held = xp_needed_for_next_level(level - 1);
+        level -= 1;
+    }
+    Progress {
+        level,
+        into_level: held,
+        // negative: levels the loss took away
+        gained: level - unchanged.level,
+    }
+}
+
 /// The XP a citizen must have earned in one skill to **reach** `level` from
 /// zero: the sum of every level below it.
 ///
@@ -97,7 +164,8 @@ pub struct Progress {
     /// `xp_needed_for_next_level(level)` for a normal grant, and Java stores
     /// exactly this (`CitizenSkillHandler.java:202`).
     pub into_level: f64,
-    /// How many levels the grant bought. `0` is the common case.
+    /// How many levels the grant bought, or — for [`lose`] — took away, which is
+    /// why the field is signed. `0` is the common case.
     pub gained: i32,
 }
 
@@ -119,10 +187,14 @@ pub struct Progress {
 /// - a negative or zero grant changes nothing (Java's `while (xpToLevelUp > 0)`
 ///   never runs, and it also leaves `experience` untouched — the field is only
 ///   written inside the loop, `:202`);
-/// - a **non-finite** grant changes nothing. Java would subtract a finite cost
-///   from `inf` forever and hang the server thread; a wasm mod has no thread to
-///   hang, so the port answers instead. A finite grant always terminates: the
-///   cost grows with the cube of the level.
+/// - a **non-finite** grant changes nothing. Java's own guard is
+///   `Math.min(Double.MAX_VALUE, skillData.experience + xp)` (`:196`), which turns
+///   `+inf` into `Double.MAX_VALUE` and `NaN` into `NaN`; a `NaN` therefore falls
+///   out of `while (xpToLevelUp > 0)` unchanged, exactly as here, and a
+///   `Double.MAX_VALUE` stays in the loop until the cubic cost has eaten it —
+///   something like `10^77` iterations, i.e. a hung server thread rather than an
+///   answer. The port refuses the infinity instead of hanging. A finite grant
+///   always terminates: the cost grows with the cube of the level.
 pub fn gain(level: i32, into_level: f64, xp: f64, cap: i32) -> Progress {
     let cap = cap.min(MAX_CITIZEN_LEVEL);
     let unchanged = Progress {
@@ -339,6 +411,57 @@ mod tests {
         // Java would spin on `inf`; the port answers instead.
         assert_eq!(gain(4, 2.0, f64::INFINITY, MAX_CITIZEN_LEVEL), still);
         assert_eq!(gain(4, 2.0, f64::NAN, MAX_CITIZEN_LEVEL), still);
+    }
+
+    #[test]
+    fn a_loss_leaves_the_level_alone_when_the_carried_xp_pays_for_it() {
+        // 2 XP carried, 1 XP lost: still level 4, one XP left inside it.
+        let loss = lose(4, 2.0, 1.0);
+        assert_eq!(loss.level, 4);
+        assert_eq!(loss.gained, 0);
+        assert!((loss.into_level - 1.0).abs() < 1e-9);
+        // A loss bigger than what is carried descends, and the carried amount is
+        // replaced by the cost of the level it lands on — Java reads
+        // `getXPNeededForNextLevel(level - 1)` **before** the decrement
+        // (`CitizenSkillHandler.java:235-236`), so from level 5 it restores 4's
+        // cost, 21.32.
+        let down = lose(5, 0.0, 10.0);
+        assert_eq!(down.level, 4);
+        assert_eq!(down.gained, -1);
+        assert!((down.into_level - 11.32).abs() < 1e-9, "21.32 - 10, not 16.32 - 10");
+    }
+
+    #[test]
+    fn a_loss_stops_at_level_one_and_never_makes_the_carried_xp_negative() {
+        // Level 1 is the floor: the first branch takes it, the level stays.
+        let floor = lose(1, 3.0, 1000.0);
+        assert_eq!(floor.level, 1);
+        assert_eq!(floor.gained, 0);
+        assert_eq!(floor.into_level, 0.0, "floored at zero, never negative");
+        // Two full levels of loss walk down twice and land on a cost.
+        let walked = lose(3, 0.0, 100.0);
+        assert_eq!(walked.level, 1);
+        assert_eq!(walked.gained, -2);
+        assert!(walked.into_level >= 0.0);
+        // A zero, negative or non-finite loss changes nothing.
+        let still = Progress { level: 4, into_level: 2.0, gained: 0 };
+        assert_eq!(lose(4, 2.0, 0.0), still);
+        assert_eq!(lose(4, 2.0, -5.0), still);
+        assert_eq!(lose(4, 2.0, f64::INFINITY), still);
+        assert_eq!(lose(4, 2.0, f64::NAN), still);
+        // No cap: a level-99 skill still loses (`removeXpFromSkill` checks none).
+        assert_eq!(lose(MAX_CITIZEN_LEVEL, 0.0, 100.0).level, MAX_CITIZEN_LEVEL - 1);
+    }
+
+    #[test]
+    fn a_loss_takes_back_roughly_what_a_grant_of_the_same_size_gave() {
+        // The adverse branch of `xp_grant` pays this: a tenth of a grant leaves the
+        // neighbour skill. One full level of XP in, one level of XP out.
+        let cost = xp_needed_for_next_level(10);
+        let up = gain(10, 0.0, cost, MAX_CITIZEN_LEVEL);
+        assert_eq!(up.level, 11);
+        let down = lose(up.level, up.into_level, cost);
+        assert_eq!(down.level, 10, "back where it started");
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //!
 //! **The fall is not here, and that is deliberate.** `needs.rs` already owns the
 //! decay — `needs::Needs::advance` runs `decreaseIdleSaturation`
-//! (`EntityCitizen.java:1970-1996`) with `Advance`, and `needs::consumption_factor`
+//! (`EntityCitizen.java:1975-1998`) with `Advance`, and `needs::consumption_factor`
 //! is its housing table. This file owns the **rise** and the **reading**, so the
 //! two halves stay in one place each instead of meeting in the middle.
 //!
@@ -141,11 +141,11 @@ pub enum Stage {
     /// `≤ 1`: the social factor counts it (`CitizenHappinessHandler.java:239`).
     Starving,
     /// `≤ 2.5`: `shouldEat` sends it to the restaurant even above the low line
-    /// (`EntityAIEatTask.java:74`, `CitizenAI.java:296`).
+    /// (`EntityAIEatTask.java:75`, `CitizenAI.java:296`).
     Restaurant,
-    /// `≤ 6`: `LOW_SATURATION` (`CitizenConstants.java:55`).
+    /// `≤ 6`: `LOW_SATURATION` (`CitizenConstants.java:48`).
     Low,
-    /// `≤ 10`: `AVERAGE_SATURATION`, the ordinary hunger line (`:50`).
+    /// `≤ 10`: `AVERAGE_SATURATION`, the ordinary hunger line (`:43`).
     Average,
     /// Above `10` and below the top.
     Satisfied,

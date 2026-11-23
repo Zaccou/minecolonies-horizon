@@ -48,11 +48,11 @@ pub enum Stop {
     },
 }
 
-/// The per-job override of `stopOnNodeLimit` (`AbstractPathJob.java:492-501`).
+/// The per-job override of `stopOnNodeLimit` (`AbstractPathJob.java:517-520`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopPolicy {
     /// Stop at the first node over the cap: Java's default
-    /// (`AbstractPathJob.java:492-501`).
+    /// (`AbstractPathJob.java:517-520`).
     Immediate,
     /// Keep going while the search is still creeping towards something
     /// (`PathJobMoveToLocation.java:135-151`).
@@ -70,7 +70,8 @@ impl StopPolicy {
             StopPolicy::Immediate => Stop::Stop,
             // `totalNodesVisited < MAX_NODES && dist < 10 && nextInt(100) <= 20`
             // grants 1000; else `nodesSinceEndNode < 200 && total < MAX_NODES*2`
-            // grants 500 (`:138-148`). The first branch is a small chance to
+            // grants 500 (`PathJobMoveToLocation.java:138-148`). The first branch is a
+            // small chance to
             // search the full cap when the search has found nothing worth
             // moving towards.
             StopPolicy::MoveToLocation => {
@@ -153,6 +154,19 @@ impl Ceiling {
         self
     }
 
+    /// The server's `pathNodeLimitMultiplier`, which Java applies to `maxNodes`
+    /// **at construction** (`AbstractPathJob.java:208`, `:240`, `:287`) as
+    /// `(int) (maxNodes * multiplier)`. The default is `1`, the allowed range
+    /// `1..4` (`api/configuration/ServerConfiguration.java:199`).
+    ///
+    /// One, by default: a server that raised it must say so, and this is where.
+    pub fn scaled(mut self, multiplier: f64) -> Ceiling {
+        if multiplier > 0.0 {
+            self.base = (f64::from(self.base) * multiplier) as u32;
+        }
+        self
+    }
+
     /// A flat cap that ignores the estimate: `maxNodes = 20000` for the raiders
     /// and for signs (`PathJobRaiderPathing.java:56`,
     /// `PathJobSignConnection.java:18`), `1000`/`2000` for a wander
@@ -231,6 +245,25 @@ mod tests {
             Ceiling::of_range(10).plus(-4).base,
             100,
             "a negative add is no add"
+        );
+    }
+
+    #[test]
+    fn a_server_may_scale_every_cap_but_java_does_not_by_default() {
+        // `pathNodeLimitMultiplier = 1` unless a server raises it
+        // (`ServerConfiguration.java:199`), and `(int) (maxNodes * m)`
+        // (`AbstractPathJob.java:208`).
+        assert_eq!(Ceiling::of_range(20).scaled(1.0).base, 400, "the default");
+        assert_eq!(Ceiling::of_range(20).scaled(2.0).base, 800);
+        assert_eq!(
+            Ceiling::of_range(20).scaled(2.5).base,
+            1_000,
+            "and it truncates like the cast it is"
+        );
+        assert_eq!(
+            Ceiling::of_range(20).scaled(0.0).base,
+            400,
+            "a nonsense multiplier changes nothing"
         );
     }
 

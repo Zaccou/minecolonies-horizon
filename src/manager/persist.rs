@@ -1,18 +1,20 @@
 //! What the manager saves, and what it reads back.
 //!
-//! Java reference: `core/colony/IColonyManagerCapability.Storage` (`:177-260`,
-//! the `colonies` list and the manager part), `core/colony/ColonyManager.java:586-610`
+//! Java reference: `core/colony/IColonyManagerCapability.Storage` (`:128-218`,
+//! `writeNBT` and `readNBT`: the `colonies` list and the manager part),
+//! `core/colony/ColonyManager.java:586-610`
 //! (`write`/`read` of the manager's own part), `api/util/constant/NbtTagConstants.java:41-42`
 //! (`colonies`, `colonymanager`), `:30` (`abandoned`), `:225` (`autoDelete`),
-//! `ColonyManagerConstants.java:10-12` (`dist`), `core/colony/Colony.java:993`
+//! `ColonyManagerConstants.java:11` (`dist`), `core/colony/Colony.java:993`
 //! (where the away timer is written into the colony's own compound),
-//! `api/colony/IColonyTagCapability.java:331-360` (the claims layout) and
-//! `core/colony/Colony.java:725-745` (`loadColony`, which gives up on one colony
-//! rather than on the save).
+//! `api/colony/IColonyTagCapability.java:359-368` (the claims layout, read back by
+//! `:370-378` → `:312-327`) and `core/colony/Colony.java:725-745` (`loadColony`,
+//! which gives up on one colony rather than on the save).
 //!
 //! **The port writes a compound, not a file.** In Java the manager owns
 //! `minecolonies/colonies.dat` and one `colony<id>.dat` per colony
-//! (`ColonyManagerConstants.java:25-37`). A wasm mod has no `std::fs` and the host
+//! (`ColonyManagerConstants.java:16-26` for the first and the backups, `:41-46` for
+//! a colony's own file and its `.deleted`). A wasm mod has no `std::fs` and the host
 //! exposes no world-save handle, so the port produces the same *shape* and leaves
 //! the placement to whoever holds a compound: today a block entity
 //! (`crate::wiring`, *Where a colony lives*), tomorrow a real store if the SDK grows
@@ -29,18 +31,21 @@
 //! **Two of those keys are the port's own, and they are named as such.**
 //! `dimension` and the `chunkClaims` list have no Java counterpart: Java hangs the
 //! claims on the chunk and needs neither. Everything inside an entry is Java's own
-//! layout (`IColonyTagCapability.Storage.writeNBT`, `:331-360`), down to the `id`
+//! layout (`IColonyTagCapability.Storage.writeNBT`, `:359-368`), down to the `id`
 //! of the owner and the `building` position nested in a list.
 //!
 //! **`dist` is a dead tag, written for the format and never read.** `ColonyManager.write`
 //! puts a boolean under `dist` (`:593`) and no code in the tree reads it back; the
 //! port writes it too, says so here, and does not pretend to understand it.
 //!
-//! **Tolerant reads, named refusals.** A save that has no `colonies` key is refused
-//! (Java falls back to a manager backup, `IColonyManagerCapability.java:279-284`,
-//! which the port has no file for). A single unreadable colony is **skipped and
-//! reported**, never fatal, which is `loadColony` returning `null` (`:740-744`) and
-//! `Storage.readNBT` carrying on with the rest (`:293-299`).
+//! **Tolerant reads, named refusals.** Two of the three refusals are moments where
+//! Java gives up on the save; the third is stricter than Java and says so on
+//! [`LoadRefusal::NoManagerPart`]. A save that has no `colonies` key is refused
+//! (Java falls back to a manager backup and reads no colony at all,
+//! `IColonyManagerCapability.java:166-170`, which the port has no file for). A
+//! single unreadable colony is **skipped and reported**, never fatal, which is
+//! `loadColony` returning `null` (`Colony.java:740-744`) and `readNBT` carrying on
+//! with the rest (`:179-187`).
 
 use std::collections::BTreeMap;
 
@@ -53,12 +58,12 @@ use super::index::Manager;
 use super::NO_COLONY_ID;
 
 /// The colony list: `TAG_COLONIES` (`NbtTagConstants.java:41`), used by
-/// `IColonyManagerCapability.Storage.writeNBT` (`:186`).
+/// `IColonyManagerCapability.Storage.writeNBT` (`:146`).
 pub const KEY_COLONIES: &str = "colonies";
 /// The manager's own part: `TAG_COLONY_MANAGER` (`:42`), written only for the
-/// overworld (`IColonyManagerCapability.java:188-193`).
+/// overworld (`IColonyManagerCapability.java:148-153`).
 pub const KEY_MANAGER: &str = "colonymanager";
-/// The dead distance marker (`ColonyManagerConstants.java:12`, written at
+/// The dead distance marker (`ColonyManagerConstants.java:11`, written at
 /// `ColonyManager.java:593`).
 pub const KEY_DIST: &str = "dist";
 /// The away timer, inside the colony's own compound (`NbtTagConstants.java:30`,
@@ -73,30 +78,38 @@ pub const KEY_CLAIMS: &str = "chunkClaims";
 pub const KEY_DIMENSION: &str = "dimension";
 /// **Port key.** The chunk of a claim entry, under `x` and `z`.
 pub const KEY_CHUNK: &str = "chunk";
-/// The owning id of an entry, and the id of one static claimant
-/// (`IColonyTagCapability.java:335-350`).
+/// The owning id of an entry (`IColonyTagCapability.java:362`, written) and the id
+/// that names one static claimant or one building-claiming colony (`:389`, `:402`).
 pub const KEY_OWNER: &str = "id";
-/// The static claimants of a chunk (`IColonyTagCapability.java:336`).
+/// The static claimants of a chunk (`:363`, written; read at `:318`).
 pub const KEY_STATIC: &str = "colonies";
-/// The building claims of a chunk (`:337`).
+/// The building claims of a chunk (`:364`, written; read at `:322`).
 pub const KEY_BUILDING_CLAIMS: &str = "buildingsClaim";
-/// The positions of one colony's buildings (`:343-350`).
+/// The positions of one colony's buildings (`:403`, written; read at `:337`).
 pub const KEY_BUILDINGS: &str = "buildings";
-/// One position inside that list (`:345`, `BlockPosUtil.write(compound, TAG_BUILDING, pos)`).
+/// One position inside that list (`:403`,
+/// `BlockPosUtil.write(compound, TAG_BUILDING, pos)`; read at `:339`).
 pub const KEY_BUILDING: &str = "building";
 
-/// Why a manager compound could not be read at all. Three refusals, which are the
-/// three moments Java gives up on the save instead of on one colony
-/// (`IColonyManagerCapability.java:271-292`).
+/// Why a manager compound could not be read at all. Java gives up on the save in
+/// the first two cases; the third is a place where Java **keeps** the colonies and
+/// the port does not, and [`LoadRefusal::NoManagerPart`] says why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: this port's own refusal set, closed on purpose
 pub enum LoadRefusal {
-    /// No `colonies` key: Java loads a manager backup here (`:279-284`).
+    /// No `colonies` key: Java loads a manager backup and returns without reading a
+    /// single colony (`IColonyManagerCapability.java:166-170`).
     NoColoniesKey,
     /// `colonies` is there, of another kind. Java's `getList` answers an empty
     /// list, which would silently delete every colony; the port refuses.
     ColoniesNotList,
-    /// The overworld's part is missing the manager compound (`:286-290`).
+    /// The overworld's part is missing the manager compound. **Java does not give up
+    /// here**: it loads a manager backup and then reads every colony and its claims
+    /// anyway (`:172-175`, no `return`). The port refuses the whole compound,
+    /// because it has no backup file to fall back on (`MANQUANT.md` §4) and because
+    /// a missing manager part in a port save can only come from a foreign or a
+    /// damaged one. This is the one refusal that costs more than Java's answer:
+    /// every colony of that save is lost.
     NoManagerPart,
 }
 
@@ -119,7 +132,7 @@ impl std::fmt::Display for LoadRefusal {
 impl std::error::Error for LoadRefusal {}
 
 /// One colony that was passed over, with the reason. Java logs and carries on
-/// (`IColonyManagerCapability.java:293-299`, `Colony.java:740-744`); the port
+/// (`IColonyManagerCapability.java:179-187`, `Colony.java:740-744`); the port
 /// answers the list so a caller can log it or refuse the save, its choice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: this port's own value, not a `mod_api` type
@@ -142,7 +155,7 @@ pub enum Skip {
 }
 
 /// Two colonies saved at the same centre. Java reports it and keeps both
-/// (`IColonyManagerCapability.java:302-330`); the port does the same, and hands the
+/// (`IColonyManagerCapability.java:190-207`); the port does the same, and hands the
 /// report back so the operator can see what the log would have said.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: this port's own value, not a `mod_api` type
@@ -200,17 +213,19 @@ pub fn write(manager: &Manager) -> Compound {
 
 /// Reads a manager back. `overworld` says whether this compound is the one that
 /// carries the manager's own part — Java's `Storage.writeNBT(…, overworld)`
-/// parameter (`:184`) — because every other level holds only its colonies.
+/// parameter (`:128`) — because every other level holds only its colonies. The two
+/// checks are Java's order: the `colonies` list first (`:166`), the manager part
+/// second (`:172`).
 pub fn read(data: &Compound, overworld: bool) -> Result<Loaded, LoadRefusal> {
-    if overworld && !data.contains_key(&KEY_MANAGER.into()) {
-        return Err(LoadRefusal::NoManagerPart);
-    }
     let Some(tag) = data.get(&KEY_COLONIES.into()) else {
         return Err(LoadRefusal::NoColoniesKey);
     };
     let Tag::List(items) = tag else {
         return Err(LoadRefusal::ColoniesNotList);
     };
+    if overworld && !data.contains_key(&KEY_MANAGER.into()) {
+        return Err(LoadRefusal::NoManagerPart);
+    }
 
     let mut manager = Manager::new();
     let mut skipped = Vec::new();
@@ -282,7 +297,7 @@ pub fn read(data: &Compound, overworld: bool) -> Result<Loaded, LoadRefusal> {
 }
 
 /// One chunk's claims, in Java's layout (`IColonyTagCapability.Storage.writeNBT`,
-/// `:331-360`) plus the two port keys that say which chunk of which level it is.
+/// `:359-368`) plus the two port keys that say which chunk of which level it is.
 fn claim_entry(dimension: &str, chunk: Chunk, claims: &ChunkClaims) -> Compound {
     let mut entry = Compound::from([
         (KEY_DIMENSION.into(), Tag::String(dimension.into())),
@@ -318,7 +333,7 @@ fn claim_entry(dimension: &str, chunk: Chunk, claims: &ChunkClaims) -> Compound 
 }
 
 /// One claim entry back into a [`ChunkClaims`], following `readFromNBT`
-/// (`:312-327`), including the repair of `:320-325`: a chunk with no owner but a
+/// (`:312-327`), including the repair of `:323-326`: a chunk with no owner but a
 /// static claim takes the first of them.
 fn claims_from(entry: &Compound) -> ChunkClaims {
     let mut claims = ChunkClaims::new();
@@ -340,14 +355,15 @@ fn claims_from(entry: &Compound) -> ChunkClaims {
             }
         }
     }
-    // The repair of :320-325, read out before the write: an ownerless chunk with a
+    // The repair of :323-326, read out before the write: an ownerless chunk with a
     // static claim takes the first of them.
     let owner = claims.owner().or_else(|| claims.static_claims().next());
     claims.set_owning(owner);
     claims
 }
 
-/// A position, as `BlockPosUtil` lays one out (`api/util/BlockPosUtil.java:190-226`).
+/// A position, as `BlockPosUtil` lays one out — written `x`/`y`/`z` under a name
+/// (`api/util/BlockPosUtil.java:88-96`) and read back the same way (`:190-197`).
 fn position(at: [i32; 3]) -> Tag {
     Tag::compound([
         ("x", Tag::Int(at[0])),
@@ -485,9 +501,19 @@ mod tests {
     #[test]
     fn the_overworld_needs_the_manager_part_and_another_level_does_not() {
         let level = Compound::from([(KEY_COLONIES.into(), compound_list(Vec::new()))]);
-        assert_eq!(read(&level, true), Err(LoadRefusal::NoManagerPart));
+        assert_eq!(
+            read(&level, true),
+            Err(LoadRefusal::NoManagerPart),
+            "Java loads a manager backup here and then keeps every colony anyway, \
+             IColonyManagerCapability.java:172-175; the port has no file and refuses"
+        );
         let loaded = read(&level, false).expect("a nether part holds colonies only");
         assert!(loaded.manager.is_empty());
+        // Java's reading order, and the reason it matters: the colonies list is
+        // tested first (`:166`), the manager part second (`:172`), so a compound
+        // with neither answers for the list — the refusal names what is really
+        // missing instead of the part a level does not have.
+        assert_eq!(read(&Compound::new(), true), Err(LoadRefusal::NoColoniesKey));
     }
 
     #[test]
@@ -521,7 +547,7 @@ mod tests {
             (KEY_MANAGER.into(), Tag::Compound(Compound::new())),
         ]);
         let loaded = read(&saved, true).expect("the shape is right");
-        assert_eq!(loaded.manager.len(), 2, "Java keeps both, IColonyManagerCapability.java:302-330");
+        assert_eq!(loaded.manager.len(), 2, "Java keeps both, IColonyManagerCapability.java:190-207");
         assert_eq!(
             loaded.duplicates,
             vec![Duplicate {

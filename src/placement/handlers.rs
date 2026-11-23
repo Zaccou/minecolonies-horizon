@@ -123,7 +123,7 @@ fn general(request: &Request<'_>) -> Verdict {
     one(request.at, request.state.clone(), Follow::of(request.data))
 }
 
-/// `WeatheredCopperPlacementHandler.java:82-107` — le cuivre ne rajeunit pas.
+/// `WeatheredCopperPlacementHandler.java:87-107` — le cuivre ne rajeunit pas.
 ///
 /// `getExpectedBlockState` (`:38-79`) répond trois choses : l'état du blueprint (on pose),
 /// `null` (on garde ce que le monde tient), ou l'état du blueprint encore. Le `null` est le
@@ -203,6 +203,10 @@ fn hut(request: &Request<'_>) -> Verdict {
 /// colonie (`:40`), donc la cellule finit vide même quand il n'y a pas de colonie. Dans une
 /// colonie, en construction, la position est enregistrée dans la colonie et rien n'est
 /// reposé (`:44-47`) ; dans une colonie en aperçu, le bloc est reposé (`:48-51`).
+///
+/// **Ce que le port perd ici :** `colony.addWayPoint(pos, …)` (`:46`) — l'enregistrement du
+/// point dans la colonie. `Verdict::Clears` dit la cellule, pas la colonie ; la perte est
+/// nommée dans `MANQUANT.md` §7.
 fn waypoint(request: &Request<'_>) -> Verdict {
     if request.in_colony && !request.mode.complete() {
         return Verdict::Clears;

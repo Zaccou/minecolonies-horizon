@@ -1,8 +1,15 @@
 # RAPPORT — buts de récolte (`src/ai_gather`)
 
-**État : `port-check ai_gather` → VERT, 89 tests passés, 0 échec.** Les seuls
-avertissements restants du build pointent vers d'autres modules (`crafting`, `colony`,
-`commands`, `research`, `persistence`), aucun vers `src/ai_gather/`.
+> **Audit de fidélité du 17/11/2026 : lire [`RAPPORT_AUDIT.md`](RAPPORT_AUDIT.md).**
+> Ce document-ci décrit le portage d'origine. L'audit a corrigé quatorze divergences de
+> comportement et cinq citations dans `mod.rs`, `lumberjack.rs`, `miner.rs`, `farmer.rs`,
+> `fisherman.rs`, `facts.rs` et `tests.rs` ; le compte de tests passe de 89 à **90**. Le
+> module **n'a pas été recompilé** par l'agent d'audit : c'est `port-check ai_gather` qui
+> tranche, pas ce rapport.
+
+**État au moment du portage : `port-check ai_gather` → VERT, 89 tests passés, 0 échec.**
+Les seuls avertissements restants du build pointaient vers d'autres modules (`crafting`,
+`colony`, `commands`, `research`, `persistence`), aucun vers `src/ai_gather/`.
 
 ## 1. Ce qui est porté
 

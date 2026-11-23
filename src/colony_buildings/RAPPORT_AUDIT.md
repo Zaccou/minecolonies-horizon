@@ -1,235 +1,382 @@
 # Audit de fidélité — `src/colony_buildings`
 
-Relecture ligne à ligne de **40 méthodes distinctes**, réparties sur **36
-fichiers Java** de `core/colony/buildings/`, contre la tranche Rust — en priorité
-celles qui portent une règle : bornes, ordres, refus, durées, formules. Le
-tableau du §1 a 48 lignes parce que les quatre portées de chunk comptent pour
-quatre entrées d'une même famille.
+Deuxième passe, indépendante de la première (celle du 15/11, 48 lignes, dont le
+git garde la version). Rien n'a été porté de neuf : chaque règle déjà écrite a été
+rouverte **contre le Java**, dans cet ordre — ouvrir le `fichier.java:ligne` cité,
+lire le Java à cette ligne, re-dériver la règle (borne, ordre, constante, cas
+vide), comparer, corriger seulement si une ligne Java contredit.
 
-Méthode : le Java est ouvert à la ligne citée, la valeur ou la condition est
-relue, puis comparée à la fonction Rust. Les verdicts :
+## 0. Résultat en une page
 
-| Verdict | Sens |
+| Trouvé | Nombre |
 | --- | --- |
-| **fidel** | même condition, même valeur, même borne |
-| **fidel (vue)** | la règle de Java est côté client ; le port l'a déplacée côté serveur faute de second côté |
-| **partiel** | la règle est là, une partie de son entrée manque, et c'est écrit |
-| **absent → corrigé** | la règle n'existait pas dans ma tranche ; elle y est maintenant |
-| **divergent → corrigé** | la règle existait et disait autre chose ; elle est alignée sur le Java |
+| règles **fidèles** (même condition, même valeur, même borne) | 41 |
+| règles **divergentes**, corrigées | 5 |
+| règles **absentes**, corrigées | 2 |
+| règles **absentes**, nommées et non corrigées (il faut un monde ou un registre) | 4, plus le postbox (sans effet) |
+| règles **partielles**, avec la moitié manquante nommée | 5 |
+| **citations Java fausses** (mauvaise ligne), corrigées | 9 familles, 33 occurrences |
+| **prémisses du brief** contredites par le Java | 3 (§3) |
 
-Fichiers Java lus : `AbstractBuilding`, `AbstractSchematicProvider`,
-`DefaultBuildingInstance`, `workerbuildings/{Stash,PostBox,BuildingTownHall,
-BuildingBarracks,BuildingBarracksTower,BuildingGateHouse,BuildingGuardTower,
-BuildingWareHouse,BuildingBaker,BuildingCrusher,BuildingSifter,BuildingFarmer,
-BuildingPlantation}`, `modules/{LivingBuildingModule,TavernLivingBuildingModule,
-TavernBuildingModule,HomeBuildingModule,CourierAssignmentModule,
-MinimumStockModule,RestaurantMenuModule,AbstractCraftingBuildingModule,
-SimpleCraftingModule,FurnaceUserModule,AbstractAssignedCitizenModule,
-GuardBuildingModule,StableCavalryBuildingModule,MinerBuildingModule,
-QuarryModule,BuildingExtensionsModule,WorkerBuildingModule,ExpeditionLogModule}`,
-`moduleviews/FloristFlowerListModuleView`.
+Les sept corrections portent sur : le **plafond de la porte de ville** (5 → 3), le
+**rayon de la caserne au niveau 0** (2 → 0), le **filtre du fleuriste aux niveaux
+0-1** (une fleur → aucune), le **filtre du fleuriste comme porte de niveau** (il
+n'en est pas une), le **plafond du menu du mineur du Nether** (1 → 5 × niveau), le
+**refus d'un plat non comestible** (absent) et le **niveau équivalent de la porte
+de ville** (absent).
 
-## 1. Les quarante méthodes auditées
+Vérification : **aucune compilation, aucun test lancé** — la consigne de ce brief
+l'interdit explicitement (l'hôte a gelé deux fois sur deux builds simultanés), et
+le conteneur n'a de toute façon pas de toolchain Rust. Les corrections sont
+écrites contre la ligne Java ; c'est l'orchestrateur qui dira si elles compilent.
+Les chiffres annoncés ici (5 × niveau, 0/1/5/∞, 1/3/5, 87 lignes) sont calculés à
+la main et par script depuis le Java et les tables Rust, pas observés par un test.
 
-| # | Méthode Java | Ligne | Rust | Verdict |
-| --- | --- | --- | --- | --- |
-| 1 | `AbstractBuilding.getMaxBuildingLevel` | `AbstractBuilding.java:1154-1157` | `catalog.rs:190` (`spec_of`), `rules.rs:207` | fidel |
-| 2 | `AbstractBuilding.getClaimRadius` (défaut) | `AbstractBuilding.java:654-667` | `rules.rs:98` | fidel |
-| 3 | `AbstractBuilding.hasModule` | `AbstractBuilding.java:192-195` | `catalog.rs:204` | fidel |
-| 4 | `AbstractBuilding.registerModule` | `AbstractBuilding.java:210-219` | `rules.rs:607` (`attach`) | fidel — le doublon reste à `crate::building` |
-| 5 | `AbstractBuilding.getAllAssignedCitizen` | `AbstractBuilding.java:637-646` | `rules.rs:573` (`staff_pool`) | **absent → corrigé** (donnée) |
-| 6 | `AbstractBuilding.requestUpgrade` | `AbstractBuilding.java:784-814` | `rules.rs:217`, `rules.rs:241` | **absent → corrigé** (la porte de recherche de la hutte n'existait pas) |
-| 7 | `AbstractSchematicProvider.setBuildingLevel` | `:480-490` | `rules.rs:217` | **divergent → corrigé** (plafond du **type**, pas 5) |
-| 8 | `DefaultBuildingInstance.getMaxBuildingLevel` | `:35-40` | `catalog.rs` (lignes `Residence`/`Tavern`/`Quarry`) | fidel |
-| 9 | `Stash.getMaxBuildingLevel` | `Stash.java:54-57` | `catalog.rs` (Stash 0) | fidel |
-| 10 | `PostBox.getMaxBuildingLevel` | `PostBox.java:63-67` | `catalog.rs` (Postbox 1) | fidel |
-| 11 | `LivingBuildingModule.getModuleMax` | `:103-106` | `capacity.rs:222` | fidel |
-| 12 | `TavernLivingBuildingModule.getModuleMax` | `:15-18` | `capacity.rs:226` | fidel |
-| 13 | `TavernBuildingModule.getMaxInhabitants` | `:97-106` | `capacity.rs:226` | fidel |
-| 14 | `TavernBuildingModule` (capi visiteurs) | `:162` | `capacity.rs:228` | fidel |
-| 15 | `CourierAssignmentModule.getModuleMax` | `:98-101` | `capacity.rs:267` (via `employment`) | fidel |
-| 16 | `HomeBuildingModule.getMaxInhabitants` | `:19-22` | `capacity.rs:224` | partiel — Java est un pli `max(prev, niveau)` |
-| 17 | `MinimumStockModule.minimumStockSize` | `:56-61` | `capacity.rs:214` | fidel |
-| 18 | `MinimumStockModule.addMinimumStock` | `:64-69` | `rules.rs:293` | **absent → corrigé** (l'entrée existante passe) |
-| 19 | `RestaurantMenuModule.addMenuItem` | `:90-101` | `rules.rs:306`, `capacity.rs:218` | **absent → corrigé** (aucune exception) |
-| 20 | `AbstractCraftingBuildingModule.getMaxRecipes` | `:171-179` | `capacity.rs:245` | **divergent → corrigé** (×5 manquait) |
-| 21 | `AbstractCraftingBuildingModule.EXTRA_RECIPE_MULTIPLIER` | `:87` | `Capacity::ManyRecipes` (`capacity.rs:102`) | **absent → corrigé** |
-| 22 | `AbstractCraftingBuildingModule.canLearnManyRecipes` (défaut) | `:1001-1004` | `key.rs:336` | **absent → corrigé** |
-| 23 | `SimpleCraftingModule.canLearnManyRecipes` | `:46-49` | `key.rs:336` | **absent → corrigé** |
-| 24 | `AbstractCraftingBuildingModule.hasSpaceForMoreRecipes` | `:147-151` | `rules.rs:317` | partiel — Java ne compte que les recettes **actives** (`:154-167`) |
-| 25 | `FurnaceUserModule.alterItemsToBeKept` | `:93-96` | `capacity.rs:234` | fidel |
-| 26 | `AbstractAssignedCitizenModule.isFull` | `:106-109` | `rules.rs:421` | fidel |
-| 27 | `AbstractAssignedCitizenModule.assignCitizen` | `:55-66` | `rules.rs:437` | partiel — 1 condition sur 3 (`isFull`) |
-| 28 | `GuardBuildingModule.isFull` | `:77-81` | `rules.rs:573` | **divergent → corrigé** (pool du bâtiment) |
-| 29 | `StableCavalryBuildingModule.isFull` | `:34-41` | `rules.rs:573` | **absent → corrigé** (retour au pool du module) |
-| 30 | `MinerBuildingModule.isFull` | `:28-32` | `rules.rs:573` | **absent → corrigé** (la mine partage aussi) |
-| 31 | `WorkerBuildingModule.getModuleMax` | `:229-232` | `capacity.rs:267` | fidel — `sizeLimit` vient d'`employment` |
-| 32 | `WorkerBuildingModule.canWorkDuringTheRain` | `:263-266` | `rules.rs:271` | **absent → corrigé** |
-| 33 | `WorkerBuildingModule.onColonyTick` (recherche) | `:164-175` | `rules.rs:288` | fidel |
-| 34 | `ExpeditionLogModule.serializeToView` (`unlocked`) | `:46-56` | `mod.rs:169`, `rules.rs:288` | fidel (vue) |
-| 35 | `BuildingFarmer.getMaxExtensionCount` | `:281-284` | `capacity.rs:230` | fidel |
-| 36 | `BuildingPlantation.getMaxExtensionCount` | `:246-252` | `capacity.rs:232` | fidel |
-| 37 | `BuildingExtensionsModule.canAssignExtension` | `:234-238` | `rules.rs:421` | partiel — pas de liste d'extensions possédées |
-| 38 | `BuildingWareHouse.canSort` | `:194-197` | `rules.rs:449` | fidel |
-| 39 | `BuildingBaker.getSupportedCraftingTypes` | `:161-165` | `rules.rs:471` | fidel — `building == null` n'a pas d'équivalent (un `Hut` porte toujours un bâtiment) |
-| 40 | `BuildingCrusher.getMaxDailyQuantity` | `:88-96` | `rules.rs:489` | fidel |
-| 41 | `BuildingSifter.getMaxDailyQuantity` | `:80-88` | `rules.rs:489` | fidel |
-| 42 | `BuildingGuardTower.getClaimRadius` | `:52-72` | `rules.rs:46` | fidel |
-| 43 | `BuildingTownHall.getClaimRadius` | `:182-202` | `rules.rs:59` | **absent → corrigé** |
-| 44 | `BuildingGateHouse.getClaimRadius` | `:75-84` | `rules.rs:74` | **absent → corrigé** (0 aux niveaux 4-5) |
-| 45 | `BuildingBarracksTower.getClaimRadius` | `:95-99` | `rules.rs:114` | **absent → corrigé** (toujours 0) |
-| 46 | `BuildingBarracks.getClaimRadius` | `:162-185` | `rules.rs:88` | **absent → corrigé** (prend les niveaux des tours) |
-| 47 | `FloristFlowerListModuleView.addItem` | `:48-68` | `rules.rs:521` | fidel (vue) |
-| 48 | `QuarryModule.getModuleMax` | `:135-139` | `capacity.rs:267` (`One`) | fidel |
+## 1. Méthode, et ce que le script a fait à ma place
 
-(48 lignes pour 40 méthodes distinctes : les portées comptent pour quatre entrées
-d'une même famille.)
+Deux outils, écrits pour cette passe et jetables (ils vivent dans `/tmp`, pas dans
+le dépôt) :
 
-## 2. Les huit divergences, et ce qui les prouve
+1. **`extract.py` + `compare.py`** — extraient les **157** `ModuleProducer` de
+   `BuildingModules.java:43-634` et les **54** entrées de
+   `ModBuildingsInitializer.java` avec, pour chacune, la suite exacte de ses
+   `addBuildingModuleProducer(...)`, puis comparent ligne à ligne à `catalog.rs`.
+   Résultat : **54 lignes, 279 modules, ordre identique, aucune clé inconnue d'un
+   côté ni de l'autre, `druid_tower_work` déclarée et jamais enregistrée** — la
+   table du catalogue est exacte, et c'est le seul point du module qu'un script
+   pouvait trancher à ma place.
+2. **`cites.py`** — extrait les **280** citations `fichier.java:ligne` des sept
+   fichiers `.rs`, résout chaque fichier dans l'arbre Java, vérifie que la plage
+   existe, et signale celles dont la ligne citée est **vide ou un pur
+   commentaire** : c'est ce qui a sorti les 11 références fausses (§6). Après
+   corrections : 280 citations, 143 couples (fichier, ligne) distincts, **0
+   irrésolue, 0 hors bornes, 0 suspecte**.
 
-### D1 — les recettes ne valent pas `2^niveau` mais `5 × 2^niveau`
+Le reste est de la lecture : 31 fichiers Java ouverts à la ligne citée, plus les
+deux tables (`BuildingModules.java`, `ModBuildingsInitializer.java`) intégralement
+lues par script.
 
-`getMaxRecipes` multiplie par `EXTRA_RECIPE_MULTIPLIER = 5`
-(`AbstractCraftingBuildingModule.java:87`) dès que `canLearnManyRecipes()` est
-vrai (`:174-178`), et le défaut de la classe est **vrai** (`:1001-1004`). Seuls
-les deux modules bâtis sur `SimpleCraftingModule` répondent faux
-(`SimpleCraftingModule.java:46-49`) : l'atelier du constructeur et la table du
-mineur (`BuildingModules.java:440-441`, `:495-496`).
+## 2. Les règles auditées
 
-Mon `Capacity::Recipes` appliquait `2^niveau` partout. Corrigé : variante
-`Capacity::ManyRecipes` (×5, `capacity.rs:102`), `capacity()` choisit d'après
-`key.rs:336` (`learns_many_recipes`). Un atelier de maçon au niveau 3 passe de
-8 à **40** recettes ; celui du constructeur reste à 8.
+Verdicts : **fidèle** = même condition, même valeur, même borne ; **divergent →
+corrigé** = la règle existait et disait autre chose ; **absent → corrigé** = la
+règle n'existait pas ; **partiel** = une moitié est là, nommée.
 
-### D2 — le plafond de niveau est celui du type, pas 5
+| # | Rust | Java | Verdict |
+| --- | --- | --- | --- |
+| 1 | `capacity.rs:230` `PerLevel` (résidence) | `LivingBuildingModule.java:103-106` | fidèle |
+| 2 | `capacity.rs:234` `FlatWhenBuilt(4)` (auberge) | `TavernLivingBuildingModule.java:15-18`, `TavernBuildingModule.java:97-106` | fidèle |
+| 3 | `capacity.rs:300` (`capacity_on`, `TwiceLevel`) | `CourierAssignmentModule.java:98-101` | fidèle |
+| 4 | `capacity.rs:236` `ThreePerLevel` (visiteurs) | `TavernBuildingModule.java:162` | fidèle |
+| 5 | `capacity.rs:217` `StockPerLevel` | `MinimumStockModule.java:44`, `:56-61` | fidèle |
+| 6 | `capacity.rs:221` `MenuPerLevel` (cuisinier) | `RestaurantMenuModule.java:45`, `:98` | fidèle |
+| 7 | `capacity.rs:228` `NetherMinerMenu` | `RestaurantMenuModule.java:98` (même classe), `BuildingModules.java:88-89` | **divergent → corrigé** (était `Flat(1)`) |
+| 8 | `capacity.rs:278-289` `EXPECTED_STOCK` / `expected_stock` (neuf) | `RestaurantMenuModule.java:212-215`, `BuildingModules.java:86`, `:89` | **absent → corrigé** |
+| 9 | `capacity.rs:153-156` `Recipes` / `ManyRecipes` | `AbstractCraftingBuildingModule.java:87`, `:171-179`, `:1001-1004`, `SimpleCraftingModule.java:46-49` | fidèle |
+| 10 | `capacity.rs:242` `KeptStacksPerLevel(64)` | `FurnaceUserModule.java:93-96` | fidèle (ce sont des objets gardés, pas des places — voir §5) |
+| 11 | `capacity.rs:240` `HalfLevel` | `BuildingPlantation.java:246-252` | fidèle |
+| 12 | `capacity.rs:238` `FarmerFields` | `BuildingFarmer.java:281-284` | fidèle |
+| 13 | `capacity.rs:232` `Home` | `HomeBuildingModule.java:19-22` | partiel (Java est un pli de colonie `max(prev, niveau)`) |
+| 14 | `capacity.rs:300-313` `capacity_on` (58 lignes d'ouvrier) | `WorkerBuildingModule.java:229-232`, `BuildingModules.java` | fidèle |
+| 15 | `capacity.rs:304-306` `One`/`Two` → `Flat` | `BuildingModules.java:568-578`, `:580-585` | fidèle — le piège du brief : `(b) -> 1` à tout niveau |
+| 16 | `capacity.rs:300` (ligne d'`employment`, `PerLevel`) | `BuildingModules.java:565-567` | fidèle |
+| 17 | `capacity.rs:300` (`QuarryModule.getModuleMax` = 1) | `QuarryModule.java:135-139` | fidèle |
+| 18 | `capacity.rs:300` (`TwiceLevel` d'`employment`) | `BuildingModules.java:406`, `:411` | fidèle |
+| 19 | `catalog.rs:75-192` 54 lignes / 279 modules / 157 clés | `ModBuildingsInitializer.java` (54 `register`), `BuildingModules.java` (157) | fidèle (script, §1) |
+| 20 | `catalog.rs` `max_level` par type | `AbstractBuilding.java:1154-1157` + 6 surcharges | **divergent → corrigé** (porte de ville : 5 → 3) |
+| 21 | `catalog.rs` `HutSpec::effect` (26/54) | `ResearchManager.java:135-140`, `AbstractBuilding.java:786` | fidèle |
+| 22 | `rules.rs:134` `default_claim_radius` | `AbstractBuilding.java:654-667` | fidèle |
+| 23 | `rules.rs:47` `guard_tower_claim_radius` | `BuildingGuardTower.java:52-68` | fidèle |
+| 24 | `rules.rs:60` `town_hall_claim_radius` | `BuildingTownHall.java:182-200` | fidèle |
+| 25 | `rules.rs:75` `gate_house_claim_radius` | `BuildingGateHouse.java:75-83` | fidèle |
+| 26 | `rules.rs:93` `barracks_claim_radius` | `BuildingBarracks.java:162-184` | **divergent → corrigé** (niveau 0, et la signature) |
+| 27 | `rules.rs:155` `claim_radius(BarracksTower)` | `BuildingBarracksTower.java:95-98` | fidèle |
+| 28 | `rules.rs:118` `level_equivalent` (neuf) | `ICommonBuilding.java:42-45`, `BuildingGateHouse.java:98-107` | **absent → corrigé** |
+| 29 | `rules.rs:220` `Hut::stands` | `IBuilding.java:464-467`, `AbstractSchematicProvider.java:142-145` | fidèle, et **plus étroit** exprès (déconstruit) |
+| 30 | `rules.rs:265` `may_reach` | `AbstractSchematicProvider.java:480-490` | fidèle (refus silencieux en Java, nommé ici) |
+| 31 | `rules.rs:300` `may_upgrade` (recherche) | `AbstractBuilding.java:786-800` | fidèle — moitié recherche seulement |
+| 32 | ordre BUILD / UPGRADE / `WARNING_NO_UPGRADE` | `AbstractBuilding.java:803-814` | partiel **ici, entier ailleurs** : `building::behaviour::amelioration::check` |
+| 33 | `rules.rs:330` `works_in_the_rain` | `WorkerBuildingModule.java:262-266` | fidèle |
+| 34 | `rules.rs:533` `may_sort` | `BuildingWareHouse.java:194-197`, `IBuilding.java:522-525` | fidèle |
+| 35 | `rules.rs:555` `may_craft` | `BuildingBaker.java:161-166`, `:217-222` | fidèle |
+| 36 | `rules.rs:573` `daily_limit` (concasseur) | `BuildingCrusher.java:88-96` | fidèle |
+| 37 | `rules.rs:573` `daily_limit` (tamis) | `BuildingSifter.java:80-88` | fidèle |
+| 38 | `rules.rs:594` `flower_filter_limit` (niveaux 0-1) | `FloristFlowerListModuleView.java:49-53` | **divergent → corrigé** (1 fleur → aucune) |
+| 39 | `rules.rs:594` (niveaux 2-3) | `:56-60` | fidèle |
+| 40 | `rules.rs:594` (niveaux 4 et 5) | `:62-66` | fidèle |
+| 41 | `mod.rs:187-205` `gate()` | `FloristFlowerListModuleView.java:46-69` | **divergent → corrigé** (plus de `Gate::Level(4)`) |
+| 42 | `rules.rs:352` `may_add_stock` | `MinimumStockModule.java:64-69` | fidèle |
+| 43 | `rules.rs:373` `may_add_menu_item` (comestible) | `RestaurantMenuModule.java:92-96` | **absent → corrigé** |
+| 44 | `rules.rs:373` (plein) | `:98-101` | fidèle |
+| 45 | `rules.rs:401` `may_add_recipe` | `AbstractCraftingBuildingModule.java:147-151` | fidèle |
+| 46 | `rules.rs:680` `staff_pool` (gardes) | `GuardBuildingModule.java:77-80` | fidèle |
+| 47 | `rules.rs:680` (mine) | `MinerBuildingModule.java:29-32` | fidèle |
+| 48 | `rules.rs:680` (écurie, à part) | `StableCavalryBuildingModule.java:34-37` | fidèle |
+| 49 | `rules.rs:505` `room_for` / `:522` `hire_room` | `AbstractAssignedCitizenModule.java:57`, `:106-108` | partiel (2 conditions sur 3) |
+| 50 | `rules.rs:421` `research_gate` | `WorkerBuildingModule.java:164-175` | fidèle |
+| 51 | `mod.rs:195` `gate(NetherWorkerExpedition)` | `ExpeditionLogModule.java:46-56` | fidèle |
+| 52 | `rules.rs:480` `seats(Furnace)` | `FurnaceUserModule.java:93-96` | partiel (capacité ≠ places) |
+| 53 | `rules.rs:714` `attach` | `AbstractBuilding.java:210-219`, `BuildingEntry.java:139-145` | fidèle |
+| 54 | sauvegarde (`building_modules`) | `AbstractBuilding.java:370-392`, `NbtTagConstants.java:15` | **hors de ce fichier** : `building::instance` (voir §5) |
+| 55 | `getMaxEquipmentLevel` de la porte | `BuildingGateHouse.java:61-72` | partiel : `jobs::tool` ignore l'équivalent |
+| 56 | patrouille / vision / PV d'une garde | `AbstractBuildingGuards.java:487`, `:675`, `:708` | absent (MANQUANT §9bis) |
+| 57 | délai de visiteurs de l'auberge | `TavernBuildingModule.java:166` | absent (MANQUANT §9bis) |
+| 58 | plantes du fleuriste par niveau | `BuildingFlorist.java:168-187` | absent (MANQUANT §7) |
+| 59 | nourriture gardée `2 × niveau` | `AbstractBuilding.java:1136` | absent (MANQUANT §9bis) |
+| 60 | `PostBox.getBuildingLevel` forcé à 1 | `PostBox.java:63-74` | absent, sans effet observable |
 
-`setBuildingLevel` refuse au-delà de `getMaxBuildingLevel()`
-(`AbstractSchematicProvider.java:480-485`) — donc au-delà de **3** pour une
-taverne (`ModBuildingsInitializer.java:521`), **1** pour un postbox ou une
-carrière, **0** pour un stash. `crate::building::Building::set_level` ne connaît
-que le 5 global : rien ne pouvait dire non. Corrigé par `Hut::may_reach`
-(`rules.rs:217`) et le refus `LevelAboveHutMax`.
+## 3. Trois prémisses fausses, dites plutôt que contournées
 
-### D3 — cinq types ont leur propre portée de chunk
+### P1 — « 86 lignes à formule de niveau » : il y en a **87**
 
-`getClaimRadius` est surchargé **cinq** fois, pas une : tour de garde
-(`BuildingGuardTower.java:52-72`), hôtel de ville (`BuildingTownHall.java:182-202`,
-qui monte à **5** au niveau 5), porte de ville (`BuildingGateHouse.java:75-84`,
-qui **retombe à 0** aux niveaux 4 et 5), tour de caserne (**toujours 0**,
-`BuildingBarracksTower.java:95-99`) et caserne (`BuildingBarracks.java:162-185`,
-3 si toutes les tours sont ≥ 4, sinon 2, et 3 quand la liste est vide).
+Le test `a_row_that_holds_per_level_is_gated_on_the_build_or_on_something_more`
+comptait 86 lignes (kind, module) dont la contenance est une formule du niveau.
+Ce compte était juste **avec la table fausse** : le menu du mineur du Nether y
+était `Flat(1)`, donc hors compte. Le Java dit autre chose.
 
-Je n'en portais qu'une. Corrigé : les quatre tables manquantes
-(`rules.rs:59`, `:74`, `:88`) et la répartition (`rules.rs:114`). La caserne garde
-une fonction qui prend les niveaux des tours en argument — c'est la seule façon
-honnête de le faire sans monde.
+`addMenuItem` est **une seule méthode, sur une seule classe**, et son test est
+`menu.size() >= building.getBuildingLevel() * STOCK_PER_LEVEL`
+(`RestaurantMenuModule.java:98`). Le `building -> 1` que le producteur du Nether
+passe (`BuildingModules.java:88-89`) n'est pas le nombre de plats : c'est
+`expectedStock`, le stock gardé **de chaque plat**, lu par `getExpectedStock()`
+(`:212-215`) et multiplié par la taille de pile (`:222`, `:226`). Le cuisinier
+reçoit `ICommonBuilding::getBuildingLevel` pour la même fonction
+(`BuildingModules.java:85-86`), ce qui donne `niveau` ; le Nether reçoit `1`.
 
-### D4 — un pool d'ouvriers partagé, et un qui ne l'est pas
+Donc : plats = `5 × niveau` pour les deux menus, stock par plat = `niveau` (cuisinier)
+et `1` (Nether). Le port disait « le menu du Nether tient 1 plat », ce que la
+classe contredit. Corrigé, et la seconde grandeur a maintenant sa fonction
+(`capacity::expected_stock`, `Hut::expected_stock`) au lieu d'être confondue avec
+la première. **Le compte passe de 86 à 87, et c'est le test qui change, pas le
+Java.**
 
-`GuardBuildingModule.isFull` compare **tous** les citoyens du bâtiment à
-`getModuleMax()` (`GuardBuildingModule.java:77-81`), et `MinerBuildingModule`
-fait pareil (`MinerBuildingModule.java:29-32`) : les cinq modules de garde d'une
-tour de caserne partagent un seul pool, comme les deux métiers de la mine. Mais
-`StableCavalryBuildingModule.isFull` revient au compte local
-(`StableCavalryBuildingModule.java:34-38`), donc une écurie tient un palefrenier
-**plus** ses cavaliers.
+### P2 — la porte de ville s'arrête au niveau **3**, pas 5
 
-Corrigé : `StaffPool` + `staff_pool` (`rules.rs:573`), 13 clés partagées
-(11 de garde + `miner_work` + `quarrier_work`), et l'écurie explicitement à part.
-`hire_room` garde son arithmétique et documente que `held` doit être le total du
-bâtiment quand le pool est partagé.
+`BuildingGateHouse` déclare `MAX_LEVEL = 3` (`:34`) et le renvoie
+(`getMaxBuildingLevel`, `:55-58`). `catalog.rs` disait 5. Conséquence : le port
+laissait une porte de ville monter à 5, alors que `setBuildingLevel` refuse tout
+niveau au-dessus de 3 (`AbstractSchematicProvider.java:482-485`) — refus
+silencieux en Java, nommé ici (`LevelAboveHutMax`). Ce type ne manquait pas au
+test des exceptions : la liste assertait **cinq** types alors que son nom disait
+« six ». Le Java en a **six** (porte 3, taverne 3, postbox 1, les deux carrières
+1, stash 0).
 
-### D5 — une entrée de stock existante passe même quand la liste est pleine
+C'est aussi ce qui rend le commentaire du rayon de la porte inexact : son `switch`
+n'a pas de branche 4/5 (`:75-83`) **parce qu'elle ne peut pas y arriver**.
+`crate::building::behaviour::max_level` répondait déjà 3 pour ce type
+(`behaviour/mod.rs:95-97`) : deux vérités, dont une fausse. Corrigé ici, et un
+test neuf compare les 54 lignes du catalogue à `behaviour::max_level`.
 
-`addMinimumStock` teste `minimumStock.containsKey(item) || minimumStock.size() <
-minimumStockSize()` (`MinimumStockModule.java:64-69`). Mon `Full` refusait tout.
-Corrigé : `Hut::may_add_stock(held, already_listed)` (`rules.rs:293`).
+### P3 — le filtre du fleuriste n'est pas une porte de niveau
 
-### D6 — le menu, lui, n'a pas cette exception
+`gate(FloristItems) = Gate::Level(4)` disait « la liste s'allume au niveau 4 »,
+donc `usable(FloristItems)` refusait un fleuriste de niveau 2. Le Java fait
+**une marche d'escalier** dans une seule méthode (`addItem`,
+`FloristFlowerListModuleView.java:46-69`) :
 
-`addMenuItem` ne teste que `menu.size() >= building.getBuildingLevel() *
-STOCK_PER_LEVEL` (`RestaurantMenuModule.java:96-101`) : un plat déjà au menu est
-refusé comme un nouveau. Corrigé : `Hut::may_add_menu_item` (`rules.rs:306`),
-volontairement distinct de D5, avec un test qui oppose les deux.
+| Niveau | Ce que Java fait | Ligne |
+| --- | --- | --- |
+| 0-1 | refuse **tout** (`TOO_LOW_LEVEL_TO_FILTER_FLORIST`) | `:49-53` |
+| 2-3 | une fleur, la 2e refusée (`TOO_MANY_FILTERED_BELOW_LVL4_FLORIST`) | `:56-60` |
+| 4 | cinq fleurs, la 6e refusée (`TOO_MANY_FILTERED_FLORIST`) | `:62-66` |
+| 5 | aucune borne (`level < MAX_BUILDING_LEVEL` est faux) | `:62` |
 
-### D7 — au niveau maximum du type, la pluie ne compte plus
+Le module est enregistré et utilisable dès que la hutte existe ; seule sa
+**taille** change. Le port n'avait pas non plus le premier refus : un fleuriste de
+niveau 1 filtrait une fleur. Corrigé aux deux endroits — `Gate::Always` et la
+marche entière dans `may_filter_flower`, avec un troisième refus nommé
+(`FlowersNotFilterableYet`).
 
-`canWorkDuringTheRain` rend `true` dès que
-`building.getBuildingLevel() >= building.getMaxBuildingLevel()`
-(`WorkerBuildingModule.java:263-266`). La règle n'existait nulle part : le port
-ne gardait que le drapeau déclaré par le module. Corrigé :
-`Hut::works_in_the_rain` (`rules.rs:271`) — et c'est bien ici, parce qu'elle a
-besoin du **plafond du type** (taverne 3, boulanger 5).
+## 4. Corrections, avant / après
 
-### D8 — l'agrandissement est gaté par l'effet de **la hutte**
+### C1 — plafond de la porte de ville
 
-`requestUpgrade` refuse deux fois sur l'effet de la hutte elle-même :
-`getEffectStrength(hutResearch) < 1` (pas débloquée,
-`AbstractBuilding.java:786-792`) puis `<= getBuildingLevel()` (pas le droit de
-monter, `:793-800`). Mon catalogue portait `HutSpec::effect` sans aucun
-consommateur — un champ qui ne servait à rien. Corrigé : `Hut::may_upgrade`
-(`rules.rs:241`) et le refus `HutResearchTooLow`, avec les deux cas distincts.
+```rust
+// avant, catalog.rs
+GateHouse: 5, None => [KnightGateWork, ...]
+// après
+GateHouse: 3, None => [KnightGateWork, ...]   // BuildingGateHouse.java:34, :55-58
+```
+Effets : `may_reach(GateHouse, 4)` refuse ; `works_in_the_rain` est vrai à 3 ;
+`claim_radius(GateHouse, 4)` n'est plus atteignable (la table garde son `default`
+comme Java) ; le test des types hors 5 liste six entrées.
 
-## 3. Ce qui reste partiel ou absent, et pourquoi
+### C2 — rayon de la caserne au niveau 0
 
-Aucune de ces lignes n'est un refus de travailler : chacune dit ce qui manque à
-l'entrée, pas à la règle.
+```rust
+// avant
+pub fn barracks_claim_radius(tower_levels: &[i32]) -> i32 { ... }
+Kind::Barracks => 2,
+// après
+pub fn barracks_claim_radius(level: i32, tower_levels: &[i32]) -> i32 {
+    if level <= 0 { return 0; }              // BuildingBarracks.java:164-167
+    ...
+}
+Kind::Barracks => if level <= 0 { 0 } else { 2 },
+```
+Java teste `newLevel <= 0` **avant** de regarder les tours ; le port répondait 3
+(ou 2) pour une caserne qui n'est qu'un trou.
 
-| Manque | Pourquoi |
+### C3 — le fleuriste ne filtre rien aux niveaux 0 et 1
+
+```rust
+// avant
+Some(match self.level() { 0..=3 => 1, 4 => 5, _ => i32::MAX })
+// après
+Some(match self.level() { 0..=1 => 0, 2 | 3 => 1, 4 => 5, _ => i32::MAX })
+```
+plus, dans `may_filter_flower`, le premier test de Java :
+`if self.level() <= 1 { return Err(Refusal::FlowersNotFilterableYet { .. }) }`
+(`FloristFlowerListModuleView.java:49-53`).
+
+### C4 — plus de porte de niveau sur la liste de fleurs
+
+```rust
+// avant, mod.rs gate()
+ModuleKey::FloristItems => Gate::Level(4),
+// après : pas de bras, la clé tombe sur Gate::Always
+```
+Un test nomme le cas : `gate(Kind::Florist, ModuleKey::FloristItems) == Gate::Always`.
+
+### C5 — le menu du Nether tient 5 × niveau plats, et le stock par plat est autre chose
+
+```rust
+// avant
+(ModuleKey::NetherMinerMenu, Capacity::Flat(1)),
+// après
+(ModuleKey::NetherMinerMenu, Capacity::MenuPerLevel),        // RestaurantMenuModule.java:98
+pub const EXPECTED_STOCK: &[(ModuleKey, Capacity)] = &[      // :212-215, BuildingModules.java:86, :89
+    (ModuleKey::RestaurantMenu, Capacity::PerLevel),
+    (ModuleKey::NetherMinerMenu, Capacity::Flat(1)),
+];
+```
+`Hut::expected_stock(key)` rend la seconde grandeur, et refuse `None` pour une clé
+qui n'est pas un menu.
+
+### C6 — un plat non comestible est refusé avant le compte
+
+```rust
+// avant
+pub fn may_add_menu_item(&self, held: i32) -> Result<(), Refusal>
+// après
+pub fn may_add_menu_item(&self, held: i32, edible: bool) -> Result<(), Refusal> {
+    if !edible { return Err(Refusal::NotEdible); }            // :92-96
+    ...
+}
+```
+`edible` est un argument parce que le registre d'objets n'est pas dans cette
+couche : `crate::items::food` porte le prédicat.
+
+### C7 — le niveau équivalent d'une hutte (absent)
+
+```rust
+pub fn level_equivalent(kind: Kind, level: i32) -> i32 {
+    match kind {
+        Kind::GateHouse => match level { 1 => 1, 2 => 3, 3 => 5, _ => 0 },  // :98-107
+        _ => level,                                                          // ICommonBuilding.java:42-45
+    }
+}
+```
+plus `Hut::level_equivalent()`. C'est le nombre que Java donne à l'équipement
+(`:61-72`), à la vision (`:85-89`), aux PV (`:91-95`) et aux règles de nourriture
+(`FoodUtils.java:50`, `:208`) : une porte au niveau 2 compte comme une maison de
+niveau 3.
+
+## 5. Ce qui reste partiel ou absent, et pourquoi
+
+| Manque | Pourquoi ce n'est pas corrigé ici |
 | --- | --- |
-| `getActiveRecipes` (`AbstractCraftingBuildingModule.java:154-167`) | Java ne compte pas les recettes désactivées ni les automatiques ; le port prend le nombre d'occupants en argument (`held`), donc le filtrage revient à l'appelant |
-| les 2 autres conditions d'`assignCitizen` (`:55-66`) | « déjà assigné » et « `null` » demandent la fiche du citoyen, qui n'est pas dans cette tranche |
-| le pli `max(prev, niveau)` de `HomeBuildingModule` (`:19-22`) | c'est une statistique de colonie ; le port rend la valeur par hutte |
-| `BuildingGateHouse.getBuildingLevelEquivalent` (`:97-105`) | nourrit l'équipement, la vision et les PV, pas les modules |
-| `PostBox.getBuildingLevel` forcé à 1 (`:70-74`) | sans effet observable : le postbox est construit au niveau 1 et `seats` refuse une hutte qui ne tient pas debout |
+| les deux autres conditions d'`assignCitizen` (`AbstractAssignedCitizenModule.java:57` : « déjà assigné », « null ») | demandent la fiche du citoyen, qui n'est pas dans cette tranche ; `held` et la clé disent le reste |
+| `getActiveRecipes` (`AbstractCraftingBuildingModule.java:154-167`) | Java ne compte que les recettes actives (ni désactivées, ni automatiques) ; le port prend le nombre en argument (`held`), donc le filtrage revient à l'appelant |
+| le pli `max(prev, niveau)` de `HomeBuildingModule.java:19-22` | c'est une statistique de colonie (`CitizenManager.calculateMaxCitizens`, `:424-452`) ; le port rend la valeur par hutte |
+| l'ordre d'agrandissement (`AbstractBuilding.java:803-814`) | déjà écrit **entier** dans `crate::building::behaviour::amelioration::check` (`:291-380`), avec `ParentLevelAhead`. Le réécrire ici en aurait fait une deuxième vérité ; `Hut::may_upgrade` ne porte que la moitié recherche + plafond, et son commentaire le dit |
+| `getMaxEquipmentLevel` de la porte (`BuildingGateHouse.java:61-72`) | la formule générique vit dans `crate::jobs::tool` et reçoit le niveau **brut** ; il lui manque `level_equivalent`. Écart mesuré : porte niveau 2 → 2 au lieu de 3. Signalé dans MANQUANT §6, hors de mon dossier |
+| `PostBox.getBuildingLevel` forcé à 1 (`:70-74`) | sans effet observable : le postbox est bâti au niveau 1 et `seats` refuse déjà une hutte qui ne tient pas debout |
 | `BuildingGateHouse.setBuildingLevel`/`destroy` et le `ConnectionManager` (`:175-188`) | pas de gestionnaire de connexions dans le port |
-| `building == null` dans `BuildingBaker.getSupportedCraftingTypes` (`:161-165`) | un module détaché n'existe pas ici : un `Hut` porte toujours un bâtiment |
-| les deux refus « client » du filtre à fleurs (`FloristFlowerListModuleView.java:56-66`) | portés côté serveur, faute de second côté — c'est dit dans le code |
-| conteneurs, listes d'objets, réglages, requêtes, patrouilles de garde | cf. `MANQUANT.md` §1 à §7, inchangé |
+| patrouille, vision, PV des gardes | demandent des cibles et des entités (MANQUANT §9bis) |
+| `getPlantablesForBuildingLevel` du fleuriste | demande le registre d'objets et le tag `#minecraft:small_flowers` (MANQUANT §7) |
+| la sauvegarde des modules | faite, mais **dans `crate::building::instance`** (`building_modules`, `AbstractBuilding.java:370-392`) ; cette couche n'a aucun état, donc rien à sauver. Deux clés propres au port y sont déclarées (`level` d'un module, `worker`) |
 
-## 4. Ce que je n'ai pas pu vérifier
+**Ce qui est gardé volontairement, avec sa raison :**
 
-- **Aucune compilation, aucun test lancé** (consigne). Les corrections sont
-  écrites contre la ligne Java, mais c'est l'orchestrateur qui dira si elles
-  compilent ; les chiffres ci-dessus (40 à 160 recettes, portées 0/2/3/4/5, 13
-  clés de pool) sont calculés à la main depuis les constantes Java.
-- **Les valeurs d'effet de recherche** viennent des fichiers de données
-  (`researches/effects/*.json`) tels que `src/research/effect.rs` les a déjà
-  encodés ; je n'ai pas relu les 26 JSON de hutte un par un, seulement vérifié
-  que chaque identifiant cité existe dans cette table.
-- **`BuildingBarracks.getClaimRadius`** ne peut être vérifié qu'avec les niveaux
-  des tours : la fonction les prend en argument, mais rien dans le port ne tient
-  la liste des tours (cf. `MANQUANT.md` §6).
+- le rayon de la porte garde ses branches 4/5 à 0 même si Java ne peut pas les
+  atteindre : c'est la table de Java, recopiée, et un commentaire dit pourquoi
+  elle est inatteignable ;
+- `catalog::HUTS` garde son `max_level` en `const` alors que
+  `behaviour::max_level` répond la même chose : `spec_of` est une table `const`,
+  `behaviour::max_level` n'est pas `const fn`. Un test neuf compare les 54
+  lignes aux deux, ce qui interdit la divergence qui vient d'être corrigée ;
+- `seats(Furnace)` répond « objets gardés » (64 × niveau) et non « places » : le
+  module n'assigne personne (`hires()` est faux), et c'est écrit sur la variante.
 
-Une erreur de compilation a été trouvée pendant l'audit, et tranchée contre le
-Java, pas contre le compilateur : `Refusal::HutResearchTooLow` porte la force de
-l'effet, or `getEffectStrength` rend un **`double`**
-(`api/research/IResearchEffectManager.java:17`), donc la valeur est bien
-flottante en source et `f64` n'est pas `Eq`. Le type garde `strength: f64` et
-perd `Eq` (`PartialEq` suffit à tout ce que le module en fait : `assert_eq!` sur
-des `Result<(), Refusal>` et des littéraux recopiés, jamais calculés).
+## 6. Citations fausses, corrigées
 
-## 5. État après audit
+Le script signalait 13 citations pointant une ligne vide ou un pur commentaire ;
+en remontant chaque famille, c'est **33 occurrences** sur **9 familles** qui
+citaient la mauvaise ligne :
+
+| Avant | Après | Ce que la ligne dit vraiment |
+| --- | --- | --- |
+| `AbstractSchematicProvider.java:64` (×5) | `:52` | `private int buildingLevel = 0;` — la ligne 64 est une javadoc |
+| `AbstractBuilding.java:172` | `:875-877` | `isBuilt()` ; 172 est vide |
+| `BuildingEntry.java:148-160` (×7) | `:139-145` (`produceBuilding`) / `:141-144` (moitié serveur nulle) | 148-160, c'est `produceBuildingView`, la moitié **cliente** |
+| `BuildingEntry.java:204-220` | `:227-230` | `public final String key;` |
+| `BuildingEntry.java:216` (`id = ++runtimeIdGenerator`) | `:211` | 216-219 est le `throw` du doublon |
+| `BuildingModules.java:565` (gardes de la porte) | `:580-585` | 565, c'est `CAVALRY_STABLE_WORK` |
+| `QuarryModule.java:28` | `:30` | la déclaration de classe |
+| `BuildingCrusher.java:87-96` (×3) | `:88-96` | 87 est la fin de la javadoc |
+| `BuildingSifter.java:79-88` (×3) | `:80-88` | idem |
+| florist, trois messages | `:49-53`, `:56-60`, `:62-66` | les bornes avaient dérivé de 2-3 lignes |
+
+Aucune de ces corrections ne change un comportement : ce sont des sources qui ne
+menaient pas à la ligne qu'elles prétendaient citer.
+
+## 7. Ce que je n'ai pas pu vérifier
+
+- **Aucune compilation, aucun test lancé** (consigne du brief, qui prime sur le
+  `port-check` de l'`AGENTS.md` du dépôt). Les corrections sont écrites contre la
+  ligne Java ; les compteurs de tests et de lignes ci-dessous sont des comptes de
+  fichiers, pas des exécutions.
+- **Les valeurs de force de recherche** viennent de `crate::research::effect` tel
+  qu'il est déjà encodé ; je n'ai pas relu les JSON d'effets un par un, seulement
+  vérifié que chaque identifiant cité existe.
+- **Le rayon de la caserne** ne se vérifie qu'avec les niveaux de ses tours :
+  la fonction les prend en argument, mais rien dans le port ne tient la liste des
+  tours d'une caserne (MANQUANT §6).
+- **Les 58 lignes d'`employment`** sont la table d'un autre module : j'ai vérifié
+  que chacune des 15 lignes citées ici correspond au lambda Java
+  (`(b) -> 1`, `(b) -> 2 * b.getBuildingLevel()`, `ICommonBuilding::getBuildingLevel`…),
+  pas que la table entière est juste.
+- **Le menu du Nether** : je conclus de la classe que `addMenuItem` y applique
+  `5 × niveau`. Je n'ai pas ouvert l'écran client
+  (`moduleviews/RestaurantMenuModuleView.java:73`, qui refait le même test) pour
+  confirmer qu'aucun autre chemin n'ajoute un plat.
+
+## 8. État après audit
 
 | | Avant | Après |
 | --- | --- | --- |
-| tests dans `src/colony_buildings` | 72 | **79** |
-| lignes de code hors tests | 1 634 | 1 917 |
-| refus nommés | 12 | 14 |
-| formules de contenance | 11 | 12 |
-| divergences connues | 8 | 0 |
+| tests dans `src/colony_buildings` (hors `expedition_log`) | 79 | **84** |
+| citations Java | 246 | **280** |
+| citations suspectes (ligne vide/commentaire) | 13 | **0** |
+| lignes (type, module) à formule de niveau | 86 | **87** (§3, P1) |
+| formules de niveau du paquet Java couvertes | 13 sur 21 | **15 sur 21** (MANQUANT §9bis) |
+| refus nommés | 14 | **16** |
+| types dont le plafond est faux | 1 | **0** |
 
-Les sept tests ajoutés : `a_hut_refuses_a_level_above_its_kinds_ceiling`,
-`a_hut_needs_its_own_research_to_unlock_and_to_grow`,
-`the_tower_and_the_mine_share_one_pool_and_the_stable_does_not`,
-`an_existing_stock_entry_may_be_updated_but_a_menu_dish_may_not`,
-`a_non_crafting_module_refuses_a_recipe_by_name`,
-`a_hut_at_its_kinds_top_level_works_in_the_rain`,
-`the_builder_and_the_miner_learn_five_times_fewer_recipes` — plus la réécriture
-de `every_kind_that_overrides_its_claim_radius_answers_its_own_table` et de
-`a_crafter_holds_recipes_and_the_two_simple_ones_hold_five_times_fewer`.
+Les cinq tests ajoutés : `the_ceiling_of_a_kind_is_the_one_the_level_rules_already_state`,
+`both_menus_take_five_dishes_a_level_and_keep_one_level_of_each_dish`,
+`the_claim_tables_of_this_module_are_the_ones_the_level_rules_state`,
+`a_gatehouse_is_worth_one_then_three_then_five`,
+`a_menu_refuses_a_stack_that_is_not_food_before_it_counts` — plus la réécriture de
+`the_four_level_gates_…` (devenue `the_three_level_gates_…`),
+`a_florist_filters_one_flower_…` (devenue `a_florist_filters_nothing_then_one_flower_…`),
+`every_kind_that_overrides_its_claim_radius_…`, `an_existing_stock_entry_…`,
+`a_hut_refuses_a_level_above_its_kinds_ceiling` et
+`a_hut_at_its_kinds_top_level_works_in_the_rain`.
 
-Une trouvaille de plus, faite en relisant la liste des refus : `NotACraftingModule`
-était **déclaré sans producteur**. Il a maintenant le sien — `Hut::may_add_recipe`
-(`rules.rs:317`), qui refuse une clé qui ne tient pas de liste de recettes avant
-même de compter, comme le fait la classe en Java (`AbstractCraftingBuildingModule.java:147-151`).
+Deux trouvailles de méthode, à garder : le **compte de lignes à formule de
+niveau** (86 → 87) a bougé parce qu'une ligne était mal classée, pas parce que
+Java a changé ; et le **nom** d'un test (`six_kinds_…` assertant cinq entrées) a
+menti pendant une passe entière avant que le Java ne tranche. Un test vert ne
+tranche rien : c'est la lecture de la ligne qui tranche.

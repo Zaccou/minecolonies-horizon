@@ -20,6 +20,8 @@
 //! | [`recent`] | how a crowd spreads over targets it has already used | `RecentTargetCache` |
 //! | [`stuck`] | when a body is stuck, and what it may do about it | `navigation/PathingStuckHandler` |
 //! | [`parity`] | the first version's numbers against the Java they claim | `PathingOptions`, `MNode`, `AbstractPathJob` |
+//! | [`proxy_walk`] | how a body crosses a door, a hatch, a ladder, a ledge | `AbstractPathJob.isPassable`, `SurfaceType`, `PathfindingUtils.isLadder` |
+//! | [`proxy_walk::waypoint`] | which intermediate point a far target is walked through | `proxy/AbstractWalkToProxy` |
 //!
 //! **What is not here**, named with its cost:
 //!
@@ -31,11 +33,13 @@
 //!   of the blocks a job may read off-thread. The caller supplies a `WorldView`
 //!   instead; whether it copies is theirs to decide.
 //! - **`PathingStuckHandler`'s world writes** (place ladders, build leaf
-//!   bridges, break blocks, teleport): refused *by name* in [`stuck`], because
-//!   the SDK has no verb that would do it well — `MANQUANT.md` §3.
-//! - **The walk-to proxy** (`proxy/*`, 679 lines): for a target further than
-//!   400 blocks², Java walks to a chain of intermediate positions. It needs the
-//!   entity's position each tick, which is the navigator again.
+//!   bridges, break blocks, teleport, hurt): refused *by name* in [`stuck`],
+//!   because the SDK has no verb that would do it well — `MANQUANT.md` §3.
+//! - **The miner's waypoint chain** (`EntityCitizenWalkToProxy.getMinerProxy`,
+//!   `EntityCitizenWalkToProxy.java:99-231`): it needs `BuildingMiner`,
+//!   `MinerLevel` and `MineNode`, which
+//!   belong to the `building` and `jobs` ports. The generic chain is in
+//!   [`proxy_walk::waypoint`]; `proxy_walk/MANQUANT.md` §3 names the rest.
 
 mod ceiling;
 mod classify;
@@ -54,10 +58,14 @@ pub use classify::{
     passes, surface_of,
 };
 pub use job::{
-    Box3, GoalFacts, Job, Options, POND_SEPARATION, Reach, Step, distance, manhattan, sq,
-    sq_at_height,
+    Box3, GoalFacts, HEURISTIC_MODIFIER, Job, Options, POND_SEPARATION, Reach, Step,
+    THROUGH_BLOCK_COST, distance, manhattan, sq, sq_at_height,
 };
 pub use recent::{JUST_USED_PENALTY, REMOVALS_PER_CLEAN, RecentTargets, TARGET_TTL};
 pub use result::{Progress, Reached, Status};
 pub use start::{Start, StartDefect, StartWorld, prepare_start};
-pub use stuck::{Action, StuckHandler, Tick, Unstuck};
+pub use stuck::{
+    Action, DAMAGE_PCT, NAVIGATOR_TELEPORT_RANGE, StuckHandler, Tick, Unstuck,
+};
+
+pub mod proxy_walk;

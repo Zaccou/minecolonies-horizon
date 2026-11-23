@@ -6,7 +6,7 @@
 //! portent réellement leur comportement — `AbstractEntityAICrafting.java` (`:160-170`),
 //! `AbstractEntityAIRequestSmelter.java` (`:71-82` et `:426-500`),
 //! `BuildingStonemason.java` (`:53-80`), `BuildingStoneSmeltery.java` (`:51-77`),
-//! plus les deux `Job*` (`:37-42` de chacun).
+//! plus les deux `Job*` (`JobStonemason.java:37-41` et `JobStoneSmeltery.java:37-49`).
 //!
 //! ## La mesure, d'abord
 //!
@@ -21,7 +21,10 @@
 //! ce module. Ce qui reste à porter, et qui est bien à eux :
 //!
 //! 1. **la porte de recette** — la seule chose qui les distingue d'un autre crafter :
-//!    une recette n'entre que si sa sortie est dans un tag d'objets
+//!    quatre tags d'objets par métier (produit, produit exclu, ingrédient, ingrédient
+//!    exclu, `api/items/ModTags.java:151-160`), interrogés dans l'ordre de
+//!    `CraftingUtils.isRecipeCompatibleBasedOnTags` — sortie d'abord, entrées
+//!    seulement si la sortie ne dit rien — avec un refus par défaut
 //!    (`BuildingStonemason.java:74-79`, `BuildingStoneSmeltery.java:72-76`) ;
 //! 2. **la route du four** — pour la pierre taillée seulement : une recette dont
 //!    l'intermédiaire n'est pas un four passe par la table de l'atelier, tout le reste
@@ -57,7 +60,27 @@
 //!
 //! La durée d'une recette dépend du niveau et n'est pas répétée ici :
 //! `crate::ai_build::work_time::craft_hits` (`AbstractEntityAICrafting.java:734-738`)
-//! la calcule — trente coups au niveau 0, un seul à partir du niveau 20.
+//! la calcule. Ce n'est pas « un coup au plus haut niveau » : Java divise **avant**
+//! de multiplier, `10 / min(niveau / 2 + 1, 50) * 3` (`:737`, avec
+//! `PROGRESS_MULTIPLIER = 10` à `:78`, `MAX_LEVEL = 50` à `:83` et `HITTING_TIME = 3`
+//! à `:88`). Le diviseur vaut donc `niveau / 2 + 1`, et l'échelle réelle est :
+//!
+//! | niveau | diviseur | coups |
+//! | ---: | ---: | ---: |
+//! | 0 – 1 | 1 | 30 |
+//! | 2 – 3 | 2 | 15 |
+//! | 4 – 5 | 3 | 9 |
+//! | 6 – 9 | 4 – 5 | 6 |
+//! | 10 – 19 | 6 – 10 | 3 |
+//! | 20 et plus | 11 et plus | **0** |
+//!
+//! Le passage à zéro est au niveau **20**, pas 18 : au niveau 18 le diviseur vaut
+//! `18 / 2 + 1 = 10` et `10 / 10 = 1`, donc la recette demande encore **3** coups.
+//! Ce n'est qu'à partir du niveau 20 (`10 / 11 = 0`) que la recette sort au premier
+//! tick de `CRAFT`. Un port qui arrondirait à un coup minimum ralentirait un atelier
+//! de haut niveau. Le calcul reste chez `work_time` : ce module ne le réécrit pas, et
+//! un test d'ici épingle l'échelle pour que ce commentaire ne puisse pas dériver
+//! (voir `the_craft_hit_ladder_is_the_one_work_time_computes`).
 
 use crate::ai::Machine;
 use crate::ai_build::crafter::{self, CraftFacts, CraftState};
@@ -104,14 +127,81 @@ pub const NO_FURNACES_MESSAGE: &str = "com.minecolonies.coremod.bakery.nofurnace
 /// `BLOCKING`, quand la hutte n'en a plus (`:715-718`).
 pub const NO_FUEL_MESSAGE: &str = "com.minecolonies.coremod.furnaceuser.nofuel";
 
-/// Le tag d'objets du tailleur de pierre : `TagConstants.CRAFTING_STONEMASON`
+/// La clé de métier du tailleur de pierre : `TagConstants.CRAFTING_STONEMASON`
 /// (`api/util/constant/TagConstants.java:71`) vaut `ModJobs.STONEMASON_ID.getPath()`
-/// (`ModJobs.java:39`), donc `minecolonies:stonemason`.
-pub const STONEMASON_TAG: &str = "#minecolonies:stonemason";
+/// (`ModJobs.java:39`), donc `stonemason`.
+///
+/// **Ce n'est pas un identifiant de tag.** C'est la clé avec laquelle `ModTags`
+/// construit quatre tags (`api/items/ModTags.java:151-160`) ; les tags réels sont
+/// dans [`STONEMASON_TAGS`].
+pub const STONEMASON_KEY: &str = "stonemason";
 
-/// Le tag d'objets de la pierre taillée : `TagConstants.CRAFTING_STONE_SMELTERY`
-/// (`:72`) vaut le chemin du métier, donc `minecolonies:stonesmeltery`.
-pub const STONE_SMELTERY_TAG: &str = "#minecolonies:stonesmeltery";
+/// La clé de métier de la pierre taillée : `TagConstants.CRAFTING_STONE_SMELTERY`
+/// (`:72`) vaut `ModJobs.STONE_SMELTERY_ID.getPath()` (`ModJobs.java:40`), donc
+/// `stonesmeltery`. Les tags réels sont dans [`STONE_SMELTERY_TAGS`].
+pub const STONE_SMELTERY_KEY: &str = "stonesmeltery";
+
+/// Les quatre tags qui filtrent les recettes d'un atelier.
+///
+/// `ModTags` construit ces quatre clés par concaténation à partir du nom du métier
+/// (`api/items/ModTags.java:103-118` pour les suffixes, `:151-160` pour la création) :
+/// `<métier>_product`, `<métier>_product_excluded`, `<métier>_ingredient` et
+/// `<métier>_ingredient_excluded`, dans l'espace de noms `minecolonies`.
+///
+/// **Un seul tag ne suffit pas** et le port en nommait un — `#minecolonies:stonemason`,
+/// qui n'existe pas — ce qui changeait le filtre du métier. `isRecipeCompatible`
+/// interroge le produit autorisé (`CraftingUtils.java:97-100`), le produit exclu
+/// (`:90-93`), l'ingrédient autorisé (`:148-151`) et l'ingrédient exclu (`:141-144`),
+/// et une pile dont aucun tag ne parle est **refusée** (`BuildingStonemason.java:77`,
+/// `.orElse(false)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GateTags {
+    /// `crafterProduct` (`ModTags.java:93`) : la sortie est autorisée.
+    pub product: &'static str,
+    /// `crafterProductExclusions` (`:94`) : la sortie est exclue.
+    pub product_excluded: &'static str,
+    /// `crafterIngredient` (`:95`) : une entrée est autorisée.
+    pub ingredient: &'static str,
+    /// `crafterIngredientExclusions` (`:96`) : une entrée est exclue.
+    pub ingredient_excluded: &'static str,
+}
+
+/// Les quatre tags du tailleur de pierre — les fichiers générés
+/// `stonemason_product.json`, `stonemason_product_excluded.json`,
+/// `stonemason_ingredient.json`, `stonemason_ingredient_excluded.json`.
+pub const STONEMASON_TAGS: GateTags = GateTags {
+    product: "#minecolonies:stonemason_product",
+    product_excluded: "#minecolonies:stonemason_product_excluded",
+    ingredient: "#minecolonies:stonemason_ingredient",
+    ingredient_excluded: "#minecolonies:stonemason_ingredient_excluded",
+};
+
+/// Les quatre tags de la pierre taillée, construits de la même façon
+/// (`ModTags.java:151-160`) à partir de [`STONE_SMELTERY_KEY`].
+pub const STONE_SMELTERY_TAGS: GateTags = GateTags {
+    product: "#minecolonies:stonesmeltery_product",
+    product_excluded: "#minecolonies:stonesmeltery_product_excluded",
+    ingredient: "#minecolonies:stonesmeltery_ingredient",
+    ingredient_excluded: "#minecolonies:stonesmeltery_ingredient_excluded",
+};
+
+/// La réponse d'un tag sur une pile : `OptionalPredicate` a **trois** valeurs, pas
+/// deux, et c'est cette troisième qui décide du filtre.
+///
+/// `OptionalPredicate.test` rend `Optional.of(true)` ou `Optional.of(false)` quand un
+/// tag parle de la pile, et `Optional.empty()` quand aucun ne parle
+/// (`api/util/CraftingUtils.java:90-103` pour les produits, `:141-154` pour les
+/// ingrédients).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive : les trois réponses d'un `Optional<Boolean>`
+pub enum TagVerdict {
+    /// `Optional.of(true)` : la pile est dans un tag d'autorisation.
+    Allowed,
+    /// `Optional.of(false)` : elle est dans un tag d'exclusion.
+    Refused,
+    /// `Optional.empty()` : aucun tag ne parle d'elle.
+    Undecided,
+}
 
 /// Ce qu'une des deux classes ajoute à sa mère, en nombres — la mesure du tableau du
 /// module, pour qu'un test l'assert au lieu qu'un commentaire l'affirme.
@@ -177,6 +267,12 @@ pub const INTERACT_CHAIN: Chain = Chain {
 };
 
 /// La chaîne du tailleur de pierre : elle s'arrête à `AbstractEntityAICrafting`.
+///
+/// La vraie chaîne d'héritage passe aussi par `AbstractEntityAISkill`
+/// (`AbstractEntityAISkill.java:12`, entre `AbstractEntityAIBasic` et
+/// `AbstractEntityAIInteract`) : il n'y enregistre **aucune** cible — le fichier ne
+/// contient pas un seul `registerTargets` — donc il n'est pas un maillon de ce
+/// décompte, et la somme reste juste.
 pub const STONEMASON_CHAIN: [Chain; 3] = [
     BASE_CHAIN,
     INTERACT_CHAIN,
@@ -238,11 +334,11 @@ impl RecipeGate {
         }
     }
 
-    /// Le tag d'objets qui filtre les recettes de la hutte.
-    pub fn tag(self) -> &'static str {
+    /// Les quatre tags qui filtrent les recettes de la hutte.
+    pub fn tags(self) -> GateTags {
         match self {
-            RecipeGate::Bench => STONEMASON_TAG,
-            RecipeGate::Smelting => STONE_SMELTERY_TAG,
+            RecipeGate::Bench => STONEMASON_TAGS,
+            RecipeGate::Smelting => STONE_SMELTERY_TAGS,
         }
     }
 
@@ -272,13 +368,17 @@ pub struct FurnaceRecipe {
     /// `building.getCraftingModuleForRecipe(recipeID) != null`
     /// (`AbstractEntityAICrafting.java:333-339`).
     pub module_found: bool,
-    /// `isRecipeCompatibleBasedOnTags(recipe, tag).orElse(false)` — la sortie est
-    /// dans le tag du métier (`BuildingStonemason.java:77`). C'est le filtre le plus
-    /// strict des douze crafters : pas de repli.
-    pub output_in_job_tag: bool,
-    /// `getIngredientValidator()` — les entrées du tag sont acceptées
-    /// (`BuildingStonemason.java:69`, `BuildingStoneSmeltery.java:67`).
-    pub input_in_job_tag: bool,
+    /// `recipe.matchesOutput(getProductValidatorBasedOnTags(cle_du_metier))`
+    /// (`api/util/CraftingUtils.java:170`, `GenericRecipe.java` `matchesOutput`) : le
+    /// tag de produit parle de la sortie, ou ne dit rien.
+    pub output_tag: TagVerdict,
+    /// `recipe.matchesInput(getIngredientValidatorBasedOnTags(cle_du_metier))`
+    /// (`CraftingUtils.java:171`) : **une** entrée qui passe suffit à un verdict
+    /// positif, **une** entrée exclue suffit à un refus
+    /// (`IGenericRecipe.java:96-105`). Le module combine ce validateur avec celui de
+    /// sa classe mère (`BuildingStonemason.java:69-70`), donc le fait reçu est le
+    /// verdict combiné.
+    pub input_tag: TagVerdict,
     /// `currentRecipeStorage.getIntermediate() == Blocks.FURNACE`
     /// (`AbstractEntityAIRequestSmelter.java:434`).
     pub intermediate_is_furnace: bool,
@@ -305,8 +405,10 @@ pub enum GateRefusal {
     /// (`job.finishRequest(false)`) et retourne en `START_WORKING`.
     NoModule,
     /// Aucune recette ne correspond, donc `getFirstFulfillableRecipe` rend `null`
-    /// (`:340-346`) : soit la sortie n'est pas dans le tag du métier, soit aucune
-    /// entrée n'est disponible.
+    /// (`:340-346`). Trois chemins y mènent, et le module les nomme tous les trois :
+    /// la sortie est dans un tag d'exclusion, les entrées le sont, ou **aucun tag ne
+    /// parle ni de la sortie ni des entrées** — c'est le `.orElse(false)` de
+    /// `BuildingStonemason.java:77`.
     NoCompatibleRecipe,
 }
 
@@ -320,22 +422,50 @@ impl GateRefusal {
     }
 }
 
-/// `getRecipe`'s gate (`AbstractEntityAICrafting.java:324-346`), plus la bifurcation
-/// four/atelier du `RequestSmelter` (`:434-437`).
+/// La porte de `getRecipe` (`AbstractEntityAICrafting.java:333-346`), plus la
+/// bifurcation four/atelier du `RequestSmelter` (`:434-437`).
 ///
-/// L'ordre des tests est celui du Java : le module d'abord, le tag ensuite, et la
-/// route du four **en dernier** — une recette hors tag n'atteint jamais le four.
+/// **Ce n'est pas tout `getRecipe` : son premier cas manque ici.** `:328-331` rend
+/// `START_WORKING` quand il n'y a aucune tâche (`job.getCurrentTask() == null`), et
+/// cette branche est `crate::ai_build::crafter` (`Recipe::NoTask`) — la réécrire ici
+/// en serait une deuxième copie pour un fait qui ne dépend pas de la hutte.
+///
+/// L'ordre des tests est celui du Java : le module d'abord (`:333-339`), le filtre de
+/// tags ensuite (`:340`, via `isRecipeCompatible`), et la route du four **en dernier**
+/// (`:434-437`) — une recette hors tags n'atteint jamais le four.
+///
+/// **Le filtre de tags n'est pas « la sortie est dans le tag ».** Java appelle
+/// `isRecipeCompatibleBasedOnTags(recipe, clé).orElse(false)`
+/// (`BuildingStonemason.java:77`), et cette méthode (`CraftingUtils.java:168-171`)
+/// combine deux verdicts à trois valeurs : celui de la **sortie** d'abord, celui des
+/// **entrées** seulement si la sortie n'a rien dit. Une recette dont la sortie est
+/// hors des tags mais dont une entrée est dans le tag d'ingrédients du métier est donc
+/// **acceptée** ; une recette dont ni la sortie ni les entrées ne sont taguées est
+/// refusée.
 pub fn check_gate(gate: RecipeGate, recipe: &FurnaceRecipe) -> Result<RecipePath, GateRefusal> {
     if !recipe.module_found {
         return Err(GateRefusal::NoModule);
     }
-    if !recipe.output_in_job_tag {
-        // `isRecipeCompatible` refuse : `.orElse(false)` n'a pas de repli.
-        return Err(GateRefusal::NoCompatibleRecipe);
+    // `CraftingUtils.java:170` : la sortie d'abord. `Refused` (`Optional.of(false)`)
+    // refuse sans regarder les entrées — `OptionalPredicate.combine` est un
+    // `orElse`, pas un `and` (`OptionalPredicate.java:109-112`).
+    match recipe.output_tag {
+        TagVerdict::Allowed => {}
+        TagVerdict::Refused => return Err(GateRefusal::NoCompatibleRecipe),
+        // `CraftingUtils.java:171` : seul le silence de la sortie laisse la parole
+        // aux entrées.
+        TagVerdict::Undecided => match recipe.input_tag {
+            TagVerdict::Allowed => {}
+            // `.orElse(false)` (`BuildingStonemason.java:77`) : `Refused` comme
+            // `Undecided` refusent la recette.
+            TagVerdict::Refused | TagVerdict::Undecided => {
+                return Err(GateRefusal::NoCompatibleRecipe)
+            }
+        },
     }
     match gate {
         // Un atelier ne connaît pas de four : tout passe par la table
-        // (`AbstractEntityAICrafting.java:503`).
+        // (`AbstractEntityAICrafting.java:579`, `executeCraftingAction`).
         RecipeGate::Bench => Ok(RecipePath::Bench),
         // `:434-437` : seule une recette à intermédiaire four passe par les fours,
         // les autres retombent sur `super.executeCraftingAction`.
@@ -376,7 +506,7 @@ impl FuelRefusal {
     }
 }
 
-/// La liste de carburants que le métier utilise réellement.
+/// La liste de carburants **active**, celle des demandes de carburant.
 ///
 /// Référence Java : `getActivePossibleFuels` (`AbstractEntityAIRequestSmelter.java:
 /// 710-733`). La liste de la hutte (`ITEMLIST_FUEL`) est copiée, puis **deux entrées
@@ -387,6 +517,25 @@ impl FuelRefusal {
 ///
 /// `input` est `None` quand aucune recette n'est en cours : Java ne retire alors rien
 /// (`:722`).
+///
+/// ## Ce n'est pas la liste que lit `executeCraftingAction`
+///
+/// Java a **deux** listes de carburants, et elles ne coïncident pas :
+///
+/// | Liste | Java | Qui la lit | Ce qu'elle contient |
+/// | --- | --- | --- | --- |
+/// | brute | `getAllowedFuel()` `:695-704` | `executeCraftingAction` `:455`, donc la 3e garde de [`PRE_GUARDS`] | la copie de `ITEMLIST_FUEL`, sans retrait |
+/// | active | `getActivePossibleFuels()` `:710-733` | `checkFurnaceFuel` `:105` **seulement** | la brute moins la sortie et la 1re entrée de la recette |
+///
+/// La confusion coûte cher dans les deux sens : une hutte dont le seul carburant
+/// autorisé est justement la sortie de la recette courante a une liste active **vide**
+/// alors que sa liste brute ne l'est pas. Avec la liste active à la place de la brute,
+/// la 3e garde brandirait `FURNACE_USER_NO_FUEL` et renverrait l'ouvrier en `CRAFT`
+/// sans jamais remplir un four ; avec la brute à la place de l'active, l'ouvrier
+/// demanderait à la colonie un carburant qu'il s'interdit ensuite d'utiliser. C'est
+/// pourquoi le module expose les deux : [`PRE_GUARDS`] dit `getAllowedFuel`, cette
+/// fonction dit `getActivePossibleFuels`, et le test
+/// `the_two_fuel_lists_do_not_coincide_on_the_same_hut` tient l'écart.
 pub fn active_fuels(
     allowed: &'static [&'static str],
     output: Option<&str>,
@@ -441,6 +590,11 @@ pub struct ErrandGuard {
 
 /// L'ordre exact de `executeCraftingAction`, tel qu'il est écrit (`:465-499`).
 ///
+/// **Ce tableau commence à `:434`, pas à `:426`.** Avant lui, la méthode a trois
+/// sorties rapides qui ne sont pas des courses : aucune recette en cours (`:429-432`,
+/// `START_WORKING`), un intermédiaire qui n'est pas le four (`:434-437`, c'est
+/// `RecipePath::Bench`), et les trois gardes de four ([`PRE_GUARDS`], `:439-463`).
+///
 /// **L'ordre est la règle.** Les quatre premières courses sont des conditions
 /// exclusives, dans cet ordre : sortir un produit fini passe avant de nettoyer une
 /// entrée étrangère, qui passe avant de remplir un four en carburant, qui passe avant
@@ -462,13 +616,22 @@ pub const ERRAND_ORDER: [ErrandGuard; 6] = [
     ErrandGuard {
         errand: Errand::AddFuel,
         target: Some("ADD_FUEL_TO_FURNACE"),
-        rule: "getFurnaceWithoutFuel",
+        // `:477` : la course n'est tentée que si la hutte a plus d'un carburant ou si
+        // l'ouvrier en porte un — sans quoi `getFurnaceWithoutFuel` ne sert à rien.
+        rule: "fuelAvailable && getFurnaceWithoutFuel",
         java: "AbstractEntityAIRequestSmelter.java:477-484",
     },
     ErrandGuard {
         errand: Errand::WaitForFurnaces,
         target: None,
-        rule: "countOfBurningFurnaces",
+        // `:486-491` : les **deux** termes comptent. `burning > 0` n'est pas la
+        // condition, et `burning >= getMaxUsableFurnaces()` non plus : c'est le
+        // couple. `getMaxUsableFurnaces` (`:673-690`) vaut
+        // `min(niveau / 10 + 1, fours dont la case carburant n'est pas vide)`, donc
+        // un ouvrier de niveau 0 n'attend que si son unique four utilisable brûle
+        // déjà — lire le seul compte de fours en feu ferait attendre un ouvrier qui a
+        // quatre fours vides et un seul en feu.
+        rule: "burning > 0 && burning >= getMaxUsableFurnaces",
         java: "AbstractEntityAIRequestSmelter.java:486-491",
     },
     ErrandGuard {
@@ -485,33 +648,47 @@ pub const ERRAND_ORDER: [ErrandGuard; 6] = [
     },
 ];
 
-/// Les trois gardes qui précèdent l'ordre des courses, et qui n'ont pas d'état : elles
-/// renvoient l'ouvrier en `START_WORKING` ou le font attendre (`:429-463`).
+/// Les trois gardes qui précèdent l'ordre des courses, et l'état que chacune rend
+/// (`:429-463`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreGuard {
     /// Ce qui manque, en une phrase pour un journal.
     pub rule: &'static str,
     /// Le message au joueur, quand Java en brandit un.
     pub message: Option<&'static str>,
+    /// L'état que la garde rend, `None` pour « je reste » (`return getState()`).
+    /// **Les trois ne se comportent pas pareil** : les deux premières renvoient
+    /// l'ouvrier en `START_WORKING`, la troisième le laisse en `CRAFT` et se
+    /// re-teste au tick suivant.
+    pub target: Option<&'static str>,
     /// `fichier.java:ligne`.
     pub java: &'static str,
 }
 
 /// Les trois refus de four, dans l'ordre où Java les teste.
+///
+/// **La troisième lit la liste brute, pas la liste active.** `:455` est
+/// `getAllowedFuel()` — la copie de `ITEMLIST_FUEL` — alors que la demande de
+/// carburant de `checkFurnaceFuel` (`:105`) lit `getActivePossibleFuels()`. Ce module
+/// donne les deux fonctions séparément ([`active_fuels`] pour la seconde) ; la garde
+/// ci-dessous est la première, et c'est ce que dit sa règle.
 pub const PRE_GUARDS: [PreGuard; 3] = [
     PreGuard {
         rule: "getFurnaces().isEmpty",
         message: Some(NO_FURNACES_MESSAGE),
+        target: Some("START_WORKING"), // :447
         java: "AbstractEntityAIRequestSmelter.java:439-447",
     },
     PreGuard {
         rule: "areFurnacesLoaded",
         message: None,
+        target: Some("START_WORKING"), // :452
         java: "AbstractEntityAIRequestSmelter.java:450-453",
     },
     PreGuard {
         rule: "getAllowedFuel().isEmpty",
         message: Some(NO_FUEL_MESSAGE),
+        target: None, // :462 — `return getState()`
         java: "AbstractEntityAIRequestSmelter.java:455-463",
     },
 ];
@@ -675,8 +852,21 @@ mod tests {
             Some(RecipeGate::Smelting)
         );
         assert_eq!(RecipeGate::of(Trade::Pupil), None);
-        assert_eq!(RecipeGate::Bench.tag(), "#minecolonies:stonemason");
-        assert_eq!(RecipeGate::Smelting.tag(), "#minecolonies:stonesmeltery");
+        // Les quatre tags réels, construits par `ModTags.java:151-160` à partir de la
+        // clé de métier — et non un tag unique `#minecolonies:stonemason` qui
+        // n'existe pas.
+        assert_eq!(RecipeGate::Bench.tags(), STONEMASON_TAGS);
+        assert_eq!(RecipeGate::Smelting.tags(), STONE_SMELTERY_TAGS);
+        assert_eq!(STONEMASON_KEY, "stonemason", "`TagConstants.java:71`");
+        assert_eq!(STONE_SMELTERY_KEY, "stonesmeltery", "`TagConstants.java:72`");
+        assert_eq!(
+            RecipeGate::Bench.tags().product,
+            "#minecolonies:stonemason_product"
+        );
+        assert_eq!(
+            RecipeGate::Smelting.tags().ingredient_excluded,
+            "#minecolonies:stonesmeltery_ingredient_excluded"
+        );
         assert_eq!(
             RecipeGate::Smelting.building(),
             Kind::StoneSmeltery
@@ -684,12 +874,13 @@ mod tests {
     }
 
     #[test]
-    fn a_recipe_outside_the_tag_never_reaches_the_furnaces() {
-        // `BuildingStonemason.java:77` : `.orElse(false)`, aucun repli.
+    fn a_recipe_outside_the_tags_never_reaches_the_furnaces() {
+        // `BuildingStonemason.java:77` : `.orElse(false)`, aucun repli quand aucun
+        // tag ne parle — ni de la sortie, ni des entrées.
         let recipe = FurnaceRecipe {
             module_found: true,
-            output_in_job_tag: false,
-            input_in_job_tag: true,
+            output_tag: TagVerdict::Undecided,
+            input_tag: TagVerdict::Undecided,
             intermediate_is_furnace: true,
         };
         assert_eq!(
@@ -712,12 +903,66 @@ mod tests {
     }
 
     #[test]
+    fn the_output_tag_speaks_first_and_the_inputs_only_when_it_is_silent() {
+        // `CraftingUtils.java:168-171` : `combine(matchesOutput, () ->
+        // matchesInput)` est un `orElse` (`OptionalPredicate.java:109-112`).
+        let recipe = FurnaceRecipe {
+            module_found: true,
+            output_tag: TagVerdict::Undecided,
+            input_tag: TagVerdict::Allowed,
+            intermediate_is_furnace: false,
+        };
+        // Sortie non taguée, entrée autorisée : Java **accepte** — et c'est le cas que
+        // le port refusait tant qu'il ne lisait que la sortie.
+        assert_eq!(
+            check_gate(RecipeGate::Bench, &recipe),
+            Ok(RecipePath::Bench)
+        );
+        // Sortie exclue : refus, même si les entrées sont autorisées.
+        assert_eq!(
+            check_gate(
+                RecipeGate::Bench,
+                &FurnaceRecipe {
+                    output_tag: TagVerdict::Refused,
+                    ..recipe
+                }
+            ),
+            Err(GateRefusal::NoCompatibleRecipe),
+            "`Optional.of(false)` décide et court-circuite les entrées"
+        );
+        // Entrée exclue avec sortie muette : refus (`IGenericRecipe.java:96-105` :
+        // une entrée qui échoue suffit).
+        assert_eq!(
+            check_gate(
+                RecipeGate::Bench,
+                &FurnaceRecipe {
+                    input_tag: TagVerdict::Refused,
+                    ..recipe
+                }
+            ),
+            Err(GateRefusal::NoCompatibleRecipe)
+        );
+        // Sortie autorisée : les entrées ne sont même pas lues.
+        assert_eq!(
+            check_gate(
+                RecipeGate::Bench,
+                &FurnaceRecipe {
+                    output_tag: TagVerdict::Allowed,
+                    input_tag: TagVerdict::Refused,
+                    ..recipe
+                }
+            ),
+            Ok(RecipePath::Bench)
+        );
+    }
+
+    #[test]
     fn a_furnace_recipe_takes_the_furnace_route_and_the_others_the_bench() {
         // `AbstractEntityAIRequestSmelter.java:434-437`.
         let smelting = FurnaceRecipe {
             module_found: true,
-            output_in_job_tag: true,
-            input_in_job_tag: true,
+            output_tag: TagVerdict::Allowed,
+            input_tag: TagVerdict::Undecided,
             intermediate_is_furnace: true,
         };
         assert_eq!(
@@ -793,6 +1038,12 @@ mod tests {
             PRE_GUARDS[0].java,
             "AbstractEntityAIRequestSmelter.java:439-447"
         );
+        // Les trois ne rendent pas le même état : `:447` et `:452` sortent vers
+        // `START_WORKING`, `:462` rend `getState()` et laisse donc l'ouvrier en
+        // `CRAFT`, où la garde se re-teste au tick suivant.
+        assert_eq!(PRE_GUARDS[0].target, Some("START_WORKING"), "`:447`");
+        assert_eq!(PRE_GUARDS[1].target, Some("START_WORKING"), "`:452`");
+        assert_eq!(PRE_GUARDS[2].target, None, "`:462`, `return getState()`");
         // Le délai d'un échec de four est le `STANDARD_DELAY` de la base.
         assert_eq!(NO_FURNACE_DELAY, 5);
     }
@@ -808,6 +1059,104 @@ mod tests {
         assert_eq!(STACKSIZE, 64);
         assert_eq!(BASE_XP_GAIN, 5.0);
         assert_eq!(ACCELERATION_PER_TEN_LEVELS, 2, "`:122`");
+    }
+
+    #[test]
+    fn the_craft_hit_ladder_is_the_one_work_time_computes() {
+        // `AbstractEntityAICrafting.java:736-737` :
+        //   `jobModifier = niveau / 2` (division entière)
+        //   `10 / min(jobModifier + 1, 50) * 3` (division **avant** multiplication)
+        // Le diviseur vaut donc `niveau / 2 + 1`, et l'échelle se lit de là — pas
+        // d'un « zéro dès le niveau 18 » : au niveau 18 le diviseur vaut 10 et
+        // `10 / 10 = 1`, donc **3** coups ; le zéro n'arrive qu'au niveau 20
+        // (`10 / 11 = 0`). Ce test épingle l'échelle que le commentaire du module
+        // affirme, appelée au calcul qui la porte réellement
+        // (`crate::ai_build::work_time::craft_hits`, non réécrit ici).
+        use crate::ai_build::work_time::craft_hits;
+
+        // Les six paliers, à leur première et à leur dernière valeur de niveau.
+        assert_eq!(craft_hits(0), Ok(30), "diviseur 1");
+        assert_eq!(craft_hits(1), Ok(30), "1 / 2 + 1 = 1");
+        assert_eq!(craft_hits(2), Ok(15), "diviseur 2");
+        assert_eq!(craft_hits(3), Ok(15), "3 / 2 + 1 = 2");
+        assert_eq!(craft_hits(4), Ok(9), "diviseur 3");
+        assert_eq!(craft_hits(5), Ok(9), "5 / 2 + 1 = 3");
+        assert_eq!(craft_hits(6), Ok(6), "diviseur 4");
+        assert_eq!(craft_hits(9), Ok(6), "9 / 2 + 1 = 5");
+        assert_eq!(craft_hits(10), Ok(3), "diviseur 6");
+        assert_eq!(craft_hits(19), Ok(3), "19 / 2 + 1 = 10, 10 / 10 = 1");
+        assert_eq!(craft_hits(20), Ok(0), "20 / 2 + 1 = 11, 10 / 11 = 0");
+
+        // Et le palier entier, niveau par niveau, pour que la borne ne dérive pas :
+        // 30 jusqu'à 1, 15 jusqu'à 3, 9 jusqu'à 5, 6 jusqu'à 9, 3 jusqu'à 19, puis 0.
+        let mut steps: Vec<(i32, u32)> = Vec::new();
+        for level in 0..=24 {
+            let hits = craft_hits(level).expect("un niveau positif est calculable");
+            if steps.last().map(|(_, hits)| *hits) != Some(hits) {
+                steps.push((level, hits));
+            }
+        }
+        assert_eq!(
+            steps,
+            vec![(0, 30), (2, 15), (4, 9), (6, 6), (10, 3), (20, 0)],
+            "six paliers, et le zéro au niveau 20 — pas 18"
+        );
+        // Le contre-exemple qui a coûté la correction : le niveau 18 ne vaut pas 0.
+        assert_ne!(craft_hits(18), Ok(0), "`10 / 10 = 1`, donc 3 coups");
+    }
+
+    #[test]
+    fn the_two_fuel_lists_do_not_coincide_on_the_same_hut() {
+        // Une hutte dont le seul carburant autorisé est la sortie de la recette
+        // courante : liste **brute** non vide, liste **active** vide.
+        const HUT: &[&str] = &["minecraft:coal"];
+        let active = active_fuels(HUT, Some("minecraft:coal"), Some("minecraft:stone"));
+        let active_list = active.expect("la hutte a un carburant autorisé");
+        assert!(active_list.is_empty(), "`:724` retire la sortie");
+        // La même hutte, sans recette en cours : la liste active redevient pleine
+        // (`:722`), et c'est la brute de `:455`.
+        assert_eq!(
+            active_fuels(HUT, None, None),
+            Ok(vec!["minecraft:coal"]),
+            "sans recette, rien n'est retiré"
+        );
+        assert!(!HUT.is_empty(), "la liste brute de `:455` est non vide");
+
+        // Conséquence, et c'est la faute que la 3e garde commettrait en lisant la
+        // liste active : elle brandirait `FURNACE_USER_NO_FUEL` (`:455-463`) pour une
+        // hutte qui a bien un carburant autorisé, et ne remplirait jamais un four.
+        // Et les deux fonctions disent chacune leur Java :
+        assert!(
+            PRE_GUARDS[2].rule.contains("getAllowedFuel"),
+            "la garde lit `:455` : {}",
+            PRE_GUARDS[2].rule
+        );
+        assert_eq!(
+            FuelRefusal::NoFuelListed.java(),
+            "AbstractEntityAIRequestSmelter.java:713-720"
+        );
+    }
+
+    #[test]
+    fn the_waiting_errand_needs_both_terms_of_the_guard() {
+        // `:486-491` : `burning > 0 && burning >= getMaxUsableFurnaces()`. La donnée
+        // doit nommer les deux, sinon un câblage qui lit cette chaîne attend dès
+        // qu'un four brûle, quel que soit le nombre de fours utilisables.
+        let waiting = ERRAND_ORDER
+            .iter()
+            .find(|guard| guard.errand == Errand::WaitForFurnaces)
+            .expect("la course d'attente");
+        assert!(waiting.rule.contains("burning > 0"), "{}", waiting.rule);
+        assert!(
+            waiting.rule.contains("getMaxUsableFurnaces"),
+            "le plafond de `:487` manque : {}",
+            waiting.rule
+        );
+        // `getMaxUsableFurnaces` (`:673-690`) est `min(niveau / 10 + 1, fours qui ont
+        // du carburant)` : le plafond dépend de la compétence **primaire**, alors que
+        // `accelerateFurnaces` (`:122`) lit la secondaire. Deux compétences
+        // différentes dans deux règles voisines.
+        assert_eq!(ACCELERATION_PER_TEN_LEVELS, 2, "`:122`, la secondaire");
     }
 
     #[test]

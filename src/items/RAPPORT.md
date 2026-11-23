@@ -13,11 +13,11 @@ référence dans son champ `source`.
 
 | Fichier | Question | Lignes | Tests |
 | --- | --- | ---: | ---: |
-| `mod.rs` | les 163 items : catégorie, pile, gabarit de déclaration | 1097 | 20 |
-| `tools.rs` | 17 outils : durabilité, allonge, dégâts, points d'armure | 834 | 20 |
-| `food.rs` | 79 mangeables : faim, saturation, palier, effets, maladie | 942 | 27 |
-| `materials.rs` | 14 matériaux et 4 bouteilles : ce qui les fait, ce qu'ils font | 632 | 18 |
-| **Total** | | **3505** | **85** |
+| `mod.rs` | les 163 items : catégorie, pile, gabarit de déclaration | 1130 | 20 |
+| `tools.rs` | 17 outils : durabilité, allonge, dégâts, points d'armure | 852 | 20 |
+| `food.rs` | 79 mangeables : faim, saturation, palier, effets, maladie | 951 | 27 |
+| `materials.rs` | 14 matériaux et 4 bouteilles : ce qui les fait, ce qu'ils font | 634 | 18 |
+| **Total** | | **3567** | **85** |
 
 **163 items**, en deux moitiés qui ne viennent pas du même fichier :
 
@@ -88,7 +88,7 @@ n'est sans endroit ; aucun n'est déclaré deux fois.
 
 5. **Le porcher ne produit pas de compost**, contrairement à ce qu'une relecture pressée
    laisse croire : son IA est un éleveur ordinaire (`EntityAIWorkSwineHerder.java:13`) et son
-   bâtiment ne mange que des **carottes** (`BuildingSwineHerder.java:55-57`). Le seul
+   bâtiment `canEat` **refuse** les carottes (`BuildingSwineHerder.java:55-61`). Le seul
    producteur est le compostier, six par recette (`api/crafting/CompostRecipe.java:31`
    `COMPOST_RESULT = 6`, lu en sortie `:44`), ce que `kinds::ferme.rs:208` porte déjà. Un test
    attendait deux producteurs ; c'est l'attente qui était fausse, et le test le dit maintenant
@@ -138,7 +138,10 @@ Java** :
   `inputs`/`requires`/`result` cité existe à la ligne citée ;
 - les **37 constantes** de `tools.rs` relues dans leur classe (durabilités, portées,
   dégâts, effets), y compris les deux seules valeurs vanilla assumées
-  (`Item.getUseDuration` = 32, `Tiers` sans nombre).
+  (`Item.getUseDuration` = 32, `Tiers` sans nombre) ;
+- les **501 citations** du module comptées par script (375 distinctes) : chacune ouverte,
+  celles qui pointaient une ligne vide, un commentaire ou hors bornes corrigées —
+  l'audit du 17/11/2026 en a trouvé 9 fausses, voir `RAPPORT_AUDIT.md` §2 et §4.2.
 
 Les tests qui comptent ne comparent pas le port à lui-même : ils comparent le port à
 `crate::blocks` (les 3 objets-blocs et les 15 cultures existent comme blocs),
@@ -160,3 +163,51 @@ sauf la lance qui est « sans niveau »).
 - **aucune maladie** : `DiseasesListener` est un registre de données et
   `CitizenDiseaseHandler` un tick de citoyen ; `food.rs` ne porte que la porte d'entrée
   (`poisonousfood`, palier).
+
+## 7. L'enchantement `raider_damage_enchant` — `enchant.rs`
+
+Un fichier de plus, hors du compte du §1 (ses 664 lignes et ses 10 tests ne portent aucun
+item) : le seul enchantement du mod, `core/enchants/RaiderDamageEnchant.java` (41 lignes)
+plus son enregistrement `api/enchants/ModEnchants.java` (25 lignes) et la ligne qui le crée
+(`apiimp/initializer/ModEnchantInitializer.java:17`).
+
+| Ce qui est porté | Où | Le test qui tombe si on l'enlève |
+| --- | --- | --- |
+| id `minecolonies:raider_damage_enchant` | `enchant::ID`, `::PATH` | `the_enchantment_is_named_with_the_item_namespace` |
+| `VERY_RARE`, `WEAPON`, `MAINHAND` | `enchant::RAIDER_DAMAGE` | `it_is_very_rare_on_the_main_hand_and_counts_as_a_weapon` |
+| `getMinCost` = 10 et `getMaxCost` = 50, **à tout niveau** | `MIN_COST`, `MAX_COST` | `the_cost_does_not_grow_with_the_level` |
+| `getMinLevel` = 1, `getMaxLevel` = 2 | `MIN_LEVEL`, `MAX_LEVEL` | `the_enchanting_level_starts_at_one_and_stops_at_two` |
+| `1 + level / 5`, division **flottante** | `Definition::damage_multiplier` | `the_bonus_is_one_fifth_of_the_level` |
+| la condition : serveur, vrai joueur, main principale | `enchant::applies` | `only_a_real_player_raises_the_blow`, `the_enchantment_is_never_read_on_the_client` |
+| rareté d'enchantement ≠ rareté d'item (`Epic`/`VeryRare`) | `EnchantmentRarity` | `the_four_enchantment_rarities_are_not_the_sdk_item_rarities` |
+| refus nommés | `EnchantRefusal` | `an_unknown_enchantment_is_refused_by_name` |
+
+**Le Java ne porte aucun nombre de dégât.** Les quatre méthodes redéfinies rendent un
+littéral, et le bonus est dans le `hurt` du raider
+(`AbstractEntityMinecoloniesRaider.java:467-472`) : le facteur `1 + level / 5` multiplie la
+partie « mise à l'échelle par la vie » du coup. Le port garde les littéraux et le facteur ;
+`MIN(damage, 7) × 0.03 × maxHealth` reste la règle du raider, donc de `entity_mobs`.
+
+**Une prémisse de la mission était fausse** : « les raiders ne portent pas leur enchantement
+de dégâts ». L'enchantement n'est pas porté par les raiders — il est sur l'**arme du
+joueur**, et c'est le raider qui le **lit** sur la main principale de son attaquant
+(`:467`). Personne dans le dépôt Java n'équipe un raider de cet enchantement : le corriger
+ne demande donc aucun code d'équipement, seulement (a) la définition et (b) le `hurt` du
+raider.
+
+**Ce qui manque, et c'est le registre** : le SDK n'a aucun moyen de déclarer un
+enchantement (pas de `Registrar::enchantment_key`, `declare_datapack_registry` n'ouvre qu'un
+registre du mod, `register_enchantment_damage_effects` enregistre un nœud d'effet **dans**
+une définition déjà chargée). Détail, tableau des pistes et signature qui fermerait le
+manque : `MANQUANT.md` §8. La table de butin de l'enchanter (poids 15 au niveau 1,
+`DefaultEnchanterCraftingProvider.java:198` ; poids 1 au niveau 2, `:358`) appartient à
+`generation`, pas à ce module.
+
+## 8. Audit de fidélité (17/11/2026)
+
+`RAPPORT_AUDIT.md`, dans ce dossier, reprend **89 règles** du module une par une contre le
+Java, avec un verdict par ligne (`fidèle` / `divergent-corrigé` / `absent` / `partiel`),
+l'avant-après de chaque correction, les divergences gardées et leur raison, et le comptage
+des citations par script. Résultat : **une seule valeur de table fausse** (`fried_rice`
+absent de `getAllFoods()`, §4.1 de l'audit), **neuf citations fausses** (aucune ne changeait
+un comportement), et le reste fidèle.

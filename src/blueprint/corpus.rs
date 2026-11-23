@@ -69,7 +69,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
 
 /// `count` files spread evenly over the whole pack, with their bytes.
 ///
-/// A stride, not a random draw: the pack is 25 styles × ~40 building kinds, so
+/// A stride, not a random draw: the pack is 23 styles × ~40 building kinds, so
 /// every `len / count`-th file walks all the styles and all the kinds, and the
 /// list is the same on every run.
 pub fn sample(count: usize) -> Vec<(String, Vec<u8>)> {
@@ -127,7 +127,7 @@ mod tests {
             .collect();
         assert!(
             styles.len() >= 20,
-            "24 files over 25 styles should touch most of them, saw {}",
+            "24 files over 23 styles should touch most of them, saw {}",
             styles.len()
         );
         let mut paths: Vec<&String> = sample.iter().map(|(relative, _)| relative).collect();

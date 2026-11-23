@@ -17,11 +17,13 @@
 //!
 //! **Produce, then fill — and a failure in the fill costs the extension, not half
 //! of it.** `compoundToExtension` reads the name and the position, produces the
-//! instance, and only then calls `deserializeNBT` on it (`:36-44`). Three of those
-//! deserialisers can throw: `FarmField`'s `Stage.valueOf` on an unknown or missing
-//! stage (`FarmField.java:119`), and `ItemStack.of` on a seed compound without an
-//! id, which answers `EMPTY` instead of throwing. **Nothing catches any of it**,
-//! unlike `BuildingDataManager`'s `try`/`catch` (`:40-51`): the throw leaves
+//! instance, and only then calls `deserializeNBT` on it (`:36-44`). **One** of
+//! those deserialisers can throw, and it is `FarmField`'s `Stage.valueOf` on an
+//! unknown or missing stage (`FarmField.java:119`); the other two are silent —
+//! `ItemStack.of` on a seed compound without an id answers `EMPTY`
+//! (`FarmField.java:117`), and `PlantationField`'s `readPosListFromNBT`
+//! (`PlantationField.java:102`) cannot fail. **Nothing catches any of it**,
+//! unlike `BuildingDataManager`'s `try`/`catch` (`:40-49`): the throw leaves
 //! `compoundToExtension` and reaches whoever was loading the module. The port reads
 //! the whole payload into values **before** it builds an [`Extension`], so the same
 //! failure produces no value at all and a named refusal.
@@ -71,7 +73,10 @@ pub const TAG_DATA: &str = "data";
 /// `NbtTagConstants.TAG_OWNER` (`api/util/constant/NbtTagConstants.java:284`),
 /// written inside the payload by `AbstractBuildingExtensionModule.java:132-138`.
 pub const TAG_OWNER: &str = "owner";
-/// The field's own keys (`FarmField.java:43-46`).
+/// The field's own keys (`FarmField.java:43`, `:44`, `:46`). Java also declares
+/// `TAG_MAX_RANGE = "maxRange"` (`:45`) and **never reads or writes it** — it
+/// appears in neither `serializeNBT` (`:104-111`) nor `deserializeNBT`
+/// (`:113-120`) — so a table that listed it here would invent a field.
 pub const TAG_SEED: &str = "seed";
 pub const TAG_RADII: &str = "radius";
 pub const TAG_STAGE: &str = "stage";
@@ -397,7 +402,7 @@ pub struct Extension {
     /// Where it stands (`:37`).
     pub at: [i32; 3],
     /// The building that owns it, or `None` — Java's `buildingId`, `null` until
-    /// `setBuilding` is called (`AbstractBuildingExtensionModule.java:40-41`).
+    /// `setBuilding` is called (`AbstractBuildingExtensionModule.java:44-45`).
     pub owner: Option<[i32; 3]>,
     pub payload: Payload,
 }
@@ -422,8 +427,10 @@ impl Extension {
         let id = Identifier::parse(&name).map_err(|_| Refusal::NameInvalid {
             found: name.clone(),
         })?;
-        let kind = Kind::from_identifier(&id).ok_or(Refusal::UnknownType { found: name })?;
+        // `:37` reads the position **before** the registry is asked (`:39`), and
+        // `BlockPosUtil.read` cannot fail, so the order costs nothing but is kept.
         let at = nbt::position_in(data, TAG_POSITION);
+        let kind = Kind::from_identifier(&id).ok_or(Refusal::UnknownType { found: name })?;
 
         // `getCompound` answers an empty compound for an absent or mistyped key
         // (`:42`), so an extension with no payload reads its defaults.
@@ -433,7 +440,7 @@ impl Extension {
             _ => &empty,
         };
         // `deserializeNBT` tests `compound.contains(TAG_OWNER)` and otherwise
-        // sets `null` (`AbstractBuildingExtensionModule.java:152-162`).
+        // sets `null` (`AbstractBuildingExtensionModule.java:141-152`).
         let owner = match tag(payload_data, TAG_OWNER) {
             None => None,
             Some(found @ Tag::Compound(_)) => {
@@ -474,12 +481,12 @@ impl Extension {
         ])
     }
 
-    /// `isTaken` (`AbstractBuildingExtensionModule.java:118-123`): owned or free.
+    /// `isTaken` (`AbstractBuildingExtensionModule.java:118-122`): owned or free.
     pub fn is_taken(&self) -> bool {
         self.owner.is_some()
     }
 
-    /// `getSqDistance` (`:126-129`) — which is **not** a squared distance:
+    /// `getSqDistance` (`:124-128`) — which is **not** a squared distance:
     /// `(int) Math.sqrt(BlockPosUtil.getDistanceSquared(position, other))`, so the
     /// Euclidean distance floored. `(0,0,0)` to `(3,4,0)` is 5, and to `(1,1,0)`
     /// is 1, not 2.
@@ -496,7 +503,8 @@ impl Extension {
 
 /// Why an extension could not be produced, named.
 #[derive(Clone, Debug, PartialEq, Eq)]
-// exhaustive: the five ways `compoundToExtension` fails, plus the two payload refusals
+// exhaustive: the six ways `compoundToExtension` fails, plus the one the radius
+// setter adds — seven variants, and the count is Java's, not a round number
 pub enum Refusal {
     /// No `name` string (`:36` reads it with `getString`, which would answer `""`
     /// and then throw inside `new ResourceLocation`).
@@ -514,8 +522,10 @@ pub enum Refusal {
     RadiusMissing { side: Side, count: usize },
     /// A seed id the engine cannot parse (`:117` silently answers `EMPTY`).
     SeedUnreadable { found: String },
-    /// An `owner` tag that is not a position (`AbstractBuildingExtensionModule.java:154`
-    /// would read `(0,0,0)` and call the extension owned by the origin).
+    /// An `owner` tag that is not a position (`AbstractBuildingExtensionModule.java:144-146`
+    /// tests `contains` and then reads with `BlockPosUtil.read`, which would answer
+    /// `(0,0,0)` for a tag that is not a compound and call the extension owned by
+    /// the origin).
     OwnerNotAPosition,
 }
 

@@ -15,12 +15,14 @@
 //! it needs no world: the search is handed in as [`Point`]s, the coin as a
 //! `roll: f64` in `[0, 1)`, the clock as `now: i64`.
 //!
-//! **The order of the writes is the rule.** `raiderEvent` (`:254-460`) refuses
-//! four times before it writes anything — no world (`:256`), not allowed to raid
-//! (`:260`), too small (`:275`), no spawn point (`:317`) — and only then pushes a
-//! [`History`], zeroes the nights, drops the pending raid, and marks the colony
-//! dirty (`:458`). A test below walks all four refusals and checks that the
-//! manager is untouched after each.
+//! **Three refusals come first, and the fourth does not.** `raiderEvent`
+//! (`:254-460`) refuses at `:256` (no world), `:260` (not allowed to raid) and
+//! `:275` (too small) before it writes anything; the "no spawn point" refusal at
+//! `:317` comes **after** `spawnCountAdjustedDifficulty` was written at `:269` /
+//! `:280-285`. A test below checks each one, and checks that the size adjustment
+//! survives the fourth. Then the writes: a [`History`], the nights zeroed, the
+//! pending raid dropped, and — only on success — the colony marked dirty
+//! (`:458`).
 //!
 //! **One refusal is *not* atomic, and the port keeps it.** Deep inside the
 //! event-type ladder, an explicit raid type the ladder does not compare against
@@ -44,9 +46,12 @@
 //! obvious, so it is *allowed* where Euclid would refuse it.
 //!
 //! **A fact worth saying before a reader hunts for it:** `setPassThroughRaid`
-//! (`:1100-1103`) has **no caller** in this tree, and once called
+//! (`:1100-1103`) is called from **one** place — `AbstractEntityMinecoloniesRaider.java:363`,
+//! when a raider walks into a chunk owned by a *different* colony — and
 //! `passingThroughRaidTime` is never reset, so `passingThroughRaidTime > 0`
-//! (`:740`) stays true for the rest of the colony's life. Both are Java's, both
+//! (`:741`) stays true for the rest of that colony's life. Consequence in play,
+//! not in theory: the colony's night counter keeps counting up even while a real
+//! raid is running, instead of being zeroed (`:763-766`). Both are Java's, both
 //! are kept, and [`Manager::set_pass_through`] is the only way in.
 
 use mod_api::{Compound, Tag};
@@ -88,8 +93,10 @@ pub const MIN_REQUIRED_RAID_LEVEL: i32 = 75;
 /// Extra raiders per non-spectator player in range (`RaidManager.java:120`).
 pub const INCREASE_PER_PLAYER: f64 = 0.05;
 
-/// One chance in this many to ignore the biome when picking the event type
-/// (`RaidManager.java:125`).
+/// A threshold in a `nextInt(100)` bucket, not a one-in-two draw:
+/// `rand < IGNORE_BIOME_CHANCE` (`:366`) fires on 2 values out of 100, and the
+/// ladder's later bands are `rand > 2 && rand < 4`, `> 4 && < 6`, `> 6 && < 8`
+/// (`:407`, `:412`, `:417`).
 pub const IGNORE_BIOME_CHANCE: i32 = 2;
 
 /// The difficulty a colony starts at (`RaidManager.java:130`).
@@ -143,6 +150,11 @@ pub const KEY_RAIDER_AMOUNT: &str = "raiderAmount";
 pub const KEY_RAID_TIME: &str = "raidTime";
 pub const KEY_SPAWN_INFO: &str = "spawnInfo";
 pub const KEY_RAID_TYPE: &str = "raidtype";
+
+/// The namespace a spawn record's type is stored under (`:1236` writes
+/// `raidType.toString()`; `:1245` reads it back through
+/// `new ResourceLocation(...)`).
+pub const RAID_NAMESPACE: &str = "minecolonies";
 
 /// The six raid types an explicit request may name
 /// (`RaidManager.java:346`, `:367`, `:393`, `:408`, `:413`, `:438`).
@@ -308,6 +320,13 @@ impl Default for Settings {
 
 /// One spawn point, with the raid type the world's ladder chose for it
 /// (`:336-453`, recorded at `:455`).
+///
+/// `raid_type` is a **bare path** (`barbarian_raid`), because that is the form
+/// the ladder compares: `withExplicitType(…getPath())` at `:344`/`:351` and
+/// `Objects.equals(raidSettings.raidType(), …getPath())` at `:346-438`. What the
+/// *file* holds is the full id — `RaidSpawnInfo.write:1236` writes
+/// `raidType.toString()` — so [`history_compound`] puts the namespace on and
+/// [`history_from`] takes it off.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Point {
     pub at: [i32; 3],
@@ -394,8 +413,8 @@ pub enum NightStep {
     /// The night counter's new value (`:760`, `:764`).
     Nights(i32),
     /// `nextRaid` was set: the caller runs [`Manager::raider_event`] with
-    /// [`Manager::next_settings`] (`:769`) and then calls
-    /// [`Manager::raid_resolved`] (`:770-774`).
+    /// [`Manager::next_settings`] (`:770`) and then calls
+    /// [`Manager::raid_resolved`] (`:771-775`).
     RaidDue,
     /// No raid was pending and one was drawn for tomorrow, or not
     /// (`:778`, `:806-816`).
@@ -423,8 +442,10 @@ pub struct Finished {
 // exhaustive: this port's own refusal set, closed on purpose
 pub enum Refusal {
     /// A spawn record has no `raidtype`, or an empty one:
-    /// `new ResourceLocation("")` throws (`:1245`), *outside* the `try` of
-    /// `Colony.loadColony`, so the colony is lost. The port names the record.
+    /// `new ResourceLocation("")` throws (`:1245`). Nothing between there and
+    /// `Colony.loadColony:727-744` catches it, so `loadColony` logs and answers
+    /// `null`, and `IColonyManagerCapability:181-187` skips the colony: **it is
+    /// not loaded**, and the next save drops it. The port names the record.
     SpawnWithoutType { record: usize, spawn: usize },
     /// `onRaidEventFinished` dereferences `raidHistories.get(0)` (`:1058`) with
     /// no emptiness check; the port refuses instead of panicking.
@@ -451,10 +472,13 @@ pub enum Repair {
     DifficultyClamped { to: i32 },
     /// No `raidhistory` list: the histories are kept as they were (`:1015`).
     NoHistoryList,
-    /// An entry of the history list that is not a compound: skipped, as vanilla's
-    /// typed `getList` skips it.
+    /// An entry of the history list that is not a compound: vanilla's typed
+    /// `getList` (`:1018`) answers an empty list for such a list, so Java reads
+    /// **none** of it — the histories end up cleared, not partly filled.
     NotACompound { index: usize },
-    /// No `nightsRaid`: the counter keeps its current value (`:1003-1006`).
+    /// No `nightsRaid`: the counter keeps its current value (`:1003-1006`). A
+    /// key that is present with another type is **not** this case: `getInt`
+    /// answers 0 and the counter is reset.
     NoNights,
     /// No `raidable`: the colony is raidable (`:998-1001`).
     NoRaidable,
@@ -626,9 +650,11 @@ impl Manager {
 
     /// `raiderEvent` (`:254-460`), with the world handed in as [`Env`].
     ///
-    /// The four refusals come first and write nothing; the fifth
-    /// ([`SpawnResult::NoSpawnPoint`] for an unrequestable type) comes after the
-    /// writes, because Java's does (`:444`).
+    /// Three refusals come before any write (`:256`, `:260`, `:275`); the
+    /// fourth, "no spawn point" (`:317`), comes after `spawnCountAdjustedDifficulty`
+    /// was set (`:269`, `:280-285`); the fifth — [`SpawnResult::NoSpawnPoint`]
+    /// for an unrequestable type — comes after the history entry and the night
+    /// reset, because Java's does (`:444`).
     pub fn raider_event(
         &mut self,
         settings: &Settings,
@@ -702,11 +728,13 @@ impl Manager {
                 continue;
             }
             points.push(point.clone());
-        }
-
-        if let Some(history) = self.history.last_mut() {
-            history.difficulty = difficulty;
-            history.spawns = points.clone();
+            // `:455-456` run **per accepted point**, inside the loop: a first
+            // point the ladder refuses leaves the history entry with its
+            // initial `difficulty = 0.0` and no spawn data (`:1152`, `:1157`).
+            if let Some(history) = self.history.last_mut() {
+                history.difficulty = difficulty;
+                history.spawns = points.clone();
+            }
         }
 
         match refusal {
@@ -743,12 +771,12 @@ impl Manager {
         can_raid: bool,
     ) -> Vec<NightStep> {
         let mut steps = Vec::new();
-        // `!isRaided() || passingThroughRaidTime > 0` (`:740`) — the second half
+        // `!isRaided() || passingThroughRaidTime > 0` (`:741`) — the second half
         // is nearly always true once a pass-through has been set, and Java never
         // resets it.
         if !self.is_raided(now, events) || self.passing_through > 0 {
             // Only the night right after a raid bends the difficulty
-            // (`:742`): the counter is 0 for exactly one night.
+            // (`:743`): the counter is 0 for exactly one night.
             let first_night = self.nights_since_last_raid == 0;
             if let Some(last) = self.history.last().filter(|_| first_night) {
                 let lost = f64::from(last.lost_citizens) / f64::from(max_citizens);
@@ -868,9 +896,10 @@ impl Manager {
 
     /// `write` (`:976-989`): four flat keys and the history list.
     ///
-    /// The `delay` key is written but never read by Java's own `read`? It is
-    /// read (`:1008-1011`); what is never written is the pass-through clock and
-    /// the pending raid, so both are lost across a restart.
+    /// What is **not** written, and is therefore lost across a restart: the
+    /// pass-through clock (`:196`), the pending raid (`:186`) and
+    /// `spawnCountAdjustedDifficulty` (`:140`). The `delay` key *is* both
+    /// written (`:981`) and read (`:1008-1011`).
     pub fn write(&self) -> Compound {
         let records: Vec<Tag> = self
             .history
@@ -902,21 +931,30 @@ impl Manager {
     pub fn read(&mut self, compound: &Compound) -> Result<Vec<Repair>, Refusal> {
         let mut repairs = Vec::new();
 
-        match bool_at(compound, KEY_RAIDABLE) {
-            Some(can) => self.set_can_have_raider_events(can),
+        match compound.get(&KEY_RAIDABLE.into()) {
+            // `:994-1001`: `contains` gates it and `getBoolean` is byte-exact —
+            // any other tag type answers **false**, it does not fall back to the
+            // initial `true`.
+            Some(tag) => {
+                self.set_can_have_raider_events(matches!(tag, Tag::Byte(value) if *value != 0));
+            }
             None => {
                 self.set_can_have_raider_events(true);
                 repairs.push(Repair::NoRaidable);
             }
         }
 
-        match int_at(compound, KEY_NIGHTS_SINCE_LAST_RAID) {
-            Some(nights) => self.set_nights_since_last_raid(nights),
+        match compound.get(&KEY_NIGHTS_SINCE_LAST_RAID.into()) {
+            // `:1003-1006`: `contains` gates it and `getInt` answers 0 for a
+            // value of another type, so a corrupt key **resets** the counter
+            // instead of being treated as absent.
+            Some(tag) => self.set_nights_since_last_raid(int_of(tag).unwrap_or(0)),
             None => repairs.push(Repair::NoNights),
         }
 
-        if let Some(delay) = int_at(compound, KEY_DELAY) {
-            self.extra_days = delay;
+        if let Some(tag) = compound.get(&KEY_DELAY.into()) {
+            // `:1008-1011`, the same `contains` then `getInt` shape.
+            self.extra_days = int_of(tag).unwrap_or(0);
         }
 
         let read = int_at(compound, KEY_DIFFICULTY).unwrap_or(0);
@@ -926,18 +964,32 @@ impl Manager {
             repairs.push(Repair::DifficultyClamped { to: clamped });
         }
 
-        match compound.get(&KEY_RAID_HISTORY.into()) {
-            Some(Tag::List(records)) => {
-                self.history.clear();
-                for (index, record) in records.iter().enumerate() {
-                    let Tag::Compound(record) = record else {
-                        repairs.push(Repair::NotACompound { index });
-                        continue;
-                    };
-                    self.history.push(history_from(record, self.history.len())?);
+        if compound.get(&KEY_RAID_HISTORY.into()).is_some() {
+            // `:1015-1023`: `contains` gates the clear, and a value that is not a
+            // list of compounds reads as **no** entry at all — vanilla's typed
+            // `getList` answers an empty list — so the histories end up empty
+            // rather than left as they were.
+            self.history.clear();
+            if let Some(Tag::List(records)) = compound.get(&KEY_RAID_HISTORY.into()) {
+                match records
+                    .iter()
+                    .position(|record| !matches!(record, Tag::Compound(_)))
+                {
+                    Some(index) => repairs.push(Repair::NotACompound { index }),
+                    None => {
+                        for record in records {
+                            // The `position` above guarantees a compound; the
+                            // `let` keeps the loop total rather than trusting it.
+                            let Tag::Compound(record) = record else {
+                                continue;
+                            };
+                            self.history.push(history_from(record, self.history.len())?);
+                        }
+                    }
                 }
             }
-            _ => repairs.push(Repair::NoHistoryList),
+        } else {
+            repairs.push(Repair::NoHistoryList);
         }
 
         Ok(repairs)
@@ -1007,14 +1059,12 @@ pub fn colony_raid_level(
     let research = i32::try_from(completed_research).unwrap_or(i32::MAX);
     levels = levels.saturating_add(research * 3);
 
-    // Java divides two doubles and `Math.min(1, NaN)` is NaN, whose `(int)` cast
-    // is 0; Rust's `f64::min` returns the other operand for NaN, so the zero cap
-    // is written out instead of relied on.
-    let share = if max_citizens <= 0 {
-        0.0
-    } else {
-        (f64::from(citizens) / f64::from(max_citizens)).min(1.0)
-    };
+    // `Math.min(1, citizens / maxCitizens)` then `(int)`: `Math.min` propagates
+    // a NaN and `(int) NaN` is 0, which is the 0/0 case; `x / 0` for a non-zero
+    // numerator is `+Infinity`, whose clamp is 1. Rust's `f64::min` would answer
+    // the operand instead of the NaN, so the NaN is handled before it.
+    let ratio = f64::from(citizens) / f64::from(max_citizens);
+    let share = if ratio.is_nan() { 0.0 } else { ratio.min(1.0) };
     (f64::from(levels) * share) as i32
 }
 
@@ -1062,18 +1112,17 @@ fn history_compound(history: &History) -> Compound {
         .spawns
         .iter()
         .map(|spawn| {
+            // `:1236`: `tag.putString(TAG_RAIDTYPE, raidType.toString())`, the
+            // full `minecolonies:<path>` id — not the bare path the ladder
+            // compares. A point that already carries a namespace is written
+            // as it is, so this stays idempotent on a value a Java file gave.
+            let written = match spawn.raid_type.as_deref() {
+                None => String::new(),
+                Some(path) if path.contains(':') => path.to_owned(),
+                Some(path) => format!("{RAID_NAMESPACE}:{path}"),
+            };
             Tag::Compound(Compound::from([
-                (
-                    KEY_RAID_TYPE.into(),
-                    Tag::String(
-                        spawn
-                            .raid_type
-                            .clone()
-                            .unwrap_or_default()
-                            .as_str()
-                            .into(),
-                    ),
-                ),
+                (KEY_RAID_TYPE.into(), Tag::String(written.as_str().into())),
                 ("x".into(), Tag::Int(spawn.at[0])),
                 ("y".into(), Tag::Int(spawn.at[1])),
                 ("z".into(), Tag::Int(spawn.at[2])),
@@ -1112,13 +1161,20 @@ fn history_from(record: &Compound, index: usize) -> Result<History, Refusal> {
                     spawn: spawn_index,
                 });
             }
+            // `:1245` builds a `ResourceLocation` out of it; the ladder compares
+            // bare paths (`:344-438`), so the namespace is dropped here and
+            // [`history_compound`] puts it back.
+            let path = match raid_type.split_once(':') {
+                Some((namespace, path)) if namespace == RAID_NAMESPACE => path,
+                _ => raid_type.as_str(),
+            };
             history.spawns.push(Point::new(
                 [
                     int_at(spawn, "x").unwrap_or(0),
                     int_at(spawn, "y").unwrap_or(0),
                     int_at(spawn, "z").unwrap_or(0),
                 ],
-                Some(&raid_type),
+                Some(path),
             ));
         }
     }
@@ -1129,25 +1185,17 @@ fn history_from(record: &Compound, index: usize) -> Result<History, Refusal> {
 // Tolerant reads, one place.
 // ---------------------------------------------------------------------------
 
-fn bool_at(data: &Compound, key: &str) -> Option<bool> {
-    match data.get(&key.into())? {
-        Tag::Byte(value) => Some(*value != 0),
-        // Java's `getBoolean` is type-exact and answers false for these; the
-        // port reads the three widths a hand-edited save may use, the same
-        // tolerance `crate::colony::nbt` applies to its integers.
-        Tag::Int(value) => Some(*value != 0),
-        Tag::Short(value) => Some(*value != 0),
-        _ => None,
-    }
-}
-
-fn int_at(data: &Compound, key: &str) -> Option<i32> {
-    match data.get(&key.into())? {
+fn int_of(tag: &Tag) -> Option<i32> {
+    match tag {
         Tag::Int(value) => Some(*value),
         Tag::Byte(value) => Some(i32::from(*value)),
         Tag::Short(value) => Some(i32::from(*value)),
         _ => None,
     }
+}
+
+fn int_at(data: &Compound, key: &str) -> Option<i32> {
+    int_of(data.get(&key.into())?)
 }
 
 fn long_at(data: &Compound, key: &str) -> Option<i64> {
@@ -1301,6 +1349,97 @@ mod tests {
     }
 
     #[test]
+    fn a_corrupt_nights_or_delay_key_resets_it_because_java_reads_zero() {
+        // `:1003-1011`: both are `contains(...)` then `getInt(...)`, and
+        // `getInt` answers 0 for a tag of another type — so a corrupt key
+        // **resets** the value instead of leaving it alone (that is what an
+        // absent key does, and it is `Repair::NoNights`).
+        let mut manager = Manager::new();
+        manager.set_nights_since_last_raid(4);
+        manager.extra_days = 3;
+        let corrupt = Compound::from([
+            (KEY_NIGHTS_SINCE_LAST_RAID.into(), Tag::String("five".into())),
+            (KEY_DELAY.into(), Tag::String("three".into())),
+        ]);
+        let repairs = manager.read(&corrupt).expect("no refusal");
+        assert_eq!(manager.nights_since_last_raid(), 0);
+        assert_eq!(manager.extra_days(), 0);
+        assert!(!repairs.contains(&Repair::NoNights));
+
+        // Absent keys are the other case: the values survive.
+        let mut manager = Manager::new();
+        manager.set_nights_since_last_raid(4);
+        manager.extra_days = 3;
+        let repairs = manager.read(&Compound::new()).expect("no refusal");
+        assert_eq!(manager.nights_since_last_raid(), 4);
+        assert_eq!(manager.extra_days(), 3);
+        assert!(repairs.contains(&Repair::NoNights));
+    }
+
+    #[test]
+    fn a_raidability_flag_of_another_type_reads_false_like_getboolean() {
+        // `:994-1001`: `contains(TAG_RAIDABLE)` is true, `getBoolean` is
+        // byte-exact and answers **false** for an `IntTag`; the fallback to
+        // `true` is only for a key that is **absent**.
+        let mut manager = Manager::new();
+        let repairs = manager
+            .read(&Compound::from([(KEY_RAIDABLE.into(), Tag::Int(1))]))
+            .expect("no refusal");
+        assert!(!manager.can_have_raider_events());
+        assert!(!repairs.contains(&Repair::NoRaidable));
+
+        let mut manager = Manager::new();
+        manager.set_can_have_raider_events(false);
+        let repairs = manager.read(&Compound::new()).expect("no refusal");
+        assert!(manager.can_have_raider_events());
+        assert!(repairs.contains(&Repair::NoRaidable));
+    }
+
+    #[test]
+    fn a_spawn_record_is_written_as_the_full_id_and_read_back_as_the_bare_path() {
+        // `:1236` writes `raidType.toString()`; `:1245` reads it through
+        // `new ResourceLocation(...)`, and the ladder compares `getPath()`.
+        let mut manager = Manager::new();
+        manager.history.push(History::new(3, 10));
+        manager.history[0].spawns = two_points();
+        let compound = manager.write();
+
+        let Some(Tag::List(records)) = compound.get(&KEY_RAID_HISTORY.into()) else {
+            panic!("no history list");
+        };
+        let Some(Tag::Compound(record)) = records.first() else {
+            panic!("no record");
+        };
+        let Some(Tag::List(spawns)) = record.get(&KEY_SPAWN_INFO.into()) else {
+            panic!("no spawn list");
+        };
+        let Some(Tag::Compound(first)) = spawns.first() else {
+            panic!("no spawn");
+        };
+        assert_eq!(
+            first.get(&KEY_RAID_TYPE.into()),
+            Some(&Tag::String("minecolonies:barbarian_raid".into()))
+        );
+
+        // And a file Java wrote reads back into the bare path the ladder
+        // compares, so a round-tripped history stays usable as `Env::points`.
+        let mut read = Manager::new();
+        assert!(read.read(&compound).expect("a good save").is_empty());
+        assert_eq!(read.history()[0].spawns, two_points());
+    }
+
+    #[test]
+    fn a_colony_over_its_cap_stops_growing_and_an_empty_cap_is_the_nan_case() {
+        // `:852-853`: `Math.min(1, current / max)`, then `(int) (levels * …)`.
+        // 0/0 is NaN and `(int) NaN` is 0; 3/0 is `+Infinity`, whose clamp is 1.
+        let one_adult = [Resident::adult(0)];
+        assert_eq!(colony_raid_level(&one_adult, &[], 0, 0, 0), 0);
+        assert_eq!(colony_raid_level(&one_adult, &[], 0, 3, 0), 5);
+        // Over the cap: the share stays 1 instead of growing.
+        assert_eq!(colony_raid_level(&one_adult, &[], 0, 9, 4), 5);
+    }
+
+    #[test]
     fn a_colony_with_no_citizen_cap_reports_zero_instead_of_dividing_by_it() {
         let residents = [Resident::adult(0)];
         assert_eq!(colony_raid_level(&residents, &[], 0, 0, 0), 0);
@@ -1331,7 +1470,7 @@ mod tests {
     }
 
     #[test]
-    fn no_write_happens_before_a_refusal() {
+    fn the_three_early_refusals_write_nothing_and_the_fourth_writes_the_size() {
         let points = two_points();
         let settings = Settings::default();
 
@@ -1372,8 +1511,12 @@ mod tests {
         assert_eq!(manager.spawn_count_adjusted(), 0.25);
         assert!(manager.history().is_empty());
 
-        // 4. no spawn point (`:317`), after the size was already written.
+        // 4. no spawn point (`:317`) is **not** a pre-write refusal: `:280-285`
+        //    already reset the size adjustment, which the 0.25 above makes
+        //    visible — and the history is still untouched, because `:322` is
+        //    after this return.
         let mut manager = Manager::new();
+        manager.spawn_count_adjusted = 0.25;
         assert_eq!(
             manager.raider_event(&settings, &env(&[]), 1_000),
             Err(SpawnResult::NoSpawnPoint)
@@ -1432,6 +1575,27 @@ mod tests {
         // And the colony was **not** marked dirty: `:444` returns before
         // `:458`, so the entry above is in memory only.
         assert!(!manager.is_dirty());
+    }
+
+    #[test]
+    fn a_first_point_the_ladder_refuses_leaves_the_history_entry_bare() {
+        // `:444` returns before `:455-456`, so the entry pushed at `:322` keeps
+        // its constructor values: `difficulty = 0` (`:1152`), no spawn data
+        // (`:1157`).
+        let mut manager = Manager::new();
+        let settings = Settings {
+            raid_type: Some("pirate_ground_raid".to_owned()),
+            ..Settings::default()
+        };
+        let points = two_points();
+        assert_eq!(
+            manager.raider_event(&settings, &env(&points), 700),
+            Err(SpawnResult::NoSpawnPoint)
+        );
+        let leaked = manager.last_raid().expect("the entry is in memory");
+        assert_eq!(leaked.difficulty, 0.0);
+        assert!(leaked.spawns.is_empty());
+        assert_eq!(leaked.raider_amount, 2);
     }
 
     #[test]
@@ -1621,14 +1785,14 @@ mod tests {
         assert!(!manager.is_raided(100, &events));
         // A colony at game time 0 already counts as raided, because
         // `0 <= passingThroughRaidTime` with the field at its initial 0
-        // (`:723`): the first night of a young colony never counts.
+        // (`:724`): the first night of a young colony never counts.
         assert!(manager.is_raided(0, &events));
         manager.set_pass_through(100);
         assert!(manager.is_raided(100, &events));
         assert!(manager.is_raided(499, &events));
         assert!(!manager.is_raided(501, &events));
         // And the night counter stops counting while it is set, because
-        // `passingThroughRaidTime > 0` stays true (`:740`).
+        // `passingThroughRaidTime > 0` stays true (`:741`).
         manager.set_nights_since_last_raid(0);
         let steps = manager.night_fall(10_000, &events, 10, 2, 5, 0.0, true);
         assert_eq!(steps[0], NightStep::Nights(1));

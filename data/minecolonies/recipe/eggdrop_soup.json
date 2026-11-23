@@ -2,29 +2,15 @@
   "type": "minecraft:crafting_shapeless",
   "category": "misc",
   "ingredients": [
-    {
-      "item": "minecolonies:onion"
-    },
-    {
-      "item": "minecolonies:onion"
-    },
-    {
-      "item": "minecolonies:garlic"
-    },
-    {
-      "item": "minecraft:egg"
-    },
-    {
-      "item": "minecraft:egg"
-    },
-    {
-      "item": "minecraft:chicken"
-    },
-    {
-      "item": "minecraft:bowl"
-    }
+    "minecolonies:onion",
+    "minecolonies:onion",
+    "minecolonies:garlic",
+    "minecraft:egg",
+    "minecraft:egg",
+    "minecraft:chicken",
+    "minecraft:bowl"
   ],
   "result": {
-    "item": "minecolonies:eggdrop_soup"
+    "id": "minecolonies:eggdrop_soup"
   }
 }

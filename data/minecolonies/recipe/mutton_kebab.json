@@ -2,20 +2,12 @@
   "type": "minecraft:crafting_shapeless",
   "category": "misc",
   "ingredients": [
-    {
-      "item": "minecolonies:onion"
-    },
-    {
-      "item": "minecolonies:nether_pepper"
-    },
-    {
-      "item": "minecraft:stick"
-    },
-    {
-      "item": "minecraft:mutton"
-    }
+    "minecolonies:onion",
+    "minecolonies:nether_pepper",
+    "minecraft:stick",
+    "minecraft:mutton"
   ],
   "result": {
-    "item": "minecolonies:kebab"
+    "id": "minecolonies:kebab"
   }
 }

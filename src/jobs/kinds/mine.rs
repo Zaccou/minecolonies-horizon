@@ -151,25 +151,25 @@ pub const RULES: &[JobRules] = &[
         Crusher,
         &[place(Spot::Bench, None, "EntityAIWorkCrusher.java:51")],
         [
-            material("minecraft:bone", Role::Material, "DefaultCrusherCraftingProvider.java:42"),
+            material("minecraft:bone", Role::Material, "DefaultCrusherCraftingProvider.java:45"),
             material(
                 "minecraft:bone_block",
                 Role::Material,
-                "DefaultCrusherCraftingProvider.java:44"
+                "DefaultCrusherCraftingProvider.java:47"
             ),
             material(
                 "minecraft:cobblestone",
                 Role::Material,
-                "DefaultCrusherCraftingProvider.java:46"
+                "DefaultCrusherCraftingProvider.java:49"
             ),
-            material("minecraft:gravel", Role::Material, "DefaultCrusherCraftingProvider.java:48"),
-            material("minecraft:sand", Role::Material, "DefaultCrusherCraftingProvider.java:50"),
-            material("minecraft:clay", Role::Material, "DefaultCrusherCraftingProvider.java:52"),
-            material("minecraft:tuff", Role::Material, "DefaultCrusherCraftingProvider.java:54"),
+            material("minecraft:gravel", Role::Material, "DefaultCrusherCraftingProvider.java:52"),
+            material("minecraft:sand", Role::Material, "DefaultCrusherCraftingProvider.java:55"),
+            material("minecraft:clay", Role::Material, "DefaultCrusherCraftingProvider.java:57"),
+            material("minecraft:tuff", Role::Material, "DefaultCrusherCraftingProvider.java:59"),
             material(
                 "minecraft:cobbled_deepslate",
                 Role::Material,
-                "DefaultCrusherCraftingProvider.java:54"
+                "DefaultCrusherCraftingProvider.java:61"
             ),
         ],
         [product(
@@ -261,7 +261,7 @@ pub const RULES: &[JobRules] = &[
         "EntityAIQuarrier.java:1"
     ),
     // The sifter. Four inputs and one tool: **dirt, gravel, sand and soul sand**
-    // (`DefaultSifterCraftingProvider.java:57`, `:123`, `:167`, `:199`) through a
+    // (`DefaultSifterCraftingProvider.java:52`, `:113`, `:161`, `:199`) through a
     // mesh of the `minecolonies:meshes` tag (`ModTags.java:62`), four tiers of mesh
     // worth 500, 1 000, 1 500 and 2 000 uses
     // (`ModItemsInitializer.java:131-134`) and gated on hut level 1, 3, 4
@@ -273,9 +273,9 @@ pub const RULES: &[JobRules] = &[
         Sifter,
         &[place(Spot::Bench, None, "EntityAIWorkSifter.java:73")],
         [
-            material("minecraft:dirt", Role::Material, "DefaultSifterCraftingProvider.java:57"),
-            material("minecraft:sand", Role::Material, "DefaultSifterCraftingProvider.java:167"),
-            material("minecraft:gravel", Role::Material, "DefaultSifterCraftingProvider.java:123"),
+            material("minecraft:dirt", Role::Material, "DefaultSifterCraftingProvider.java:52"),
+            material("minecraft:sand", Role::Material, "DefaultSifterCraftingProvider.java:161"),
+            material("minecraft:gravel", Role::Material, "DefaultSifterCraftingProvider.java:113"),
             material("minecraft:soul_sand", Role::Material, "DefaultSifterCraftingProvider.java:199"),
             // The mesh is the recipe's *tool* (`EntityAIWorkSifter.java:160`) and it
             // wears out — 500 to 2 000 uses — but it is not one of the fourteen

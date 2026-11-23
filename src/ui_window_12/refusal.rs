@@ -56,8 +56,10 @@ pub enum Kind {
     /// (`WindowHutMinerModule.java:100`) et le gestionnaire le refuse aussi (`:73`).
     CurrentLevel,
     /// Le module n'enseigne aucun type de recette : le bouton `crafting` et le compteur
-    /// sont **masqués** (`WindowListRecipes.java:85-86`), et un clic qui passerait quand
-    /// même est ignoré (`:150-154`).
+    /// sont **masqués** (`WindowListRecipes.java:85-86`), un clic qui passerait quand
+    /// même est ignoré (`:150-154`), et le `remove` de chaque ligne est éteint (`off()`,
+    /// `:202-204`). Trois sites, une seule condition : `isRecipeAlterationAllowed()`
+    /// (`CraftingModuleView.java:145-148`).
     RecipeAlterationForbidden,
     /// La recette vient d'un fichier de données (`getRecipeSource() != null`) et Ctrl n'est
     /// pas tenu : `remove` est grisé avec [`BUILTIN_KEY`] en infobulle
@@ -70,12 +72,13 @@ pub enum Kind {
     RecipeLimitReached,
     /// La ligne demandée n'existe pas dans la liste des recettes. Java lève
     /// `IndexOutOfBoundsException` — `moduleView.getRecipes().get(row)`
-    /// (`WindowListRecipes.java:140`) et `toggle(row)` (`CraftingModuleView.java:336`) ne
-    /// vérifient rien ; le port rend un refus nommé au lieu de paniquer.
+    /// (`WindowListRecipes.java:140`) et `recipes.get(row)` (`CraftingModuleView.java:275`,
+    /// appelé par `toggle(row)`, `:100-105`) ne vérifient rien ; le port rend un refus nommé
+    /// au lieu de paniquer.
     NoSuchRow,
     /// Le déplacement ne change rien : première ligne vers le haut, dernière vers le bas,
     /// ou `switchOrder` dont l'un des deux index sort de la liste
-    /// (`CraftingModuleView.java:220-240`).
+    /// (`CraftingModuleView.java:231-250`).
     ///
     /// **Le message part quand même** : `forwardClicked` et `backwardClicked` envoient
     /// `ChangeRecipePriorityMessage` après l'appel, sans regarder si l'ordre a bougé
@@ -83,8 +86,9 @@ pub enum Kind {
     /// reste juge.
     EdgeOfList,
     /// La mine a déjà tous les gardes qu'elle accepte à ce niveau
-    /// (`WindowMineGuardModule.java:165-172`, plafond à `:122-137`) : le bouton
-    /// d'affectation est grisé.
+    /// (`WindowMineGuardModule.java:165-168`, plafond à `:122-137`) : le bouton
+    /// d'affectation est grisé. Le gestionnaire teste la même condition avant d'envoyer
+    /// (`:60`) ; il ne dit rien quand elle est fausse, il sort sans message.
     MineAtCapacity,
     /// Ce garde garde déjà **une autre** mine : le bouton est grisé
     /// (`WindowMineGuardModule.java:178-182`) et le gestionnaire n'a pas de branche pour ce
@@ -204,8 +208,11 @@ impl Kind {
 // exhaustive: les treize refus de [`Kind`], avec leurs données
 pub enum Refusal {
     LevelOutOfRange { row: usize, levels: usize },
-    /// La profondeur est celle du couple stocké, **brute** : elle peut être négative, comme
-    /// `getB()`. C'est la valeur que la recherche d'ordre de travail compare.
+    /// La profondeur est celle que **la ligne affiche** : `getB() + 1`, le « Y depth fix »
+    /// (`WindowHutMinerModule.java:102-106`). Ce n'est pas la valeur que la recherche
+    /// d'ordre de travail compare — celle-là est brute (`getB()`,
+    /// `MinerLevelManagementModuleView.java:106`), et c'est [`miner::Level::depth`] qui la
+    /// garde.
     WorkOrderExists { level: i32 },
     CurrentLevel { row: usize },
     RecipeAlterationForbidden,

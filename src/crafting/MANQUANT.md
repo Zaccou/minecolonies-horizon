@@ -243,3 +243,33 @@ l'appelant, qui tient `CrafterRecipe::id` (`with_id`, `:87-93` de
 `CustomRecipeManager.java`), parce que deux fichiers distincts peuvent décrire la
 même recette et que Java les reconnaît alors par la seconde branche.
 
+> **Corrigé à l'audit de fidélité du 18/11/2026.** La dernière phrase était fausse
+> et coûteuse : `same_recipe` n'implémentait qu'une des **deux** branches. La
+> première (`storage.getRecipeSource().equals(recipeId)`, `:782`) est un OU qui
+> court-circuite tout le reste, et `CrafterRecipe::id` la porte. Elle est
+> maintenant dans `same_recipe` (`the_same_recipe_source_is_the_same_recipe_before_any_input_is_compared`),
+> et la comparaison des entrées honore `matchType: "ignore"` comme
+> `ItemStorage.equals` (`:266`). Détail : `src/crafting/RAPPORT_AUDIT.md` §4.
+
+---
+
+## 9. Ce que l'audit du 18/11/2026 a trouvé de plus, et qui reste ouvert
+
+Trois écarts assumés, mesurés contre le Java, plus un point que ce workspace ne
+permet pas de trancher. Aucun ne touche un fichier livré.
+
+| Cas | Java | Ici | Pourquoi c'est laissé | Où le changer |
+| --- | --- | --- | --- | --- |
+| `inputs` avec `"count": 0` | l'élément est **jeté** (`ItemStorage.isEmpty` → `amount <= 0`, `ItemStorage.java:316-319`, appliqué en `CustomRecipe.java:270-273`) et le fichier reste valide | `Refusal::CountNotPositive { field: "count" }`, le fichier est refusé | un `count` nul est une faute de données ; sur les **sorties** Java garde une pile vide, qui n'est jamais voulue | `crafter.rs`, `Input::parse` — il faudrait rendre `Ok(None)` au lieu de refuser |
+| `"tool": "autre_ns:axe"` | l'espace de noms `minecraft` devient `minecolonies` et une entrée vide devient `none` (`EquipmentTypeEntry.java:82-87`), puis la recherche de registre rend `null` pour un autre espace | `path_of` ne lit que le chemin, donc `Axe` | aucun fichier livré ne nomme un outil hors de `minecolonies:` | `crafter.rs`, `path_of` |
+| `recipe-template` dont un `alternate-output` n'a pas d'`item` | `populateTemplateItem` rend `true` pour une clé absente (`:564-571`), l'élément reste dans le tableau, le test « no outputs » (`:543-544`) le voit donc non vide → membre accepté **sans aucune sortie** | `Refusal::TemplateNoOutput`, membre jeté | fichier malformé ; Java produit une recette qui ne peut jamais se terminer | `crafter.rs`, `Template::expand_one` |
+
+Et un point **non tranchable ici** : `ZeroWasteRecipe.java:75` appelle
+`Ingredient.fromJson(array.get(i), false)`. L'ancienne doc de `zero_waste.rs` lisait
+ce `false` comme « pas strict », donc comme la tolérance aux éléments illisibles ;
+c'est au mieux une lecture non vérifiée (un argument qui vaut `false` et une
+description « tolérant » se contredisent). Les sources de vanilla ne sont pas dans
+ce workspace : le port ne prétend plus rien sur ce drapeau, refuse l'élément
+illisible et le nomme, ce qui n'est jamais plus permissif que le jeu.
+
+

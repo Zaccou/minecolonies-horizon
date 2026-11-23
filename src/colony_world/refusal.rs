@@ -1,9 +1,13 @@
 //! Why a colony's write to the world was not made.
 //!
-//! Java answers a refused placement with a chat message, a sound and a `return`
-//! (`DirectPlaceMessage.java:117-126`), and a refused break by not breaking. The reason
-//! is lost on the way: `ColonyManager.getColonyByPosFromWorld` answers `null` and cannot
-//! tell "no colony here" from "a colony here, but deleted" (`:289-302`).
+//! **Java's two shapes, and they disagree.** The build tool's refusal *talks*: a message, an
+//! error sound, then `return` (`core/placementhandlers/main/SurvivalHandler.java:107-109`,
+//! `:121-123`, `:129-131`). The direct-placement message does not: the same kind of
+//! condition answers a bare `return` (`DirectPlaceMessage.java:117-121`), and its one
+//! sentence is for another reason (`:126-130`, `WRONG_COLONY`). The reason is lost on the
+//! way either way: `ColonyManager.getColonyByPosFromWorld` answers `null` for both "no
+//! colony here" and "a colony here, but deleted" (`:289-302`), and a refused break answers
+//! nothing at all.
 //!
 //! **One type, and it reuses the manager's.** The question "who owns this position" is
 //! [`crate::manager`]'s, and its four answers — nothing there, a stale owner, an unknown
@@ -24,7 +28,7 @@ pub enum Refusal {
     /// (`ChunkDataHelper.buildingClaimInRange`, `:248-255`), carried from the manager.
     Reach(Reach),
     /// The position is claimed, but by **another** colony. Java folds this into `false`
-    /// (`Colony.java:1305-1306`: `getOwningColony(chunk) == getID()`); the port names the
+    /// (`Colony.java:1306-1307`: `getOwningColony(chunk) == getID()`); the port names the
     /// owner, because "not yours" and "nobody's" are repaired differently.
     NotOwner {
         dimension: String,
@@ -36,21 +40,23 @@ pub enum Refusal {
     },
     /// The colony is not ticking: `Colony.isActive()` is `getState() != INACTIVE`
     /// (`Colony.java:1903-1906`), and [`super::guard::State::Inactive`] is
-    /// `ColonyState.INACTIVE` — "Colony is not ticking" (`api/colony/ColonyState.java:13-15`).
+    /// `ColonyState.INACTIVE` — "Colony is not ticking" (`api/colony/ColonyState.java:10-13`).
     ///
     /// **A rule of the port, on a Java premise.** Java never asks `isActive` before a
     /// block write; what it gates is the tick, and a world write only ever happens
-    /// *inside* a tick — the builder's job, the waypoint sweep (`Colony.java:1230-1256`).
+    /// *inside* a tick — the builder's job, the waypoint sweep (`Colony.java:1231-1259`).
     /// A port whose writes can be asked for outside a tick has to ask the question Java
     /// gets for free, and this is its name.
     Inactive { id: i32, reason: Stop },
     /// No loaded chunk there: `Level.isLoaded` false, which is what makes
-    /// `level_block_state` answer `None` (`host/levels.rs:296-302`, `:337-346`). Java's
-    /// `BlockPosUtil.setBlock` would load the chunk (`:664-667`); `edit_blocks` leaves an
-    /// unloaded run out **silently** (`host/world_edit.rs:10-20`), so the port says it.
+    /// `level_block_state` answer `None` (`host/levels.rs:296-302`, `:340-346`). Java's write
+    /// goes through `Level.setBlock` / `setBlockAndUpdate` (`RackPlacementHandler.java:42`,
+    /// `DirectPlaceMessage.java:137`), which loads the chunk it writes; `edit_blocks` leaves
+    /// an unloaded run out **silently** (`host/world_edit.rs:12`), so the port says it.
     Unloaded { dimension: String, at: [i32; 3] },
-    /// The block there belongs to the colony's own machinery: a hut, a waypoint or
-    /// construction tape. See [`Protection`].
+    /// The block there is one a write must leave alone: Java's `DONT_TOUCH_PREDICATE`
+    /// (`AbstractEntityAIStructure.java:118-129`) refuses an `IBuilderUndestroyable` — a
+    /// hut, a town hall — and bedrock. See [`Protection`], which names each with its line.
     Protected { at: [i32; 3], protection: Protection },
     /// A placement where `BlockState.canBeReplaced()` is false. Java tests the narrow air
     /// form before a hut goes down (`DirectPlaceMessage.java:117`); the port asks the
@@ -62,8 +68,8 @@ pub enum Refusal {
     Empty { at: [i32; 3] },
     /// The cell holds a block **entity**, and the write destroys its data. `edit_blocks`
     /// says it plainly: a replaced block loses its block entity, and it takes no NBT at
-    /// all (`host/world_edit.rs:12-14`, `game.rs:28`). Java writes the block **and then**
-    /// re-applies the saved data (`RackPlacementHandler.java:46-52`);
+    /// all (`host/world_edit.rs:9-11`, `game.rs:28`). Java writes the block **and then**
+    /// re-applies the saved data (`RackPlacementHandler.java:42-46`);
     /// [`super::intent::Change::Keep`] is the port's answer where the data must survive.
     WouldDropContents { at: [i32; 3] },
     /// One cell named twice in a batch. `edit_blocks` runs a batch in one go, so the
@@ -72,7 +78,7 @@ pub enum Refusal {
 }
 
 /// Why a colony stopped ticking, as [`super::guard::State`] reports it. Java's
-/// `ColonyState` has three values (`api/colony/ColonyState.java:13-26`); the two that
+/// `ColonyState` has three values (`api/colony/ColonyState.java:13-23`); the two that
 /// stop a write stay apart because a name says more than a bool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the two stopping values of ColonyState
@@ -165,6 +171,38 @@ mod tests {
         });
         assert_eq!(refusal.name(), "manager.refusal.wrong_dimension");
         assert_eq!(refusal.at(), None, "a level is not a position");
+    }
+
+    #[test]
+    fn every_refusal_has_its_own_namespaced_name() {
+        let at = [10, 64, -3];
+        let all = [
+            Refusal::Lookup(LookupRefusal::NoColonyAt {
+                dimension: "minecraft:overworld".to_owned(),
+                at,
+            }),
+            Refusal::Reach(Reach::TooFarFromCentre { chunk: [9, 9], distance: 162, max: 400 }),
+            Refusal::NotOwner { dimension: "minecraft:overworld".to_owned(), at, owner: 9, colony: 4 },
+            Refusal::Inactive { id: 3, reason: Stop::Inactive },
+            Refusal::Inactive { id: 3, reason: Stop::Unloaded },
+            Refusal::Unloaded { dimension: "minecraft:overworld".to_owned(), at },
+            Refusal::Protected { at, protection: Protection::Hut { at } },
+            Refusal::Occupied { at },
+            Refusal::Empty { at },
+            Refusal::WouldDropContents { at },
+            Refusal::ConflictingWrite { at, first: 0, second: 2 },
+        ];
+        let mut names: Vec<&'static str> = all.iter().map(|refusal| refusal.name()).collect();
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count, "one situation, one name: none is shared");
+        for name in names {
+            assert!(
+                name.starts_with("colony_world.refusal.") || name.starts_with("manager.refusal."),
+                "{name} is not namespaced"
+            );
+        }
     }
 
     #[test]

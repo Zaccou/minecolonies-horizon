@@ -3,15 +3,22 @@
 //!
 //! Java reference: `core/datalistener/QuestJsonListener.java:246-391` (the parse)
 //! and `:399-453` (the evaluation), with the symbols in
-//! `core/quests/QuestParsingConstants.java:26-31`. 74 quest files ship and the
-//! `triggerOrder` field takes exactly four distinct values in them:
-//! `"1 || 2"` ×32, `"1 && (2 || 3)"` ×2, `"(1 || 2) && 3"` ×2, and
-//! `"6 && ((1 && 4) || (2 && 4 && 1) || (1 && 3 && 4)) && 5"` ×2.
+//! `core/quests/QuestParsingConstants.java:24-28`. 37 quest files ship and the
+//! `triggerOrder` field takes exactly four distinct values in the **19** of them
+//! that carry one: `"1 || 2"` ×16, `"1 && (2 || 3)"` ×1, `"(1 || 2) && 3"` ×1, and
+//! `"6 && ((1 && 4) || (2 && 4 && 1) || (1 && 3 && 4)) && 5"` ×1 (counted with
+//! `grep -h '"triggerOrder"' | sort | uniq -c`). The other 18 files have no such
+//! field at all.
+//!
+//! Beware the double count: the same 37 files exist twice on disk — once in
+//! `src/main/resources/data/minecolonies/colony/quests` and once in
+//! `src/datagen/generated/.../colony/quests` — so summing the two directories
+//! reports 74 files and twice every tally.
 //!
 //! **An absent or empty order means "all of them", and it is not a special case
 //! of the parser.** `order.isEmpty()` returns an `AND` over the triggers in list
-//! order (`:249-267`), with no tokenising at all. That is the branch 32 of the 74
-//! files take.
+//! order (`:249-267`), with no tokenising at all. That is the branch the 18 files
+//! that omit the field take.
 //!
 //! **Three ways a non-empty order passes Java's only check and still fails.** The
 //! check is one line: the number of **distinct indices** must equal the number of
@@ -22,7 +29,7 @@
 //! | --- | --- | --- | --- |
 //! | `1 \|\| 3` | 2 | 2 == 2, **passes** | `triggerMap.get("3")` is null → NPE at `:445` |
 //! | `0 \|\| 1` | 2 | 2 == 2, **passes** | index 0 is never a trigger → NPE at `:445` |
-//! | `1 \|\| 1` | 2 | 1 != 2, refused | `null` is stored as the quest's trigger function, so the quest never fires |
+//! | `1 \|\| 1` | 2 | 1 != 2, refused | `null` is stored as the quest's trigger function (`:299`), and `QuestTemplate.attemptStart` calls it without a check (`QuestTemplate.java:75`) → NPE inside `QuestManager` (`:143`) |
 //!
 //! And one operator is tokenised, built into the tree, and never evaluated: `!` is
 //! a case of the *builder* (`:335-338`) and has no case in `evaluate` (`:401-452`),
@@ -42,11 +49,11 @@
 
 use super::Refused;
 
-/// `QuestParsingConstants.OR` (`:28`).
+/// `QuestParsingConstants.OR` (`:24`).
 pub const OR: &str = "||";
-/// `QuestParsingConstants.AND` (`:29`).
+/// `QuestParsingConstants.AND` (`:25`).
 pub const AND: &str = "&&";
-/// `QuestParsingConstants.NOT` (`:30`): tokenised at `:335-338`, never evaluated.
+/// `QuestParsingConstants.NOT` (`:26`): tokenised at `:335-338`, never evaluated.
 pub const NOT: &str = "!";
 
 /// One token of a `triggerOrder`.
@@ -91,7 +98,9 @@ pub enum Refusal {
     /// (`:296-300`) and throws at `:445`.
     IndexOutOfRange { index: u32, count: usize },
     /// The distinct indices do not number the triggers (`:296-300`). Java logs and
-    /// stores `null` as the quest's trigger function.
+    /// stores `null`, which `QuestTemplate.attemptStart` then calls
+    /// (`QuestTemplate.java:75`) — a `NullPointerException`, not a quest that
+    /// silently never fires.
     CountMismatch { found: usize, expected: usize },
 }
 
@@ -232,7 +241,8 @@ pub fn validate(order: &str, trigger_count: usize) -> Result<Vec<u32>, Refusal> 
 mod tests {
     use super::*;
 
-    /// The four distinct values the 74 shipped quest files use.
+    /// The four distinct values the 19 shipped quest files that declare a
+    /// `triggerOrder` use.
     const SHIPPED: &[(&str, usize)] = &[
         ("1 || 2", 2),
         ("1 && (2 || 3)", 3),
@@ -289,7 +299,8 @@ mod tests {
 
     #[test]
     fn a_mismatch_between_indices_and_triggers_is_refused() {
-        // `:296-300` logs and stores `null`, so the quest can never fire.
+        // `:296-300` logs and returns `null`, which `QuestTemplate.java:75` then
+        // calls: an NPE, not a quest that quietly never fires.
         let refusal = validate("1 || 1", 2).expect_err("one distinct index for two triggers");
         assert_eq!(
             refusal.name(),

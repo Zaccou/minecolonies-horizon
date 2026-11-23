@@ -230,7 +230,7 @@ fn an_idle_chef_picks_a_pastime() {
 }
 
 /// Le cuisinier et le teinturier ne diffèrent que par leur compétence de vitesse :
-/// `Knowledge` contre `Dexterity` (`BuildingModules.java:457`, `:295`), donc par le
+/// `Knowledge` contre `Dexterity` (`BuildingModules.java:456`, `:295`), donc par le
 /// nombre de coups.
 #[test]
 fn the_two_smelters_differ_by_their_craft_speed_skill() {
@@ -505,6 +505,45 @@ fn the_idle_step_is_reported_not_performed() {
         Some(crate::ai_build::crafter::IdleStep::WalkToBuilding),
         "AbstractEntityAICrafting.java:187-190"
     );
+}
+
+/// `AbstractEntityAICrafting.afterDump` (`:697-721`) : les sorties secondaires
+/// quittent le souvenir et deviennent des livraisons à créer. Java les envoie à
+/// l'entrepôt le plus proche (`:699-716`) puis **vide la liste dans tous les cas**
+/// (`:717`), même quand aucun entrepôt n'a été trouvé.
+#[test]
+fn dumping_hands_the_secondary_outputs_to_the_warehouse() {
+    let mut scene = chef_at_work();
+    scene.memory.secondary_outputs = vec![
+        (key("minecraft:gold_ingot"), 2),
+        (key("minecraft:sand"), 64),
+    ];
+    let next = state::after_dump(
+        &mut scene,
+        WorkState::base(CraftState::InventoryFull),
+    );
+    assert_eq!(
+        next,
+        Some(WorkState::base(CraftState::Idle)),
+        ":720 — `return super.afterDump()`, `IDLE` hors pause"
+    );
+    assert!(
+        scene.memory.secondary_outputs.is_empty(),
+        ":717 — `job.getSecondaryOutputs().clear()`"
+    );
+    assert_eq!(
+        scene.memory.deliveries,
+        vec![
+            (key("minecraft:gold_ingot"), 2),
+            (key("minecraft:sand"), 64),
+        ],
+        ":703-715 — une `Delivery` par sortie secondaire"
+    );
+
+    // Sans sortie secondaire, la règle ne fabrique rien.
+    let mut quiet = chef_at_work();
+    state::after_dump(&mut quiet, WorkState::base(CraftState::InventoryFull));
+    assert!(quiet.memory.deliveries.is_empty());
 }
 
 /// `slots` d'un four : les trois constantes de `Constants.java`, citées à leur ligne.

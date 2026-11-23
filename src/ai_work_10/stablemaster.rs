@@ -70,7 +70,7 @@
 use crate::ai::state::WorkerState;
 
 use super::facts::{arrived, HerdAct, HerdScene, MountMaintenance, PenAnimal, StableFacts};
-use super::state::{Hand, HerdState, TradeRefusal};
+use super::state::{Hand, HerdChoice, HerdState, TradeRefusal};
 use super::Decision;
 
 /// `TRAINING_CHANCE` (`EntityAIWorkStablemaster.java:66`).
@@ -165,6 +165,11 @@ pub fn leathers_to_ready(primary_skill: u32, max_health: f32) -> Option<u32> {
 
 /// `chanceToButcher(allAnimals)` (`:220-225`) : **zéro**, toujours. La javadoc dit « No
 /// butchering the cavalry steeds! » et le corps rend `0`.
+///
+/// Ce zéro n'est pas décoratif : il rend le `else if` de `:234` toujours faux, donc
+/// `HERDER_BUTCHER` inatteignable pour ce métier. [`decide_what_to_do`] le fait mordre —
+/// une réponse `Butcher` venue de la table de base est refusée
+/// ([`TradeRefusal::ButcheringNeverWanted`]) au lieu d'être suivie.
 pub fn chance_to_butcher() -> f64 {
     0.0
 }
@@ -216,37 +221,78 @@ pub fn decide_what_to_do(scene: &mut HerdScene, _from: HerdState) -> Decision {
     let Some(base) = base else {
         return Decision::refuse(TradeRefusal::BaseDecisionMissing);
     };
+    // `:220-225` — `chanceToButcher(allAnimals)` rend `0`, donc le `else if` de `:234`
+    // (`ColonyConstants.rand.nextDouble() < chanceToButcher(animals)`) est toujours faux :
+    // `HERDER_BUTCHER` est **inatteignable** pour ce métier. Une réponse `Butcher`
+    // déposée par la table de base vient donc de la chance du parent
+    // (`AbstractEntityAIHerder.java:673-696`), pas de la surcharge : le port refuse de la
+    // suivre au lieu de mener les montures à l'abattoir. L'état reste `DECIDE`.
+    if base == HerdChoice::Butcher {
+        return Decision::refuse(TradeRefusal::ButcheringNeverWanted);
+    }
     Decision::go(base.state())
 }
 
 /// `findNearbyUnstabledHorses()` (`:733-755`).
 ///
-/// Le centre est `building.getPosition()` plus un demi-bloc (`:736-743`), le rayon `30.0`
-/// (`:737`), et les filtres sont ceux de `:749-754` : vivant, pas retiré, pas de cavalier,
-/// pas dans l'écurie pour une monture de cavalerie.
+/// Le centre est `building.getPosition()` (`:736`), le rayon `30.0` (`:737`), et les
+/// filtres sont ceux de `:749-754` : vivant, pas retiré, pas de cavalier, pas dans
+/// l'écurie pour une monture de cavalerie.
 ///
-/// **Le dernier terme de Java teste `horseToRetrieve`, pas `horse`** (`:753`) : le port
-/// ne peut pas recopier une variable qui n'est pas dans les faits, et le test qui compte
-/// ([`super::tests`]) mesure que la bête réservée **est** rendue, ce que le Java fait
-/// aussi.
+/// **La source est `getEntitiesOfClass(AbstractHorse.class, …)` (`:746-747`), pas
+/// `searchForAnimals`.** Deux différences que le port doit garder : la requête ne
+/// regarde pas la zone de la hutte mais trente blocs autour (une bête qui erre dehors
+/// est justement celle qu'on cherche), et elle ne filtre pas par
+/// `module::isCompatible`. C'est [`super::facts::PenFacts::nearby_horses`] qui porte
+/// cette réponse ; la filtrer depuis [`super::facts::PenFacts::animals`] aurait rendu
+/// une brebis de l'enclos comme candidate et n'aurait jamais vu un cheval sorti.
+///
+/// **Le dernier terme de Java teste `horseToRetrieve`, pas `horse`** (`:753`), et c'est
+/// une **porte, pas un filtre par candidat** : `horseToRetrieve` ne dépend pas de la bête
+/// du flux, donc le prédicat est constant sur toute la requête. Quand la bête déjà suivie
+/// est une monture de cavalerie réservée, il est faux pour *toutes* les candidates et la
+/// liste revient **vide** — y compris pour la bête suivie elle-même. C'est pourquoi la
+/// garde ci-dessous est en tête de fonction et non dans la chaîne de `filter` : une bête
+/// réservée qui n'est pas celle qu'on suit reste, elle, une candidate.
+///
+/// Le chemin est atteignable : `horseToRetrieve` survit à une sortie vers `DECIDE` quand
+/// `attachHorse` rend faux (`gatherMounts`, `:629-632`, qui ne le remet pas à `null`), et
+/// le `DECIDE` suivant réinterroge cette fonction (`:250-253`).
+///
+/// [`PenFacts::by_id`](super::facts::PenFacts::by_id) chaîne l'enclos et la requête des
+/// environs, exactement comme la référence d'entité de Java, qui survit à la sortie du
+/// bâtiment.
 pub fn find_nearby_unstabled_horses(scene: &HerdScene) -> Vec<u32> {
     let centre = scene.facts.building.position;
     let radius_squared = ROUNDUP_RADIUS * ROUNDUP_RADIUS;
+    // `:753` — `!(horseToRetrieve instanceof CavalryHorseEntity cav && cav.hasReservation())`.
+    // Le terme nomme le champ, pas la bête du flux : il ferme la requête entière.
+    if scene
+        .memory
+        .to_retrieve
+        .and_then(|id| scene.pen.by_id(id))
+        .is_some_and(|horse| horse.kind.is_cavalry() && horse.has_reservation)
+    {
+        return Vec::new();
+    }
     scene
         .pen
-        .animals
+        .nearby_horses
         .iter()
         .filter(|horse| !horse.removed && horse.alive)
         // `:751` — `!(horse instanceof CavalryHorseEntity cav && cav.hasCavalryRider())`.
         .filter(|horse| !(horse.kind.is_cavalry() && horse.has_cavalry_rider))
         // `:752` — `!(horse instanceof CavalryHorseEntity cav && cav.isInStable())`.
         .filter(|horse| !(horse.kind.is_cavalry() && horse.in_stable))
-        // `:754` — `horse.distanceToSqr(cx, cy, cz) <= r2`, le centre étant le bloc de la
-        // hutte plus un demi.
+        // `:754` — `horse.distanceToSqr(cx, cy, cz) <= r2`, avec `cx = center.getX() + 0.5`.
+        // Java mesure depuis la position **flottante** de la bête ; les faits ne portent
+        // que son bloc (`PenAnimal::at`). L'écart est donc d'au plus un demi-bloc par axe,
+        // ce qui ne déplace la réponse qu'à la borne exacte des trente (une bête au bloc
+        // 30 est à `30.0` ici et entre `29.5` et `30.5` en Java).
         .filter(|horse| {
-            let dx = horse.at.x as f64 + 0.5 - (centre.x as f64 + 0.5);
-            let dy = horse.at.y as f64 + 0.5 - (centre.y as f64 + 0.5);
-            let dz = horse.at.z as f64 + 0.5 - (centre.z as f64 + 0.5);
+            let dx = horse.at.x as f64 - centre.x as f64;
+            let dy = horse.at.y as f64 - centre.y as f64;
+            let dz = horse.at.z as f64 - centre.z as f64;
             dx * dx + dy * dy + dz * dz <= radius_squared
         })
         .map(|horse| horse.id)

@@ -48,20 +48,27 @@ pub const LOOK_TICKS: Tuned = Tuned::new(40, "LookAtEntityGoal.java:102");
 pub const COLLISION_BACKOFF: Tuned = Tuned::new(10, "EntityAIInteractToggleAble.java:126");
 /// The slow safety-net check (`:141`).
 pub const SLOW_CHECK_INTERVAL: Tuned = Tuned::new(50, "EntityAIInteractToggleAble.java:141");
-/// `MAX_DISTANCE` (`:54`): a block further than five blocks is dropped from the
-/// path list.
-pub const TOGGLE_MAX_DISTANCE: Tuned = Tuned::new(25, "EntityAIInteractToggleAble.java:54");
-/// `MIN_DISTANCE` (`:49`). Declared, and read nowhere.
-pub const TOGGLE_MIN_DISTANCE: Tuned = Tuned::new(16, "EntityAIInteractToggleAble.java:49");
+/// `MAX_DISTANCE` (`EntityAIInteractToggleAble.java:54`): `5D`, compared to
+/// **`distanceToSqr`** (`:427`), so this is a *squared* threshold and the real
+/// reach is `sqrt(5)` ≈ 2.24 blocks. The port stored `25` and compared it to the
+/// same squared distance, which kept a gate four blocks away in the list: Java
+/// drops it.
+pub const TOGGLE_MAX_DISTANCE: Tuned = Tuned::new(5, "EntityAIInteractToggleAble.java:54");
+/// `MIN_DISTANCE` (`:49`): `4D`, again versus `distanceToSqr` (`:236`, `:280`), so
+/// two blocks. Declared, and read nowhere in the port.
+pub const TOGGLE_MIN_DISTANCE: Tuned = Tuned::new(4, "EntityAIInteractToggleAble.java:49");
 /// `LENGTH_TO_CHECK` (`:44`) and `DEFAULT_HEIGHT_TO_CHECK` (`:39`), used by the
 /// path scan the caller performs.
 pub const TOGGLE_LOOKAHEAD: Tuned = Tuned::new(2, "EntityAIInteractToggleAble.java:44");
 /// The extra spread `ColonyConstants.rand.nextInt(40 + offSet)` (`:405`).
 pub const TOGGLE_UPDATE_SPREAD: Tuned = Tuned::new(40, "EntityAIInteractToggleAble.java:405");
-/// `nav.setPauseTicks(20 * 15)` after launching a water escape (`EntityAIFloat.java:102`).
-pub const WATER_ESCAPE_PAUSE: Tuned = Tuned::new(300, "EntityAIFloat.java:102");
-/// The follow range multiplier of the escape search (`:99`): `FOLLOW_RANGE * 5`.
-pub const WATER_ESCAPE_RANGE_FACTOR: Tuned = Tuned::new(5, "EntityAIFloat.java:99");
+/// `nav.setPauseTicks(20 * 15)` after launching a water escape
+/// (`EntityAIFloat.java:61`). The citation used to point at `:102`, a line this
+/// 78-line file does not have: the number is right (300), the line was not.
+pub const WATER_ESCAPE_PAUSE: Tuned = Tuned::new(300, "EntityAIFloat.java:61");
+/// The follow range multiplier of the escape search (`:58`): `FOLLOW_RANGE * 5`.
+/// Cited `:99` before — out of the file, same stale numbering.
+pub const WATER_ESCAPE_RANGE_FACTOR: Tuned = Tuned::new(5, "EntityAIFloat.java:58");
 
 /// The flee AI's own fields.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -297,11 +304,11 @@ pub struct Toggled {
 /// One `tick` (`:398-462`).
 ///
 /// Two things happen, and both matter: every block that is no longer valid, or
-/// further than [`TOGGLE_MAX_DISTANCE`] squared, is dropped from the list — **and
-/// closed if this goal opened it**, unless its kind says it must only close its
-/// own; then one of the remaining blocks is opened. A `FenceGate` is closed even
-/// when this goal never opened it (`!onlyCloseYourOpens`, `:433`), a `TrapDoor`
-/// only when it did.
+/// whose **squared** distance from the citizen exceeds [`TOGGLE_MAX_DISTANCE`]
+/// (`:427`), is dropped from the list — **and closed if this goal opened it**,
+/// unless its kind says it must only close its own; then one of the remaining
+/// blocks is opened. A `FenceGate` is closed even when this goal never opened it
+/// (`!onlyCloseYourOpens`, `:433`), a `TrapDoor` only when it did.
 pub fn toggle_tick(facts: &ToggleFacts, memory: &mut ToggleMemory) -> Toggled {
     // `if (--updateTimer >= 0) return;` then `updateTimer = rand.nextInt(40 + offSet)`
     // (`:401-405`): the tick does nothing at all until the timer is spent, and the
@@ -367,21 +374,21 @@ pub fn toggle_rules() -> &'static [GoalRule] {
 // Not drowning — `EntityAIFloat`
 // ---------------------------------------------------------------------------
 
-/// What `EntityAIFloat.tick` decides (`:81-117`).
+/// What `EntityAIFloat.tick` decides (`:40-76`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the three outcomes of the tick
 pub enum FloatOutcome {
     /// Do nothing at all: the eyes are under water but the block above is air, so
-    /// vanilla's own float can handle it (`:85-88`).
+    /// vanilla's own float can handle it (`:44-47`).
     Leave,
     /// Launch a water-escape path and pause the navigation for fifteen seconds
-    /// (`:89-104`).
+    /// (`:48-63`).
     Escape,
-    /// Out of the water: drop the water path and un-pause (`:106-116`).
+    /// Out of the water: drop the water path and un-pause (`:65-75`).
     StopEscape,
 }
 
-/// `tick` (`:81-117`).
+/// `tick` (`:40-76`).
 pub fn float_tick(
     eyes_in_swimmable_fluid: bool,
     block_above_is_air: bool,
@@ -828,7 +835,8 @@ mod tests {
         assert_eq!(TOO_CLOSE_TO_MOB.v(), 4);
         assert_eq!(CHECKS_BEFORE_SAFE.v(), 40);
         assert_eq!(MAX_GUARD_CALL_RANGE.v(), 90000);
-        assert_eq!(TOGGLE_MAX_DISTANCE.v(), 25);
+        assert_eq!(TOGGLE_MAX_DISTANCE.v(), 5);
+        assert_eq!(TOGGLE_MIN_DISTANCE.v(), 4);
         assert_eq!(COLLISION_BACKOFF.v(), 10);
         assert_eq!(WATER_ESCAPE_PAUSE.v(), 300);
         assert!(MAX_GUARD_CALL_RANGE.source.contains("CitizenConstants.java:133"));

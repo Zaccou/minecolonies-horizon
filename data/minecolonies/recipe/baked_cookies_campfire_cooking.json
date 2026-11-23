@@ -3,8 +3,6 @@
   "category": "food",
   "cookingtime": 75,
   "experience": 0.0475,
-  "ingredient": {
-    "item": "minecolonies:cookie_dough"
-  },
+  "ingredient": "minecolonies:cookie_dough",
   "result": "minecraft:cookie"
 }

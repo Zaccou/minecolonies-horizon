@@ -12,7 +12,7 @@
 //! | --- | --- |
 //! | [`miner`] | les niveaux d'une mine : trois textes, deux boutons, un ordre de travail |
 //! | [`guards`] | les gardes d'une mine : un plafond par niveau, un bouton par garde |
-//! | [`tasks`] | les tâches d'un artisan : quatre textes, **aucun bouton** |
+//! | [`tasks`] | les tâches d'un artisan : trois textes et deux icônes, **aucun bouton** |
 //! | [`recipes`] | les recettes d'un artisan : neuf entrées, une sortie animée, cinq boutons |
 //! | [`refusal`] | pourquoi un clic ne fait rien, et qui l'entend |
 //!
@@ -58,9 +58,9 @@
 //!    hutte que `src/ui` porte déjà (`A_PRIO_UP`, `A_PRIO_DOWN`).
 //! 2. **« progression, stock »** : aucune de ces quatre fenêtres n'affiche un pourcentage ni
 //!    un stock. La mine écrit un numéro, une profondeur et un compte de nœuds ; les tâches
-//!    un détail et une priorité ; les recettes un compteur d'actives ; les gardes un nom.
-//!    `src/ui` a déjà tranché que la progression et le stock sont sur l'onglet du builder
-//!    (`TAB_RESOURCES_ID`), et ces quatre-là n'en ont pas.
+//!    un détail, une priorité et deux icônes ; les recettes un compteur d'actives ; les
+//!    gardes un nom. `src/ui` a déjà tranché que la progression et le stock sont sur
+//!    l'onglet du builder (`TAB_RESOURCES_ID`), et ces quatre-là n'en ont pas.
 //! 3. **« l'écran » de `WindowListRecipes`, au singulier** : c'est le `getWindow()` de
 //!    **28** modules distincts (`recipes::MODULE_KEYS`). Il n'existe aucune clé `crafting`,
 //!    et **aucune** des 28 n'est dans `src/ui::MODULE_SCREENS` : la table de `src/ui` a une

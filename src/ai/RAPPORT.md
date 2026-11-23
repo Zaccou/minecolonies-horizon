@@ -2,7 +2,8 @@
 
 Sept fichiers de Rust, **6 457 lignes** : **2 762** de code, **1 412** de commentaires, **265** de
 blancs, **2 018** de tests. **106 tests** dans `ai::`, tous verts (165 dans la crate de vérification,
-qui inclut `jobs` et `citizens`).
+qui inclut `jobs` et `citizens`). *(Compte du 15/11/2026 ; la relecture de fidélité du 17/11 a
+ajouté des commentaires et trois tests, voir `RAPPORT_AUDIT.md`.)*
 Aucune ligne écrite hors de `src/ai/`. Aucun import de `mod_api` : le module ne lit ni n'écrit le
 monde, il décide.
 
@@ -16,6 +17,7 @@ monde, il décide.
 | `builder.rs` | 1 091 | un métier complexe : 9 cibles, 8 étapes, 6 sorties de pas |
 | `tests.rs` | 478 | les tests de bout en bout (séquence, rejeu, couture, trappe) |
 | `MANQUANT.md` | — | les 5 manques d'API rencontrés, avec ce qui a été fait à la place |
+| `RAPPORT_AUDIT.md` | — | la relecture de fidélité du 17/11/2026 contre le Java |
 
 ---
 
@@ -123,6 +125,12 @@ Toutes vérifiées : un script relit chaque `xxx.java:NNN` du module et confirme
 dans `/workspace/minecolonies-src` et que la ligne existe (**151 références distinctes, 0 hors
 bornes**). Les fichiers lus :
 
+> **Nuance du 17/11/2026** : ce compte ne portait que sur les références **pleinement
+> qualifiées** (`X.java:NNN`). Les continuations (`` `:220-228` `` après avoir nommé le fichier
+> une fois) n'étaient pas vérifiées ; trois sortaient des bornes de `BasicStateMachine.java`
+> (311 lignes) et une vingtaine pointaient la mauvaise méthode. Toutes corrigées, liste et
+> méthode dans `RAPPORT_AUDIT.md` §5.
+
 | Fichier | Ce que j'y ai pris |
 | --- | --- |
 | `core/entity/ai/workers/AbstractAISkeleton.java` | tick, `getState`, `canBeInterrupted` (`:126`), `resetAI` |
@@ -135,7 +143,7 @@ bornes**). Les fichiers lus :
 | `api/entity/ai/statemachine/**` | `BasicStateMachine`, `BasicTransition`, `TickRateStateMachine`, `TickingTransition`, `AITarget`, `AIEventTarget`, `AIBlockingEventType`, `TickRateConstants` |
 | `api/entity/ai/statemachine/states/AIWorkerState.java` | les 18 états et leur `isOkayToEat` |
 | `api/entity/ai/JobStatus.java`, `api/util/constant/CitizenConstants.java`, `Constants.java`, `EquipmentLevelConstants.java` | les constantes nommées |
-| `core/entity/ai/workers/util/BuildingProgressStage.java`, `BuildingStructureHandler.java` | les 10 étapes, `nextStage`, `isStageWork` |
+| `core/entity/ai/workers/util/BuildingProgressStage.java`, `BuildingStructureHandler.java` | les 10 étapes, `nextStage` (`:144-147`), `allowReplace` (`:317`) |
 | `api/util/EntityUtils.java`, `BlockPosUtil.java`, `ItemStackUtils.java` | `isLivingAtSite` (`:301-305`), `distSqr`/`getDistance2D`, `verifyEquipmentLevel` (`:264-271`) |
 | `core/colony/buildings/AbstractBuilding.java` | `hasCitizenCompletedRequestsToPickup` (`:1565-1579`) |
 | `core/entity/ai/workers/CitizenAI.java` | `:92-104` (le tick du métier) et `:250-260` (`canGoIdle`) — pour la couture seulement |
@@ -224,3 +232,35 @@ la table de base.
   (guard, deliveryman, miner) reposent sur des machines à états qui n'ont pas la même forme.
 - **`JobProfile` est une simplification assumée** de l'héritage Java : six méthodes surchargées
   deviennent six champs. C'est fidèle pour les deux métiers portés, et ça ne dit rien des autres.
+
+---
+
+## 9. Ce que la relecture de fidélité du 17/11/2026 a changé
+
+Détail, méthode et tableau de verdicts dans **`RAPPORT_AUDIT.md`**. En résumé, cinq corrections
+de comportement, chacune adossée à une ligne Java :
+
+1. **`WorkerState::ALL`** est maintenant dans l'ordre de déclaration de `AIWorkerState` (`PICK_UP`
+   `:141` avant `GATHERING_REQUIRED_MATERIALS` `:310`) — le commentaire le disait déjà, le code non.
+2. **Une trappe d'état pause l'AI.** `JobAi::on_exception` portait `onException` mais rien ne
+   l'appelait : l'AI se re-trappait à chaque tick. `JobAi::tick` l'appelle maintenant sur
+   `Fired::reset` (`BasicStateMachine.java:220-229`, `AbstractEntityAIBasic.java:357-363`).
+3. **`checkForToolOrWeapon` marche avant de fouiller le coffre** (`AbstractEntityAIBasic.java:1094` :
+   `!walkToBuilding() || !retrieveToolInHut(...)`) — le `||` court-circuite, le port ne le faisait pas.
+4. **`doMining` ne court-circuite que l'eau, pas la lave** (`AbstractEntityAIStructure.java:717`) :
+   `facts::Block` gagne une variante `Water`, distincte de `Fluid`.
+5. **L'override `checkIfNeedsItem` du builder lit toutes les requêtes finies**, async comprises
+   (`WithWorkOrder.java:225` → `AbstractBuilding.java:1559-1562`), et non les seules synchrones.
+
+Une trentaine de références `fichier.java:ligne` ont été corrigées au passage, dont un nom de
+méthode qui n'existe pas (`whenException` → `onException`) et trois continuations qui sortaient
+des bornes de `BasicStateMachine.java` (311 lignes).
+
+**Une seule écriture hors de `src/ai`**, imposée par le compilateur : le partage
+`Water`/`Fluid` casse deux `match` **exhaustifs** sur `Block` dans `src/structures/terrain.rs`
+(`:159`, `:189`). Les deux bras traitaient déjà `Block::Fluid`, et `Water` y était inclus avant le
+partage : deux motifs élargis (`Block::Air | Block::Water | Block::Fluid`), aucune autre ligne,
+aucun commentaire réécrit. La sémantique de `terrain.rs` est inchangée.
+
+Aucune compilation n'a été lancée par l'audit (règle de l'hôte) : les corrections sont relues,
+pas exécutées.

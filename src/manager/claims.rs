@@ -1,19 +1,28 @@
 //! The claims one chunk carries: who owns it, and which buildings put a colony there.
 //!
 //! Java reference: `api/colony/IColonyTagCapability.java` — the three fields
-//! (`:111-125`), `addColony` (`:128-144`), `removeColony` (`:146-168`),
-//! `addBuildingClaim` (`:185-218`), `removeBuildingClaim` (`:220-283`),
-//! `setOwningColony` (`:285-290`), `setStaticColonyClaim` (`:170-174`) and the NBT
-//! layout of `Storage.writeNBT` (`:331-360`).
+//! (`:115-125`), `addColony` (`:128-143`), `removeColony` (`:146-167`),
+//! `addBuildingClaim` (`:185-217`), `removeBuildingClaim` (`:220-282`),
+//! `setOwningColony` (`:285-289`), `setStaticColonyClaim` (`:170-173`) and the NBT
+//! layout of `Storage.writeNBT` (`:359-368`, read back by `readFromNBT`
+//! `:312-327`).
 //!
-//! **The port keeps the book, Java keeps it on the chunk.** In Java these fields
-//! are a capability *attached to the `LevelChunk`*, saved with the chunk and
-//! applied on load (`:295-310`). The SDK exposes a chunk handle with nowhere to
-//! hang a mod's data (`crates/horizon-mod-vocab/src/host/levels.rs:13-17`) and no
-//! chunk NBT at all, so the port stores the same three fields itself, keyed by
-//! dimension and chunk, and saves them beside the colonies (`super::persist`).
-//! Every rule below is Java's, moved from the chunk to the book; the two places the
-//! port answers differently are named in the method that answers them.
+//! **The port keeps the book, Java keeps it on the chunk — and that is a choice,
+//! not a constraint of the SDK.** In Java these fields are a capability *attached
+//! to the `LevelChunk`* (`:110-125`), written with the chunk by `Storage.writeNBT`
+//! (`:359-368`) and filled back by `Storage.readNBT` (`:370-378`) →
+//! `readFromNBT` (`:312-327`). The SDK can do the same: `Holder::Chunk([x, z])`
+//! (`crates/horizon-mod-runtime/src/attachments.rs:142`) is a persisted attachment
+//! holder, and `AttachmentHolder::Chunk(ChunkRef)`
+//! (`crates/horizon-mod-vocab/src/entity/attachment_holder.rs:23`) carries the
+//! chunk's world scope, so a mod **can** hang a saved compound on a chunk. The port
+//! still stores the same three fields itself, keyed by dimension and chunk, and
+//! saves them beside the colonies (`super::persist`), because a book keeps this
+//! module pure data — no host call, no world, every rule testable — while an
+//! attachment needs a `Host` in hand. The price is named in `MANQUANT.md` §1: the
+//! claims no longer travel with the chunk they describe. Every rule below is
+//! Java's, moved from the chunk to the book; the places the port answers
+//! differently are named in the method that answers them.
 //!
 //! **A chunk is claimed twice over.** A colony owns a box the day it is founded
 //! (`ChunkDataHelper.java:135-139`, the *static* claim), and a building claims the
@@ -36,17 +45,17 @@ pub type Chunk = [i32; 2];
 // exhaustive: this port's own value, not a `mod_api` type
 pub struct ChunkClaims {
     owning: i32,
-    /// Java's `Set<Integer> colonies` (`:114`) — the static claims. A `BTreeSet`
-    /// so the fallback at `:155` picks the lowest id instead of an arbitrary one.
+    /// Java's `Set<Integer> colonies` (`:115`) — the static claims. A `BTreeSet`
+    /// so the fallback at `:158` picks the lowest id instead of an arbitrary one.
     static_claims: BTreeSet<i32>,
-    /// Java's `Map<Integer, Set<BlockPos>> claimingBuildings` (`:120`). The
+    /// Java's `Map<Integer, Set<BlockPos>> claimingBuildings` (`:125`). The
     /// positions are the buildings, which is what lets `removeBuildingClaim` drop
-    /// a claim whose building is gone (`:262-281`).
+    /// a claim whose building is gone (`:259-277`).
     buildings: BTreeMap<i32, BTreeSet<[i32; 3]>>,
 }
 
 /// What removing one building claim did to the chunk's owner. Java's
-/// `removeBuildingClaim` answers nothing (`:220-283`); the port names the four
+/// `removeBuildingClaim` answers nothing (`:220-282`); the port names the four
 /// outcomes, because a caller that reinstates an owner has to know which one it got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the four ends of Java's one method
@@ -56,9 +65,9 @@ pub enum RemoveOutcome {
     /// The claim is gone and the owner is unchanged.
     OwnerKept,
     /// The owner was that colony and moved to another one whose building still
-    /// stands here (`:239-283`).
+    /// stands here (`:248-268`).
     OwnerMoved { to: i32 },
-    /// Nothing claims this chunk any more (`:227-236`, the empty-list branch).
+    /// Nothing claims this chunk any more (`:239-246`, the empty-list branch).
     OwnerCleared,
 }
 
@@ -68,7 +77,7 @@ impl ChunkClaims {
     }
 
     /// The colony that owns this chunk, or `None`. Java answers
-    /// `NO_COLONY_ID` (`getOwningColony`, `:292-297`), a sentinel a caller must
+    /// `NO_COLONY_ID` (`getOwningColony`, `:291-295`), a sentinel a caller must
     /// remember to compare; the port makes "nobody" the type's job.
     pub fn owner(&self) -> Option<i32> {
         (self.owning != NO_COLONY_ID).then_some(self.owning)
@@ -95,10 +104,10 @@ impl ChunkClaims {
         self.owning == NO_COLONY_ID && self.static_claims.is_empty() && self.buildings.is_empty()
     }
 
-    /// `addColony` (`:128-144`): the id joins the static claims, and takes the
+    /// `addColony` (`:128-143`): the id joins the static claims, and takes the
     /// ownership when the chunk has none **or when the recorded owner no longer
     /// exists** — the repair Java makes with `getColonyByDimension(owningColony)
-    /// == null` (`:134-141`). `owner_live` is that second half, decided by the
+    /// == null` (`:137-141`). `owner_live` is that second half, decided by the
     /// caller that holds the records (`super::Manager`).
     pub fn add_static_claim(&mut self, id: i32, owner_live: bool) -> bool {
         self.static_claims.insert(id);
@@ -109,17 +118,17 @@ impl ChunkClaims {
         false
     }
 
-    /// The whole static list in one go, as `setStaticColonyClaim` (`:170-174`).
-    /// No ownership is taken: Java's read repairs it afterwards (`:320-323`).
+    /// The whole static list in one go, as `setStaticColonyClaim` (`:170-173`).
+    /// No ownership is taken: Java's read repairs it afterwards (`:323-326`).
     pub fn set_static_claims(&mut self, ids: impl IntoIterator<Item = i32>) {
         self.static_claims = ids.into_iter().collect();
     }
 
-    /// `removeColony` (`:146-168`): the id leaves both maps, and an owner that was
+    /// `removeColony` (`:146-167`): the id leaves both maps, and an owner that was
     /// that id falls back to a remaining building claim, then to a remaining static
-    /// claim, then to nobody (`:150-167`). **Java picks `iterator().next()`** on a
-    /// `HashSet` (`:155`, `:159`); the port picks the lowest id, so two runs of the
-    /// same save answer the same.
+    /// claim, then to nobody (`:150-163`). **Java picks `iterator().next()`** on a
+    /// `HashSet` (`:154`, `:158`); the port picks the lowest id, so two runs of the
+    /// same save answer the same. Answers whether the id was the owner.
     pub fn remove_static_claim(&mut self, id: i32) -> bool {
         self.static_claims.remove(&id);
         self.buildings.remove(&id);
@@ -136,7 +145,7 @@ impl ChunkClaims {
         true
     }
 
-    /// `addBuildingClaim` (`:185-218`): the building joins the colony's set and
+    /// `addBuildingClaim` (`:185-217`): the building joins the colony's set and
     /// takes an ownerless chunk (`:197-205`), and does nothing at all when the
     /// chunk already has an owner. Answers whether the owner moved.
     pub fn add_building_claim(&mut self, id: i32, at: [i32; 3]) -> bool {
@@ -149,24 +158,34 @@ impl ChunkClaims {
     }
 
     /// The same claim, put back without touching the owner: Java's `readClaims`
-    /// (`:312-327`) appends to the map and nothing else.
+    /// (`:334-351`, called at `:322`) appends to the map and nothing else.
     pub fn restore_building_claim(&mut self, id: i32, at: [i32; 3]) {
         self.buildings.entry(id).or_default().insert(at);
     }
 
-    /// `removeBuildingClaim` (`:220-283`), the longest rule in the file.
+    /// `removeBuildingClaim` (`:220-282`), the longest rule in the file.
     ///
-    /// Once the colony's last claim here goes, an owner that was that colony and
-    /// has no static claim here (`:237`) falls to the first remaining colony with a
-    /// building that still stands (`:239-283`), and every claim whose building is
-    /// gone is dropped on the way (`:277`). `standing(colony, position)` is that
-    /// question, which the caller answers from the colony records.
+    /// Once the colony's last claim here goes (`:231-233`), an owner that was that
+    /// colony and holds no *static* claim here (`:235`) either falls to a remaining
+    /// static claimant (`:237-247`) or is searched for among the colonies that still
+    /// have a building standing here (`:248-278`). `standing(colony, position)` is
+    /// that question, which the caller answers from the colony records; every claim
+    /// whose building is gone is dropped on the way (`:270`) with its emptied colony
+    /// entry (`:274-277`).
     ///
-    /// **The port clears an owner Java leaves dangling.** When the scan finds no
-    /// standing building, Java exits the method with `owningColony` still naming
-    /// the colony it just removed (`:239-283` sets the owner only inside the
-    /// `if`); the port answers [`RemoveOutcome::OwnerCleared`] and sets nobody, so
-    /// a deleted colony cannot keep answering for a chunk.
+    /// **Two places the port answers differently, both named in `MANQUANT.md`.**
+    ///
+    /// * **An owner Java leaves dangling is cleared here.** When the scan finds no
+    ///   standing building, Java exits the method with `owningColony` still naming
+    ///   the colony it just removed (only `:241`, `:245` and `:265` set it); the
+    ///   port answers [`RemoveOutcome::OwnerCleared`] and sets nobody, so a deleted
+    ///   colony cannot keep answering for a chunk.
+    /// * **A colony the caller cannot resolve is not "a building that is gone".**
+    ///   Java `continue`s past that whole entry without touching its claims
+    ///   (`:254-257`), so a claim belonging to a colony whose record disappeared
+    ///   survives the scan. The port's `standing` answers `false` for a colony it
+    ///   does not hold, so the claim is dropped like a broken hut's — which is what
+    ///   keeps `super::ClaimBook::release_colony` from leaving one behind.
     pub fn remove_building_claim(
         &mut self,
         id: i32,
@@ -218,7 +237,7 @@ impl ChunkClaims {
         RemoveOutcome::OwnerCleared
     }
 
-    /// `setOwningColony` (`:285-290`). `None` clears it, which Java spells `0`.
+    /// `setOwningColony` (`:285-289`). `None` clears it, which Java spells `0`.
     pub fn set_owning(&mut self, id: Option<i32>) {
         self.owning = id.filter(|id| *id != NO_COLONY_ID).unwrap_or(NO_COLONY_ID);
     }
@@ -267,7 +286,7 @@ impl ClaimBook {
 
     /// Which colony owns that chunk, if any: the answer
     /// `ColonyUtils.getOwningColony` reads off the chunk capability
-    /// (`api/util/ColonyUtils.java:170-175`).
+    /// (`api/util/ColonyUtils.java:157-161`).
     pub fn owner(&self, dimension: &str, chunk: Chunk) -> Option<i32> {
         self.get(dimension, chunk).and_then(ChunkClaims::owner)
     }
@@ -387,7 +406,7 @@ mod tests {
         assert_eq!(claims.static_claims().collect::<Vec<i32>>(), vec![7, 9]);
         assert!(
             claims.add_static_claim(4, false),
-            "a dead owner is repaired, as ColonyManager.java:134-141 does"
+            "a dead owner is repaired, as IColonyTagCapability.java:137-141 does"
         );
         assert_eq!(claims.owner(), Some(4));
     }
@@ -457,7 +476,7 @@ mod tests {
         assert_eq!(claims.owner(), None);
         assert!(
             claims.claiming_buildings().is_empty(),
-            "the claims of buildings that are gone went with it, removeBuildingClaim:277"
+            "the claims of buildings that are gone went with it, removeBuildingClaim:276"
         );
     }
 

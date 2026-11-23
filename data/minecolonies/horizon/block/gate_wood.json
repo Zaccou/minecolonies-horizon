@@ -1,0 +1,40 @@
+{
+  "template": "minecraft:spruce_door",
+  "properties": {
+    "hardness": 7.0,
+    "explosion_resistance": 35.0,
+    "requires_tool": false,
+    "sounds": "minecraft:oak_planks",
+    "map_color": 13,
+    "occludes": false
+  },
+  "default_state": {
+    "facing": "north",
+    "open": "false",
+    "half": "lower",
+    "hinge": "left",
+    "powered": "false"
+  },
+  "shapes": {
+    "properties": ["facing"],
+    "values": {
+      "east": [[0.3, 0.0, 0.0, 0.7, 1.0, 1.0]],
+      "west": [[0.3, 0.0, 0.0, 0.7, 1.0, 1.0]],
+      "north": [[0.0, 0.0, 0.3, 1.0, 1.0, 0.7]],
+      "south": [[0.0, 0.0, 0.3, 1.0, 1.0, 0.7]]
+    }
+  },
+  "collision_shapes": {
+    "properties": ["open", "facing"],
+    "values": {
+      "false,east": [[0.3, 0.0, 0.0, 0.7, 1.0, 1.0]],
+      "false,west": [[0.3, 0.0, 0.0, 0.7, 1.0, 1.0]],
+      "false,north": [[0.0, 0.0, 0.3, 1.0, 1.0, 0.7]],
+      "false,south": [[0.0, 0.0, 0.3, 1.0, 1.0, 0.7]],
+      "true,east": [],
+      "true,west": [],
+      "true,north": [],
+      "true,south": []
+    }
+  }
+}

@@ -17,16 +17,26 @@
 //! answered in a test with no world, and what a wasm mod gets anyway — the four
 //! hooks in `crate::lib` own *when*, this module owns *what*.
 //!
-//! **Three premises, all of them measurable, and one of them false in Java.**
+//! **Three premises, all of them measured against the SDK and the Java tree — and
+//! the first one was wrong.** It used to say the SDK had nowhere to hang a chunk's
+//! data; the measurement is in `MANQUANT.md` §1, together with what the port pays
+//! for keeping the book anyway.
 //!
-//! 1. **The claims live here, not on the chunk.** Java attaches them to the
-//!    `LevelChunk` (`IColonyTagCapability`), where the chunk's own save carries
-//!    them. The SDK's chunk handle has nowhere to hang a mod's data
-//!    (`crates/horizon-mod-vocab/src/host/levels.rs:13-17`) and exposes no chunk
-//!    NBT, so [`ClaimBook`] holds the same three fields and [`persist`] saves them
-//!    beside the colonies. Consequence: a chunk claimed by a mod version that did
-//!    not save them comes back unclaimed, and [`Manager`]'s own box fallback is what
-//!    keeps its colony answering.
+//! 1. **The claims live here, not on the chunk — and that is a choice, not a
+//!    constraint.** Java attaches them to the `LevelChunk` (`IColonyTagCapability`),
+//!    where the chunk's own save carries them. The SDK **can** do the same:
+//!    `Holder::Chunk([x, z])` (`crates/horizon-mod-runtime/src/attachments.rs:142`)
+//!    is a persisted attachment holder — a saved value lands in the chunk's own data
+//!    under `horizon:attachments` — and `AttachmentHolder::Chunk(ChunkRef)`
+//!    (`crates/horizon-mod-vocab/src/entity/attachment_holder.rs:23`) keeps the
+//!    chunk's world scope for a later write. The port still gives [`ClaimBook`] the
+//!    same three fields and saves them beside the colonies, because a book keeps
+//!    this module pure data: an attachment needs a `Host` in hand, which is the
+//!    `crate::lib` hooks' business, and every rule here is testable with no world.
+//!    The cost is named in `MANQUANT.md` §1: the claims no longer travel with the
+//!    chunk they describe, so they can be lost separately from it, and
+//!    [`Manager`]'s own box fallback is what keeps its colony answering when they
+//!    are.
 //! 2. **There is no colony file to write.** Java owns `minecolonies/colonies.dat`
 //!    and one `colony<id>.dat` per colony; a wasm mod has no `std::fs`. The port
 //!    produces the same compound and leaves the placement to the caller — today the
@@ -60,7 +70,7 @@ pub use persist::{Duplicate, LoadRefusal, Loaded, Skip, Skipped};
 pub use proximity::{Proximity, Reach};
 
 /// The id that means "no colony", Java's `NO_COLONY_ID`
-/// (`ColonyManagerConstants.java:64-67`). Written as the owner of a chunk nobody
-/// owns (`IColonyTagCapability.java:292-297`) and as the id of a record that has
+/// (`ColonyManagerConstants.java:56`). Written as the owner of a chunk nobody
+/// owns (`IColonyTagCapability.java:291-295`) and as the id of a record that has
 /// been deleted (`crate::wiring`, *Where a colony lives*).
 pub const NO_COLONY_ID: i32 = 0;

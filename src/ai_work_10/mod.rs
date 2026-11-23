@@ -323,12 +323,13 @@ impl HerdAi {
         &self.machine
     }
 
-    /// `AbstractAISkeleton.resetAI` (`:145-152`).
+    /// `AbstractAISkeleton.resetAI` (`:134-138`) : `stateMachine.reset()`, donc
+    /// `BasicStateMachine.reset` (`:274-278`) qui remet `initState`.
     pub fn reset(&mut self) {
         self.machine.reset();
     }
 
-    /// Un tick : `TickRateStateMachine.tick` (`:95-150`) sur la table de ce métier.
+    /// Un tick : `TickRateStateMachine.tick` (`:72-106`) sur la table de ce métier.
     ///
     /// Efface le refus et l'effet du tick précédent, puis rend ce que la machine a
     /// décidé. **Le contrat d'appel** : si la machine est en `DECIDE`, l'appelant a
@@ -359,7 +360,7 @@ pub fn decide_what_to_do(scene: &mut HerdScene, from: HerdState) -> Decision {
     }
 }
 
-/// `new AITarget(state, action, tickRate)` (`AITarget.java:24-53`), écrit une fois parce
+/// `new AITarget(state, action, tickRate)` (`AITarget.java:67-70`), écrit une fois parce
 /// que les quatre cibles de cette tranche ont exactement cette forme.
 fn add_target(
     machine: &mut Machine<HerdState, HerdScene>,
@@ -470,10 +471,13 @@ fn trade_targets(trade: HerdTrade) -> Vec<(HerdState, &'static str, &'static str
 ///
 /// `DECIDE` n'y est pas : c'est l'état de la surcharge, il a sa propre règle. Aucun
 /// autre état de `WorkerState` n'est atteignable depuis ces trois tables — mesuré :
-/// `EntityAIWorkShepherd.java:122`, `:346` et `EntityAIWorkStablemaster.java:585`
-/// rendent `PREPARING` ; `:276`, `:357`, `:595`, `:622`, `:627` rendent `getState()`
-/// (l'état courant) ; `:294`, `:394`, `:421`, `:575`, `:617`, `:637` rendent `DECIDE` ;
-/// `AbstractEntityAIHerder.java:483` rend `IDLE` ; `:248` rend `START_WORKING`.
+/// `EntityAIWorkShepherd.java:122` et `EntityAIWorkStablemaster.java:585` rendent
+/// `PREPARING` ; `EntityAIWorkStablemaster.java:276`, `:357`, `:595`, `:622`, `:627`
+/// rendent l'état courant (`HERDER_TRAIN`, `HERDER_READY_FOR_COMBAT`,
+/// `HERDER_GATHER_MOUNTS` — c'est le `return getState()` de Java) ;
+/// `EntityAIWorkStablemaster.java:294`, `:394`, `:421`, `:575`, `:617`, `:637` rendent
+/// `DECIDE` ; `AbstractEntityAIHerder.java:483` rend `IDLE` ; `:248` rend
+/// `START_WORKING`.
 const TRAVERSED: [HerdState; 7] = [
     // `AbstractEntityAIHerder.java:248`, et les cinq réponses de la surcharge.
     HerdState::Base(WorkerState::StartWorking),

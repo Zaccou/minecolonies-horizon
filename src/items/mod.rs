@@ -3,9 +3,12 @@
 //!
 //! Java reference: `api/items/ModItems.java` (130 static `Item` fields),
 //! `apiimp/initializer/ModItemsInitializer.java` (497 lines: every
-//! `registry.register` call, 148 of them), and the 46 classes of `core/items/`
-//! plus the two interfaces of `api/items/` (`IMinecoloniesFoodItem`,
-//! `ISupplyItem`).
+//! `registry.register` call, 148 of them), and the 50 item classes of
+//! `core/items/` (`ls core/items/*.java` → 52 files, minus `package-info.java`
+//! and `MineColoniesArmorMaterial.java`) plus the two interfaces of `api/items/`
+//! this module reads (`IMinecoloniesFoodItem`, `ISupplyItem` — the package also
+//! declares `IScepter`, `IChiefSwordItem` and `IBlockOverlayItem`, whose
+//! contracts have no reader in this module).
 //!
 //! | File | Question |
 //! | --- | --- |
@@ -13,13 +16,14 @@
 //! | `tools` | durability, reach, damage, armour points, and what one use is worth |
 //! | `food` | hunger points, saturation, tier, and what eating it does besides feeding you |
 //! | `materials` | what the ingredients, crops and bottles are for — read out of `crate::jobs::kinds`, not recopied |
+//! | `enchant` | the mod's one enchantment: its id, its four literal answers, its level cap, and the factor the raider's `hurt` reads off it |
 //! | `RAPPORT.md` | the counts, and why an item has no row where it has none |
 //! | `MANQUANT.md` | what the port would need and this SDK does not give |
 //!
 //! **Four counts, and the arithmetic between them.** `ModItems` declares **130**
 //! static `Item` fields (`api/items/ModItems.java`), the items initialiser makes
 //! **148** `registry.register` calls for this namespace
-//! (`ModItemsInitializer.java:246-467`), and the two numbers differ by exactly the
+//! (`ModItemsInitializer.java:97-463`), and the two numbers differ by exactly the
 //! **18 spawn eggs**, which are built inline with no field of their own
 //! (`:386-463`). 130 + 18 = 148.
 //!
@@ -49,6 +53,7 @@
 //!   hook that uses them (`item_use`, `item_use_on`) is not implemented by
 //!   `src/lib.rs` yet — see `MANQUANT.md` §2.
 
+pub mod enchant;
 pub mod food;
 pub mod materials;
 pub mod tools;
@@ -66,7 +71,7 @@ pub const NAMESPACE: &str = crate::blocks::NAMESPACE;
 /// What an item *is*, for a caller that has to answer "may I put this in a tool
 /// slot / a chest / a food trough" without a stack.
 ///
-/// Java has no such enum: it is this port's reading of the 46 classes of
+/// Java has no such enum: it is this port's reading of the 50 item classes of
 /// `core/items/`, grouped by the superclass each one builds on. Each variant
 /// names the superclass that decides it, because that class — not the item's name
 /// — is what an engine query (`isEdible`, `canBeDepleted`, `instanceof SwordItem`)
@@ -95,8 +100,11 @@ pub enum Category {
     Ammo,
     /// An `AbstractItemScroll`, which is a use-and-shrink document. **5 items**.
     Scroll,
-    /// A `menu` opener: `ItemClipboard`, `ItemResourceScroll`, `ItemQuestLog`,
-    /// `ItemColonyMap`, `ItemAncientTome`. **5 items**.
+    /// A `menu`-opening document, or a NBT-carrying one: `ItemClipboard`,
+    /// `ItemResourceScroll`, `ItemQuestLog` and `ItemColonyMap` each open a GUI
+    /// window, and the fifth, `ItemAncientTome`, opens none — it writes a
+    /// `raid_will_happen` flag on every inventory tick and glows when it is true
+    /// (`ItemAncientTome.java:29-52`). **5 items**.
     Document,
     /// An `ISupplyItem`: the two structures a player places. **2 items**.
     Deployer,
@@ -104,8 +112,9 @@ pub enum Category {
     SpawnEgg,
     /// An `ItemLargeBottle`. **4 items.**
     Container,
-    /// The one `ItemMagicPotion`, which is an ingredient for a brewing stand and
-    /// nothing else. **1 item.**
+    /// The one `ItemMagicPotion`, which the alchemist crafts from mistletoe and a
+    /// large water bottle (`DefaultAlchemistCraftingProvider.java:40-43`) and the
+    /// druid consumes (`EntityAIDruid.java:55-61`). **1 item.**
     Potion,
 }
 
@@ -164,6 +173,16 @@ pub enum StackLimit {
     /// damageable item to one. The count is therefore *derived*, not declared —
     /// `Host::max_stack_size` answers it
     /// (`crates/horizon-mod-vocab/src/host/items.rs:8-12`).
+    ///
+    /// **Two of the 26 declare `durability(0)`**, and they are the limit of this
+    /// reading: `banner_rally_guards` also says `stacksTo(1)`
+    /// (`ItemBannerRallyGuards.java:69`) and `scan_analyzer` says nothing else
+    /// (`ItemScanAnalyzer.java:62`). A durability of zero is an item that can
+    /// never be damaged at all — `a verifier` against vanilla
+    /// `Item.canBeDepleted` / `Item.Properties.durability`, which this tree does
+    /// not carry — so [`StackLimit::is_damageable`] answering `true` for them means
+    /// "declares a durability field", not "wears out with use". See
+    /// `RAPPORT_AUDIT.md` §3, divergence kept.
     Damageable,
     /// Java states neither: the item takes whatever its template takes, i.e.
     /// usually 64. Asked of the host, never assumed here.
@@ -340,7 +359,7 @@ const fn uncommon(id: &'static str, category: Category, stack: StackLimit, sourc
 /// tell them apart, which is the same reason `crate::blocks::ressource` cites its
 /// initialiser for the fifteen crops.
 pub const ITEMS: &[ItemEntry] = &[
-    // -- the five scrolls, `stacksTo(16)` (`ModItemsInitializer.java:96-108`) --
+    // -- the five scrolls, `stacksTo(16)` (`ModItemsInitializer.java:97-109`) --
     // `ItemScrollColonyTP`, 146 lines of teleport and a 1-in-10 failure.
     item("scroll_tp", Category::Scroll, StackLimit::Fixed(16), "ModItemsInitializer.java:97"),
     item("scroll_area_tp", Category::Scroll, StackLimit::Fixed(16), "ModItemsInitializer.java:100"),
@@ -386,7 +405,9 @@ pub const ITEMS: &[ItemEntry] = &[
         StackLimit::Fixed(1),
         "ModItemsInitializer.java:253",
     ),
+    // `stacksTo(1)` is stated by the class (`ItemSupplyCampDeployer.java:51`).
     item("supplycampdeployer", Category::Deployer, StackLimit::Fixed(1), "ModItemsInitializer.java:254"),
+    // `stacksTo(STACKSIZE)` in its own class (`ItemAncientTome.java:25`).
     item("ancienttome", Category::Document, StackLimit::Fixed(64), "ModItemsInitializer.java:255"),
     // `extends SwordItem` with `Tiers.DIAMOND` (`ItemChiefSword.java:33`).
     held(
@@ -396,8 +417,11 @@ pub const ITEMS: &[ItemEntry] = &[
         "minecraft:diamond_sword",
         "ModItemsInitializer.java:256",
     ),
+    // `stacksTo(STACKSIZE)` (`ItemClipboard.java:46`).
     item("clipboard", Category::Document, StackLimit::Fixed(64), "ModItemsInitializer.java:257"),
+    // `stacksTo(Constants.STACKSIZE)` (`ItemCompost.java:31`).
     item("compost", Category::Material, StackLimit::Fixed(64), "ModItemsInitializer.java:258"),
+    // `stacksTo(STACKSIZE)` (`ItemResourceScroll.java:59`).
     item("resourcescroll", Category::Document, StackLimit::Fixed(64), "ModItemsInitializer.java:259"),
     // `extends SwordItem` with `Tiers.IRON` (`ItemIronScimitar.java:19`).
     held(
@@ -427,6 +451,7 @@ pub const ITEMS: &[ItemEntry] = &[
         "ModItemsInitializer.java:263",
     ),
     item("scepterbeekeeper", Category::Tool, StackLimit::Fixed(1), "ModItemsInitializer.java:264"),
+    // `stacksTo(STACKSIZE)` (`ItemMistletoe.java:17`).
     item("mistletoe", Category::Material, StackLimit::Fixed(64), "ModItemsInitializer.java:265"),
     // `extends TridentItem`, `durability(250)` (`ItemSpear.java:32`).
     held(
@@ -436,10 +461,14 @@ pub const ITEMS: &[ItemEntry] = &[
         "minecraft:trident",
         "ModItemsInitializer.java:266",
     ),
+    // `stacksTo(STACKSIZE)` (`ItemQuestLog.java:42`).
     item("questlog", Category::Document, StackLimit::Fixed(64), "ModItemsInitializer.java:267"),
+    // `stacksTo(STACKSIZE)` (`ItemColonyMap.java:41`).
     item("colonymap", Category::Document, StackLimit::Fixed(64), "ModItemsInitializer.java:268"),
 
     // -- the four doughs, `stacksTo(STACKSIZE)` in their own class (`:270-273`) --
+    // `stacksTo(STACKSIZE)` in each of the four classes (`ItemBreadDough.java:17`,
+    // `ItemCookieDough.java:17`, `ItemCakeBatter.java:17`, `ItemRawPumpkinPie.java:17`).
     item("bread_dough", Category::Material, StackLimit::Fixed(64), "ModItemsInitializer.java:270"),
     item("cookie_dough", Category::Material, StackLimit::Fixed(64), "ModItemsInitializer.java:271"),
     item("cake_batter", Category::Material, StackLimit::Fixed(64), "ModItemsInitializer.java:272"),
@@ -469,12 +498,14 @@ pub const ITEMS: &[ItemEntry] = &[
     item("plate_armor_legs", Category::Armour, StackLimit::Damageable, "ModItemsInitializer.java:294"),
     item("plate_armor_boots", Category::Armour, StackLimit::Damageable, "ModItemsInitializer.java:295"),
 
-    // `stacksTo(500 * 11)` durability and zero protection (`ItemSantaHead.java:18`).
+    // `durabilityMultiplier` 500 with the helmet unit 11, i.e. 5 500 durability,
+    // and zero protection (`ItemSantaHead.java:18`, `MineColoniesArmorMaterial.java:25`).
     item("santa_hat", Category::Armour, StackLimit::Damageable, "ModItemsInitializer.java:298"),
     // The two gates are registered through block constants, so their ids come from
     // `AbstractBlockGate` and not from a literal (`ModItemsInitializer.java:299-300`).
     item("gate_iron", Category::Block, StackLimit::EngineDefault, "ModItemsInitializer.java:299"),
     item("gate_wood", Category::Block, StackLimit::EngineDefault, "ModItemsInitializer.java:300"),
+    // `stacksTo(16)` with the two banner blocks (`ItemColonyFlagBanner.java:37`).
     item("colony_banner", Category::Block, StackLimit::Fixed(16), "ModItemsInitializer.java:301"),
 
     // -- four meshes, `durability(500/1000/1500/2000).setNoRepair()` (`:131-134`) --
@@ -498,6 +529,7 @@ pub const ITEMS: &[ItemEntry] = &[
         "ModItemsInitializer.java:307",
     ),
 
+    // `stacksTo(16)` (`ItemMagicPotion.java:15`).
     item("magicpotion", Category::Potion, StackLimit::Fixed(16), "ModItemsInitializer.java:309"),
     // `.setNoRepair().rarity(Rarity.UNCOMMON)`, a helmet with no protection
     // (`ItemBuildGoggles.java:36`).
@@ -804,7 +836,7 @@ mod tests {
         assert_eq!(ITEMS.len(), 163);
         // 148 register calls by the items initialiser: 128 name a `ModItems.<field>`,
         // 2 use a block constant (`IRON_GATE`, `WOODEN_GATE`) and 18 build a spawn
-        // egg inline (`ModItemsInitializer.java:246-467`).
+        // egg inline (`ModItemsInitializer.java:97-463`).
         let from_initialiser = ITEMS
             .iter()
             .filter(|entry| entry.source.starts_with("ModItemsInitializer.java:"))
@@ -1095,3 +1127,4 @@ mod tests {
         assert_eq!(get("scroll_tp").unwrap().full_id(), "minecolonies:scroll_tp");
     }
 }
+

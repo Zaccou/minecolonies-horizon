@@ -1,11 +1,11 @@
 //! One happiness modifier: its id, its weight, where its factor comes from, and
 //! how many days it has been in force.
 //!
-//! Java reference: `api/entity/citizen/happiness/IHappinessModifier.java:10-48`
-//! (the interface, five methods), `AbstractHappinessModifier.java:60-140` (id,
-//! weight, the supplier behind the factor), `StaticHappinessModifier.java:149-177`,
+//! Java reference: `api/entity/citizen/happiness/IHappinessModifier.java:10-47`
+//! (the interface, five methods), `AbstractHappinessModifier.java:35-91` (id,
+//! weight, the supplier behind the factor), `StaticHappinessModifier.java:9-37`,
 //! `TimeBasedHappinessModifier.java:19-161` and
-//! `ExpirationBasedHappinessModifier.java:174-256` (the two that move), plus the
+//! `ExpirationBasedHappinessModifier.java:13-95` (the two that move), plus the
 //! ten constructions in
 //! `core/entity/citizen/citizenhandlers/CitizenHappinessHandler.java:53-80`.
 //!
@@ -35,9 +35,11 @@
 //! to zero. Its ramp starts at day **zero**, which is why its own base of `0.5`
 //! comes out as `1.0` on the night it slept and as `0.5` two days later.
 //!
-//! **What is not here.** The NBT codec (`read`/`write`, `:111-133`), the forge
-//! registries (`HappinessRegistry.java:27-40`) and the GUI's
-//! `getFactor(null)` cached read (`:93`) all need a game this module does not
+//! **What is not here.** The NBT codec (`AbstractHappinessModifier.java:62-85`,
+//! `TimeBasedHappinessModifier.java:125-160`,
+//! `ExpirationBasedHappinessModifier.java:79-95`), the forge registries
+//! (`HappinessRegistry.java:15-162`) and the GUI's `getFactor(null)` cached read
+//! (`AbstractHappinessModifier.java:45`) all need a game this module does not
 //! touch; the fields they persist are the ones this struct holds.
 
 use super::factors::{self, Facts};
@@ -201,7 +203,7 @@ pub struct Step {
 ///
 /// Java splits this in two classes — `DynamicHappinessSupplier` holding a
 /// registry key and `StaticHappinessSupplier` holding a double
-/// (`DynamicHappinessSupplier.java:177-239`, `StaticHappinessSupplier.java:250-299`).
+/// (`DynamicHappinessSupplier.java:15-77`, `StaticHappinessSupplier.java:11-60`).
 /// The port closes the dynamic half into a match, which is what makes a factor
 /// testable without a registry.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -524,10 +526,11 @@ impl Modifier {
         self.kind
     }
 
-    /// `ITimeBasedHappinessModifier.getDays` (`:196-203`)
-    /// `AbstractHappinessModifier.getFactor` (`:90-94`) with the two subclasses'
-    /// overrides: the ramp for [`Kind::Time`] (`:81-97`), the expiry for
-    /// [`Kind::Expiration`] (`:209-217`).
+    /// `ITimeBasedHappinessModifier.getDays` (`ITimeBasedHappinessModifier.java:25`),
+    /// `AbstractHappinessModifier.getFactor` (`:42-46`) with the two subclasses'
+    /// overrides: the ramp for [`Kind::Time`] (`TimeBasedHappinessModifier.java:81-97`),
+    /// the expiry for [`Kind::Expiration`]
+    /// (`ExpirationBasedHappinessModifier.java:49-56`).
     pub fn factor(&self, facts: &Facts) -> f64 {
         let base = self.supplier.value(facts);
         match self.kind {
@@ -561,7 +564,7 @@ impl Modifier {
         self.days
     }
 
-    /// `ExpirationBasedHappinessModifier`'s `period` (`:184`): `0` for the other
+    /// `ExpirationBasedHappinessModifier`'s `period` (`:23`): `0` for the other
     /// two shapes.
     pub fn period(&self) -> i32 {
         self.period
@@ -579,7 +582,8 @@ impl Modifier {
     }
 
     /// `ITimeBasedHappinessModifier.reset` — zero days for a ramp, the full
-    /// period for an expiry (`:99-103`, `:219-223`).
+    /// period for an expiry (`TimeBasedHappinessModifier.java:100-103`,
+    /// `ExpirationBasedHappinessModifier.java:58-62`).
     pub fn reset(&mut self) {
         self.days = match self.kind {
             Kind::Static => self.days,
@@ -588,7 +592,8 @@ impl Modifier {
         };
     }
 
-    /// One night (`ITimeBasedHappinessModifier.dayEnd`, `:111-122`).
+    /// One night (`TimeBasedHappinessModifier.dayEnd`,
+    /// `TimeBasedHappinessModifier.java:112-122`).
     ///
     /// The default predicate is `getFactor(data) < 1`, evaluated **before** the
     /// counter moves, so the first night of a decay still counts as day zero.

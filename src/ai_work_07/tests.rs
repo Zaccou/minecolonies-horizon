@@ -220,6 +220,46 @@ fn the_hand_over_seam_sends_the_base_states_back_to_idle() {
 }
 
 #[test]
+fn the_hand_over_seam_ticks_at_the_base_targets_rate() {
+    // The two base targets this seam stands in for have their own rate, and it is **not**
+    // `STANDARD_DELAY` (5): `new AITarget(INVENTORY_FULL, this::dumpInventory, 20)`
+    // (`AbstractEntityAIBasic.java:226`) and
+    // `new AITarget(GATHERING_REQUIRED_MATERIALS, this::getNeededItem, TICKS_SECOND)`
+    // (`:242`, `Constants.java:21`), i.e. twenty ticks each.
+    assert_eq!(super::TICKS_SECOND, 20);
+    assert_ne!(super::TICKS_SECOND, super::STANDARD_DELAY);
+    for trade in [WorkTrade::Nether, WorkTrade::Beekeeper] {
+        let ai = WorkAi::new(trade).expect("a table");
+        let machine = ai.machine();
+        for (state, rule, java) in [
+            (
+                WorkState::Base(WorkerState::InventoryFull),
+                "afterDump",
+                "AbstractEntityAIBasic.java:226",
+            ),
+            (
+                WorkState::Base(WorkerState::GatheringRequiredMaterials),
+                "getNeededItem",
+                "AbstractEntityAIBasic.java:242",
+            ),
+        ] {
+            let transition = machine
+                .transitions()
+                .iter()
+                .find(|transition| transition.state == Some(state))
+                .unwrap_or_else(|| panic!("{trade} has no transition out of {state}"));
+            assert_eq!(transition.rule, rule, "{trade} on {state}");
+            assert_eq!(transition.java, java, "{trade} on {state}");
+            assert_eq!(
+                transition.tick_rate,
+                super::TICKS_SECOND,
+                "{trade} on {state}: Java's target rate, not STANDARD_DELAY"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_scene_built_for_one_trade_refuses_the_other_by_name() {
     // The difference between "this miner has no portal today" and "these facts are
     // another trade's" must not be lost.

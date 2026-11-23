@@ -10,16 +10,19 @@
 //!
 //! 1. **A file is either one story or an array of them** (`:111-118`), and both forms
 //!    are a file of `type` + `biomes` + `content`. An array element that is not an
-//!    object is a `getAsJsonObject` throw, caught at the file level.
+//!    object is a `getAsJsonObject` throw, caught at the file level — which is why the
+//!    elements **before** it are already in the sets and the ones after it never run.
 //! 2. **An unknown `type` is ignored silently, on purpose** (`:146-149`): "in case
 //!    it's something intended for a different mod". So the four tables are the four
 //!    keys and a fifth key is not an error.
-//! 3. **A bad file costs more than itself, and less than the reload.** The four sets
-//!    are cleared **first** (`:102-105`), then files are read one by one with
-//!    `catch (Throwable)` (`:120-123`). A file that throws loses only its own
-//!    stories — but the reload has already wiped the previous table, so a reload
-//!    where every file is bad leaves **nothing**, not the table that was there
-//!    before. [`Stories::apply`] answers the refusals instead of logging them.
+//! 3. **A bad file costs the rest of that file, and the previous table.** The four
+//!    sets are cleared **first** (`:102-105`), then files are read one by one with
+//!    `catch (Throwable)` (`:120-123`). The `addAll` happens inside `parseStory`
+//!    (`:132-144`), so a file that throws keeps the array elements it had already
+//!    written and loses the rest — but the reload has already wiped the previous
+//!    table, so a reload where every file is bad leaves **nothing**, not the table
+//!    that was there before. [`Stories::apply`] answers the refusals instead of
+//!    logging them, and keeps the same partial write.
 //! 4. **A bare biome id is resolved against the server's registry and throws when it
 //!    is unknown** (`:228-231`), while a `#tag` is taken as written (`:221-224`). So a
 //!    typo in a biome id costs the file, and a typo in a tag costs nothing until the
@@ -221,8 +224,9 @@ impl Stories {
     }
 
     /// `apply` (`:99-125`): **clear first**, then read each file, and keep the
-    /// refusals. A refused file loses only its own lines; the ones before it stay,
-    /// which is exactly the cost the class header in [`super`] describes.
+    /// refusals. A refused file keeps the lines it wrote before the throw — its own
+    /// earlier array elements, which Java's `parseStory` had already added
+    /// (`:132-144`) — and loses the rest; the files read after it are read normally.
     pub fn apply(
         &mut self,
         files: impl IntoIterator<Item = Value>,
@@ -233,13 +237,12 @@ impl Stories {
         }
         let mut refusals = Vec::new();
         for file in files {
-            match parse_file(&file, biomes) {
-                Ok(stories) => {
-                    for (kind, story) in stories {
-                        self.insert(kind, story);
-                    }
-                }
-                Err(refusal) => refusals.push(refusal),
+            let parsed = parse_file(&file, biomes);
+            for (kind, story) in parsed.stories {
+                self.insert(kind, story);
+            }
+            if let Some(refusal) = parsed.refusal {
+                refusals.push(refusal);
             }
         }
         refusals
@@ -274,22 +277,55 @@ impl Stories {
     }
 }
 
-/// One file: an array of stories, or one story (`:107-124`).
+/// What one file produced: the lines it got, and the refusal that stopped it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Parsed {
+    /// The lines written before the first throw, in file order.
+    pub stories: Vec<(Kind, StoryText)>,
+    /// The refusal that stopped the file, if one did.
+    pub refusal: Option<Refusal>,
+}
+
+/// One file: an array of stories, or one story (`:107-124`), read the way Java reads
+/// it.
 ///
-/// An array element that is not an object is a refusal for the whole file, because
-/// Java's `getAsJsonObject` throws inside the `forEach` and the `catch` is around the
-/// file.
-pub fn parse_file(file: &Value, biomes: &dyn Biomes) -> Result<Vec<(Kind, StoryText)>, Refusal> {
-    let mut out = Vec::new();
+/// **A failure costs the rest of the file, not the whole of it.** The `catch` is around
+/// the file (`:109-123`), but the four `addAll` calls happen **inside** `parseStory`
+/// (`:132`, `:136`, `:140`, `:144`): an array whose third element throws has already
+/// put its first two elements' lines in the static sets when the exception reaches the
+/// `catch`. Answering one `Refusal` for the whole file (which this function did before
+/// the audit) lost lines the Java keeps.
+pub fn parse_file(file: &Value, biomes: &dyn Biomes) -> Parsed {
     match file.as_array() {
         Some(elements) => {
+            let mut stories = Vec::new();
             for element in elements {
-                out.extend(parse_story(element, biomes)?);
+                match parse_story(element, biomes) {
+                    Ok(parsed) => stories.extend(parsed),
+                    Err(refusal) => {
+                        return Parsed {
+                            stories,
+                            refusal: Some(refusal),
+                        }
+                    }
+                }
+            }
+            Parsed {
+                stories,
+                refusal: None,
             }
         }
-        None => out.extend(parse_story(file, biomes)?),
+        None => match parse_story(file, biomes) {
+            Ok(stories) => Parsed {
+                stories,
+                refusal: None,
+            },
+            Err(refusal) => Parsed {
+                stories: Vec::new(),
+                refusal: Some(refusal),
+            },
+        },
     }
-    Ok(out)
 }
 
 /// One story object (`:127-184`).
@@ -692,21 +728,35 @@ mod tests {
         let one = parse_file(
             &json(r#"{"type":"minecolonies:camp","content":"one"}"#),
             &NoBiomes,
-        )
-        .expect("one story");
-        assert_eq!(one.len(), 1);
+        );
+        assert!(one.refusal.is_none());
+        assert_eq!(one.stories.len(), 1);
         let many = parse_file(
             &json(r#"[{"type":"minecolonies:camp","content":"one"},{"type":"minecolonies:ship","content":"two"}]"#),
             &NoBiomes,
-        )
-        .expect("two stories");
-        assert_eq!(many.len(), 2);
+        );
+        assert!(many.refusal.is_none());
+        assert_eq!(many.stories.len(), 2);
     }
 
     #[test]
-    fn an_array_containing_a_non_object_loses_the_whole_file() {
-        let refusal = parse_file(&json(r#"[{"type":"minecolonies:camp","content":"ok"},42]"#), &NoBiomes);
-        assert_eq!(refusal, Err(Refusal::NotAStory));
+    fn an_array_stops_at_its_first_bad_element_and_keeps_the_ones_before() {
+        // `ColonyStoryListener.java:113` parses an array element by element and
+        // `:132-144` adds each one to the static set as it is parsed, so the throw on
+        // `42` (`getAsJsonObject`) leaves the first element's line in place. The
+        // audit corrected this test: it asserted the whole file was lost.
+        let parsed = parse_file(&json(r#"[{"type":"minecolonies:camp","content":"ok"},42]"#), &NoBiomes);
+        assert_eq!(parsed.refusal, Some(Refusal::NotAStory));
+        assert_eq!(parsed.stories.len(), 1, "the first element survives");
+        assert_eq!(parsed.stories[0].1.content, "ok");
+    }
+
+    #[test]
+    fn a_single_bad_story_object_loses_its_whole_file() {
+        // There is no element before it, so `:117` (one object) has nothing to keep.
+        let parsed = parse_file(&json(r#"{"type":"minecolonies:camp"}"#), &NoBiomes);
+        assert_eq!(parsed.refusal, Some(Refusal::MissingContent));
+        assert!(parsed.stories.is_empty());
     }
 
     #[test]
@@ -715,9 +765,9 @@ mod tests {
         let first = parse_file(
             &json(r#"{"type":"minecolonies:camp","content":"old"}"#),
             &NoBiomes,
-        )
-        .expect("parsed");
-        for (kind, story) in first {
+        );
+        assert!(first.refusal.is_none());
+        for (kind, story) in first.stories {
             stories.of_mut(kind).push(story);
         }
         assert_eq!(stories.len(), 1);
@@ -732,6 +782,22 @@ mod tests {
         assert_eq!(refusals, vec![Refusal::MissingContent]);
         assert_eq!(stories.len(), 1, "the old line is gone, the new one is there");
         assert_eq!(stories.camps[0].content, "new");
+    }
+
+    #[test]
+    fn a_reload_keeps_the_array_elements_a_bad_file_had_already_written() {
+        // Same rule as `an_array_stops_at_its_first_bad_element…`, through `apply`:
+        // `:113` then `:132` mean the good prefix is written before the throw.
+        let mut stories = Stories::new();
+        let refusals = stories.apply(
+            vec![json(
+                r#"[{"type":"minecolonies:camp","content":"kept"},{"type":"minecolonies:ship"}]"#,
+            )],
+            &NoBiomes,
+        );
+        assert_eq!(refusals, vec![Refusal::MissingContent]);
+        assert_eq!(stories.camps.len(), 1);
+        assert!(stories.ships.is_empty(), "the failed element wrote nothing");
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! Le champ de plantation : ses positions de travail, lues dans les tags du
 //! schéma, et l'orientation qui les place.
 //!
-//! Référence Java : `core/tileentities/TileEntityPlantationField.java` (331
-//! lignes) sur `api/tileentities/AbstractTileEntityPlantationField.java` (86
+//! Référence Java : `core/tileentities/TileEntityPlantationField.java` (353
+//! lignes) sur `api/tileentities/AbstractTileEntityPlantationField.java` (82
 //! lignes), plus le codec de tags commun aux block entities de schéma :
 //! `IBlueprintDataProviderBE.java` (327 lignes, dans Structurize).
 //!
@@ -63,7 +63,7 @@ pub const KEY_PACK: &str = "pack";
 ///
 /// Le port garde deux champs là où Java a huit variantes, parce que la table de
 /// Java est exactement `rotation + 4 × miroir` : [`RotationMirror::index`] la
-/// reconstruit, et les tables de `rotate` et `mirrorate` (`:33-89`) sont
+/// reconstruit, et les tables de `rotate` et `mirrorate` (`:26-72`) sont
 /// reproduites par deux opérations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 // exhaustif : la rotation et le miroir de RotationMirror
@@ -79,7 +79,7 @@ impl RotationMirror {
         mirrored: false,
     };
 
-    /// `RotationMirror.of(rotation, mirror)` (`:145-148`) : le miroir d'abord,
+    /// `RotationMirror.of(rotation, mirror)` (`:133-136`) : le miroir d'abord,
     /// la rotation ensuite.
     pub fn of(rotation: u8, mirrored: bool) -> RotationMirror {
         RotationMirror {
@@ -103,8 +103,8 @@ impl RotationMirror {
         ])
     }
 
-    /// Le quart de tour dans le sens des aiguilles (`rotate(CLOCKWISE_90)`,
-    /// `:66-73`).
+    /// Le quart de tour dans le sens des aiguilles (`rotateCW90`, la table de
+    /// `:28-35`).
     pub fn rotate_clockwise(self) -> RotationMirror {
         RotationMirror {
             rotation: (self.rotation + 1) % 4,
@@ -112,7 +112,10 @@ impl RotationMirror {
         }
     }
 
-    /// `rotate(rotation)` (`:98-107`) : un quart de tour `times` fois.
+    /// `rotate(rotation)` (`:104-113`) : un quart de tour `times` fois. Les
+    /// ordinaux de `Rotation` sont `NONE`, `CLOCKWISE_90`, `CLOCKWISE_180`,
+    /// `COUNTERCLOCKWISE_90`, et les trois derniers valent exactement 1, 2 et 3
+    /// quarts de tour dans le sens des aiguilles.
     pub fn rotate(self, times: u8) -> RotationMirror {
         let mut result = self;
         for _ in 0..(times % 4) {
@@ -121,7 +124,7 @@ impl RotationMirror {
         result
     }
 
-    /// `mirrorate(FRONT_BACK)` (`:44-51`, `:112-122`) : le miroir inverse le
+    /// `mirrorate(FRONT_BACK)` (`:55-62`, `:123-131`) : le miroir inverse le
     /// sens de rotation **et** bascule le drapeau — `R90` donne `MIR_R270`,
     /// `R180` donne `MIR_R180`.
     pub fn mirror_front_back(self) -> RotationMirror {
@@ -276,8 +279,8 @@ impl PositionedTags {
 pub struct Plantation {
     pub tags: PositionedTags,
     pub placement: RotationMirror,
-    /// Les deux coins du schéma, relatifs au bloc (`:240-244`). Deux zéros
-    /// signifient « pas de schéma » en Java (`:250-256`).
+    /// Les deux coins du schéma, relatifs au bloc (`getSchematicCorners`,
+    /// `:208-217`). Deux zéros signifient « pas de schéma » en Java (`:210-215`).
     pub corners: [Pos; 2],
     name: String,
     path: String,
@@ -289,16 +292,34 @@ impl Plantation {
         Plantation::default()
     }
 
-    /// `load` (`:263-289`) : la table de tags vient du sous-compound, la
-    /// rotation et le miroir de leurs clés, et le chemin est normalisé.
+    /// `load` (`:263-290`), dans son ordre : le nom vient du sous-compound
+    /// (`readSchematicDataFromNBT`), puis les clés de premier niveau le
+    /// remplacent ; un nom sans chemin devient le chemin et le nom se vide
+    /// (« setup for recovery », `:274-283`) ; le chemin gagne l'extension
+    /// (`:286-289`).
+    ///
+    /// **`pack` et `path` ne sont pas relus dans le sous-compound ici.** La
+    /// sous-classe les y lit dans son `readSchematicDataFromNBT` (`:228-235`),
+    /// mais `load` appelle `super.readSchematicDataFromNBT` (`:266`) : c'est la
+    /// version de l'interface qui tourne, et elle ne les lit pas. La relecture
+    /// depuis le sous-compound est l'entrée de `processBlueprint`, que le port
+    /// n'a pas (MANQUANT §3).
     pub fn from_compound(data: &Compound) -> Plantation {
         let inner = match data.get(&KEY_BLUEPRINT_DATA.into()) {
             Some(Tag::Compound(inner)) => inner.clone(),
             _ => Compound::new(),
         };
-        let path = nbt::text(data, KEY_PATH)
-            .or_else(|| nbt::text(&inner, KEY_PATH))
-            .unwrap_or_default();
+        // `readSchematicDataFromNBT` (`IBlueprintDataProviderBE.java:129-148`) :
+        // sans sous-compound, il rend tout de suite et le nom reste vide.
+        let mut name = nbt::text(&inner, KEY_SCHEMATIC_NAME).unwrap_or_default();
+        // `:269-272`, puis `:274-283`.
+        let mut path = nbt::text(data, KEY_PATH).unwrap_or_default();
+        if let Some(legacy) = nbt::text(data, KEY_NAME) {
+            name = legacy;
+            if path.is_empty() {
+                path = std::mem::take(&mut name);
+            }
+        }
         Plantation {
             tags: PositionedTags::from_blueprint_data(&inner),
             placement: RotationMirror::from_compound(data),
@@ -306,13 +327,9 @@ impl Plantation {
                 nbt::position_in(&inner, KEY_CORNER_ONE).unwrap_or([0, 0, 0]),
                 nbt::position_in(&inner, KEY_CORNER_TWO).unwrap_or([0, 0, 0]),
             ],
-            name: nbt::text(data, KEY_NAME)
-                .or_else(|| nbt::text(&inner, KEY_SCHEMATIC_NAME))
-                .unwrap_or_default(),
+            name,
             path: normalise_path(&path).unwrap_or_default(),
-            pack: nbt::text(data, KEY_PACK)
-                .or_else(|| nbt::text(&inner, KEY_PACK))
-                .unwrap_or_default(),
+            pack: nbt::text(data, KEY_PACK).unwrap_or_default(),
         }
     }
 
@@ -511,6 +528,7 @@ mod tests {
         corners[0] = [-2, 0, -2];
         corners[1] = [6, 4, 6];
         field.corners = corners;
+        field.set_blueprint_path("fields/plantation1");
         let data = field.merge();
         // La rotation est écrite **au premier niveau**, comme `saveAdditional`
         // (`TileEntityPlantationField.java:297-298`), et non dans
@@ -526,9 +544,37 @@ mod tests {
             "la rotation et le miroir sont au premier niveau (`:297-298`)"
         );
         assert_eq!(read.name(), "plantation");
-        // Le chemin d'un champ neuf est vide : il n'y a pas de schéma par défaut.
-        assert_eq!(read.path(), "");
+        assert_eq!(read.path(), "fields/plantation1.blueprint");
         assert_eq!(read.pack(), "");
+    }
+
+    #[test]
+    fn un_champ_sauve_sans_chemin_reprend_son_nom_comme_chemin() {
+        // `:274-283` : quand le nom existe et que le chemin est vide, Java fait du
+        // nom le chemin et **vide le nom** (« Setup for recovery »). L'aller-retour
+        // n'est donc pas neutre pour un champ sauvé sans chemin, et c'est bien ce
+        // que fait Java — pas un défaut du port.
+        let mut field = Plantation::from_compound(&Compound::from([(
+            KEY_BLUEPRINT_DATA.into(),
+            Tag::Compound(blueprint_data()),
+        )]));
+        assert_eq!(field.name(), "plantation");
+        assert_eq!(field.path(), "");
+        let data = field.merge();
+        let read = Plantation::from_compound(&data);
+        assert_eq!(read.name(), "", "le nom est devenu le chemin");
+        assert_eq!(read.path(), "plantation.blueprint");
+        // Un nom venu du **sous-compound** seul ne déclenche pas le rattrapage :
+        // Java ne lit `TAG_NAME` qu'au premier niveau (`:274`).
+        let inner_only = Compound::from([(
+            KEY_BLUEPRINT_DATA.into(),
+            Tag::Compound(blueprint_data()),
+        )]);
+        let read = Plantation::from_compound(&inner_only);
+        assert_eq!(read.name(), "plantation");
+        assert_eq!(read.path(), "");
+        field.set_schematic_name("wheat");
+        assert_eq!(field.name(), "wheat");
     }
 
     #[test]

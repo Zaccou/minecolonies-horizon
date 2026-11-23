@@ -1,9 +1,18 @@
 # RAPPORT — buts d'éducation (`src/ai_work_06`)
 
-**État : `port-check ai_work_06` → VERT, 55 tests passés, 0 échec** (2 496 autres tests du
-crate filtrés). Aucune erreur ni aucun avertissement ne cite `src/ai_work_06/` : les quatre
-avertissements restants du build pointent `commands/reply.rs`, `research/progress.rs` et
-`ai_work_08/`, tous antérieurs ou extérieurs à ce module.
+> **Relecture du 18/11/2026.** Ce fichier est le rapport de **construction** et garde la
+> trace du premier vert. La relecture de fidélité contre le Java — ses corrections, ses
+> citations re-pointées et les deux prémisses fausses qu'elle a relevées — est dans
+> `RAPPORT_AUDIT.md`, à côté. Les erreurs de ce fichier que la relecture a démenties sont
+> corrigées en place et signalées comme telles (§4.4 et §4.6).
+
+**État au moment de la construction (16/11/2026) : `port-check ai_work_06` → VERT, 55 tests
+passés, 0 échec** (2 496 autres tests du crate filtrés). La relecture de fidélité du
+18/11/2026 (`RAPPORT_AUDIT.md`) ajoute trois tests — 58 au total — et corrige cinq
+comportements : **le module n'a pas été recompilé depuis**, c'est l'orchestrateur qui
+tranche. Aucune erreur ni aucun avertissement ne citait `src/ai_work_06/` à l'époque : les
+quatre avertissements restants du build pointaient `commands/reply.rs`,
+`research/progress.rs` et `ai_work_08/`, tous antérieurs ou extérieurs à ce module.
 
 ## 1. Deux des trois sources de la mission, parce que la troisième était déjà faite
 
@@ -53,11 +62,13 @@ tient 127 dans un seul (`state.rs`).
 | professeur | `DECIDE` | `decide` | 20 | `:78` |
 | professeur | `TEACH` | `teach` | 20 | `:79` |
 
-Plus les **cinq** transitions de raccord vers la table de base (`register_handover`), une
-par état traversé, chacune citant sa ligne : `INVENTORY_FULL → IDLE`
-(`AbstractEntityAIBasic.java:1213-1222`), `NEEDS_ITEM → IDLE` (`:736-739`), `PAUSED → IDLE`
+Plus les **six** transitions de raccord vers la table de base (`register_handover`), une
+par état traversé, chacune citant sa ligne : `INVENTORY_FULL → PAUSED` quand le citoyen
+est en pause (`AbstractEntityAIBasic.java:1215-1220`), `INVENTORY_FULL → IDLE` sinon
+(`:1221`), `NEEDS_ITEM → IDLE` (`:736-739`), `PAUSED → IDLE`
 (`:251`), `GATHERING_REQUIRED_MATERIALS → START_WORKING` (`:323-326`, le ramassage du papier
-du professeur) et `IDLE → entrée du métier`.
+du professeur) et `IDLE → entrée du métier`. Les deux sorties de `INVENTORY_FULL` sont
+dans l'ordre de Java, la branche « en pause » d'abord.
 
 **Les constantes, chacune avec sa ligne.**
 
@@ -84,7 +95,7 @@ du professeur) et `IDLE → entrée du métier`.
 quand même** : Java étudie là où il est et paie l'expérience, le professeur enseigne sans
 papier. Un refus n'est pas un échec, et le type le dit.
 
-**Les sept ordres** (`Effect`) que la décision laisse à l'appelant, parce que ce sont des
+**Les six ordres** (`Effect`) que la décision laisse à l'appelant, parce que ce sont des
 écritures et pas des décisions : `Studied { xp, research }`, `RequestPaper { count }`,
 `FetchPaper { count }`, `Sit { at, ticks }`, `GivePaper { pupil, count }`,
 `Taught { pupil, pupil_xp, teacher_xp }`.
@@ -95,11 +106,11 @@ papier. Un refus n'est pas un échec, et le type le dit.
 de base. Un appelant fait donc tourner `JobAi` (base) puis `EduAi` (métier) sur le **même**
 `WorldFacts` — aucune valeur n'est recopiée. Conséquence unique, écrite dans `MANQUANT.md`
 §1 : `setDelay(1200)` est **enregistré** (`memory.base.delay`) mais son décompte appartient à
-`waitingForSomething` (`AbstractEntityAIBasic.java:496-517`), donc à l'autre table. Le test
+`waitingForSomething` (`AbstractEntityAIBasic.java:497-517`), donc à l'autre table. Le test
 `the_researcher_sets_a_one_minute_delay_the_base_table_owns` épingle la valeur que
 l'appelant doit respecter, plutôt que de simuler un délai qui n'est pas le mien.
 
-## 4. Cinq constats mesurés — et ce qu'ils changent
+## 4. Constats mesurés — et ce qu'ils changent
 
 1. **`getRandomBookShelf` ne rend jamais `null`.**
    `BuildingUniversity.java:115-128` répond `getPosition()` (la hutte elle-même) quand la
@@ -119,31 +130,41 @@ l'appelant doit respecter, plutôt que de simuler un délai qui n'est pas le mie
    interdit. Le port garde `half <= 0 → modifier` au lieu de diviser : une donnée corrompue
    ne fait pas tomber le serveur.
 
-4. **La mana du chercheur ne se remplit jamais en jeu, et c'est une impasse.**
-   `currentMana` n'est écrit que par `JobResearch.processOfflineTime`
-   (`JobResearch.java:77-93`), c'est-à-dire quand la colonie était **hors ligne**. Le seul
-   lecteur est `EntityAIWorkResearcher.java:84` : à mana 0, le chercheur arrête d'avancer
-   des recherches et continue de payer son expérience. Sur un serveur qui ne s'arrête
-   jamais, une université avance donc exactement `currentMana` passes puis plus rien. Ce
-   n'est pas une décision de portage : `mana_after_offline` est porté et testé pour que la
-   mécanique soit visible, et `NoMana` la nomme au joueur. Le corriger demanderait un
-   réglage d'équilibrage, pas une ligne de plus dans ce module.
+4. **La mana du chercheur ne se remplit qu'hors ligne — mais la recherche, elle, ne
+   s'arrête pas.** `currentMana` n'est écrit que par `JobResearch.processOfflineTime`
+   (`JobResearch.java:74-89`), c'est-à-dire quand la colonie était **hors ligne** plus
+   d'une heure (`Colony.java:503`) et que l'université est de niveau 3 ou plus
+   (`BuildingUniversity.java:183`). Le seul lecteur est `EntityAIWorkResearcher.java:84` :
+   à mana 0, la passe du chercheur n'avance plus rien tout en payant son expérience.
+   **Correction du 18/11/2026** : la conclusion écrite ici (« une université avance
+   exactement `currentMana` passes puis plus rien ») était **fausse** — voir le point 6.
 
 5. **Le « mana » du chercheur n'est lu nulle part ailleurs dans l'arbre.** Mesuré :
    `grep -rn "getCurrentMana\|reduceCurrentMana"` ne rend que `JobResearch.java` et
    `EntityAIWorkResearcher.java` — le commentaire de `JobResearch.java:36-37` (« tick
    randomly the research additionally ») décrit un mécanisme qui n'existe pas dans cette
-   version. C'est cohérent avec le constat 4 et ça évite de chercher un consommateur absent.
+   version.
 
-## 5. Les tests : 55, dont 10 scénarios de faits
+6. **`BuildingUniversity.onColonyTick` avance les recherches sans mana, et c'est ce que
+   le constat 4 avait manqué.** `BuildingUniversity.java:131-156` parcourt lui-même les
+   recherches en cours, appelle `research(...)` sur chacune et s'arrête dès qu'il a traité
+   autant de recherches que de chercheurs **assignés** (`:141-144`). Il est appelé par
+   `buildingManager.onColonyTick` toutes les `MAX_TICKRATE` = 500 ticks de colonie
+   (`Colony.java:409`, `:494`), soit 25 s, et il **ne lit jamais `currentMana`**. Un
+   serveur qui ne s'arrête jamais termine donc ses recherches : la mana n'achète qu'un
+   point supplémentaire toutes les 60 s par la passe du chercheur. Ce n'est pas porté ici
+   (c'est une horloge de bâtiment, pas une décision d'IA) et c'est dit dans
+   `MANQUANT.md` §6 et `RAPPORT_AUDIT.md` §2.
+
+## 5. Les tests : 58, dont 10 scénarios de faits
 
 | Fichier | Tests | Ce qu'ils tiennent |
 | --- | ---: | --- |
 | `state.rs` | 5 | les 9 états, `isOkayToEat`, l'appartenance par métier, les 16 refus, `still_acts` |
 | `facts.rs` | 7 | `next_concludes`, le tirage modulo, le filtre des élèves, le papier, une scène vide |
-| `researcher.rs` | 9 | l'attente à la hutte, l'étagère, les 60 s de marche, la passe sans recherche, la mana dépensée, le délai |
+| `researcher.rs` | 10 | l'attente à la hutte, l'étagère, les 60 s de marche, la passe sans recherche, la mana dépensée, le délai, les deux portes du remplissage hors ligne |
 | `teacher.rs` | 17 | la requête de papier, la récupération, l'élève absent/debout, l'assise, la remise, la formule d'XP, les bornes du temps d'assise |
-| `mod.rs` | 7 | la table de métiers, le seuil de vidage, les 5 raccords, les faits de l'autre métier, `states_of` |
+| `mod.rs` | 9 | la table de métiers, le seuil de vidage, les 6 raccords (dont les deux sorties de `INVENTORY_FULL`), les faits de l'autre métier, `states_of`, le rayon de `walkToBuilding` |
 | `tests.rs` | 10 | **les scénarios** : une suite d'états comparée à Java, pas un appel isolé |
 
 Les quatre scénarios qui comptent vraiment, avec la suite attendue :
@@ -164,9 +185,11 @@ Et un test de sûreté : sur 40 ticks des deux métiers, aucun état atteint n'e
 
 ## 6. Ce que la vérification a réellement prouvé
 
-`port-check ai_work_06` est **VERT** : 55 tests passés, 0 échec, et la sortie ne cite
-`src/ai_work_06/` ni en erreur ni en avertissement. Les deux échecs de la première passe
-verte ont été tranchés **contre le Java**, pas en réécrivant l'attente au hasard :
+`port-check ai_work_06` était **VERT** à la construction : 55 tests passés, 0 échec, et la
+sortie ne citait `src/ai_work_06/` ni en erreur ni en avertissement. Ce vert ne couvre pas la
+relecture du 18/11/2026 (`RAPPORT_AUDIT.md`) : 58 tests et cinq comportements corrigés
+attendent une nouvelle passe. Les deux échecs de la première passe verte avaient été
+tranchés **contre le Java**, pas en réécrivant l'attente au hasard :
 
 1. `researcher.rs` — la passe qui abandonne la marche répondait `NoResearchInProgress` là
    où mon test attendait `WalkAbandoned`. Le code avait raison : `EntityAIWorkResearcher.java:

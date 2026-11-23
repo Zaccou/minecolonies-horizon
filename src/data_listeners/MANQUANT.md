@@ -22,11 +22,16 @@ aurait dupliqué `port-blueprint` sans porter une seule règle de plus.
 `visitors::Row`, `nbt_keys::Row`…) sur le modèle de `citizens::happiness::disease::Row`, et n'expose que
 les refus que la ligne *lue* permet de nommer.
 
-**Coût** : une erreur de **forme** n'est pas refusée ici. `ItemNbtListener.java:60` attend un tableau à
-la racine du fichier ; un objet y donne une `ClassCastException` que le `catch` de `:74-77` transforme en
-file perdue. Cette règle est documentée dans `nbt_keys` mais pas exécutable. De même `get("parts")` sur
-une clé absente est un NPE en Java : `Row::parts` est un `Option` et [`citizen_names::Refusal::MissingField`]
-le refuse, mais c'est l'appelant qui doit remplir le `Option`.
+**Coût** : une erreur de **forme** n'est pas refusée ici. `ItemNbtListener.java:52`
+attend un tableau à la racine du fichier, et ce cast est **hors** du `try` par
+élément (`:54-77`) : un objet à la racine lève `IllegalStateException` qui sort de
+`tryParse`, puis de `apply` (qui n'a aucun `catch`), et fait échouer le
+rechargement avec le magasin **déjà vidé** à `:38`. Ce n'est donc pas « une file
+perdue » mais la table entière perdue, et le `catch` de `:74-77` ne la voit jamais.
+Cette règle est documentée dans `nbt_keys` mais pas exécutable. De même
+`get("parts")` sur une clé absente est un NPE en Java : `Row::parts` est un
+`Option` et [`citizen_names::Refusal::MissingField`] le refuse, mais c'est
+l'appelant qui doit remplir le `Option`.
 
 **Ce qu'il faudrait** : un lecteur `&str -> Value` partagé par le dépôt (300 lignes, aucune dépendance),
 et les `Row` deviendraient des `fn parse(Value) -> Result<Row, Refusal>`.
@@ -35,8 +40,9 @@ et les `Row` deviendraient des `fn parse(Value) -> Result<Row, Refusal>`.
 
 ## 2. Aucun registre : « cet item existe » est une question posée au dehors
 
-Trois écouteurs refusent une ligne parce que son item n'existe pas (recrutement `:146-150`, étude
-`:120`, compatibilité `:70-73`). La réponse vit dans `ForgeRegistries.ITEMS`, que ce crate n'a pas.
+Trois écouteurs refusent une ligne parce que son item n'existe pas (recrutement
+`:132-136`, étude `:101`, compatibilité `:67` et `:71`). La réponse vit dans
+`ForgeRegistries.ITEMS`, que ce crate n'a pas.
 
 **Fait à la place** : `known_item: &dyn Fn(&str) -> bool`, fourni par l'appelant.
 
@@ -122,8 +128,37 @@ colonie.
 ## 8. `citizensuffix` et la voix : lus et jamais appliqués
 
 `CustomVisitorListener.applyToVisitor` lit `voiceProfile` puis appelle `getVoiceProfile()` sans setter
-(`:207-210`) : la valeur ne va nulle part. Elle est conservée dans `Visitor::voice_profile` telle
+(`:265-268`) : la valeur ne va nulle part. Elle est conservée dans `Visitor::voice_profile` telle
 quelle, avec la ligne, plutôt que supprimée — un port qui l'oublie ne peut plus dire ce que le Java
 fait.
 
 **Coût** : un champ qui ne sert à rien, et c'est la vérité sur la source.
+
+---
+
+## 9. Une exception qui sort de `apply` n'est pas modélisée
+
+Le module modélise les trois issues **dans** la boucle (`Keep`, `Refuse`, `Stop`).
+Quatrième issue, mesurée : une exception qui sort de `apply`. Aucun des neuf
+`apply` n'a de `try` global, donc elle remonte au moteur de ressources et le
+rechargement échoue.
+
+Ce que le magasin garde dépend alors de l'endroit où le `reset` se trouve, et les
+deux `ResetThenFill` ne sont pas au même endroit :
+
+- recettes : `recipeManager.reset()` est la **première** instruction
+  (`CrafterRecipeListener.java:42`), donc l'ancienne table est déjà effacée ;
+- recherches : `researchTree.reset()` est dans la **quatrième** phase
+  (`ResearchListener.java:568`), donc une exception levée pendant la lecture
+  (un fichier qui n'est pas un objet, `:200`) laisse l'**ancien arbre intact**.
+
+`RecruitmentItemsListener` et `ItemNbtListener` ont le même genre de site hors
+`try` (le cast de tableau à `ItemNbtListener.java:52`, les `getAsJsonObject` de
+`QuestJsonListener.java:106`).
+
+**Fait à la place** : rien. [`Discipline`] décrit le chemin nominal, et
+`Report::stopped` ne couvre que le `return` explicite.
+
+**Ce qu'il faudrait** : un quatrième verdict (`Verdict::Escape`) porté par le
+`apply` appelant, ou le `reset` passé en paramètre pour que la position soit une
+valeur. Les deux touchent la signature de [`load`], donc ce n'est pas fait ici.

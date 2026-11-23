@@ -5,7 +5,7 @@
 //! le fichier — le constructeur (`:72-79`), `decide` (`:87-104`), `recess`
 //! (`:111-120`), `study` (`:127-203`) et `startWorkingAtOwnBuilding` (`:216-223`),
 //! plus la seule méthode de la hutte qu'il appelle, `BuildingSchool.getRandomPlaceToSit`
-//! (`:126-152`).
+//! (`:125-144`).
 //!
 //! ## La table que ce fichier porte
 //!
@@ -44,8 +44,9 @@
 //! (`AbstractEntityAIBasic.java:204-259`) sont `crate::ai::worker::register_base`,
 //! sur `WorkerState` ; le partage est celui de `crate::ai_gather` — une machine ne
 //! peut pas *contenir* l'autre, donc ce module déclare les trois états de base où
-//! Java renvoie l'écolier (`INVENTORY_FULL`, `NEEDS_ITEM`, `PAUSED`) et où le
-//! contrôle revient (`IDLE`).
+//! Java renvoie l'écolier (`INVENTORY_FULL`, `NEEDS_ITEM`, `PAUSED`) et **leur
+//! sortie**, avec la cadence et la condition de chaque cible Java (`:226`, `:238`,
+//! `:251`) : `IDLE`, ou `PAUSED` quand `afterDump` (`:1213-1222`) l'exige.
 
 use crate::ai::facts::Pos;
 use crate::ai::state::{Action, Fired, Machine, Transition, WorkerState};
@@ -555,31 +556,70 @@ pub fn register(machine: &mut Machine<PupilState, PupilScene>) {
         Action::Run(recess_action),
     ));
 
-    // Les trois états de base où la table de base renvoie l'écolier, et le retour.
-    // `afterDump` (`AbstractEntityAIBasic.java:1213-1222`).
-    machine.add(Transition::goto(
+    // Les trois états de base où Java renvoie l'écolier, et leur sortie. **Les
+    // cadences sont celles des cibles de Java**, pas le délai d'une autre règle :
+    // `INVENTORY_FULL` est regardé toutes les 20 ticks (`:226`), `NEEDS_ITEM` toutes
+    // les 40 (`:238`), `PAUSED` toutes les 20 (`:251`).
+    //
+    // `dumpInventory` (`:226`) vide l'inventaire et rend `afterDump` (`:1213-1222`),
+    // qui répond `PAUSED` si le citoyen l'est et `IDLE` sinon : la sortie n'est donc
+    // pas inconditionnelle, et [`after_dump`] la rejoue. Le vidage lui-même reste
+    // `crate::ai::worker`.
+    machine.add(Transition::target(
         PupilState::Base(WorkerState::InventoryFull),
-        PupilState::Base(WorkerState::Idle),
-        "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        crate::ai::worker::STANDARD_DELAY,
+        "dumpInventory",
+        "AbstractEntityAIBasic.java:226",
+        20,
+        Action::Run(after_dump),
     ));
-    // `waitForRequests` → `IDLE` (`AbstractEntityAIBasic.java:238`).
+    // `waitForRequests` (`:534-538`) → `lookForRequests` → `afterRequestPickUp`
+    // (`:736-739`), qui répond `IDLE`. Rythme 40, celui de la cible (`:238`).
+    //
+    // **La prémisse de cette sortie, et elle compte.** `lookForRequests` a deux
+    // autres issues : `NEEDS_ITEM` quand la livraison demandée n'est pas encore
+    // atteignable (`:585`, `:590`, `:620`), et le silence quand la hutte n'a ni
+    // requête ouverte ni requête terminée à ramasser pour ce citoyen (`:548-552`).
+    // C'est la seconde que ce pont reproduit, et elle vaut pour l'écolier : il ne
+    // crée aucune requête (`EntityAIWorkPupil` ne touche pas `needsCurrently`) et une
+    // école n'en adresse pas à son élève, donc `hasOpenSyncRequest` et
+    // `hasCitizenCompletedRequests` sont faux et `afterRequestPickUp` rend bien
+    // `IDLE`. Un métier qui crée des requêtes (crafteur, cuisinier, souffleur de
+    // verre) n'a pas le droit de recopier ce pont tel quel : c'est
+    // `crate::ai::worker` qui porte la table de base, celui-ci n'en donne que la
+    // sortie utile à ce métier.
     machine.add(Transition::goto(
         PupilState::Base(WorkerState::NeedsItem),
         PupilState::Base(WorkerState::Idle),
         "waitForRequests",
         "AbstractEntityAIBasic.java:238",
-        crate::ai::worker::STANDARD_DELAY,
+        40,
     ));
-    // `PAUSED` → `IDLE` au dégel (`AbstractEntityAIBasic.java:251`).
-    machine.add(Transition::goto(
+    // `new AITarget(PAUSED, () -> !this.isPaused(), () -> IDLE, TICKS_SECOND)` : la
+    // sortie de pause, et **sa condition est `!isPaused()`** — la confondre avec
+    // `bePaused` était l'erreur. `bePaused` est la cible suivante (`:255`, rythme 10)
+    // et elle ne sort jamais de `PAUSED` : elle rend `null` dans les deux cas
+    // (`:1855`, `:1869`), donc elle n'a pas sa place dans un pont qui ne déclare que
+    // des sorties.
+    machine.add(Transition::target_when(
         PupilState::Base(WorkerState::Paused),
-        PupilState::Base(WorkerState::Idle),
-        "bePaused",
+        "unpause",
         "AbstractEntityAIBasic.java:251",
         TICKS_SECOND,
+        |scene: &PupilScene, _: PupilState| !scene.world.worker.paused,
+        Action::Fixed(Some(PupilState::Base(WorkerState::Idle))),
     ));
+}
+
+/// `afterDump` (`AbstractEntityAIBasic.java:1213-1222`) : la sortie de
+/// `dumpInventory` (`:226`).
+///
+/// `PAUSED` quand le citoyen est en pause (`:1215-1220`), `IDLE` sinon (`:1221`).
+fn after_dump(scene: &mut PupilScene, _: PupilState) -> Option<PupilState> {
+    Some(PupilState::Base(if scene.world.worker.paused {
+        WorkerState::Paused
+    } else {
+        WorkerState::Idle
+    }))
 }
 
 /// Une machine avec cette table dessus, qui démarre en `IDLE` (`:73`).
@@ -656,7 +696,7 @@ impl PupilAi {
         &self.machine
     }
 
-    /// `AbstractAISkeleton.resetAI` (`:145-152`).
+    /// `AbstractAISkeleton.resetAI` (`:134-138`).
     pub fn reset(&mut self) {
         self.machine.reset();
     }
@@ -995,19 +1035,41 @@ mod tests {
                 "decide",
                 "study",
                 "recess",
-                "afterDump",
+                "dumpInventory",
                 "waitForRequests",
-                "bePaused",
+                "unpause",
             ]
         );
-        // Les rythmes sont ceux du fichier : 1 pour IDLE (`:73`), 20 pour les autres.
+        // Les rythmes sont ceux du fichier : 1 pour IDLE (`:73`), 20 pour les autres
+        // (`:74-77`) ; puis ceux des trois cibles de base, `AbstractEntityAIBasic`
+        // `:226` (20), `:238` (40) et `:251` (20). Le test attendait 5, 5 et 20 : les
+        // deux premiers étaient le `STANDARD_DELAY` d'une autre règle, que Java
+        // n'applique à aucune de ces trois cibles.
         let rates: Vec<u32> = machine
             .transitions()
             .iter()
             .map(|transition| transition.tick_rate)
             .collect();
-        assert_eq!(rates, vec![1, 20, 20, 20, 20, 5, 5, 20]);
+        assert_eq!(rates, vec![1, 20, 20, 20, 20, 20, 40, 20]);
         assert_eq!(machine.state(), PupilState::Base(WorkerState::Idle));
+    }
+
+    #[test]
+    fn after_dump_answers_paused_or_idle_like_java() {
+        // `AbstractEntityAIBasic.java:1213-1222` : c'est la sortie de
+        // `dumpInventory` (`:226`), et elle n'est pas inconditionnelle.
+        let mut scene = PupilScene::new(PupilFacts::default());
+        assert_eq!(
+            after_dump(&mut scene, PupilState::Base(WorkerState::InventoryFull)),
+            Some(PupilState::Base(WorkerState::Idle)),
+            "`:1221`, pas de pause : IDLE"
+        );
+        scene.world.worker.paused = true;
+        assert_eq!(
+            after_dump(&mut scene, PupilState::Base(WorkerState::InventoryFull)),
+            Some(PupilState::Base(WorkerState::Paused)),
+            "`:1215-1220`, en pause : PAUSED"
+        );
     }
 
     #[test]

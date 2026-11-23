@@ -15,10 +15,13 @@
 //!
 //! Quatre faits que le source impose :
 //!
-//! 1. **Le localisateur ne vise pas toujours le donneur.** « disponible » surligne
-//!    `getQuestGiverId()` (`WindowQuestLogAvailableQuestModule.java:44`), « en cours »
-//!    surligne `getQuestTarget()` (`WindowQuestLogInProgressQuestQuestModule.java:59`) :
-//!    une ligne peut nommer un citoyen et en surligner un autre.
+//! 1. **Le localisateur ne vise pas toujours le donneur, et la ligne non plus.**
+//!    « disponible » surligne `getQuestGiverId()` (`WindowQuestLogAvailableQuestModule.java:44`)
+//!    et nomme le meme citoyen (`:77`) ; « en cours » surligne `getQuestTarget()`
+//!    (`WindowQuestLogInProgressQuestQuestModule.java:59`) et ecrit **aussi** la cible
+//!    dans la ligne `questGiver` (`:92`). Chaque page est donc coherente avec
+//!    elle-meme — c'est la **ligne** qui change de sens entre les deux, et [`named`]
+//!    dit lequel des deux ids elle porte.
 //! 2. **Pas de localisateur sur « terminees »** : le XML n'y dessine pas le panneau
 //!    (`windowquestlog.xml:46-50`) et le moteur n'y surcharge pas `trackQuest` — c'est
 //!    le `default` vide de l'interface (`WindowQuestLogQuestModule.java:37`).
@@ -65,12 +68,16 @@ pub const PAGE_AVAILABLE: &str = "pageAvailable";
 /// La page « terminees » (`:42`, cle de `moduleMap` a `:46`).
 pub const PAGE_FINISHED: &str = "pageFinished";
 
-/// La ligne du nom (`Constants.LABEL_QUEST_NAME`), ecrite par les deux moteurs
-/// (`WindowQuestLogAvailableQuestModule.java:37`, `WindowQuestLogFinishedQuestModule.java:31`).
+/// La ligne du nom (`Constants.LABEL_QUEST_NAME`), ecrite par les **trois** moteurs
+/// (`WindowQuestLogAvailableQuestModule.java:37`, `WindowQuestLogInProgressQuestQuestModule.java:37`,
+/// `WindowQuestLogFinishedQuestModule.java:31`).
 pub const LABEL_QUEST_NAME: &str = "questName";
 
-/// La ligne du donneur (`Constants.LABEL_QUEST_GIVER`), ecrite a `:38` et
-/// `WindowQuestLogInProgressQuestQuestModule.java:37`.
+/// La ligne du donneur (`Constants.LABEL_QUEST_GIVER`), ecrite par les deux pages qui
+/// la dessinent (`WindowQuestLogAvailableQuestModule.java:38`,
+/// `WindowQuestLogInProgressQuestQuestModule.java:38`) ; « terminees » ne l'a pas
+/// (`windowquestlog.xml:46-50`). Le nom qu'elle recoit n'est pas toujours celui du
+/// donneur : voir [`named`].
 pub const LABEL_QUEST_GIVER: &str = "questGiver";
 
 /// La ligne de l'objectif (`Constants.LABEL_QUEST_OBJECTIVE`) : seule la page « en
@@ -103,7 +110,7 @@ pub const COMPLETED_MULTIPLE_KEY: &str =
 /// Le compte quand elle ne se repete pas (`GuiTranslationConstants.java:47`).
 pub const COMPLETED_ONCE_KEY: &str = "com.minecolonies.coremod.item.questlog.gui.completed";
 
-/// La cle du surlignage (`questlog/Constants.HIGHLIGHT_QUEST_LOG_TRACKER_KEY`).
+/// La cle du surlignage (`questlog/Constants.java:13`, `HIGHLIGHT_QUEST_LOG_TRACKER_KEY`).
 pub const TRACK_HIGHLIGHT_KEY: &str = "questLogTracking";
 
 /// Combien de secondes il dure (`HIGHLIGHT_QUEST_LOG_TRACKER_DURATION`, `:18`).
@@ -135,12 +142,25 @@ pub enum Track {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Item<'a> {
     /// Le nom du modele ; `None` quand il n'est pas dans le registre du client.
+    ///
+    /// Les deux pages du registre le lisent par
+    /// `IQuestManager.GLOBAL_SERVER_QUESTS.get(quest.getId())`
+    /// (`WindowQuestLogAvailableQuestModule.java:35`) et **levent** sur un `None`
+    /// (`:37`). « terminees » ne passe pas par la : le nom vient de la `FinishedQuest`
+    /// elle-meme (`WindowQuestLogFinishedQuestModule.java:31`), que
+    /// `getFinishedQuests()` rend deja garnie (`:25`) — un `None` n'y est donc pas un
+    /// etat de Java.
     pub template: Option<&'a str>,
-    /// Le nom du donneur ; `None` quand le citoyen n'est pas dans la vue.
+    /// Le nom que la page ecrit dans `questGiver` : le donneur sur « disponible »
+    /// (`WindowQuestLogAvailableQuestModule.java:77`), la **cible** sur « en cours »
+    /// (`WindowQuestLogInProgressQuestQuestModule.java:92`). [`named`] dit lequel.
+    /// `None` quand le citoyen n'est pas dans la vue.
     pub giver: Option<&'a str>,
     /// `getQuestGiverId()`.
     pub giver_id: Option<i32>,
-    /// `getQuestTarget()`, lu par le seul localisateur de la page « en cours ».
+    /// `getQuestTarget()` (`IQuestInstance.java:93`), lu **deux fois** sur « en
+    /// cours » : par le localisateur (`WindowQuestLogInProgressQuestQuestModule.java:59`)
+    /// et par la ligne `questGiver` (`:92`).
     pub target: Option<i32>,
 }
 
@@ -278,6 +298,21 @@ impl Page {
             Page::Finished => &[],
         }
     }
+
+    /// Le bouton de ligne de cet id, ou [`Refusal::UnknownButton`].
+    ///
+    /// C'est exactement le cas de `questLocator` sur « terminees » : le XML n'y dessine
+    /// pas le panneau (`windowquestlog.xml:46-50`), donc
+    /// `rowPane.findPaneOfTypeByID(BUTTON_QUEST_LOCATOR, ButtonImage.class)` rend `null`
+    /// et `WindowQuestLog.java:133-134` saute l'infobulle ; le moteur de cette page ne
+    /// surcharge pas non plus `trackQuest` (`WindowQuestLogQuestModule.java:37`).
+    pub fn button(self, id: &str) -> Result<Button, Refusal> {
+        self.buttons()
+            .iter()
+            .find(|button| button.id == id)
+            .copied()
+            .ok_or(Refusal::UnknownButton)
+    }
 }
 
 /// Les panneaux de « en cours » : `windowquestlog.xml:21-27`.
@@ -296,9 +331,15 @@ pub const AVAILABLE_PANES: &[Pane] = &[
 ];
 
 /// Les panneaux de « terminees » : `windowquestlog.xml:46-50` — **pas de localisateur**.
+///
+/// Le nom de la ligne n'est **pas** une lecture du registre du client : Java ecrit
+/// `quest.template().getName()` sur la `FinishedQuest` que rend
+/// `getFinishedQuests()` (`WindowQuestLogFinishedQuestModule.java:31`, `:25`), donc la
+/// source est la liste de la colonie ([`Source::Quests`]) et non
+/// `GLOBAL_SERVER_QUESTS` (`IQuestManager.java:22`).
 pub const FINISHED_PANES: &[Pane] = &[
     Pane::new(LIST, Value::Row, Source::Quests, ("windowquestlog.xml", 46)),
-    Pane::in_row(FINISHED_ROWS, LABEL_QUEST_NAME, Value::Text, Source::QuestTemplates, ("windowquestlog.xml", 48)),
+    Pane::in_row(FINISHED_ROWS, LABEL_QUEST_NAME, Value::Text, Source::Quests, ("windowquestlog.xml", 48)),
     Pane::in_row(FINISHED_ROWS, LABEL_COMPLETED_COUNT, Value::Text, Source::Quests, ("windowquestlog.xml", 49)),
 ];
 
@@ -360,22 +401,45 @@ pub const SHELL_BUTTONS: &[Button] = &[
 /// Le nom d'une quete, ou [`Refusal::UnknownTemplate`].
 ///
 /// Java ne verifie pas : `GLOBAL_SERVER_QUESTS.get(quest.getId())` rend `null` pour un
-/// modele que le client n'a pas recu (`:35`) et `getName()` (`:37`) leve. Le port
-/// refuse, par le nom.
+/// modele que le client n'a pas recu (`WindowQuestLogAvailableQuestModule.java:35`,
+/// `WindowQuestLogInProgressQuestQuestModule.java:35`) et `getName()` (`:37`, la meme
+/// ligne dans les deux) leve. Le port refuse, par le nom. Ce refus ne vaut que pour les
+/// **deux** pages qui passent par le registre (« en cours » et « disponible ») :
+/// « terminees » ecrit le nom de la `FinishedQuest`, qui le porte deja
+/// (`WindowQuestLogFinishedQuestModule.java:31`).
 pub fn name_line<'a>(item: &Item<'a>) -> Result<Line<'a>, Refusal> {
     let template = item.template.ok_or(Refusal::UnknownTemplate)?;
     Ok(Line { key: NAME_PREFIX_KEY, text: template })
 }
 
 /// Le nom du donneur, **toujours** rendu : quand le citoyen n'est pas dans la vue,
-/// Java concatenee `Component.empty()` (`:82`), donc la ligne ne porte que le prefixe.
-/// C'est un etat normal — un donneur peut avoir quitte la colonie.
+/// Java concatenee `Component.empty()` (`WindowQuestLogAvailableQuestModule.java:82`,
+/// `WindowQuestLogInProgressQuestQuestModule.java:97`), donc la ligne ne porte que le
+/// prefixe. C'est un etat normal — un donneur peut avoir quitte la colonie.
+///
+/// Ce n'est pas toujours le donneur : `item.giver` doit etre le nom du citoyen que
+/// [`named`] designe pour cette page (le donneur sur « disponible », la cible sur « en
+/// cours »). Le port ne resout pas de nom, c'est l'appelant qui le fait.
 pub fn giver_line<'a>(item: &Item<'a>) -> Line<'a> {
     Line { key: GIVER_PREFIX_KEY, text: item.giver.unwrap_or("") }
 }
 
+/// L'id citoyen que la ligne `questGiver` de cette page nomme — et qui n'est le donneur
+/// que sur une page sur deux.
+pub fn named(page: Page, item: &Item<'_>) -> Option<i32> {
+    match page {
+        // WindowQuestLogAvailableQuestModule.java:38, resolu par :77 (getQuestGiverId()).
+        Page::Available => item.giver_id,
+        // WindowQuestLogInProgressQuestQuestModule.java:38, resolu par :92 (getQuestTarget()).
+        Page::InProgress => item.target,
+        // windowquestlog.xml:46-50 : la page ne dessine pas de panneau `questGiver`.
+        Page::Finished => None,
+    }
+}
+
 /// L'id citoyen que le localisateur de cette page met en evidence : le donneur, la
-/// cible, ou rien (`:44` contre `:58`).
+/// cible, ou rien (`WindowQuestLogAvailableQuestModule.java:44` contre
+/// `WindowQuestLogInProgressQuestQuestModule.java:59`).
 pub fn tracked(page: Page, item: &Item<'_>) -> Option<i32> {
     match page.track() {
         Track::Giver => item.giver_id,
@@ -401,8 +465,11 @@ pub fn checked_row(len: usize, row: i32) -> Result<usize, Refusal> {
 }
 
 /// Faut-il une infobulle ? Oui **si et seulement si** le texte deborde :
-/// `getRenderedTextWidth() > getWidth()` (`WindowQuestLogAvailableQuestModule.java:59`),
-/// donc un texte exactement a la largeur n'en a pas.
+/// `getRenderedTextWidth() > getWidth()`, la meme ligne recopiee dans les trois moteurs
+/// (`WindowQuestLogAvailableQuestModule.java:59`,
+/// `WindowQuestLogInProgressQuestQuestModule.java:74`,
+/// `WindowQuestLogFinishedQuestModule.java:57`), donc un texte exactement a la largeur
+/// n'en a pas.
 pub fn tooltip(rendered_width: i32, pane_width: i32) -> bool {
     rendered_width > pane_width
 }
@@ -459,6 +526,9 @@ mod tests {
         assert_eq!(pages_with(LABEL_QUEST_OBJECTIVE), [PAGE_IN_PROGRESS]);
         assert_eq!(pages_with(LABEL_COMPLETED_COUNT), [PAGE_FINISHED]);
         assert_eq!(pages_with(LABEL_QUEST_NAME).len(), 3, "le nom est sur les trois pages");
+        // La ligne du donneur, elle, n'est que sur les deux pages qui la dessinent
+        // (WindowQuestLogAvailableQuestModule.java:38, WindowQuestLogInProgressQuestQuestModule.java:38).
+        assert_eq!(pages_with(LABEL_QUEST_GIVER), [PAGE_IN_PROGRESS, PAGE_AVAILABLE]);
     }
 
     #[test]
@@ -543,5 +613,65 @@ mod tests {
         assert_eq!(Done::Times { finished: 1, max: 3 }.key(), COMPLETED_MULTIPLE_KEY);
         assert_eq!(Done::Once.key(), COMPLETED_ONCE_KEY);
         assert_ne!(COMPLETED_ONCE_KEY, COMPLETED_MULTIPLE_KEY);
+    }
+
+    #[test]
+    fn the_giver_line_names_the_target_on_the_in_progress_page() {
+        // WindowQuestLogAvailableQuestModule.java:38 ecrit LABEL_QUEST_GIVER avec le
+        // nom que rend :77, qui lit getQuestGiverId().
+        assert_eq!(named(Page::Available, &item()), Some(4), "le donneur");
+        // WindowQuestLogInProgressQuestQuestModule.java:38 la meme ligne, mais :92 lit
+        // getQuestTarget() : la ligne « donneur » nomme la cible.
+        assert_eq!(named(Page::InProgress, &item()), Some(9), "la cible, pas le donneur");
+        assert_ne!(named(Page::Available, &item()), named(Page::InProgress, &item()));
+        // windowquestlog.xml:46-50 : pas de panneau, donc pas de nom a ecrire.
+        assert_eq!(named(Page::Finished, &item()), None);
+        // Aucun citoyen connu : la ligne reste, vide (:78-82).
+        assert_eq!(named(Page::Available, &Item { giver_id: None, ..item() }), None);
+        assert_eq!(named(Page::InProgress, &Item { target: None, ..item() }), None);
+        // Et les deux regles se rejoignent : la ligne nomme le citoyen que le
+        // localisateur surligne (:77 contre :44, :92 contre :59).
+        for page in [Page::Available, Page::InProgress] {
+            assert_eq!(named(page, &item()), tracked(page, &item()), "{}", page.view());
+        }
+    }
+
+    #[test]
+    fn the_finished_page_reads_its_name_from_the_record_not_the_client_registry() {
+        // WindowQuestLogFinishedQuestModule.java:31 : `quest.template().getName()`, sur
+        // la FinishedQuest que rend getFinishedQuests() (:25). Le registre du client
+        // (`IQuestManager.java:22`) n'est pas lu par cette page.
+        let finished = Page::Finished.panes();
+        let name = finished.iter().find(|pane| pane.id == LABEL_QUEST_NAME);
+        let name = match name {
+            Some(pane) => pane,
+            None => panic!("{LABEL_QUEST_NAME} manque sur la page terminee"),
+        };
+        assert_eq!(name.source, Source::Quests, "le registre n'est pas lu ici");
+        assert_eq!(name.source.to_ui(), Some(crate::ui::field::Source::Colony));
+        // Les deux autres pages, elles, lisent bien `GLOBAL_SERVER_QUESTS` (:35).
+        for page in [Page::InProgress, Page::Available] {
+            let panes = page.panes();
+            let name = match panes.iter().find(|pane| pane.id == LABEL_QUEST_NAME) {
+                Some(pane) => pane,
+                None => panic!("{LABEL_QUEST_NAME} manque sur {}", page.view()),
+            };
+            assert_eq!(name.source, Source::QuestTemplates, "{}", page.view());
+            assert_eq!(name.source.to_ui(), None, "{}", page.view());
+        }
+    }
+
+    #[test]
+    fn the_finished_page_has_no_locator_and_asking_for_one_is_a_named_refusal() {
+        // windowquestlog.xml:46-50 ne dessine pas `questLocator` ; le moteur ne
+        // surcharge pas `trackQuest` (WindowQuestLogQuestModule.java:37), et
+        // WindowQuestLog.java:133-134 teste `questLocator != null` avant l'infobulle.
+        assert_eq!(Page::Finished.button(BUTTON_QUEST_LOCATOR), Err(Refusal::UnknownButton));
+        for page in [Page::InProgress, Page::Available] {
+            let button = page.button(BUTTON_QUEST_LOCATOR);
+            assert_eq!(button.map(|button| (button.id, button.effect)), Ok((BUTTON_QUEST_LOCATOR, Effect::Highlights)));
+        }
+        // Un id qui n'existe sur aucune page : aussi un refus nomme.
+        assert_eq!(Page::Available.button("select"), Err(Refusal::UnknownButton));
     }
 }

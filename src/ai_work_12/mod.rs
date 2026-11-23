@@ -100,6 +100,12 @@ pub const TICKS_SECOND: u32 = 20;
 /// `AbstractEntityAIBasic.STANDARD_DELAY` (`:100`), tel que `crate::ai::worker` le fixe.
 pub const STANDARD_DELAY: u32 = BASE_STANDARD_DELAY;
 
+/// La cadence de la cible `NEEDS_ITEM` : `new AITarget(NEEDS_ITEM,
+/// this::waitForRequests, 40)` (`AbstractEntityAIBasic.java:238`). Ce n'est pas
+/// `STANDARD_DELAY` — la cible de base attend deux fois plus longtemps, et c'est cette
+/// valeur que lit le retour vers `IDLE`.
+pub const WAIT_FOR_REQUESTS_DELAY: u32 = 40;
+
 /// Les trois métiers de cette tranche.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 // exhaustif : les trois métiers de `core/entity/ai/workers/service/`
@@ -274,23 +280,28 @@ pub fn states_of(trade: ServiceTrade) -> Vec<ServiceState> {
 /// enregistré ici est seulement le chemin du **retour**.
 pub fn register_handover(machine: &mut Machine<ServiceState, ServiceScene>, trade: ServiceTrade) {
     use WorkerState::*;
-    // `dumpInventory` finit en `IDLE` ou `PAUSED` — `afterDump`
-    // (`AbstractEntityAIBasic.java:1213-1222`). Aucun des trois métiers ne l'écrase.
+    // `dumpInventory` finit en `IDLE` ou `PAUSED` (`afterDump`,
+    // `AbstractEntityAIBasic.java:1213-1222`), et la cible qui l'appelle tourne tous les
+    // **20** ticks : `new AITarget(INVENTORY_FULL, this::dumpInventory, 20)` (`:226`).
+    // `:1213-1222` ne porte aucun nombre — y lire `STANDARD_DELAY` (5) faisait vider
+    // l'inventaire quatre fois trop vite.
     machine.add(Transition::goto(
         ServiceState::Base(InventoryFull),
         ServiceState::Base(Idle),
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:226",
+        TICKS_SECOND,
     ));
     // `waitForRequests` rend `afterRequestPickUp()`, `IDLE` dans la classe de base
-    // (`AbstractEntityAIBasic.java:238`, `:736-739`).
+    // (`AbstractEntityAIBasic.java:736-739`), et sa cible attend **40** ticks :
+    // `new AITarget(NEEDS_ITEM, this::waitForRequests, 40)` (`:238`). Ce n'est pas la
+    // cadence standard des cinq.
     machine.add(Transition::goto(
         ServiceState::Base(NeedsItem),
         ServiceState::Base(Idle),
         "afterRequestPickUp",
-        "AbstractEntityAIBasic.java:736-739",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:238",
+        WAIT_FOR_REQUESTS_DELAY,
     ));
     // Un joueur qui remet le citoyen au travail (`AbstractEntityAIBasic.java:251`).
     machine.add(Transition::goto(
@@ -301,13 +312,14 @@ pub fn register_handover(machine: &mut Machine<ServiceState, ServiceScene>, trad
         TICKS_SECOND,
     ));
     // `getNeededItem` finit dans `getStateAfterPickUp()` — `START_WORKING` chez deux de
-    // ces métiers, `CURE` chez le guérisseur (`AbstractEntityAIBasic.java:242`).
+    // ces métiers, `CURE` chez le guérisseur (`AbstractEntityAIBasic.java:242`) — et sa
+    // cible tourne à `TICKS_SECOND` (`:242`), pas à `STANDARD_DELAY`.
     machine.add(Transition::goto(
         ServiceState::Base(GatheringRequiredMaterials),
         trade.state_after_pickup(),
         "getStateAfterPickUp",
         trade.state_after_pickup_java(),
-        STANDARD_DELAY,
+        TICKS_SECOND,
     ));
     // `IDLE` sort vers l'entrée du métier : chaque IA concrète l'enregistre, ce qui est
     // la raison pour laquelle la classe de base est `abstract`
@@ -442,11 +454,23 @@ pub enum Effect {
         patient: u32,
     },
     /// `recordTreatmentStats(citizen)` puis `addExperience(BASE_XP_GAIN)` (`:378-379`).
+    ///
+    /// **L'XP seulement.** Les statistiques (`StatsUtil.trackStatByName(DISEASES_TREATED,
+    /// …)`, `:378`, `:432`, `:548`) restent à l'appelant, comme toutes les statistiques de
+    /// ce module (`RAPPORT.md` §5) ; en revanche ce variant ne dit **pas** de rendre des
+    /// points de vie : `citizen.heal(10)` a le sien ([`Effect::HealedTen`]).
     Treated {
         /// Le citoyen soigné.
         patient: u32,
         /// `BASE_XP_GAIN` = 2 (`:43`).
         xp: f64,
+    },
+    /// `citizen.heal(10)` (`:335`) : dix points de vie au patient d'un dossier sans
+    /// maladie. Distinct de [`Effect::Treated`], qui ne rend aucun point de vie et compte
+    /// une maladie soignée.
+    HealedTen {
+        /// Le citoyen soigné.
+        patient: u32,
     },
     /// `playerToHeal.heal(max - health - 5 - niveau)` (`:463`).
     HealedPlayer {
@@ -697,7 +721,7 @@ pub fn at_hut(facts: &WorldFacts) -> bool {
         .is_living_at_site(facts.building.position, WOKR_IN_BUILDING_DIST)
 }
 
-/// `inventoryNeedsDump` (`AbstractEntityAIBasic.java:406-417`) pour une scène de ces trois
+/// `inventoryNeedsDump` (`AbstractEntityAIBasic.java:409-416`) pour une scène de ces trois
 /// métiers.
 ///
 /// **Reformulée, parce qu'elle n'est pas atteignable telle quelle.** Le module `ai` a

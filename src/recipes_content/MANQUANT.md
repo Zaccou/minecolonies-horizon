@@ -118,10 +118,16 @@ seulement son nom.
 ## 6. Rien ne manque pour les renommages eux-mêmes
 
 Les deux lignes de `compat` sont la seule source ; `src/recipes_content/` les
-applique sans les recopier, et deux tests empêchent la dérive :
+applique sans les recopier, et trois tests empêchent la dérive :
 
 - `renames::RECIPE_USES` doit contenir exactement les ids de `compat::RENAMES`
   (un id mesuré sans ligne, ou une ligne sans mesure, casse le test) ;
+- chaque ligne dit **où elle en est** (`renames::Use`) : `Pending` quand le paquet
+  nomme encore l'ancien id (donc la recette ne résout rien), `Applied` quand le
+  convertisseur a déjà réécrit toutes les références. Une ligne `Applied` doit
+  compter zéro référence **et** son nom 26.3 doit apparaître dans le paquet, sinon
+  le test la déclare périmée — c'est ce qui empêche de « nettoyer » la table en
+  supprimant un renommage ;
 - le côté **item** est prouvé par la section `["minecraft:item"]["entries"]`
   (1 658 clés, digest `0x2f63516e0e392bd8`) : `short_grass` et `iron_chain` y sont,
   `grass` et `chain` n'y sont plus.

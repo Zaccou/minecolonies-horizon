@@ -256,14 +256,14 @@ impl HerdChoice {
     }
 }
 
-/// Ce que le citoyen tient en main, tel que ces trois métiers le posent.
+/// Ce que le citoyen tient en main — et, pour la laisse, en main secondaire.
 ///
 /// Java référence : les `setItemInHand(MAIN_HAND, …)` de la hiérarchie —
 /// `EntityAIWorkShepherd.java:84` (vider), `:120` (`equipTool(shears)`),
 /// `AbstractEntityAIHerder.java:466` (`equipItem(breeding items)`, `:524`),
 /// `:560` (`removeHeldItem` après nourrissage), `EntityAIWorkStablemaster.java:461`
-/// (la pile extraite de la hutte), `:687` (la laisse en main secondaire),
-/// `:721` (la laisse rangée).
+/// (la pile extraite de la hutte), `:687` (la laisse en **main secondaire** — le seul
+/// cas qui ne soit pas `MAIN_HAND`), `:721` (la laisse rangée).
 ///
 /// **Pourquoi un type et pas un `ItemStack`.** Le port n'a pas de pile d'objets : un
 /// `ItemStack` vivant, c'est l'inventaire du citoyen, et l'inventaire est un fait que
@@ -383,6 +383,10 @@ pub enum TradeRefusal {
     HorseLostLeash,
     /// `walkWithProxy` n'est pas arrivé sur l'item (`AbstractEntityAIHerder.java:579`).
     NotAtItem,
+    /// `chanceToButcher(allAnimals)` rend `0` (`:220-225`) : le `else if` de `:234` est
+    /// toujours faux, donc `HERDER_BUTCHER` est inatteignable pour ce métier. Une réponse
+    /// `Butcher` déposée par la table de base est une erreur d'appelant, pas un but.
+    ButcheringNeverWanted,
 }
 
 impl TradeRefusal {
@@ -415,6 +419,7 @@ impl TradeRefusal {
             TradeRefusal::NoRoundupTarget => "EntityAIWorkStablemaster.java:635-638",
             TradeRefusal::HorseLostLeash => "EntityAIWorkStablemaster.java:625-632",
             TradeRefusal::NotAtItem => "AbstractEntityAIHerder.java:579",
+            TradeRefusal::ButcheringNeverWanted => "EntityAIWorkStablemaster.java:220-225",
         }
     }
 
@@ -447,11 +452,12 @@ impl TradeRefusal {
             TradeRefusal::NoRoundupTarget => "herd.refusal.no_roundup_target",
             TradeRefusal::HorseLostLeash => "herd.refusal.horse_lost_leash",
             TradeRefusal::NotAtItem => "herd.refusal.not_at_item",
+            TradeRefusal::ButcheringNeverWanted => "herd.refusal.butchering_never_wanted",
         }
     }
 
     /// Toutes les variantes, pour le test qui vérifie les clés.
-    pub const ALL: [TradeRefusal; 26] = [
+    pub const ALL: [TradeRefusal; 27] = [
         TradeRefusal::WrongTradeFacts,
         TradeRefusal::BaseDecisionMissing,
         TradeRefusal::NoShearableSheep,
@@ -478,6 +484,7 @@ impl TradeRefusal {
         TradeRefusal::NoRoundupTarget,
         TradeRefusal::HorseLostLeash,
         TradeRefusal::NotAtItem,
+        TradeRefusal::ButcheringNeverWanted,
     ];
 }
 

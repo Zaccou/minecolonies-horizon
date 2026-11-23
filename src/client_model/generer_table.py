@@ -63,7 +63,16 @@ decl = {
                               [P("north", BOOL2), P("east", BOOL2), P("south", BOOL2),
                                P("west", BOOL2), P("facing", FACING4),
                                P("corner", BOOL2), P("waterlogged", BOOL2)]),
-    "blockhutfield": ("AbstractBlockMinecoloniesDefault.java:44", [P("facing", FACING4)]),
+    "blockhutfield": ("BlockScarecrow.java:256",
+                      # Le bloc `blockhutfield` EST le scarecrow : `BlockScarecrow`
+                      # prend son nom d enregistrement a
+                      # `AbstractBlockMinecoloniesDefault.REGISTRY_NAME`
+                      # (`api/blocks/huts/AbstractBlockMinecoloniesDefault.java:44`).
+                      # `core/blocks/BlockScarecrow.java:256` enregistre TROIS
+                      # proprietes ; le fichier n ecrit que les 4 cles `facing`, donc
+                      # `half` et `lantern` sont des jokers (`wildcards`) et les 4
+                      # cles couvrent les 16 etats.
+                      [P("half", HALF2), P("facing", FACING4), P("lantern", BOOL2)]),
     "blockhutplantationfield": ("BlockPlantationField.java:229",
                                 [P("facing", FACING4), P("mirror", BOOL2)]),
     "blockminecoloniesgrave": ("BlockMinecoloniesGrave.java:193",
@@ -302,9 +311,9 @@ def audit_modeles():
     for racine, _, fichiers in os.walk(os.path.join(base, "block")):
         blocs.extend(os.path.join(racine, f) for f in fichiers)
     items = [os.path.join(base, "item", f) for f in sorted(os.listdir(os.path.join(base, "item")))]
-    elements = rotationes = y_zero = 0
+    elements = rotationes = y_zero = z_zero = 0
     angles, axes = Counter(), Counter()
-    rescale = 0
+    rescale = []
     refs, distinct = 0, set()
     propres = 0
     references = 0
@@ -329,10 +338,12 @@ def audit_modeles():
             rotationes += 1
             angles[rotation.get("angle")] += 1
             axes[rotation.get("axis")] += 1
+            if rotation.get("angle") == 0:
+                z_zero += 1
             if rotation.get("axis") == "y" and rotation.get("angle") == 0:
                 y_zero += 1
             if rotation.get("rescale"):
-                rescale += 1
+                rescale.append((os.path.relpath(chemin, base), rotation.get("axis"), rotation.get("angle")))
     entetes = Counter()
     for chemin in items:
         entetes[load(chemin).get("parent", "<none>")] += 1
@@ -347,8 +358,11 @@ def audit_modeles():
     print("modeles d objet          :", len(items))
     print("elements                 :", elements)
     print("elements avec rotation   :", rotationes)
+    print("  dont angle=0 (no-op)   :", z_zero)
     print("  dont axis=y angle=0    :", y_zero)
-    print("  dont rescale           :", rescale)
+    print("  dont rescale           :", len(rescale))
+    for chemin, axe, angle in sorted(set(rescale)):
+        print("    rescale               :", chemin, "axis", axe, "angle", angle)
     print("angles                   :", dict(sorted(angles.items())))
     print("axes                     :", dict(axes))
     print("references de texture    :", refs + propres + references)

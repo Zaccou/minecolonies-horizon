@@ -2,15 +2,9 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
-    "B": {
-      "item": "minecraft:bow"
-    },
-    "T": {
-      "item": "structurize:sceptergold"
-    },
-    "X": {
-      "tag": "minecraft:planks"
-    }
+    "B": "minecraft:bow",
+    "T": "structurize:sceptergold",
+    "X": "#minecraft:planks"
   },
   "pattern": [
     "XTX",
@@ -19,7 +13,7 @@
   ],
   "result": {
     "count": 2,
-    "item": "minecolonies:blockhutguardtower"
+    "id": "minecolonies:blockhutguardtower"
   },
   "show_notification": true
 }

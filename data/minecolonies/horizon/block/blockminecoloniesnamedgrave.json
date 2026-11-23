@@ -1,0 +1,26 @@
+{
+  "template": "minecraft:oak_planks",
+  "properties": {
+    "hardness": 5.0,
+    "explosion_resistance": 1.0,
+    "requires_tool": false,
+    "sounds": "minecraft:stone",
+    "map_color": 11,
+    "occludes": false
+  },
+  "state_properties": {
+    "facing": {
+      "type": "enum",
+      "values": ["north", "south", "east", "west"]
+    }
+  },
+  "default_state": {
+    "facing": "north"
+  },
+  "shapes": {
+    "default": [[0.0, 0.0, 0.0, 1.0, 1.1, 1.0]]
+  },
+  "collision_shapes": {
+    "default": [[0.0, 0.0, 0.0, 1.0, 1.1, 1.0]]
+  }
+}

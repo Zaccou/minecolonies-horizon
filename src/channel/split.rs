@@ -1,7 +1,7 @@
 //! The splitter: one body too big for one payload, cut into fragments, and back.
 //!
 //! Java reference: `core/network/messages/splitting/SplitPacketMessage.java` (the
-//! fragment: five fields, `toBytes`/`fromBytes` at `:65-82`, the reassembly at
+//! fragment: five fields, `toBytes`/`fromBytes` at `:64-82`, the reassembly at
 //! `:85-153`) and `core/network/NetworkChannel.java` (the cut at `:434-479`, the
 //! counter at `:458`, the cache at `:82-85`).
 //!
@@ -26,10 +26,15 @@
 //!
 //! **Four things Java does that this does not, each because it loses a message.**
 //!
-//! 1. **An empty body is sent.** `handleSplitting`'s `while (currentIndex < data.length)`
-//!    (`:461`) never runs for a message that serialized to zero bytes, so the message
-//!    is silently *not sent*; [`Splitter::split`] emits one terminator fragment with an
-//!    empty payload, which reassembles to the empty body it started from.
+//! 1. **The body is what the message wrote, and nothing else.** `handleSplitting`
+//!    serializes into `Unpooled.buffer()` (`:444-446`) and then takes
+//!    `buffer.array()` (`:447`), which is the buffer's whole backing array — 256 bytes
+//!    for Netty's default capacity — so every message Java splits is padded with
+//!    whatever the writer never touched, and `data.length` is never 0. The port's body
+//!    is exactly the bytes the caller handed in, so an empty body is one terminator
+//!    whose payload is empty, and it reassembles to the empty body it started from
+//!    (Java's `while (currentIndex < data.length)`, `:461`, would send 256 zero bytes
+//!    for the same message).
 //! 2. **A gap is refused.** Java concatenates whatever reached the cache, sorted by
 //!    index (`SplitPacketMessage.java:103-107`) — a lost fragment yields a shorter body
 //!    that `fromBytes` decodes as garbage or throws on. [`Assembly::accept`] answers
@@ -105,14 +110,22 @@ impl Fragment {
         ])
     }
 
-    /// Reads a fragment, refusing the shapes a sender cannot legally produce: a
-    /// negative `communicationId` (Java's `-1` is "not set", `:26-41`), a negative or
-    /// oversized `packetIndex`, an inner id past [`u16::MAX`].
+    /// Reads a fragment, refusing the shapes a sender cannot legally produce: a negative
+    /// or oversized `packetIndex`, an inner id past [`u16::MAX`].
+    ///
+    /// **`communicationId` is read as any `i32`, because that is what it is on the
+    /// wire.** `writeVarInt` (`SplitPacketMessage.java:67`) bounds nothing and `fromBytes`
+    /// (`:77`) checks nothing, and the id comes from `AtomicInteger.getAndIncrement()`
+    /// (`NetworkChannel.java:458`), which wraps into the negative half after 2^31
+    /// messages. Java's `-1` (`:26`) is the value of a field that was never set, not a
+    /// wire constraint. Refusing negatives here would make [`Splitter`] cut a message its
+    /// own reader rejects, so the reader takes the full range and the index keeps the
+    /// refusal — an index only ever counts up from 0 (`NetworkChannel.java:456`, `:471`).
     pub fn from_compound(data: &Compound) -> Result<Fragment, Refusal> {
         let communication = common::int_of(data, KEY_COMMUNICATION)?;
         let index = common::int_of(data, KEY_INDEX)?;
         let inner = common::int_in(data, KEY_INNER, 0, i32::from(u16::MAX))?;
-        if communication < 0 || index < 0 || index as usize >= MAX_FRAGMENTS {
+        if index < 0 || index as usize >= MAX_FRAGMENTS {
             return Err(Refusal::BadFragment { communication, index });
         }
         Ok(Fragment {
@@ -362,8 +375,10 @@ mod tests {
 
     #[test]
     fn an_empty_body_still_becomes_one_fragment() {
-        // Java's `while (currentIndex < data.length)` (`NetworkChannel.java:461`) runs
-        // zero times here and the message is silently never sent.
+        // Java does not lose this message — `data` is `buffer.array()` (NetworkChannel.java:447),
+        // so its length is the buffer's capacity, never zero — but Java pads it with the 256
+        // zero bytes of Netty's default buffer. Here the body is the bytes the message wrote,
+        // and an empty one is one terminator carrying nothing.
         let mut splitter = Splitter::new();
         let fragments = splitter.split(STORY, &[]).expect("one fragment");
         assert_eq!(fragments.len(), 1);
@@ -426,14 +441,16 @@ mod tests {
             inner: STORY,
             body: vec![],
         };
-        for (communication, index) in [(-1, 0), (1, -1), (1, MAX_FRAGMENTS as i32)] {
+        // The index only ever counts up from 0 (`NetworkChannel.java:456`, `:471`), so a
+        // negative one is Java's unset `-1` (`SplitPacketMessage.java:31`) on the wire, and
+        // one past the port's cut bound names a fragment this port would never send.
+        for index in [-1, MAX_FRAGMENTS as i32] {
             let mut data = good.to_compound();
-            data.insert(KEY_COMMUNICATION.into(), common::int(communication));
             data.insert(KEY_INDEX.into(), common::int(index));
             assert_eq!(
                 Fragment::from_compound(&data).err(),
-                Some(Refusal::BadFragment { communication, index }),
-                "Java's -1 sentinel is not a wire value"
+                Some(Refusal::BadFragment { communication: 1, index }),
+                "Java's -1 index is not a wire value"
             );
         }
         let mut data = good.to_compound();
@@ -445,6 +462,60 @@ mod tests {
             Fragment::from_compound(&data).err(),
             Some(Refusal::Field(common::Refusal::Missing { key: KEY_PAYLOAD }))
         );
+    }
+
+    #[test]
+    fn a_wrapped_communication_id_is_a_legal_id_and_survives_the_round_trip() {
+        // `messageCounter.getAndIncrement()` (`NetworkChannel.java:458`) wraps at 2^31, and
+        // `writeVarInt` (`SplitPacketMessage.java:67`) writes the negative result; the peer
+        // caches it under that key like any other (`:92`). The splitter here wraps for the
+        // same reason, so its own reader must accept what it writes.
+        let mut splitter = Splitter { next: i32::MAX };
+        splitter.split(STORY, b"a").expect("one fragment");
+        let wrapped = splitter.split(STORY, b"b").expect("one fragment");
+        assert_eq!(wrapped[0].communication, i32::MIN, "the counter wrapped, as Java's does");
+        let written = wrapped[0].to_compound();
+        assert_eq!(Fragment::from_compound(&written), Ok(wrapped[0].clone()));
+
+        let mut assembly = Assembly::new();
+        assert_eq!(
+            assembly.accept(wrapped[0].clone()),
+            Ok(Some(Complete { id: STORY, body: b"b".to_vec() })),
+            "and the assembly reassembles it like any other message"
+        );
+    }
+
+    #[test]
+    fn the_chunk_size_is_java_s_number_and_it_is_ninety_percent_of_the_payload() {
+        // `final int max_packet_size = 943718; //This is 90% of max packet size.`
+        // (`NetworkChannel.java:451-452`). It is a number on the wire, so it is pinned
+        // rather than recomputed: a peer that sends Java's chunks must be cut the same way.
+        assert_eq!(MAX_CHUNK, 943_718, "NetworkChannel.java:452");
+        assert!(
+            MAX_CHUNK as u64 * 10 <= MAX_PAYLOAD * 9,
+            "at most 90% of the engine's payload bound"
+        );
+        assert!(
+            (MAX_CHUNK as u64 + 1) * 10 > MAX_PAYLOAD * 9,
+            "and the largest chunk that is"
+        );
+    }
+
+    #[test]
+    fn an_index_the_sender_cannot_produce_is_refused_by_the_assembly_too() {
+        // `from_compound` refuses these shapes, and `accept` refuses them again on a value
+        // a caller built by hand: the splitter counts `packetIndex` from 0 and adds one per
+        // fragment (`NetworkChannel.java:456`, `:471`).
+        let mut assembly = Assembly::new();
+        for index in [-1, MAX_FRAGMENTS as i32] {
+            assert_eq!(
+                assembly
+                    .accept(Fragment { communication: 3, index, terminator: false, inner: STORY, body: vec![1] })
+                    .err(),
+                Some(Refusal::BadFragment { communication: 3, index })
+            );
+        }
+        assert_eq!(assembly.open_count(), 0, "a refused fragment opens nothing");
     }
 
     #[test]

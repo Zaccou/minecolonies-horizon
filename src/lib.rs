@@ -3,9 +3,9 @@
 //! **One sentence.** A hut block that is placed, keeps its data, answers a
 //! right click, and a citizen that appears and walks.
 //!
-//! Five hooks (`block_entity`, `right_click_block`, `register_commands`,
-//! `run_mod_command`, `entity_join_level`), **no tick hook at all**, and no new
-//! API surface: every method this crate calls is declared in
+//! Six hooks (`block_entity`, `right_click_block`, `register_commands`,
+//! `run_mod_command`, `entity_join_level`, `finalize_spawn`), **no tick hook at
+//! all**, and no new API surface: every method this crate calls is declared in
 //! `crates/horizon-mod-vocab/src/host/`. Nothing here is written to
 //! `crates/`, and `cargo horizon-mod sdk diff` must stay empty.
 //!
@@ -57,6 +57,7 @@ pub mod commands;
 // qu elle n est pas resolue, pour que le depot compile. Le code est dans src/crafting/.
 pub mod crafting;
 pub mod entity;
+pub mod entity_mobs;
 pub mod events;
 pub mod founding;
 pub mod harness;
@@ -119,17 +120,84 @@ pub mod network_messages;
 pub mod entity_ai;
 pub mod entity_pathfinding;
 pub mod colony_requests;
+pub mod wire_commands;
+pub mod wire_persistence;
+pub mod wire_click;
+pub mod wire_tick;
+pub mod hook_placed;
+pub mod wire_founding;
 pub mod wiring;
+pub mod recipes_custom;
+pub mod crafter_recipes;
 #[cfg(test)]
 mod tests;
 
 use mod_api::{
-    EntityJoinLevelEvent, Flow, Hooks, HostSide, RegisterCommandsEvent, RegistrationContext,
-    Registrar, RightClickBlockEvent, RunModCommandEvent, ServerHost,
+    AttributeTooltip, EntityJoinLevelEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide,
+    RegisterCommandsEvent, RegistrationContext, Registrar, RightClickBlockEvent,
+    RunModCommandEvent, Sentiment, ServerHost,
 };
 
 /// The mod id of the package this code ships in (`horizon-mod.toml`).
 pub const MOD_ID: &str = "ported_minecolonies";
+
+/// The 36 raider types of the raid lot, by their **content entity type** id:
+/// the 18 raid types and their 18 camp twins, one
+/// `data/minecolonies/horizon/entity_type/<path>.json` each (measured: 36
+/// files, plus `citizen.json`). Read from that folder rather than rebuilt from
+/// `entity_mobs::types::KINDS`, and the two are the same 36 ids — the test
+/// `the_thirty_six_declared_ids_are_the_raider_table` pins them together, so a
+/// type added on one side cannot be left out of the other.
+///
+/// Full ids, not bare paths: `owned_declaration_id` prefixes a bare name with
+/// the **mod id** (`ported_minecolonies`), not with the `minecolonies`
+/// namespace this package declares
+/// (`horizon-mod-vocab/src/parts/owned_namespaces.rs:14-20`), exactly as for
+/// the attribute above.
+const RAIDER_ENTITY_TYPES: [&str; 36] = [
+    "minecolonies:amazon",
+    "minecolonies:amazonchief",
+    "minecolonies:amazonspearman",
+    "minecolonies:archerbarbarian",
+    "minecolonies:archermummy",
+    "minecolonies:archerpirate",
+    "minecolonies:barbarian",
+    "minecolonies:campamazon",
+    "minecolonies:campamazonchief",
+    "minecolonies:campamazonspearman",
+    "minecolonies:camparcherbarbarian",
+    "minecolonies:camparchermummy",
+    "minecolonies:camparcherpirate",
+    "minecolonies:campbarbarian",
+    "minecolonies:campchiefbarbarian",
+    "minecolonies:campchiefpirate",
+    "minecolonies:campdrownedarcherpirate",
+    "minecolonies:campdrownedchiefpirate",
+    "minecolonies:campdrownedpirate",
+    "minecolonies:campmummy",
+    "minecolonies:campnorsemenarcher",
+    "minecolonies:campnorsemenchief",
+    "minecolonies:camppharao",
+    "minecolonies:camppirate",
+    "minecolonies:campshieldmaiden",
+    "minecolonies:chiefbarbarian",
+    "minecolonies:chiefpirate",
+    "minecolonies:drownedarcherpirate",
+    "minecolonies:drownedchiefpirate",
+    "minecolonies:drownedpirate",
+    "minecolonies:mummy",
+    "minecolonies:norsemenarcher",
+    "minecolonies:norsemenchief",
+    "minecolonies:pharao",
+    "minecolonies:pirate",
+    "minecolonies:shieldmaiden",
+];
+
+/// What all 36 raider content files copy: `{"template": "minecraft:zombie"}`
+/// and nothing else (measured, the 36 files). A declared attribute set starts
+/// from the template's row, which is what the content row it replaces held
+/// too (`horizon-world/src/attributes/entity.rs:213-237`).
+const RAIDER_ENTITY_TEMPLATE: &str = "minecraft:zombie";
 
 /// The mod `#[horizon_mod]` subscribes to exactly the hooks it implements.
 #[derive(Default)]
@@ -137,16 +205,90 @@ pub struct Mod;
 
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
-    /// Declarations, once: the block entity type and the block that carries it,
-    /// its `BlockEntityPart`, and the block's container with the menu it opens.
+    /// Declarations, once: the raider damage attribute this mod owns and the 36
+    /// entity types that carry it, the block entity type and the block that
+    /// carries it, its `BlockEntityPart`, and the block's container with the menu
+    /// it opens.
     ///
-    /// Both names are **full registry names**: a bare name would be qualified
-    /// with the mod id (`ported_minecolonies`), not with the `minecolonies`
-    /// namespace this package declares
-    /// (`crates/horizon-mod-vocab/src/parts/owned_namespaces.rs:14-19`); the
+    /// The block names are **full registry names**: a bare name would be
+    /// qualified with the mod id (`ported_minecolonies`), not with the
+    /// `minecolonies` namespace this package declares
+    /// (`crates/horizon-mod-vocab/src/parts/owned_namespaces.rs:14-20`); the
     /// block itself is declared by
     /// `data/minecolonies/horizon/block/blockhutbuilder.json`.
+    ///
+    /// The attribute's path is full for the same reason, and it is not a
+    /// preference: `owned_declaration_id` only prefixes a name that has no `:`,
+    /// and with the mod id — so `"mc_mob_damage"` would declare
+    /// `ported_minecolonies:mc_mob_damage` and leave the id the raider lot
+    /// writes (`entity_mobs::spawn::ATTR_MOB_ATTACK_DAMAGE`) unregistered. A
+    /// full id in a namespace the manifest owns is accepted
+    /// (`horizon-mod-api/src/parts/owned_namespaces.rs:134-135`, where
+    /// `"porter:bare"` and `"legacy:pot"` are both what `owned_declaration_id`
+    /// answers).
     fn register(&self, registrar: &mut dyn Registrar, _cx: &RegistrationContext) {
+        // `api/entity/mobs/RaiderMobUtils.java:45` — `new RangedAttribute(
+        // "mc_mob_damage", 2.0, 1.0, 20)`, which Java registers in
+        // `Constants.MOD_ID`'s namespace. Every raider's spawn writes it
+        // (`entity_mobs::spawn::attributes`, third tuple, from
+        // `AbstractEntityMinecoloniesMonster.java:245`), and the engine refuses a
+        // write to an attribute no mod declared — which is what made
+        // `spawn_raiders` remove each raider it had just made. The three numbers
+        // are read from `entity_mobs::constants`, where each carries its line.
+        //
+        // `syncable = true`: Java leaves vanilla's `Attribute` field alone and
+        // never calls `setSyncable` on this `RangedAttribute`, whose 1.20.1
+        // default is `true`; `a verifier` for Horizon's 26.3.
+        // `Sentiment::Positive` is `Attribute.setSentiment`'s default, and a
+        // default `AttributeTooltip` is the plain `Ranged` reading a bare
+        // `RangedAttribute` gets (`horizon-mod-vocab/src/entity/types.rs:1489-1512`).
+        //
+        // `expect` rather than `RegistrationContext::refuse`: `register` answers
+        // nothing, and the file's own precedent for a declaration this mod cannot
+        // do without is `block_entity_part`'s `expect`. A refused declaration
+        // would also discard every other declaration of the mod, so a message
+        // naming the attribute is the more useful failure.
+        registrar
+            .declare_attribute(
+                entity_mobs::spawn::ATTR_MOB_ATTACK_DAMAGE,
+                entity_mobs::constants::MOB_ATTACK_DAMAGE_DEFAULT.v(),
+                entity_mobs::constants::MOB_ATTACK_DAMAGE_MIN.v(),
+                entity_mobs::constants::MOB_ATTACK_DAMAGE_MAX.v(),
+                true,
+                Sentiment::Positive,
+                AttributeTooltip::default(),
+            )
+            .expect("`minecolonies:mc_mob_damage` is declared once, in an owned namespace");
+        // `EntityAttributeCreationEvent`: the row of each raider's entity type
+        // (`core/MineColonies.java:222-258`, 36 `event.put(...)`, the same line
+        // for every type). A living type a **content** file declares has its
+        // template's row and no attribute of its own
+        // (`horizon-mod-vocab/src/parts/entity_attributes.rs:73-76`), and that
+        // file cannot add one: `mod_entity_row` refuses an attribute that is not
+        // already the template's (`horizon-client/src/mod_content/entity_sounds.rs:17-26`).
+        // This declaration is therefore the only way `minecolonies:mc_mob_damage`
+        // enters a raider's row, which is what `living_set_attribute_base`
+        // requires (`horizon-mod-vocab/src/host/living.rs:516-521`).
+        //
+        // It does not collide with the content row: the engine builds the row
+        // from the template plus these overrides and **replaces** the type's row
+        // (`horizon-world/src/attributes/entity.rs:213-237`, `:344-362`), which
+        // `EntityRowError` has no `Duplicate` case for (`:92-96`). The 36 files
+        // carry no `attributes` of their own, so nothing is dropped. The rest of
+        // the row stays the template's; the real values are written at spawn by
+        // `spawn_raiders` (`entity_mobs::spawn::attributes`), not here.
+        for path in RAIDER_ENTITY_TYPES {
+            registrar
+                .declare_entity_attributes(
+                    path,
+                    RAIDER_ENTITY_TEMPLATE,
+                    vec![(
+                        entity_mobs::spawn::ATTR_MOB_ATTACK_DAMAGE.to_owned(),
+                        entity_mobs::constants::MOB_ATTACK_DAMAGE_DEFAULT.v(),
+                    )],
+                )
+                .unwrap_or_else(|error| panic!("the attribute set of `{path}`: {error:?}"));
+        }
         let kind = registrar
             .block_entity_type(hut::TYPE_ID)
             .blocks(&[hut::BLOCK_ID])
@@ -196,5 +338,48 @@ impl Hooks for Mod {
         event: &mut EntityJoinLevelEvent<'_>,
     ) -> Flow {
         citizen::join(host, event)
+    }
+
+    /// A mob the game has just made, before it runs: Java's `finalizeSpawn`
+    /// (`api/entity/mobs/AbstractEntityMinecoloniesRaider.java:367-378`), which
+    /// equips a raider and touches **no** attribute. `entity_mobs::spawn::finalize`
+    /// keeps that split — the numbers arrive later, in `spawn_raiders`, on a mob
+    /// already in the level (Java's `:410`) — and answers `Continue` for every
+    /// kind that is not one of the 36 raiders
+    /// (`horizon-mod-vocab/src/entity/types.rs`, `types::from_identifier`).
+    ///
+    /// This listener is the only thing that equips a raider **the game** builds
+    /// (a natural spawn, `/summon`, a spawn egg): `spawn_raiders` equips the ones
+    /// it places itself. The host here is read-only, which is why the pirate
+    /// captain's coin cannot be drawn and `FALLBACK_PIRATE_ARMOUR` stands in
+    /// (`entity_mobs/MANQUANT.md`, M-12).
+    fn finalize_spawn(&self, host: &dyn Host, event: &mut FinalizeSpawnEvent<'_>) -> Flow {
+        entity_mobs::spawn::finalize(host, event)
+    }
+}
+
+#[cfg(test)]
+mod register_tests {
+    use super::{RAIDER_ENTITY_TEMPLATE, RAIDER_ENTITY_TYPES};
+
+    /// [`RAIDER_ENTITY_TYPES`] is the content folder's `ls`, and
+    /// `entity_mobs::types::KINDS` is the raider table: the two must name the
+    /// same 36 types, or a declaration would land on a type nothing spawns (and
+    /// a spawner's type would keep a row without `minecolonies:mc_mob_damage`).
+    #[test]
+    fn the_thirty_six_declared_ids_are_the_raider_table() {
+        let kinds = crate::entity_mobs::types::KINDS;
+        assert_eq!(RAIDER_ENTITY_TYPES.len(), kinds.len());
+        let mut declared: Vec<&str> = RAIDER_ENTITY_TYPES.to_vec();
+        declared.sort_unstable();
+        let mut from_table: Vec<String> = kinds
+            .iter()
+            .map(|kind| format!("{}:{}", crate::entity_mobs::types::NAMESPACE, kind.path))
+            .collect();
+        from_table.sort_unstable();
+        for (declared, table) in declared.iter().zip(&from_table) {
+            assert_eq!(*declared, table.as_str(), "the two tables disagree");
+        }
+        assert_eq!(RAIDER_ENTITY_TEMPLATE, "minecraft:zombie");
     }
 }

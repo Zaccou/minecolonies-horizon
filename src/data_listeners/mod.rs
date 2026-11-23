@@ -46,7 +46,7 @@
 //! recruit cost, a request already filed — survives untouched. The one place
 //! where the global table answers differently per colony is
 //! [`recruitment::band`]: the same nine tiers, a reachable slice that grows with
-//! the tavern's level, and that is where Java throws (`:100-101`).
+//! the tavern's level, and that is where Java throws (`:106-107`).
 
 pub mod citizen_names;
 pub mod crafter_recipes;
@@ -66,7 +66,7 @@ pub mod visitors;
 // exhaustive: three measured bodies, no fourth in the nine files
 pub enum Discipline {
     /// `store.clear()` **before** the loop (`CitizenNameListener.java:40`,
-    /// `CustomVisitorListener.java:87`, `ItemNbtListener.java:47`,
+    /// `CustomVisitorListener.java:76`, `ItemNbtListener.java:38`,
     /// `QuestJsonListener.java:101`).
     ///
     /// A refused entry costs the previous copy of the file it came from: it was
@@ -74,17 +74,26 @@ pub enum Discipline {
     /// use it.
     ClearFirst,
     /// A reset call that is part of the reload (`CustomRecipeManager.reset()` at
-    /// `CrafterRecipeListener.java:48`, `researchTree.reset()` at
+    /// `CrafterRecipeListener.java:42`, `researchTree.reset()` at
     /// `ResearchListener.java:568`).
     ///
     /// Mechanically the same cost as [`Discipline::ClearFirst`] on the store; the
     /// difference is that these two also own **derived** structures — the
     /// crafter-keyed index and the output index, the tree's branches and child
-    /// links — and the reset clears those too (`CustomRecipeManager.java:138-146`).
+    /// links — and the reset clears those too (`CustomRecipeManager.java:140-144`,
+    /// `GlobalResearchTree.java:181-206`).
+    ///
+    /// **The two resets are not at the same place, and that is a real difference.**
+    /// The recipe reset runs *before* the loop, so any exception leaves the store
+    /// empty. The research reset runs in the fourth phase, after every row has been
+    /// parsed: a file that is not a JSON object throws at `ResearchListener.java:200`
+    /// and the **old tree survives whole** — which is [`Discipline::BuildThenSwap`]'s
+    /// cost under this variant's name. [`load`] models the success path; the abort
+    /// path belongs to the caller (`MANQUANT.md` §9).
     ResetThenFill,
     /// A local table, built row by row, assigned at the end
-    /// (`DiseasesListener.java:180`, `StudyItemListener.java:148`,
-    /// `RecruitmentItemsListener.java:169`).
+    /// (`DiseasesListener.java:186`, `StudyItemListener.java:107`,
+    /// `RecruitmentItemsListener.java:158`).
     ///
     /// A refused row costs nothing. An **abort** costs the whole pack: Java's
     /// `return` leaves the loop and skips the assignment, so the previous table
@@ -113,9 +122,9 @@ impl Discipline {
 
 /// How the client learns the table.
 ///
-/// Three different contracts, all measured, and the difference matters: the
-/// client can re-refuse what it re-parses, but cannot re-refuse what it is handed
-/// whole.
+/// Three synced shapes plus the absence of one, all measured, and the difference
+/// matters: the client can re-refuse what it re-parses, but cannot re-refuse what
+/// it is handed whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: one of each shape exists in the nine files
 pub enum Sync {
@@ -124,11 +133,13 @@ pub enum Sync {
     None,
     /// The client is sent the **keys** and keeps its own copy
     /// (`ColonyView.java:316-317` writes `nameFileMap.size()` and its key set;
-    /// `CompatibilityManager.java:210-213` writes one entry per item).
+    /// `CompatibilityManager.java:210-213` writes one entry per item). The rows
+    /// themselves are never sent: the client's own pack supplies them, and only the
+    /// listing of ids crosses the wire.
     TableScan,
     /// The client is sent the parsed rows and rebuilds a table it cannot check
-    /// (`DiseasesListener.java:60-75` sends id, name, rarity and cures;
-    /// `:94-125` rebuilds without validating).
+    /// (`DiseasesListener.java:65-81` sends id, name, rarity and cures;
+    /// `:88-108` rebuilds without validating).
     ParsedRows,
     /// The client is sent the **raw JSON** and runs the listener again, refusals
     /// included (`QuestJsonListener.java:57-67` sends the bytes, `:73-82` calls
@@ -171,7 +182,7 @@ pub const LISTENERS: &[Listener] = &[
         store: "nameFileMap",
         feeds: "Colony.java:1949, by the colony's nameStyle",
         sync: Sync::TableScan,
-        source: "CitizenNameListener.java:38-50",
+        source: "CitizenNameListener.java:38-45",
     },
     Listener {
         class: "CrafterRecipeListener",
@@ -180,7 +191,7 @@ pub const LISTENERS: &[Listener] = &[
         store: "CustomRecipeManager.getInstance()",
         feeds: "AbstractCraftingBuildingModule.java:296, per crafter key",
         sync: Sync::ParsedRows,
-        source: "CrafterRecipeListener.java:33-49",
+        source: "CrafterRecipeListener.java:35-42",
     },
     Listener {
         class: "CustomVisitorListener",
@@ -189,7 +200,7 @@ pub const LISTENERS: &[Listener] = &[
         store: "visitorDataPack",
         feeds: "TavernBuildingModule.java:182, chanceCustomVisitors",
         sync: Sync::None,
-        source: "CustomVisitorListener.java:83-90",
+        source: "CustomVisitorListener.java:72-81",
     },
     Listener {
         class: "DiseasesListener",
@@ -198,7 +209,7 @@ pub const LISTENERS: &[Listener] = &[
         store: "DISEASES",
         feeds: "CitizenDiseaseHandler.java:112, at the roll",
         sync: Sync::ParsedRows,
-        source: "DiseasesListener.java:50, :137-181",
+        source: "DiseasesListener.java:50, :158-186",
     },
     Listener {
         class: "ItemNbtListener",
@@ -207,7 +218,7 @@ pub const LISTENERS: &[Listener] = &[
         store: "ItemStackUtils.CHECKED_NBT_KEYS",
         feeds: "ItemStackUtils.java:580, item comparison in every request",
         sync: Sync::TableScan,
-        source: "ItemNbtListener.java:38-50",
+        source: "ItemNbtListener.java:36-43",
     },
     Listener {
         class: "QuestJsonListener",
@@ -225,7 +236,7 @@ pub const LISTENERS: &[Listener] = &[
         store: "RECRUIT_COSTS",
         feeds: "TavernBuildingModule.java:196, per tavern level",
         sync: Sync::None,
-        source: "RecruitmentItemsListener.java:117-170",
+        source: "RecruitmentItemsListener.java:110-159",
     },
     Listener {
         class: "ResearchListener",
@@ -234,7 +245,7 @@ pub const LISTENERS: &[Listener] = &[
         store: "IGlobalResearchTree",
         feeds: "ResearchManager.java:38, and the university tree",
         sync: Sync::ParsedRows,
-        source: "ResearchListener.java:155-186",
+        source: "ResearchListener.java:158-186",
     },
     Listener {
         class: "StudyItemListener",
@@ -243,7 +254,7 @@ pub const LISTENERS: &[Listener] = &[
         store: "ACTIVE_LIST",
         feeds: "BuildingLibrary.java:53, EntityAIStudy.java:124",
         sync: Sync::None,
-        source: "StudyItemListener.java:60, :130-149",
+        source: "StudyItemListener.java:61, :85-107",
     },
 ];
 
@@ -277,8 +288,9 @@ pub enum Verdict<E, R> {
     /// The row is invalid: it is dropped **by name** and the loop carries on
     /// (`CitizenNameListener.java:84-87`, `:65-68` of `StudyItemListener`).
     Refuse(R),
-    /// Java's `return` inside `apply` (`DiseasesListener.java:145`,
-    /// `StudyItemListener.java:141`, `RecruitmentItemsListener.java:137`): the
+    /// Java's `return` inside `apply` (`DiseasesListener.java:163`,
+    /// `StudyItemListener.java:96`, and **two** in `RecruitmentItemsListener.java`:
+    /// the empty pack at `:118` and a non-object file at `:125`): the
     /// loop is abandoned, and whether the old table survives depends on the
     /// discipline.
     Stop(R),
@@ -290,7 +302,8 @@ pub enum Verdict<E, R> {
 pub struct Report<R> {
     /// The discipline the listener uses.
     pub discipline: Discipline,
-    /// The ids the store now holds, in pack order.
+    /// The ids the pack added to the store, in pack order — empty after an abort
+    /// under [`Discipline::BuildThenSwap`], where nothing is added at all.
     pub accepted: Vec<&'static str>,
     /// The rows dropped, each with its own name.
     pub refused: Vec<R>,
@@ -319,10 +332,18 @@ impl<R: Refused> Report<R> {
 
     /// Whether the table is the one it was before the reload.
     ///
-    /// Only possible under [`Discipline::BuildThenSwap`] and only after an abort:
-    /// the one path where Java loses nothing.
+    /// Exactly one path leaves it untouched: an abort under
+    /// [`Discipline::BuildThenSwap`], where Java never reaches the assignment
+    /// (`DiseasesListener.java:186`) and the fresh table is thrown away. Under the
+    /// other two disciplines the clear came first (`CitizenNameListener.java:40`),
+    /// so the only unchanged table is an empty one that stayed empty.
     pub fn unchanged(&self) -> bool {
-        self.after == self.before && self.accepted.len() == self.before
+        match self.discipline {
+            Discipline::BuildThenSwap => self.stopped.is_some(),
+            Discipline::ClearFirst | Discipline::ResetThenFill => {
+                self.before == 0 && self.accepted.is_empty()
+            }
+        }
     }
 }
 
@@ -337,7 +358,7 @@ impl<R: Refused> Report<R> {
 /// - [`Discipline::BuildThenSwap`] fills a fresh table and swaps it at the end.
 ///   A refusal costs nothing; a [`Verdict::Stop`] abandons the fresh table, so the
 ///   **old store survives whole** and every file after the bad one is dropped
-///   without a line of log (`RecruitmentItemsListener.java:134-138`: an empty pack
+///   without a line of log (`RecruitmentItemsListener.java:115-119`: an empty pack
 ///   keeps the previous one, by the same `return`).
 ///
 /// Rows are stored in pack order and a repeated id replaces the earlier row in
@@ -384,7 +405,8 @@ pub fn load<E, R: Refused>(
                 }
             }
             // Java assigns after the loop, so an abandoned loop assigns nothing
-            // (`DiseasesListener.java:180` is the only write to `DISEASES`).
+            // (`DiseasesListener.java:186` is the only write in `apply`; the
+            // client-side read is a second one, at `:107`).
             if stopped.is_none() {
                 *store = fresh;
                 accepted = fresh_ids;
@@ -485,6 +507,33 @@ mod tests {
         assert_eq!(report.stopped, Some(Why("c")));
         assert!(report.accepted.is_empty());
         assert_eq!((report.before, report.after), (2, 2));
+        // The one path that loses nothing: the assignment is never reached.
+        assert!(report.unchanged());
+    }
+
+    #[test]
+    fn a_clear_first_reload_that_replaces_every_row_is_not_unchanged() {
+        // Same size, same count, different rows: `unchanged` must not be fooled by
+        // the arithmetic. Java erased the old copy at `CitizenNameListener.java:40`
+        // before the new one was read.
+        let mut s = store();
+        let pack = vec![
+            ("a", Verdict::<i32, Why>::Keep(10)),
+            ("b", Verdict::Keep(20)),
+        ];
+        let report = load(Discipline::ClearFirst, pack, &mut s);
+        assert_eq!(s, vec![("a", 10), ("b", 20)]);
+        assert_eq!((report.before, report.after), (2, 2));
+        assert_eq!(report.accepted.len(), 2);
+        assert!(!report.unchanged());
+    }
+
+    #[test]
+    fn an_empty_clear_first_reload_leaves_an_empty_table_alone() {
+        let mut s: Vec<(&'static str, i32)> = Vec::new();
+        let pack: Vec<(&'static str, Verdict<i32, Why>)> = Vec::new();
+        let report = load(Discipline::ClearFirst, pack, &mut s);
+        assert!(report.unchanged());
     }
 
     #[test]

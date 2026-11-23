@@ -12,6 +12,27 @@
 //!
 //! The id of a variant is `append`'s business, not a pattern's (`:264-276`).
 //!
+//! # The shape written here is 26.3's, not the one Java's datagen produced
+//!
+//! Java writes the 1.20.1 form — `{"item": …}` for a key, `{"item": …}` for a
+//! result — and this port writes what the pinned engine reads, because a file in
+//! the old form loads and crafts nothing:
+//!
+//! | Slot | 1.20.1 | 26.3, written here | Read by |
+//! | --- | --- | --- | --- |
+//! | a shaped key | `{"item": "minecraft:x"}` | `"minecraft:x"` | `carry.rs:285-313`, `ingredient_parser.rs:144-150` |
+//! | a shaped key, by tag | `{"tag": "minecraft:planks"}` | `"#minecraft:planks"` | same |
+//! | a choice of two | `[{"item": a}, {"item": b}]` | `["a", "b"]` | same |
+//! | a result | `{"item": "x"}` | `{"id": "x"}` | `loot.rs:440-448` (`recipe_result_id`) |
+//! | a cooking `ingredient` | `{"item": "x"}` | `"x"` | same as a key |
+//! | a cooking `result` | `"x"` | `"x"` | `loot.rs:440-448`: a bare id is a stack of one |
+//!
+//! `recipe_result_id` says it in one sentence: a string, or an object's `id`, and
+//! « None for … the `item` key of older versions » (`loot.rs:443-444`). The
+//! delivered pack agrees — the 88 shaped and 46 shapeless files all carry
+//! `result.id`, and the 20 cooking files a bare `result` (measured on the pack,
+//! see [`crate::recipes_content`]).
+//!
 //! **The 78 recipes this module does not write** — counted on the pack, which
 //! carries 154 — are `buildOtherBlocks` (`:366-451`: 7 shaped, 2 shapeless),
 //! `buildOtherItems` (`:546-1108`: 22 shaped, 44 shapeless, and the scimitar's
@@ -149,19 +170,21 @@ pub const BUILD_TOOL: &str = "structurize:sceptergold";
 /// A shaped recipe of the `misc` category — the category of every recipe here,
 /// because `RecipeCategory.MISC` is what all eleven specials and all 47 huts pass.
 ///
-/// The **result is `id`'s block**; a recipe whose file id carries a suffix passes
-/// the base id here and renames the path, because Java's `1x2` variants suffix the
-/// *file* and not the result (`DefaultRecipeProvider.java:334`, `shaped(MISC, output, 2)`,
-/// and `:342`, `append(output, name)`).
+/// The **result is `id`'s block**, written as `{"id": …}` and never
+/// `{"item": …}` (`crates/horizon-world/src/loot.rs:440-448`: a stack names its
+/// `id`); a recipe whose file id carries a suffix passes the base id here and
+/// renames the path, because Java's `1x2` variants suffix the *file* and not the
+/// result (`DefaultRecipeProvider.java:334`, `shaped(MISC, output, 2)`, and
+/// `:342`, `append(output, name)`).
 pub fn shaped(id: &str, count: u32, pattern: [&str; 3], key: &[(&str, Input)]) -> File {
     let mut keys = Vec::new();
     for (symbol, input) in key {
         keys.push((*symbol, input_json(*input)));
     }
     let result = if count == 1 {
-        obj(vec![("item", s(&own(id)))])
+        obj(vec![("id", s(&own(id)))])
     } else {
-        obj(vec![("count", i(count as i64)), ("item", s(&own(id)))])
+        obj(vec![("count", i(count as i64)), ("id", s(&own(id)))])
     };
     File {
         path: recipe_path(id),
@@ -179,20 +202,20 @@ pub fn shaped(id: &str, count: u32, pattern: [&str; 3], key: &[(&str, Input)]) -
     }
 }
 
-/// One key of a shaped grid.
+/// One key of a shaped grid, in 26.3's form.
 ///
-/// A key is **an object** when the ingredient is one item or one tag, and an
-/// **array** when it is a choice (`Ingredient.of(hay_block, pumpkin)`,
-/// `DefaultRecipeProvider.java:175`): that is `Ingredient.toJson`, which writes
-/// the single case bare and only wraps in an array for the alternatives form.
+/// `Ingredient.toJson` writes `{"item": …}` / `{"tag": …}` in 1.20.1 and the
+/// engine reads `"id"` / `"#tag"` / `["id", …]` instead
+/// (`crates/horizon-port-pack/src/carry.rs:285-313` does exactly this rewrite;
+/// `crates/horizon-mod-vocab/src/__private/ingredient_parser.rs:144-150` is the
+/// reader). A choice (`Ingredient.of(hay_block, pumpkin)`,
+/// `DefaultRecipeProvider.java:175`) is the array form, one bare id per
+/// alternative — the delivered `blockhutfield.json` spells it that way.
 fn input_json(input: Input) -> Json {
     match input {
-        Input::Item(id) => obj(vec![("item", s(id))]),
-        Input::Tag(id) => obj(vec![("tag", s(id))]),
-        Input::Either(ids) => arr(ids
-            .iter()
-            .map(|id| obj(vec![("item", s(id))]))
-            .collect()),
+        Input::Item(id) => s(id),
+        Input::Tag(id) => s(&format!("#{id}")),
+        Input::Either(ids) => arr(ids.iter().map(|id| s(id)).collect()),
     }
 }
 
@@ -362,6 +385,13 @@ const METHODS: [(&str, &str, u32); 3] = [
 ];
 
 /// The 18 cooking recipes: six doughs × three methods.
+///
+/// A cooking recipe names one ingredient and one result, and 26.3 writes both as
+/// bare ids: `{"ingredient": {"item": "x"}, "result": "y"}` in 1.20.1 becomes
+/// `{"ingredient": "x", "result": "y"}` (`loot.rs:440-448` for the result;
+/// `carry.rs:285-313` for the ingredient). `category` stays a string, and
+/// `cookingtime` stays an integer while `experience` stays a float — the pack
+/// carries the two types apart (`recipe/baked_bread.json`: `300` and `0.35`).
 pub fn cooking_recipes() -> Vec<File> {
     let mut files = Vec::new();
     for (dough, result, experience, divisor) in DOUGHS {
@@ -374,7 +404,7 @@ pub fn cooking_recipes() -> Vec<File> {
                     ("category", s("food")),
                     ("cookingtime", i((base_time / divisor) as i64)),
                     ("experience", f(experience)),
-                    ("ingredient", obj(vec![("item", s(dough))])),
+                    ("ingredient", s(dough)),
                     ("result", s(result)),
                 ]),
             });
@@ -436,7 +466,11 @@ mod tests {
         assert!(miner["result"].get("count").is_none(), "one hut, no count key");
         let stone = pack.get("minecolonies/recipe/blockhutminerstone.json").unwrap();
         assert_eq!(stone["result"]["count"], i(2));
-        assert_eq!(stone["result"]["item"], s("minecolonies:blockhutminer"));
+        assert_eq!(stone["result"]["id"], s("minecolonies:blockhutminer"));
+        assert!(
+            stone["result"].get("item").is_none(),
+            "a stack names its `id`: `loot.rs:440-448` never reads `item`"
+        );
     }
 
     #[test]
@@ -468,6 +502,14 @@ mod tests {
         assert!(scarecrow["key"].get("T").is_none());
         let choice = &scarecrow["key"]["H"];
         assert_eq!(choice.as_array().map(|rows| rows.len()), Some(2));
+        // 26.3 writes a choice as a list of bare ids, not of `{"item": …}`
+        // objects (`carry.rs:285-313`).
+        let ids: Option<Vec<&str>> = choice.as_array().map(|rows| {
+            rows.iter()
+                .map(|row| row.as_str().expect("a 26.3 key is a bare string"))
+                .collect()
+        });
+        assert_eq!(ids, Some(vec!["minecraft:hay_block", "minecraft:pumpkin"]));
     }
 
     #[test]
@@ -475,8 +517,8 @@ mod tests {
         let pack = pack();
         let simple = pack.get("minecolonies/recipe/simplequarry.json").unwrap();
         let medium = pack.get("minecolonies/recipe/mediumquarry.json").unwrap();
-        assert_eq!(simple["key"]["D"]["item"], s("minecraft:iron_pickaxe"));
-        assert_eq!(medium["key"]["D"]["item"], s("minecraft:diamond_pickaxe"));
+        assert_eq!(simple["key"]["D"], s("minecraft:iron_pickaxe"));
+        assert_eq!(medium["key"]["D"], s("minecraft:diamond_pickaxe"));
         assert_eq!(simple["pattern"], medium["pattern"]);
     }
 
@@ -624,6 +666,6 @@ mod tests {
     fn the_warehouse_is_the_one_hut_that_costs_a_tag() {
         let pack = pack();
         let warehouse = pack.get("minecolonies/recipe/blockhutwarehouse.json").unwrap();
-        assert_eq!(warehouse["key"]["B"]["tag"], s("forge:chests"));
+        assert_eq!(warehouse["key"]["B"], s("#forge:chests"));
     }
 }

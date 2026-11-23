@@ -126,10 +126,40 @@ requête. `crate::requests` possède déjà la file ; c'est lui qui la créera.
 
 ---
 
-## 7. Ce que je n'ai pas pu vérifier
+## 7. Relecture de fidélité (17/11/2026) — rien de neuf côté SDK
+
+L'audit de fidélité (`RAPPORT_AUDIT.md`) a relu chaque règle contre le Java. Il **n'a trouvé
+aucun manque d'API nouveau** : les six entrées ci-dessus couvrent tout ce que les règles portées
+demandent. Deux points, en revanche, sont des limites du **port** et non du SDK — ils n'ont donc
+pas leur place dans une demande d'API, mais ils doivent être écrits :
+
+- **Le taux de tick n'est pas lisible depuis une action.** `waitingForSomething` fait
+  `delay -= getTickRate()` (`AbstractEntityAIBasic.java:509`), et `getTickRate()` est celui de
+  la machine. Une `Action` du port reçoit `(&mut F, S)` et n'a pas la machine : `worker.rs`
+  soustrait donc la constante `ENTITY_AI_TICKRATE` (5). Ne diverge que pour une machine
+  construite à un autre taux, ce que `JobAi` ne fait jamais.
+- **Un fait « il y a un `TileEntityBarrel` ici » n'a pas de source unique.** Le composter le
+  lit soit sur le bloc (`facts::Block::Barrel`), soit dans la liste de la hutte
+  (`ComposterFacts::barrels`). Java n'a qu'une source (`world.getBlockEntity`), mais un mod n'a
+  pas à exposer une lecture de block entity pour un fait que la hutte connaît déjà.
+- **`facts::Block` est partagé avec `crate::structures` et `crate::worldgen`.** Ajouter une
+  variante (ce que l'audit a fait pour `Water`) oblige les `match` **exhaustifs** d'en face à la
+  nommer : deux bras dans `src/structures/terrain.rs` (`:159`, `:189`) ont dû être élargis à
+  `Block::Air | Block::Water | Block::Fluid`. C'est le prix — faible, mais réel — d'une
+  énumération sans bras `_` : le compilateur force à décider, au lieu de laisser `Water` tomber
+  silencieusement dans « autre chose ».
+
+Rien de tout cela ne demande une méthode d'hôte : c'est de la modélisation interne.
+
+---
+
+## 8. Ce que je n'ai pas pu vérifier
 
 - **`cargo test` sur l'arbre entier** : à plusieurs reprises pendant la session, `src/jobs/kinds/mod.rs`
   puis `src/network/common.rs` (tests) étaient en cours d'écriture par d'autres agents et ne compilaient
   pas. Le module a donc été vérifié dans une crate isolée (`/tmp/ai-check` : `src/ai` + `src/jobs` +
   `src/citizens` + `src/building/kind.rs`, tous copiés verbatim) puis, quand l'arbre est revenu vert,
   par `cargo check --lib` dans le dépôt. Voir `RAPPORT.md` §7.
+- **La relecture de fidélité du 17/11/2026 n'a lancé aucune compilation** : le brief de la mission
+  l'interdisait explicitement (l'orchestrateur compile et renvoie les erreurs). Les corrections de
+  `RAPPORT_AUDIT.md` sont relues, pas exécutées ; c'est le prochain build qui tranche.

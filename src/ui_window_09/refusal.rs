@@ -7,7 +7,7 @@
 //! pas un `player.sendSystemMessage`, pas un `Component` de refus : elles désactivent un
 //! bouton (`WindowCrafting.java:170`), le rendent invisible (`:178`, `:187`,
 //! `WindowFurnaceCrafting.java:132`), ou sortent en silence (`WindowField.java:173`,
-//! `:181`, `:214`). [`Refusal::key`] répond donc `None` **quatorze fois sur quatorze**,
+//! `:181`, `:214`). [`Refusal::key`] répond donc `None` **treize fois sur treize**,
 //! et c'est un fait de ce groupe de fenêtres, pas un oubli : le seul texte que le joueur
 //! voit venir d'un de ces écrans est écrit par le **serveur**, dans
 //! `AddRemoveRecipeMessage.java:180` (`UNIQUE_KEY`, déjà portée par
@@ -15,7 +15,9 @@
 //! veut une phrase va la chercher là ; il ne doit pas se rabattre sur
 //! [`Refusal::name`], qui est un nom de code (`ui09.refusal.…`) et jamais une phrase.
 //!
-//! **Deux refus ne sont pas dans Java, et le disent** : [`Refusal::MatrixTooSmall`] et
+//! **Trois refus ne sont pas des branches de Java, et le disent** :
+//! [`Refusal::NoFurnaceInput`] refuse ce que Java lit puis envoie sans regarder
+//! (`WindowFurnaceCrafting.java:144`) ; [`Refusal::MatrixTooSmall`] et
 //! [`Refusal::FieldSizeDivideByZero`] remplacent deux exceptions — `IndexOutOfBounds`
 //! et `ArithmeticException` — que Java laisse échapper du client. Le port refuse au lieu
 //! de planter, et ne fait pas semblant que c'était une branche.

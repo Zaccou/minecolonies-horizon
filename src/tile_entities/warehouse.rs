@@ -1,13 +1,14 @@
 //! L'entrepôt : où ranger un objet, et ce qu'il annonce quand il n'y a plus de place.
 //!
-//! Référence Java : `core/tileentities/TileEntityWareHouse.java` (277 lignes) sur
-//! `api/tileentities/AbstractTileEntityWareHouse.java` (86 lignes).
+//! Référence Java : `core/tileentities/TileEntityWareHouse.java` (270 lignes) sur
+//! `api/tileentities/AbstractTileEntityWareHouse.java` (78 lignes).
 //!
 //! **C'est une hutte de bâtiment, plus une recherche.** La classe Java étend
-//! `TileEntityColonyBuilding` (`:234`) : elle hérite du rattachement, du schéma
-//! et de l'accès, et ce fichier n'en reprend rien — les règles communes sont
-//! dans [`super::building`], et [`Warehouse`] ne porte que ce que l'entrepôt
-//! ajoute : ses racks, et son compteur de messages.
+//! `AbstractTileEntityWareHouse` (`TileEntityWareHouse.java:28`), qui étend
+//! `TileEntityColonyBuilding` (`AbstractTileEntityWareHouse.java:15`) : elle
+//! hérite du rattachement, du schéma et de l'accès, et ce fichier n'en reprend
+//! rien — les règles communes sont dans [`super::building`], et [`Warehouse`] ne
+//! porte que ce que l'entrepôt ajoute : ses racks, et son compteur de messages.
 //!
 //! **La recherche regarde les racks de SON bâtiment.** Java parcourt
 //! `getBuilding().getContainers()` (`:47`, `:77`, `:109`) ; le port prend la
@@ -16,7 +17,7 @@
 //! Java (`WorldUtil.isBlockLoaded`, `:49`) : le port ne peut pas le savoir, et
 //! l'appelant ne met pas dans la liste un rack qu'il n'a pas lu.
 //!
-//! **Le choix d'un rack a trois étages** (`getRackForStack`, `:178-186`) : même
+//! **Le choix d'un rack a trois étages** (`getRackForStack`, `:173-185`) : même
 //! objet et une place libre, puis objet « similaire », puis le rack le plus vide.
 //! Le deuxième étage est `hasSimilarStack` (`:240-264`), qui compare un **onglet
 //! créatif** — un registre du jeu que le SDK n'expose pas : il est sauté, et
@@ -86,7 +87,7 @@ impl Warehouse {
     }
 
     /// La valeur posée par l'ouverture d'un entrepôt : `inWarehouse = true`
-    /// (`:39`). Elle vit dans le rack (`super::rack::Rack::set_in_warehouse`) ;
+    /// (`:38`). Elle vit dans le rack (`super::rack::Rack::set_in_warehouse`) ;
     /// cette fonction la nomme pour que l'appelant n'ait pas à la deviner.
     pub fn shelves_are_in_warehouse() -> bool {
         true
@@ -149,7 +150,7 @@ pub fn can_supply(shelves: &[Shelf<'_>], item: &ItemName, count: u32, left_over:
 }
 
 /// Les objets qui passent `predicate`, avec la position du rack qui les tient
-/// (`getMatchingItemStacksInWarehouse`, `:105-126`) : un rack vide, ou dont
+/// (`getMatchingItemStacksInWarehouse`, `:103-125`) : un rack vide, ou dont
 /// aucun objet ne passe, ne rend rien.
 pub fn matching(shelves: &[Shelf<'_>], predicate: impl Fn(&ItemName) -> bool) -> Vec<(ItemName, Pos)> {
     let mut found = Vec::new();
@@ -169,12 +170,12 @@ pub fn matching(shelves: &[Shelf<'_>], predicate: impl Fn(&ItemName) -> bool) ->
     found
 }
 
-/// Où ranger `item` (`getRackForStack`, `:178-186`) : le premier rack qui en tient
+/// Où ranger `item` (`getRackForStack`, `:173-185`) : le premier rack qui en tient
 /// déjà et a une place libre, sinon le rack le plus vide.
 ///
-/// L'étage « objet similaire » de Java (`:181-183`) est sauté : il demande
+/// L'étage « objet similaire » de Java (`:176-184`) est sauté : il demande
 /// l'onglet créatif du registre. [`most_empty`] rend le premier rack vide s'il y
-/// en a un, comme `searchMostEmptyRack` (`:246-271`).
+/// en a un, comme `searchMostEmptyRack` (`:246-269`).
 pub fn rack_for(shelves: &[Shelf<'_>], item: &ItemName) -> Option<Pos> {
     if let Some((at, _)) = shelves
         .iter()
@@ -185,7 +186,7 @@ pub fn rack_for(shelves: &[Shelf<'_>], item: &ItemName) -> Option<Pos> {
     most_empty(shelves)
 }
 
-/// Le rack le plus vide (`searchMostEmptyRack`, `:246-271`) : **le premier rack
+/// Le rack le plus vide (`searchMostEmptyRack`, `:246-269`) : **le premier rack
 /// vide** s'il y en a un — Java rend tout de suite (`:255-258`) —, sinon celui
 /// qui a le plus de slots libres, et `None` si aucun n'en a.
 pub fn most_empty(shelves: &[Shelf<'_>]) -> Option<Pos> {

@@ -8,7 +8,7 @@
 //! **What a sequence proves, and what it does not.** The order and the branching are
 //! Java's. The *timing* is not: `setDelay(1200)` (`EntityAIWorkResearcher.java:103`) is
 //! spent by the base class's `waitingForSomething`
-//! (`AbstractEntityAIBasic.java:496-517`), which belongs to `crate::ai::worker`'s table
+//! (`AbstractEntityAIBasic.java:497-517`), which belongs to `crate::ai::worker`'s table
 //! and cannot live inside this machine (see `MANQUANT.md` §1). So a loop here is faster
 //! than a loop in the game by exactly the delay the base table would have burned, and
 //! the scenarios assert the delay *value* instead — a caller that ticks both machines
@@ -455,7 +455,7 @@ fn no_scenario_falls_into_a_trap_state() {
 #[test]
 fn the_researcher_sets_a_one_minute_delay_the_base_table_owns() {
     // `EntityAIWorkResearcher.java:103` — `setDelay(STUDY_DELAY)`. The machine records it;
-    // `AbstractEntityAIBasic.waitingForSomething` (`:496-517`) is what spends it, and that
+    // `AbstractEntityAIBasic.waitingForSomething` (`:497-517`) is what spends it, and that
     // is `crate::ai::worker`'s table (see `MANQUANT.md` §1). A caller that ticks both gets
     // one pass per minute; this test pins the number the caller must respect.
     let mut ai = EduAi::new(EducationTrade::Researcher);

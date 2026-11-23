@@ -5,7 +5,7 @@
 //! `accelerateFurnaces` (`:120-142`), `getExtendedCount` (`:144-172`),
 //! `addFuelToFurnace` (`:178-219`), `retrieveProductFromFurnace` (`:227-277`),
 //! `retrieveUnrelatedProductFromFurnace` (`:285-320`), `fillUpFurnace` (`:327-424`)
-//! et `executeCraftingAction` (`:426-500`). Les sept sélecteurs de four sont
+//! et `executeCraftingAction` (`:426-500`). Les huit fonctions de four sont
 //! `getEmptyFurnaceWithFuel` (`:508-525`), `getFurnaceWithoutFuel` (`:531-542`),
 //! `getFurnaceToRetrieveOutputFrom` (`:551-575`),
 //! `getFurnaceToRetrieveUnrelatedInputFrom` (`:581-602`), `extractFromFurnaceSlot`
@@ -37,6 +37,11 @@
 //! renvoie l'état correspondant ; le premier qui répond non passe au suivant.
 //! [`execute_crafting_action`] est cette liste, dans cet ordre.
 //!
+//! **Le bloc mort ne coupe pas la liste.** Le sélecteur d'intrus (`:581-602`) retire
+//! du module un bloc qui n'est plus un four (`:595-599`) puis rend `null` : Java
+//! continue alors vers `:477`, il ne renvoie pas `START_WORKING`. Le port pose la
+//! position dans `dropped_from_module` et continue.
+//!
 //! ## Ce qui est un fait et ce qui est une écriture
 //!
 //! `walkToWorkPos(furnacePos)` (`:198`, `:241`, `:302`, `:367`) est un appel d'hôte :
@@ -50,7 +55,7 @@
 use crate::ai::{Action, Blocking, Machine, Transition};
 use crate::ai_build::work_time;
 
-use super::facts::{Recipe, SmelterFacts, STACKSIZE, TICKS_SECOND};
+use super::facts::{Recipe, SmelterFacts, Unrelated, STACKSIZE, TICKS_SECOND};
 use super::state::{
     self, Decision, Need, NeedItem, Scene, TradeRefusal, Transfer, WorkState, FURNACE_IDLE,
     FURNACE_RATE, SLOW_FURNACE_RATE,
@@ -136,29 +141,39 @@ pub fn register_events(machine: &mut Machine<WorkState, Scene>) {
     ));
 }
 
-/// `checkForLeftOvers` (`:89-98`) : y a-t-il un four qui fond autre chose que la
-/// recette en cours ?
+/// `checkForLeftOvers` (`:89-98`) : le sélecteur d'intrus a-t-il quelque chose à faire ?
+///
+/// Java appelle `getFurnaceToRetrieveUnrelatedInputFrom()` **dans** la fonction
+/// (`:91`) : la suppression d'un bloc mort (`:597`) est un effet de bord de
+/// l'appel, pas de la réponse. Le prédicat du port ne peut pas écrire, donc il rend
+/// vrai aussi pour [`Unrelated::Stale`] et c'est [`take_left_overs`] qui retire le
+/// bloc — sans changer d'état, comme Java qui rend `false` après la suppression.
 fn has_left_overs(scene: &Scene, _: WorkState) -> bool {
+    let input = scene.recipe_input().cloned();
     let Some(smelter) = scene.job.smelter() else {
         return false;
     };
-    smelter
-        .unrelated_input(scene.recipe_input())
-        .is_some()
+    smelter.scan_unrelated_input(input.as_ref()) != Unrelated::None
 }
 
 /// La même question, et cette fois la réponse devient `furnacePos` (`:95`).
 fn take_left_overs(scene: &mut Scene, _: WorkState) -> Option<WorkState> {
+    let input = scene.recipe_input().cloned();
     let found = scene
         .job
         .smelter()
-        .and_then(|smelter| smelter.unrelated_input(scene.recipe_input()));
+        .map(|smelter| smelter.scan_unrelated_input(input.as_ref()));
     match found {
-        Some(at) => {
+        Some(Unrelated::Found(at)) => {
             scene.memory.furnace_pos = Some(at); // `:95`
             Some(WorkState::RetrievingUnrelatedProduct)
         }
-        None => None,
+        // `:595-599` — le bloc quitte le module, et `:97` rend `false` : pas d'état.
+        Some(Unrelated::Stale(at)) => {
+            scene.memory.dropped_from_module = Some(at);
+            None
+        }
+        _ => None,
     }
 }
 
@@ -170,23 +185,25 @@ fn take_left_overs(scene: &mut Scene, _: WorkState) -> Option<WorkState> {
 /// [`TradeMemory::fuel_request_made`](super::state::TradeMemory::fuel_request_made) et
 /// laisse l'appelant la créer. La règle rend `false` dans tous les cas (`:114`).
 fn check_furnace_fuel(scene: &mut Scene, _: WorkState) -> Option<WorkState> {
-    let (carries, in_building, open, size) = match scene.job.smelter() {
+    let (fuels, carries, in_building, open, size) = match scene.job.smelter() {
         Some(smelter) => {
             let fuels = smelter.active_fuels(scene.memory.recipe.as_ref());
             (
+                fuels.clone(),
                 smelter.carries_fuel(&fuels),
                 smelter.building_fuel(&fuels),
                 smelter.open_fuel_request,
                 smelter.fuel_request_size(),
             )
         }
-        None => (true, 1, true, 0),
+        None => (Vec::new(), true, 1, true, 0),
     };
     if !carries && in_building < 1 && !open {
         // `:111` — `new StackList(possibleFuels, REQUESTS_TYPE_BURNABLE, STACKSIZE *
-        // furnaces.size(), 1)`.
+        // furnaces.size(), 1)` : la liste des carburants **autorisés** part avec la
+        // demande, ce n'est pas une demande vide.
         scene.memory.fuel_request_made = true;
-        scene.memory.needed = Some(Need::fuel(Vec::new(), size));
+        scene.memory.needed = Some(Need::fuel(fuels, size));
     }
     None // `:114` — `return false`
 }
@@ -213,7 +230,8 @@ fn accelerate_furnaces(scene: &mut Scene, _: WorkState) -> Option<WorkState> {
 
 /// `executeCraftingAction` (`:426-500`) — la porte d'entrée de toute la table du four.
 ///
-/// Les huit tests sont ceux de Java, dans l'ordre, et chacun nomme son refus.
+/// Les tests sont ceux de Java, dans l'ordre, et chacun nomme son refus — sauf le
+/// retrait d'un bloc mort (`:595-599`), qui ne fait que continuer la liste.
 pub fn execute_crafting_action(scene: &mut Scene) -> Decision {
     let Some(recipe) = scene.memory.recipe.clone() else {
         // `:429-432`
@@ -236,12 +254,6 @@ pub fn execute_crafting_action(scene: &mut Scene) -> Decision {
         scene.memory.delay = Some(crate::ai::worker::STANDARD_DELAY); // `:446`
         return Decision::go(FURNACE_IDLE).because(TradeRefusal::NoFurnaces);
     }
-    // Le sélecteur d'intrus de `:581-602` retire du module un bloc qui n'est plus un
-    // four. C'est une écriture sur le bâtiment, donc une sortie, pas un transfert.
-    if let Some(stale) = smelter.stale() {
-        scene.memory.dropped_from_module = Some(stale); // `:597`
-        return Decision::go(FURNACE_IDLE).because(TradeRefusal::StaleFurnace);
-    }
     // `:450-453`
     if !smelter.all_loaded() {
         return Decision::go(FURNACE_IDLE).because(TradeRefusal::FurnacesNotLoaded);
@@ -256,10 +268,17 @@ pub fn execute_crafting_action(scene: &mut Scene) -> Decision {
         scene.memory.furnace_pos = Some(at);
         return Decision::go(WorkState::RetrievingEndProduct);
     }
-    // `:471-475`
-    if let Some(at) = smelter.unrelated_input(Some(&recipe.input)) {
-        scene.memory.furnace_pos = Some(at);
-        return Decision::go(WorkState::RetrievingUnrelatedProduct);
+    // `:471-475` — `getFurnaceToRetrieveUnrelatedInputFrom()`. Le sélecteur retire du
+    // module un bloc qui n'est plus un four (`:595-599`) **et rend `null`** : Java ne
+    // s'arrête pas là, il passe au test suivant (`:477`). Le port fait pareil, et
+    // c'est `dropped_from_module` qui porte la suppression.
+    match smelter.scan_unrelated_input(Some(&recipe.input)) {
+        Unrelated::Found(at) => {
+            scene.memory.furnace_pos = Some(at);
+            return Decision::go(WorkState::RetrievingUnrelatedProduct);
+        }
+        Unrelated::Stale(at) => scene.memory.dropped_from_module = Some(at), // `:597`
+        Unrelated::None => {}
     }
     // `:477-484` — `> 1` dans le bâtiment **ou** au moins un dans l'inventaire.
     let fuels = smelter.allowed().to_vec();
@@ -314,6 +333,11 @@ pub fn retrieve_product(scene: &mut Scene) -> WorkState {
     // n'a pas de slot à écrire : le fait « la sortie est là » **est** l'extraction, et
     // c'est ce que la mémoire enregistre.
     let count = result.count;
+    // `:609-624` — `extractFromFurnaceSlot(furnace, RESULT_SLOT)` : l'expérience est
+    // donnée dès que l'extraction du **slot de sortie** réussit, que l'item soit la
+    // sortie de la recette ou une sortie secondaire. Elle est donc avant le test
+    // d'identité, pas dedans.
+    scene.memory.experience += BASE_XP_GAIN; // `:622`
     if count > 0 {
         if result.key == recipe.output {
             // `:253-258` — `currentRequest.addDelivery(requestStack)`.
@@ -322,7 +346,6 @@ pub fn retrieve_product(scene: &mut Scene) -> WorkState {
             if scene.memory.max_crafting_count == 0 {
                 scene.memory.max_crafting_count = scene.craft.request_count; // `:260-263`
             }
-            scene.memory.experience += BASE_XP_GAIN; // `:622`
             if scene.memory.craft_counter >= scene.memory.max_crafting_count {
                 let decision = state::finalize_crafting_task(scene); // `:264-267`
                 scene.memory.refusal = decision.refusal;
@@ -633,9 +656,11 @@ mod tests {
         assert_eq!(scene.memory.delay, Some(crate::ai::worker::STANDARD_DELAY));
     }
 
-    /// `:595-599` : un bloc qui n'est plus un four sort du module.
+    /// `:595-599` : un bloc qui n'est plus un four sort du module, **et la passe
+    /// continue** — Java rend `null` après la suppression, donc `executeCraftingAction`
+    /// enchaîne sur `:477` au lieu de s'arrêter.
     #[test]
-    fn a_stale_block_leaves_the_module() {
+    fn a_stale_block_leaves_the_module_without_stopping_the_pass() {
         let mut scene = cooking();
         scene.job = crate::ai_work_02::facts::TradeJob::chef(SmelterFacts {
             furnaces: vec![Furnace::new(Pos::new(3, 64, 3)).not_a_furnace()],
@@ -643,8 +668,14 @@ mod tests {
             ..SmelterFacts::default()
         });
         let decision = execute_crafting_action(&mut scene);
-        assert_eq!(decision.refusal, Some(TradeRefusal::StaleFurnace));
         assert_eq!(scene.memory.dropped_from_module, Some(Pos::new(3, 64, 3)));
+        assert_eq!(
+            decision.next,
+            Some(FURNACE_IDLE),
+            "AbstractEntityAIRequestSmelter.java:471-499 — le sélecteur rend null, la \
+             liste des tests continue jusqu'à :499"
+        );
+        assert_eq!(decision.refusal, None, ":595-599 ne nomme aucun refus");
     }
 
     /// `:450-453` : un chunk déchargé suffit à refuser le passage.
@@ -847,6 +878,49 @@ mod tests {
             scene.memory.secondary_outputs,
             vec![(key("minecraft:gold_ingot"), 2)],
             ":271"
+        );
+        assert_eq!(
+            scene.memory.experience, BASE_XP_GAIN,
+            ":618-624 — l'expérience vient du slot de sortie, pas de l'identité de l'item"
+        );
+    }
+
+    /// `:581-602` : le sélecteur s'arrête au premier bloc qui n'est plus un four et
+    /// rend `null`, donc un intrus placé **derrière** ce bloc n'est pas vu sur ce
+    /// passage.
+    #[test]
+    fn a_stale_block_hides_the_intruders_behind_it() {
+        let facts = SmelterFacts {
+            furnaces: vec![
+                Furnace::new(Pos::new(0, 64, 0)).not_a_furnace(),
+                Furnace::new(Pos::new(1, 64, 0))
+                    .with_smeltable(Slot::new(key("minecraft:gold_ore"), 2)),
+            ],
+            ..SmelterFacts::default()
+        };
+        assert_eq!(
+            facts.scan_unrelated_input(Some(&key("minecraft:iron_ore"))),
+            Unrelated::Stale(Pos::new(0, 64, 0)),
+            ":595-599 — la boucle s'arrête là"
+        );
+
+        let clean = SmelterFacts {
+            furnaces: vec![
+                Furnace::new(Pos::new(0, 64, 0)),
+                Furnace::new(Pos::new(1, 64, 0))
+                    .with_smeltable(Slot::new(key("minecraft:gold_ore"), 2)),
+            ],
+            ..SmelterFacts::default()
+        };
+        assert_eq!(
+            clean.scan_unrelated_input(Some(&key("minecraft:iron_ore"))),
+            Unrelated::Found(Pos::new(1, 64, 0)),
+            ":590"
+        );
+        assert_eq!(
+            clean.scan_unrelated_input(None),
+            Unrelated::Found(Pos::new(1, 64, 0)),
+            ":589 — sans recette, tout contenu est un intrus"
         );
     }
 
@@ -1119,6 +1193,14 @@ mod tests {
         });
         check_furnace_fuel(&mut scene, WorkState::FillUpFurnaces);
         assert!(scene.memory.fuel_request_made);
+        assert_eq!(
+            scene.memory.needed,
+            Some(Need {
+                item: NeedItem::AnyFuel(vec![key("minecraft:coal")]),
+                count: STACKSIZE, // `:111` — `STACKSIZE * furnaces.size()`, un four
+            }),
+            ":111 — la `StackList` part avec la liste des carburants, pas vide"
+        );
 
         let mut already = cooking();
         already.job = crate::ai_work_02::facts::TradeJob::chef(SmelterFacts {

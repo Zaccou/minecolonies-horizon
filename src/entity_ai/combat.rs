@@ -26,6 +26,33 @@
 //! **Twenty seconds without sight ends the chase** (`STOP_PERSECUTION_AFTER`,
 //! `:28`), and so does a threat level below 5 after a failed path (`:89-94`): a
 //! guard forgets what it cannot reach.
+//!
+//! ## The guard and the raider run the same two goals, on two different answers
+//!
+//! `TargetAI` and `AttackMoveAI` are shared: a knight's `MeleeCombatAI` and a
+//! barbarian's `RaiderMeleeAI` both extend `AttackMoveAI` (`MeleeCombatAI.java:66`,
+//! `RaiderMeleeAI.java:30`), and both read the **same** `ThreatTable` — it is the
+//! carrier's, `EntityCitizen.java:224` on one side and
+//! `AbstractEntityMinecoloniesMonster.java:76` on the other. What differs is only
+//! the three hooks, and they differ on every one of them:
+//!
+//! | Hook | Guard (`MeleeCombatAI` / `RangeCombatAI`) | Raider (`RaiderMeleeAI` / `RaiderRangedAI`) |
+//! | --- | --- | --- |
+//! | `isAttackableTarget` | colony monster registry minus the hut's hostile list, hostile/permitted players, foreign citizens attacking the colony (`AbstractEntityAIGuard.java:811-847`) | the `raider_targets` tag or a non-creative, non-spectator player (`RaiderMeleeAI.java:80-84`, `RaiderRangedAI.java:198-202`) |
+//! | `isWithinPersecutionDistance` | measured from the **task reference point** — the post, the last patrol action or the followed player — plus the attack reach, squared (`AbstractEntityAIGuard.java:728-750`) | measured from the raider's own block, `64²` (`MAX_MELEE_RAIDER_PERSECUTION_DISTANCE`, `RaiderConstants.java:74`, `RaiderMeleeAI.java:87-90`), `80²` for an archer (`:75`, `RaiderRangedAI.java:205-208`) |
+//! | `getSearchRange` | 16 (`MeleeCombatAI.java:427-430`, `TargetAI.java:218-221`) | **0** (`RaiderMeleeAI.java:92-96`): `getSearchArea` collapses, so a raider only ever targets what its camp or a blow put in its table |
+//!
+//! The rest is guard-only, and is not in this module: `shouldSleep`, `shouldFlee`,
+//! `regen`, `wakeUpGuard`, the four patrol tasks (`guard.rs`), and the ten extra
+//! combat overrides (shield, whirlwind, taunt, marksman true damage). A raider has
+//! neither a hut nor a research tree, so a raider that runs is a raider that
+//! despawns (`RaiderConstants.java:36`).
+//!
+//! **The raider's own AI is not ported here.** `core/entity/mobs/aitasks/` is
+//! `entity_mobs`' territory, and that module currently carries constants and
+//! statistics only (`src/entity_mobs/GAP_RAIDS.md`). This module owns the shared
+//! half and the guard's half; the raider's three hooks are named above so whoever
+//! takes that module does not have to re-derive them.
 
 use crate::ai::facts::Pos;
 use crate::ai::state::{Machine, Transition, ENTITY_AI_TICKRATE};
@@ -147,15 +174,31 @@ pub struct Scene {
     pub woke_comrades: bool,
     /// `onTargetDied` ran (`TargetAI.java:56-60`).
     pub died: bool,
+    /// The entities the caller must feed to the carrier's table with
+    /// `addThreat(entity, 0)` (`TargetAI.java:164`), in the order of the scan.
+    /// Filled by [`search_nearby_target`], drained by the caller.
+    pub notify: Vec<Pos>,
     /// `user.swing(MAIN_HAND)` — the caller's to perform, recorded so a test can
     /// see that the attack fired.
     pub swung: bool,
+    /// `user.getThreatTable().markInvalidTarget()` (`TargetAI.java:126`): the caller
+    /// must park the current entry of the carrier's table at `-1`. Set by
+    /// [`reset_target`], and only when the AI actually held a target — Java returns
+    /// early on `target == null` (`:111-114`), so an entry the AI never adopted is
+    /// left alone and simply gets re-read (and re-refused) every five ticks.
+    pub marks_invalid: bool,
 }
 
 /// `isEntityValidTarget` (`TargetAI.java:91-104`).
 ///
 /// Order matters: self/dead/fake/out-of-range first, then "who hurt me last", then
 /// the guard's own `isAttackableTarget`.
+///
+/// `target == user` (`:93`) is an **identity** test in Java. The port only has block
+/// positions here, so it answers "same block as the carrier": exact for a corpse or
+/// a mob standing elsewhere, wrong for an enemy sharing the carrier's block. Adding
+/// an id means carrying an `EntityId` through [`CombatFacts`]; it is not done, and
+/// this is the one place the shortcut can bite.
 pub fn is_entity_valid_target(facts: &CombatFacts, target: &Threat) -> bool {
     if !target.alive || target.pos == facts.at || facts.fake_player {
         return false;
@@ -173,19 +216,19 @@ pub fn is_entity_valid_target(facts: &CombatFacts, target: &Threat) -> bool {
 ///
 /// A dead target is reported to `onTargetDied` *before* the table is read, and a
 /// threat entry that is no longer valid resets the target rather than being skipped.
+///
+/// The death is `!target.isAlive()` on the **held** entity (`:56`) — not "the
+/// target left the threat table". The port read liveness off the table's current
+/// entry, so a target that merely went stale (`ThreatTable.java:183`) or was parked
+/// (`:249`) was reported as killed, and `onTargetDied` awards experience and a
+/// kill statistic (`MeleeCombatAI.java:435-441`). [`CombatFacts::target_alive`] is
+/// now the caller's plain answer to `target.isAlive()`.
 pub fn check_for_target(scene: &mut Scene) -> bool {
-    if let Some(held) = scene.memory.target {
-        let still_alive = scene
-            .facts
-            .threat_target
-            .map(|threat| threat.alive && threat.pos == held)
-            .unwrap_or(false);
-        if !still_alive {
-            // `onTargetDied(target)` (`:56-60`): the killer gets the experience and
-            // the hut's statistics, and the AI forgets the corpse.
-            scene.died = true;
-            scene.memory.target = None;
-        }
+    if scene.memory.target.is_some() && !scene.facts.target_alive {
+        // `onTargetDied(target)` (`:56-60`): the killer gets the experience and
+        // the hut's statistics, and the AI forgets the corpse.
+        scene.died = true;
+        scene.memory.target = None;
     }
 
     let next = match scene.facts.threat_target {
@@ -205,8 +248,20 @@ pub fn check_for_target(scene: &mut Scene) -> bool {
     true
 }
 
-/// `resetTarget` (`:109-128`).
+/// `resetTarget` (`:109-128`): forget the target, the path and the attempts.
+///
+/// Java **parks** the table entry on the way out — `user.getThreatTable()
+/// .markInvalidTarget()` (`:126`), which puts it at `-1` and sends it to the end of
+/// the table (`ThreatTable.java:249-255`) — but only after the early return on
+/// `target == null` (`:111-114`). Without that park, an entry the guard cannot use
+/// (`isEntityValidTarget` false, `:78-82`) stays at the top of the table and is
+/// picked again every five ticks: the guard freezes on a raider it can never reach.
+/// The intent travels in [`Scene::marks_invalid`], because the table belongs to the
+/// caller.
 pub fn reset_target(scene: &mut Scene) {
+    if scene.memory.target.is_some() {
+        scene.marks_invalid = true;
+    }
     scene.memory.target = None;
     scene.memory.path = PathState::None;
     scene.memory.path_attempts = 0;
@@ -265,8 +320,23 @@ pub fn in_search_box(facts: &CombatFacts, pos: Pos) -> bool {
 
 /// `searchNearbyTarget` (`:135-170`).
 ///
-/// The `skipSearch` early return is faithful and surprising: one sleeping comrade
-/// stops the whole scan, so [`Scene::skipped`] is exposed.
+/// Three things Java does that the port used to flatten into one:
+///
+/// 1. every entity of the scan that passes `isEntityValidTarget` **and**
+///    `hasLineOfSight` gets `addThreat(entity, 0)` (`:162-165`) — not just the
+///    closest one, and not just the first;
+/// 2. the method never assigns `target`: it only fills the threat table and answers
+///    `foundTarget`. The target is chosen by `checkForTarget` on the next tick,
+///    through `getTarget()`;
+/// 3. the `skipSearch` early return is faithful and surprising: one sleeping comrade
+///    **stops the whole scan** (`:157-160`, a `return`, not a `continue`), so the
+///    entities that came before it are the only ones that got their threat.
+///
+/// The three are kept apart: [`CombatFacts::valid_seen`] is the caller's scan (in
+/// Java's order, `skip_search` already resolved per entity by the caller), and what
+/// has to be added to the table is left in [`Scene::notify`] for the caller's
+/// `addThreat(entity, 0)`, exactly as `TargetAI` does. Nothing is assigned to
+/// `memory.target`.
 pub fn search_nearby_target(scene: &mut Scene) -> bool {
     if check_for_target(scene) {
         return true;
@@ -278,13 +348,10 @@ pub fn search_nearby_target(scene: &mut Scene) -> bool {
         scene.skipped = true;
         return false;
     }
-    match scene.facts.nearest_valid {
-        Some(pos) => {
-            scene.memory.target = Some(pos);
-            true
-        }
-        None => false,
-    }
+    let found = scene.facts.valid_seen.clone();
+    let any = !found.is_empty();
+    scene.notify = found;
+    any
 }
 
 /// `move` (`:55-107`).
@@ -344,11 +411,15 @@ fn re_path_needed(scene: &Scene) -> bool {
 }
 
 /// `tryAttack` (`:133-154`).
+///
+/// The timer gate is `nextAttackTime >= gameTime` (`:140`), i.e. a swing is only
+/// allowed **strictly after** the stored tick: at equality Java still waits. The
+/// port used `>` and swung one tick early.
 pub fn try_attack(scene: &mut Scene) -> Option<CombatState> {
     if !check_for_target(scene) || !scene.facts.can_attack {
         return Some(CombatState::NoTarget);
     }
-    if scene.memory.next_attack_time > scene.facts.game_time {
+    if scene.memory.next_attack_time >= scene.facts.game_time {
         return None;
     }
     if scene.facts.distance > scene.facts.attack_distance {
@@ -470,21 +541,32 @@ pub fn crit(roll: f64, research: &Research) -> bool {
 /// Base ten, plus one per building level, plus `Adaptability / 50 * 15`, capped at
 /// 24 — and **only then** the height difference and the ten-block guard bonus are
 /// added, which means a ranger can shoot further than 24 blocks from a hill.
+///
+/// `attackDist` is an **`int`** in Java and every `+=` narrows back to it
+/// (`:233-238`, `:242`, `:249`), so the skill term `(Adaptability / 50.0f) * 15`
+/// and the height difference are truncated **at the step they are added**, not at
+/// the end: Adaptability 33 gives `0.66 * 15 = 9.9` and Java keeps 9. The port
+/// accumulated in `f64` and reached 19.9 blocks where Java reaches 19.
 pub fn range_attack_distance(
     building_level: i32,
     adaptability: i32,
     height_difference: f64,
     guarding: bool,
 ) -> f64 {
-    let mut distance = BASE_DISTANCE_FOR_RANGED_ATTACK.v() as f64;
-    distance += building_level as f64;
-    distance += (adaptability as f64 / 50.0) * 15.0;
-    distance = distance.min(MAX_DISTANCE_FOR_RANGED_ATTACK.v() as f64);
-    distance += height_difference;
+    // `:233-243` — `int attackDist` and two narrowing `+=`. `Tuned::v()` is `i64`,
+    // hence the casts: the truncation points are Java's, the width is not.
+    let mut distance = BASE_DISTANCE_FOR_RANGED_ATTACK.v()
+        + building_level as i64
+        + ((adaptability as f32 / 50.0) * 15.0) as i64;
+    // `:245` — `attackDist = Math.min(attackDist, MAX_DISTANCE_FOR_RANGED_ATTACK)`.
+    distance = distance.min(MAX_DISTANCE_FOR_RANGED_ATTACK.v());
+    // `:249` — `attackDist += user.getY() - target.getY()`, narrowed again.
+    distance += height_difference as i64;
+    // `:252-255`.
     if guarding {
-        distance += GUARD_BONUS_RANGE.v() as f64;
+        distance += GUARD_BONUS_RANGE.v();
     }
-    distance
+    distance as f64
 }
 
 /// `RangeCombatAI.getAttackDelay` (`:260-264`): `60 * (marksman ? 0.67 : 1)`.
@@ -519,8 +601,11 @@ pub fn melee_movement_speed(adaptability: i32, building_level: i32) -> f64 {
 /// `DruidCombatAI.getAttackDistance` (`:184-200`): base three, one per building
 /// level, plus the height difference. **No cap and no guard bonus**, unlike the
 /// ranger.
+///
+/// Same `int` accumulator as the ranger (`:187`, `:191`, `:196`): the height
+/// difference is truncated when it is added, not at the end.
 pub fn druid_attack_distance(building_level: i32, height_difference: f64) -> f64 {
-    BASE_DISTANCE_FOR_POTION_ATTACK.v() as f64 + building_level as f64 + height_difference
+    (BASE_DISTANCE_FOR_POTION_ATTACK.v() + building_level as i64 + height_difference as i64) as f64
 }
 
 /// `DruidCombatAI.getAttackDelay` (`:178-182`): an instant potion doubles the wait.
@@ -585,10 +670,27 @@ pub fn guard_attackable_target(monster_on_list: bool, listed_out: bool, hostile_
     hostile_player || foreign_attacker
 }
 
-/// `CombatUtils.notifyGuardsOfTarget` (`:104-126`): the range is **squared**
-/// (`PATROL_DEVIATION_RAID_POINT = 40 * 40`).
+/// `CombatUtils.notifyGuardsOfTarget` (`:104-126`) has **two** effects, and the
+/// port only had the second one.
+///
+/// 1. every assigned citizen of the calling guard's hut whose `getLastHurtByMob()`
+///    is null gets `addThreat(target, 0)` (`:108-111`) — **no distance test at
+///    all**, the whole hut is told; that is [`comrade_gets_target`]`(false)`;
+/// 2. **if** the target is a raider, every guard hut within the call range gets its
+///    temporary patrol point moved onto the target (`:114-125`). The range is
+///    squared — `PATROL_DEVIATION_RAID_POINT = 40 * 40` (`AbstractEntityAIGuard.java:73`)
+///    — and this one is what [`notifies_guards`] answers. It is *not* the threat
+///    sharing, which has no range.
 pub fn notifies_guards(distance_sqr: i64, is_raider: bool) -> bool {
     is_raider && distance_sqr < 40 * 40
+}
+
+/// Whether the comrade gets the target in its threat table
+/// (`CombatUtils.java:108-111`): a citizen of the same hut that is not already
+/// fighting somebody (`getLastHurtByMob() == null`) is given
+/// `addThreat(target, 0)`.
+pub fn comrade_gets_target(last_hurt_by_mob_is_set: bool) -> bool {
+    !last_hurt_by_mob_is_set
 }
 
 /// The threat a guard adds when a comrade is attacked (`startHelpCitizen`, `:632`).
@@ -668,14 +770,75 @@ mod tests {
 
     #[test]
     fn a_dead_target_is_dropped_and_a_new_one_is_looked_for() {
-        // `:56-61`.
+        // `TargetAI.java:56-60` : `if (target != null && !target.isAlive()) {
+        // onTargetDied(target); target = null; }` — puis la méthode **continue** et
+        // relit la table (`:62`). Un cadavre ne peut donc pas revenir par la table :
+        // `ThreatTable.java:183-187` retire l'entrée dont `canBeSeenAsEnemy()` est
+        // faux (ce qui couvre `isAlive()`) avant de relire. Le décor fidèle d'une
+        // cible morte est donc « l'entrée a été purgée », pas « l'entrée est encore
+        // là et vivante ».
+        let mut first = scene();
+        first.memory.target = Some(Pos::new(5, 64, 0));
+        first.facts.target_alive = false;
+        first.facts.threat_target = None;
+        assert!(!check_for_target(&mut first));
+        assert_eq!(first.memory.target, None);
+        assert!(first.died, "`onTargetDied` runs before the table is read");
+
+        // Et si la table répond encore quelqu'un de **vivant** (`:62-77`), le garde
+        // repart aussitôt sur cette cible : c'est le `return true` de `:76`.
+        let mut next = scene();
+        next.memory.target = Some(Pos::new(5, 64, 0));
+        next.facts.target_alive = false;
+        next.facts.threat_target = Some(Threat {
+            pos: Pos::new(9, 64, 0),
+            threat: 20,
+            last_seen: 100,
+            alive: true,
+        });
+        assert!(check_for_target(&mut next));
+        assert!(next.died);
+        assert_eq!(next.memory.target, Some(Pos::new(9, 64, 0)));
+    }
+
+    #[test]
+    fn a_target_that_only_left_the_table_is_not_a_corpse() {
+        // `:56` asks `!target.isAlive()`; a stale or parked entry
+        // (`ThreatTable.java:183`, `:249`) is *not* a kill, and `onTargetDied`
+        // awards experience and a kill statistic (`MeleeCombatAI.java:435-441`).
         let mut scene = scene();
         scene.memory.target = Some(Pos::new(5, 64, 0));
-        if let Some(threat) = scene.facts.threat_target.as_mut() {
-            threat.alive = false;
-        }
+        scene.facts.threat_target = None;
+        scene.facts.target_alive = true;
         assert!(!check_for_target(&mut scene));
-        assert_eq!(scene.memory.target, None);
+        assert_eq!(scene.memory.target, Some(Pos::new(5, 64, 0)));
+        assert!(!scene.died, "a purged entry must not pay experience");
+    }
+
+    #[test]
+    fn an_unusable_target_is_parked_in_the_table_but_only_if_it_was_held() {
+        // `:78-82` refuse l'entrée, `:126` la parque (`markInvalidTarget`), mais
+        // `:111-114` rend la main **avant** si l'IA ne tenait aucune cible : une
+        // entrée qu'elle n'a jamais adoptée n'est pas parquée, elle est simplement
+        // relue (et re-refusée) tous les cinq ticks.
+        let mut held = scene();
+        held.memory.target = Some(Pos::new(5, 64, 0));
+        held.facts.attackable = false;
+        assert!(!check_for_target(&mut held));
+        assert!(held.marks_invalid, "`markInvalidTarget()` (`:126`)");
+        assert_eq!(held.memory.target, None);
+
+        let mut never = scene();
+        never.facts.attackable = false;
+        assert!(
+            never.memory.target.is_none(),
+            "the scene starts with no target held"
+        );
+        assert!(!check_for_target(&mut never));
+        assert!(
+            !never.marks_invalid,
+            "`target == null` sort avant la ligne `:126`"
+        );
     }
 
     #[test]
@@ -693,13 +856,44 @@ mod tests {
         let mut scene = scene();
         scene.facts.threat_target = None;
         scene.facts.entities = 3;
-        scene.facts.nearest_valid = Some(Pos::new(4, 64, 0));
+        scene.facts.valid_seen = vec![Pos::new(4, 64, 0)];
         scene.skip_search = true;
         assert!(!search_nearby_target(&mut scene));
         assert!(scene.skipped);
+        assert!(
+            scene.notify.is_empty(),
+            "the scan stopped before the first candidate"
+        );
         let mut clear = scene.clone();
         clear.skip_search = false;
         assert!(search_nearby_target(&mut clear));
+    }
+
+    #[test]
+    fn the_search_reports_every_valid_entity_and_picks_none() {
+        // `:150-169` — `addThreat(entity, 0)` for each of them, `foundTarget` as
+        // the answer, and no assignment to `target`: that is `checkForTarget`'s
+        // job on the next tick, through `getTarget()`.
+        let mut scene = scene();
+        scene.facts.threat_target = None;
+        scene.memory.target = None;
+        scene.facts.entities = 3;
+        scene.facts.valid_seen = vec![Pos::new(-3, 64, 0), Pos::new(4, 64, 0), Pos::new(9, 64, 0)];
+        assert!(search_nearby_target(&mut scene));
+        assert_eq!(scene.notify.len(), 3, "all three are given zero threat");
+        assert_eq!(scene.notify[1], Pos::new(4, 64, 0));
+        assert_eq!(scene.memory.target, None, "`target` is not set here");
+    }
+
+    #[test]
+    fn the_search_finds_nothing_when_nothing_passed_the_tests() {
+        // `:162` — `foundTarget` stays false when no entity passes both tests.
+        let mut scene = scene();
+        scene.facts.threat_target = None;
+        scene.facts.entities = 2;
+        scene.facts.valid_seen = Vec::new();
+        assert!(!search_nearby_target(&mut scene));
+        assert!(scene.notify.is_empty());
     }
 
     #[test]
@@ -836,20 +1030,26 @@ mod tests {
 
     #[test]
     fn a_swing_happens_only_when_the_timer_is_up_and_the_target_is_in_reach() {
-        // `:135-152`.
+        // `:140` — `nextAttackTime >= gameTime` blocks the swing: the stored tick
+        // is itself still too early, the swing needs a strictly greater game time.
         let mut scene = scene();
         scene.memory.next_attack_time = 140;
         assert_eq!(try_attack(&mut scene), None);
         assert!(!scene.swung);
 
+        let mut equal = scene.clone();
+        equal.memory.next_attack_time = 100;
+        assert_eq!(try_attack(&mut equal), None);
+        assert!(!equal.swung, "at equality Java still waits (`:140`)");
+
         let mut ready = scene.clone();
-        ready.memory.next_attack_time = 100;
+        ready.memory.next_attack_time = 99;
         assert_eq!(try_attack(&mut ready), None);
         assert!(ready.swung);
         assert_eq!(ready.memory.next_attack_time, 140);
 
         let mut far = scene.clone();
-        far.memory.next_attack_time = 100;
+        far.memory.next_attack_time = 99;
         far.facts.distance = 9.0;
         assert_eq!(try_attack(&mut far), None);
         assert!(!far.swung);
@@ -948,6 +1148,18 @@ mod tests {
     }
 
     #[test]
+    fn the_ranger_truncates_the_skill_and_the_height_where_java_does() {
+        // `:233-249` — `int attackDist` with narrowing `+=`. Adaptability 33 gives
+        // `(33 / 50.0f) * 15 = 9.9`, and Java stores `9`; the port used to reach
+        // 19.9 blocks instead of 19. A height of 2.7 is likewise narrowed to 2.
+        assert_eq!(range_attack_distance(0, 33, 0.0, false), 19.0);
+        assert_eq!(range_attack_distance(0, 33, 2.7, false), 21.0);
+        assert_eq!(range_attack_distance(0, 0, 2.7, false), 12.0);
+        // `DruidCombatAI.java:187-196` — same `int` accumulator.
+        assert_eq!(druid_attack_distance(1, 2.9), 6.0);
+    }
+
+    #[test]
     fn a_marksman_reloads_in_two_thirds_of_the_time() {
         // `:260-264`.
         assert_eq!(range_attack_delay(false), 60);
@@ -1023,5 +1235,13 @@ mod tests {
         assert!(!notifies_guards(1600, true));
         assert!(!notifies_guards(10, false), "a player is not a raider");
         assert_eq!(help_threat(), 20);
+    }
+
+    #[test]
+    fn the_whole_hut_is_told_and_only_the_free_citizens_listen() {
+        // `CombatUtils.java:108-111` — no distance in this branch at all: every
+        // assigned citizen whose `getLastHurtByMob()` is null gets the target.
+        assert!(comrade_gets_target(false));
+        assert!(!comrade_gets_target(true), "already fighting somebody else");
     }
 }

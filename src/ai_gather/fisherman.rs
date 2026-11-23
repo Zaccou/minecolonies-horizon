@@ -264,9 +264,10 @@ pub fn set_random_water(trade: &FishermanFacts, memory: &mut GatherMemory) -> De
             || (memory.fisherman.has_last_result
                 && trade.last_pond_missing
                 && trade.path != PathState::Cancelled); // `:413-420`
-        // `:422-425` — `pathResult == null || !pathResult.isInProgress()`: the search is
-        // started again, which is the caller's job (`searchWater`, `:389-402`).
-        if matches!(trade.path, PathState::None | PathState::Done) {
+        // `:422-425` — `pathResult == null || !pathResult.isInProgress()`: a search that
+        // is not computing is started again, which is the caller's job (`searchWater`,
+        // `:389-402`). A cancelled result is *not* in progress, so it restarts too.
+        if !matches!(trade.path, PathState::Computing) {
             memory.fisherman.searching = true;
         }
         let decision = Decision::go(GatherState::Base(WorkerState::StartWorking)); // `:427`

@@ -40,7 +40,8 @@ pub const JAVA: &str = "WindowSelectRequest";
 pub const RESOURCE: &str = "minecolonies:gui/layouthuts/layoutselectrequest.xml";
 
 /// Le titre, dans un `text` **sans id** (`layoutselectrequest.xml:4-5`) : la classe
-/// mere cherche `desc` (`AbstractModuleWindow.java:63-69`), absent de ce XML.
+/// mere ecrit le titre dans le panneau `desc` (`AbstractModuleWindow.java:50`, `:58-64`),
+/// et ce XML n'en declare aucun.
 pub const TITLE_KEY: &str = "com.minecolonies.coremod.gui.citizen.requests";
 
 /// La liste des requetes (`layoutselectrequest.xml:9`).
@@ -180,9 +181,11 @@ pub fn icon_index(life_count: i32, displayed: usize) -> Option<usize> {
 
 /// Qui demande, tel que le port le sait : la **nature** du batiment.
 ///
-/// Java ecrit `getRequesterDisplayName(manager, request)` (`:179`), le nom du
-/// batiment ; `crate::requests::Requester` ne porte que sa nature et sa position. La
-/// ligne affiche donc `builder` la ou Java affiche « Builder's Hut ».
+/// Java ecrit `getRequesterDisplayName(manager, request)` (`:179`), que la vue du
+/// batiment compose du nom du batiment (`AbstractBuildingView.java:592`) et, quand la
+/// requete porte un citoyen, de `": "` suivi de son nom (`:609-610`) — deux morceaux que
+/// `crate::requests::Requester` ne porte pas : il n'a que sa nature et sa position. La
+/// ligne affiche donc `builder` la ou Java affiche « Builder's Hut: Maria ».
 pub fn requester_name(request: &Request) -> &str {
     &request.requester().building
 }

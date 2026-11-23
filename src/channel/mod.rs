@@ -39,11 +39,19 @@
 //!
 //! **Three deviations from Java, each a bug the port refuses to copy.**
 //!
-//! 1. **The side check always runs.** Java tests
+//! 1. **The side check runs on the way out too.** Java tests
 //!    `packetOrigin.equals(message.getExecutionSide())` inside
-//!    `SplitPacketMessage.onExecute` (`:131-136`) — that is, *only for a message that
-//!    arrived split*. A small message on the wrong side is executed without a word.
-//!    [`Channel::receive`] asks every time.
+//!    `SplitPacketMessage.onExecute` (`:131-136`) — and that test does run for every
+//!    message it receives, because `setupInternalMessages` is the only registration on
+//!    the underlying channel (`:284`) and every send path but the never-called
+//!    `sendToDimension` (`:356-359`) wraps its message in a `SplitPacketMessage`
+//!    (`handleSplitting`, `:434-479`). What Java does *not* ask is the same question of
+//!    a message about to leave: `handleSplitting` sends it in whichever direction the
+//!    caller asked for, so a client can put a client-bound message on the wire, and it
+//!    is carried, decoded, then dropped and logged at `:133-136`. [`Channel::receive`]
+//!    keeps that test word for word; [`Channel::send`] asks it before the bytes leave,
+//!    where the refusal can still name the message instead of disappearing into a log
+//!    line three hops away.
 //! 2. **A duplicate id is refused, not overwritten.** `registerMessage` calls
 //!    `messagesTypes.put(id, …)` and `messageTypeToIdMap.put(clazz, id)`
 //!    (`:304-308`): two messages on one id silently leave the first unreachable, and
@@ -96,14 +104,15 @@ pub enum Refusal {
     DuplicateId { id: u16 },
     /// Two rows claim one Java class, or one port type.
     DuplicateName { name: &'static str },
-    /// No row carries this id. Java's `getOrDefault(msg.getClass(), -1)`
-    /// (`NetworkChannel.java:437`) and then throws.
+    /// No row carries this id. Java answers `getOrDefault(msg.getClass(), -1)`
+    /// (`NetworkChannel.java:437`) and throws on the `-1` (`:440`).
     UnknownId { id: u16 },
     /// The id is registered in Java but this port has no type for it: the six classes
     /// outside `core/network/messages/`.
     NotPorted { id: u16 },
-    /// The message arrived from the side its own `getExecutionSide()` names
-    /// (`SplitPacketMessage.java:131-136`).
+    /// The message arrived from — or is leaving towards — the side its own
+    /// `getExecutionSide()` names (`SplitPacketMessage.java:131-136`), which is the bug
+    /// that test exists to catch.
     WrongSide { id: u16, direction: mod_api::PayloadDirection, from: mod_api::LogicalSide },
     /// The peer speaks another version of the channel; Java accepts one exact string
     /// and nothing else (`NetworkChannel.java:100-101`).
@@ -111,11 +120,16 @@ pub enum Refusal {
     /// A field the envelope, the fragment or a refusal needed was missing or of the
     /// wrong kind, as [`crate::network::common`] names it.
     Field(crate::network::common::Refusal),
-    /// The sender is past the range the message carries (`IRangeRestrictedPacket.java:11`,
-    /// `AbstractBuildingServerMessage.java:70-74`).
+    /// The sender is past the range the gate applies: `isInRange` compares against
+    /// `DEFAULT_RANGE` (`IRangeRestrictedPacket.java:18-21` with `:13`), for every
+    /// message that implements it — `getMaxRange()` is never called, see
+    /// [`Entry::enforced_range`](registry::Entry::enforced_range).
     OutOfRange { id: u16, range: i32, squared: i64 },
     /// A fragment index is negative, or past what the sender could have sent: Java's
-    /// `-1` is "not set" (`SplitPacketMessage.java:26-41`), never a wire value.
+    /// `-1` is "not set" (`SplitPacketMessage.java:31`), never a wire value, and
+    /// `handleSplitting` counts from 0 (`NetworkChannel.java:456`, `:471`). The
+    /// `communicationId` is *not* bounded here — Java's counter wraps
+    /// (`NetworkChannel.java:458`), so the negative half is a legal id.
     BadFragment { communication: i32, index: i32 },
     /// Two fragments of one message carry the same index. Java overwrites the first
     /// (`SplitPacketMessage.java:92`).

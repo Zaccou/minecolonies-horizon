@@ -11,11 +11,11 @@
 //!
 //! | Java | Line | Here |
 //! | --- | --- | --- |
-//! | a research with no `branch` is skipped | `:245-252` | [`LoadError::MissingField`] |
-//! | a parent that does not exist drops the row | `:581-586` | [`LoadError::MissingParent`] |
-//! | a parent that is not exactly one depth up drops the row | `:588-603` | [`LoadError::DepthGap`] |
-//! | an effect above its category's top is dropped | `:437-443` | [`LoadError::EffectLevelAboveMax`] |
-//! | two files for one id: the last wins, with an error logged | `GlobalResearchTree.java:139-142` | [`LoadError::DuplicateId`] |
+//! | a research with no `branch` is skipped | `:256-263` | [`LoadError::MissingField`] |
+//! | a parent that does not exist drops the row | `:581-588` | [`LoadError::MissingParent`] |
+//! | a parent that is not exactly one depth up drops the row | `:590-604` | [`LoadError::DepthGap`] |
+//! | an effect above its category's top is dropped | `:461-465` | [`LoadError::EffectLevelAboveMax`] |
+//! | two files for one id: the last wins, with an error logged | `GlobalResearchTree.java:109-114` | [`LoadError::DuplicateId`] |
 //!
 //! Refusing instead of skipping is a deliberate difference: Java runs inside a
 //! game whose data pack may be wrong, and a wrong row must not stop the world
@@ -26,8 +26,9 @@
 //!
 //! - `id` — the path, `civilian/academic`. Not always the folder: `civilian/moq`
 //!   is a **technology** research whose file sits in `civilian/`; its `branch`
-//!   field says so, and Java keys the tree by the field (`:245`), not by the
-//!   path. The id is what `parentResearch` names, so both are kept.
+//!   field says so, and Java keys the tree by the field (`:256`, then
+//!   `GlobalResearchTree.addResearch` at `:114-115`), not by the path. The id is
+//!   what `parentResearch` names, so both are kept.
 //! - `parent` — `-` for the 19 roots, else the parent's id.
 //! - `branch` — `c`, `k`, `t`, `u` ([`Branch::tag`]).
 //! - `depth` — `researchLevel`, 1 to 6.
@@ -35,7 +36,7 @@
 //!   `instant`, `n` `no-reset` (kept as [`Flags::IMMUTABLE`]), `x`
 //!   `exclusiveChildResearch`, and `s<N>` for `sortOrder`. 4 rows are hidden, 4
 //!   autostart, 4 instant, 3 immutable, 5 exclusive; 54 carry a sort order and
-//!   the rest use Java's default of 1000 (`ResearchListener.java:283`).
+//!   the rest use Java's default of 1000 (`ResearchListener.java:279`).
 //! - `costs` — `-`, or a comma list of `item:count`, `#tag:count` and
 //!   `{a+b}:count`. Counted from the right, because an item id has a colon in
 //!   it.
@@ -79,7 +80,7 @@ impl Flags {
     /// (`ResearchListener.java:101`).
     pub const INSTANT: Flags = Flags(1 << 2);
     /// `no-reset`, Java's `immutable`: cannot be undone
-    /// (`ResearchListener.java:136`, `:303`).
+    /// (`ResearchListener.java:136`, read at `:284`).
     pub const IMMUTABLE: Flags = Flags(1 << 3);
     /// `exclusiveChildResearch`: its parent allows one researched child only
     /// (`ResearchListener.java:126`, `GlobalResearch.java:164-165`).
@@ -178,14 +179,15 @@ pub enum LoadError {
     BadDepth { row: usize, value: String },
     /// A cost entry that does not read as `item:count` and the like.
     BadCost { row: usize, spec: String },
-    /// A cost of zero items: Java clamps it to one (`SimpleItemCost.java:63`),
-    /// the data should not say it.
+    /// A cost of zero items: Java clamps it to one (`SimpleItemCost.java:61`,
+    /// `TagItemCost.java:62`, `ListItemCost.java:71`), the data should not say it.
     ZeroCost { row: usize, spec: String },
     /// An effect entry that does not read as `effect:level`.
     BadEffect { row: usize, spec: String },
-    /// An effect no category declares (`ResearchListener.java:428-436`).
+    /// An effect no category declares (`ResearchListener.java:455-459`, which
+    /// warns and drops that one effect).
     UnknownEffect { row: usize, effect: String },
-    /// An effect level above its category's top (`:437-443`).
+    /// An effect level above its category's top (`:461-465`).
     EffectLevelAboveMax {
         row: usize,
         effect: String,
@@ -194,11 +196,11 @@ pub enum LoadError {
     },
     /// A requirement entry that does not read as one of the four forms.
     BadRequirement { row: usize, spec: String },
-    /// Two rows with one id (`GlobalResearchTree.java:139-142`).
+    /// Two rows with one id (`GlobalResearchTree.java:109-114`).
     DuplicateId { id: String },
-    /// A parent no row declares (`ResearchListener.java:581-586`).
+    /// A parent no row declares (`ResearchListener.java:581-588`).
     MissingParent { id: String, parent: String },
-    /// A parent that is not exactly one depth up (`:588-603`).
+    /// A parent that is not exactly one depth up (`:590-604`).
     DepthGap {
         id: String,
         depth: u8,
@@ -948,7 +950,7 @@ mod tests {
         let avoidance = tree.get("combat/avoidance").expect("declared");
         assert_eq!(avoidance.sort, 3);
         assert!(avoidance.flags.exclusive_child());
-        // No sort order in the file: Java's default (`ResearchListener.java:283`).
+        // No sort order in the file: Java's default (`ResearchListener.java:279`).
         assert_eq!(tree.get("civilian/academic").map(|row| row.sort), Some(1000));
     }
 

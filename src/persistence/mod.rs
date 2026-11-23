@@ -16,7 +16,9 @@
 //!   citizenManager: { citizens: [ {id, name, saturation, asleep, justAte} ] }
 //!   buildingManager: { buildings: [ …crate::building's record… ] }
 //!   work: { workOrders: [ …crate::colony::ordre's record… ], newsystem: byte }
-//!   research: { researchTree: [ {state, id, branch, progress, depth} ] }
+//!   research: { researchTree: [ {NType, Data: {state, id, branch, progress, depth}} ] }
+//!   // one element per record: `StandardFactoryController.serialize` wraps it
+//!   // (`:264-269`) and `LocalResearchFactory.serialize` fills `Data` (`:49-53`)
 //! ```
 //!
 //! **Three questions, one answer each.** [`write`] produces the compound above
@@ -1202,7 +1204,7 @@ mod tests {
             "permissionMap[].flags[]",
             "buildingManager.buildings[].building_modules.*.level",
             "work.workOrders[].claimedByBuilding.x",
-            "research.researchTree[].depth",
+            "research.researchTree[].Data.depth",
         ] {
             assert!(seen.contains(path), "the walk never reaches `{path}`");
         }

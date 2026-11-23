@@ -2,15 +2,9 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
-    "B": {
-      "item": "minecraft:shears"
-    },
-    "T": {
-      "item": "structurize:sceptergold"
-    },
-    "X": {
-      "tag": "minecraft:planks"
-    }
+    "B": "minecraft:shears",
+    "T": "structurize:sceptergold",
+    "X": "#minecraft:planks"
   },
   "pattern": [
     "XTX",
@@ -18,7 +12,7 @@
     "XXX"
   ],
   "result": {
-    "item": "minecolonies:blockhutshepherd"
+    "id": "minecolonies:blockhutshepherd"
   },
   "show_notification": true
 }

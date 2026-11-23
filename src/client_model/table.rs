@@ -422,18 +422,31 @@ pub const FAMILIES: &[Family] = &[
     Family {
         block: "blockhutfield",
         kind: Kind::Variants,
-        props: &[p("facing", FACING4)],
+        // Le bloc `blockhutfield` est le scarecrow : `BlockScarecrow` prend son nom
+        // d enregistrement a `AbstractBlockMinecoloniesDefault.REGISTRY_NAME`
+        // (`api/blocks/huts/AbstractBlockMinecoloniesDefault.java:44`) et declare
+        // TROIS proprietes, pas une.
+        // `core/blocks/BlockScarecrow.java:256`: builder.add(HALF, FACING, LANTERN)
+        // `core/blocks/BlockScarecrow.java:54`:  HALF = BlockStateProperties.DOUBLE_BLOCK_HALF
+        // `core/blocks/BlockScarecrow.java:56`:  LANTERN = BooleanProperty.create("lantern")
+        // `api/blocks/huts/AbstractBlockMinecoloniesDefault.java:16`: FACING = HorizontalDirectionalBlock.FACING
+        // 2 x 4 x 2 = 16 etats. `blockhutfield.json` n ecrit que les 4 cles `facing`,
+        // mais une cle qui omet `half` et `lantern` matche toutes leurs valeurs :
+        // les 4 cles couvrent donc les 16 etats (`covered` = 16, `uncovered` = 0).
+        // Ce que ca dit vraiment : le modele ne depend ni de la moitie ni de la
+        // lanterne, donc une lanterne allumee ne se voit pas.
+        props: &[p("half", HALF2), p("facing", FACING4), p("lantern", BOOL2)],
         named: &["facing"],
         selectors: 4,
-        covered: 4,
+        covered: 16,
         models: &["block/blockhutfield"],
         turns: &[(0, 0), (0, 1), (0, 2), (0, 3)],
         uvlock: false,
         weights: &[1],
         conv: Conv::B,
-        source: "AbstractBlockMinecoloniesDefault.java:44",
+        source: "BlockScarecrow.java:256",
         standing: Standing::Registered,
-        print: 0x724d8b90b9d0cab5,
+        print: 0x04016b450939c570,
     },
     Family {
         block: "blockhutfisherman",
@@ -1724,4 +1737,4 @@ pub const FAMILIES: &[Family] = &[
 ];
 
 /// L'empreinte FNV-1a 64 des 95 lignes ci-dessus, dans ce meme ordre.
-pub const FINGERPRINT: u64 = 0x594a0bcd8042765f;
+pub const FINGERPRINT: u64 = 0x5d7f1623e6d595a2;

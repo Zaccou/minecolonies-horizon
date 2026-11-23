@@ -53,20 +53,29 @@ impl Claim for Unclaimed {
     }
 }
 
-/// A world holding one kind of cell everywhere, with the colony's huts where it is told.
+/// A world holding one kind of cell everywhere, with the colony's huts, and the bedrock,
+/// where it is told.
 pub struct Cells {
     pub occupant: Occupant,
     pub huts: Vec<[i32; 3]>,
+    /// The positions Java's `DONT_TOUCH_PREDICATE` refuses as `Blocks.BEDROCK`
+    /// (`AbstractEntityAIStructure.java:126`).
+    pub bedrock: Vec<[i32; 3]>,
 }
 
 impl Cells {
     pub fn of(occupant: Occupant) -> Cells {
-        Cells { occupant, huts: Vec::new() }
+        Cells { occupant, huts: Vec::new(), bedrock: Vec::new() }
     }
 
     /// A world of solid blocks with a hut at each position given.
     pub fn with_huts(huts: &[[i32; 3]]) -> Cells {
-        Cells { occupant: Occupant::Solid, huts: huts.to_vec() }
+        Cells { occupant: Occupant::Solid, huts: huts.to_vec(), bedrock: Vec::new() }
+    }
+
+    /// A world of solid blocks with bedrock at each position given.
+    pub fn with_bedrock(bedrock: &[[i32; 3]]) -> Cells {
+        Cells { occupant: Occupant::Solid, huts: Vec::new(), bedrock: bedrock.to_vec() }
     }
 }
 
@@ -75,8 +84,13 @@ impl World for Cells {
         self.occupant
     }
 
+    /// The hut first, then the bedrock: Java's own limb order in
+    /// `DONT_TOUCH_PREDICATE` (`AbstractEntityAIStructure.java:125-126`).
     fn protection(&self, at: [i32; 3]) -> Option<Protection> {
-        self.huts.contains(&at).then_some(Protection::Hut { at })
+        if self.huts.contains(&at) {
+            return Some(Protection::Hut { at });
+        }
+        self.bedrock.contains(&at).then_some(Protection::Bedrock { at })
     }
 }
 

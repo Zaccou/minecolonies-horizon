@@ -61,7 +61,7 @@ impl Hand {
     }
 }
 
-/// `ItemSettingMessage.java:13-62` — the clipboard stores one integer under one
+/// `ItemSettingMessage.java:13-61` — the clipboard stores one integer under one
 /// name (`:52-54`).
 ///
 /// The name is the setting's own key in the stack's NBT (`:53`), written by the item
@@ -106,7 +106,7 @@ impl Message for MarkStoryReadOnItem {
     }
 }
 
-/// `SwitchBuildingWithToolMessage.java:16-105` — swap the clicked block for the build
+/// `SwitchBuildingWithToolMessage.java:16-104` — swap the clicked block for the build
 /// tool in the hotbar (`:76-102`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwitchBuildingWithTool {

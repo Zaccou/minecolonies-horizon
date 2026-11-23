@@ -59,9 +59,9 @@ pub struct BlockFacts {
     pub width_z: f32,
     /// The collision shape is empty — air, a sign, a torch.
     pub shape_empty: bool,
-    /// Pathable water (`PathfindingUtils.isWater`, `:286-322`).
+    /// Pathable water (`PathfindingUtils.java:286-322`).
     pub water: bool,
-    /// Lava (`PathfindingUtils.isLava`, `:332-358`).
+    /// Lava (`PathfindingUtils.java:332-358`).
     pub lava: bool,
     /// A construction tape, a sign, a vine (`SurfaceType.java:117-120`).
     pub soft_climbable: bool,
@@ -168,13 +168,24 @@ pub struct WaterFacts {
     pub water_block: bool,
     /// The fluid state's type (`:320`).
     pub fluid: Fluid,
-    /// A waterlogged closed trapdoor whose half is top — the one waterlogging
-    /// Java refuses (`:314-318`).
-    pub waterlogged_top_trapdoor: bool,
+    /// The one waterlogging Java refuses (`:314-318`), and its test is a
+    /// disjunction that reads as one condition by accident:
+    ///
+    /// ```text
+    /// state.getBlock() instanceof TrapdoorBlock
+    ///   || state.getBlock() instanceof PanelBlock
+    ///        && (!state.getValue(OPEN) && state.getValue(HALF) == Half.TOP)
+    /// ```
+    ///
+    /// `&&` binds tighter than `||`, so **any** Domum trapdoor refuses
+    /// waterlogging, open or shut, top or bottom; only a *panel* has to be shut
+    /// and top. Set this flag for both shapes.
+    pub refuses_waterlogging: bool,
 }
 
 /// `isWater`: solid blocks never hold swimmable water, a plain water block
-/// always does, and a waterlogged block does unless it is a closed top trapdoor.
+/// always does, and a waterlogged block does unless it is the trapdoor or panel
+/// of `:314-318`.
 pub fn is_water(facts: &WaterFacts) -> bool {
     if facts.solid {
         return false;
@@ -182,7 +193,7 @@ pub fn is_water(facts: &WaterFacts) -> bool {
     if facts.water_block {
         return true;
     }
-    if facts.fluid == Fluid::Empty || facts.waterlogged_top_trapdoor {
+    if facts.fluid == Fluid::Empty || facts.refuses_waterlogging {
         return false;
     }
     facts.fluid == Fluid::Water
@@ -583,10 +594,10 @@ mod tests {
         assert!(
             !is_water(&WaterFacts {
                 fluid: Fluid::Water,
-                waterlogged_top_trapdoor: true,
+                refuses_waterlogging: true,
                 ..WaterFacts::default()
             }),
-            "except a closed top trapdoor (:314-318)"
+            "a trapdoor, or a shut top panel (:314-318)"
         );
         assert!(!is_water(&WaterFacts::default()), "no fluid, no water");
         assert_eq!(Fluid::default(), Fluid::Empty);

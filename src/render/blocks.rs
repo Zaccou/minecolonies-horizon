@@ -1,31 +1,39 @@
 //! The seven block entities that draw something, and the one that draws nothing.
 //!
-//! Java reference: `ClientRegistryHandler.java:350-357` (the seven
+//! Java reference: `ClientRegistryHandler.java:348-354` (the seven
 //! `registerBlockEntityRenderer` calls) and the seven classes under
 //! `core/client/render/` named `TileEntity*Renderer.java`.
 //!
 //! | Block entity | Draws | File |
 //! | --- | --- | --- |
-//! | `building` | **nothing** | `EmptyTileEntitySpecialRenderer.java:22-33` |
+//! | `building` | **nothing** | `EmptyTileEntitySpecialRenderer.java:24-34` |
 //! | `scarecrow` | a straw model, or a pumpkin one | `TileEntityScarecrowRenderer.java` |
 //! | `enchanter` | a floating book | `TileEntityEnchanterRenderer.java` |
 //! | `colony_flag` | a banner, pole and bar | `TileEntityColonyFlagRenderer.java` |
-//! | `named_grave` | up to four lines on a plate | `TileEntityNamedGraveRenderer.java` |
-//! | `deco_controller` | the block in front of it | `TileEntityDecoControllerRenderer.java` |
+//! | `named_grave` | every stored line on a plate | `TileEntityNamedGraveRenderer.java` |
+//! | `deco_controller` | its **own** block model, pushed by the shape in front | `TileEntityDecoControllerRenderer.java` |
 //! | `colony_sign` | a name and a distance, on both faces | `TileEntityColonySignRenderer.java` |
 //!
 //! **The hut renderer is the interesting one.** Every colony building shares one
-//! empty renderer (`:350`): a hut draws through its *block model*, and the mod
+//! empty renderer (`:348`): a hut draws through its *block model*, and the mod
 //! registers a renderer only to stop the game from looking for one. A port that
 //! invented a hut renderer would draw a second copy of a block that already draws.
 //!
-//! **Two text layouts, two sets of numbers, and they are not shared.** The grave
-//! writes at 10 px per line and scales by `0.006`
-//! (`TileEntityNamedGraveRenderer.java:100-107`); the sign writes at 8 px and
-//! scales by `0.007` (`TileEntityColonySignRenderer.java:200-210`). Both truncate
-//! to 20 characters and both are written in `0xdcdcdc00`.
+//! **The deco controller does not draw the block in front of it.**
+//! `TileEntityDecoControllerRenderer.java:54` and `:77` both call
+//! `renderBlock(offsetPos, decoController, …)`: the position is the neighbour, the
+//! **state drawn is the controller's own**. The neighbour block is read for its
+//! *shape* only (`:48`), and that shape is what `deco_offset` returns.
 //!
-//! **That colour is not the light grey it reads as.** Java hands `drawInBatch` an
+//! **Two text layouts, two sets of numbers, and they are not shared.** The grave
+//! writes at 10 px per line and scales by `(0.006, -0.006, 0.006)`
+//! (`TileEntityNamedGraveRenderer.java:65`, `:118`); the sign writes at 8 px and
+//! scales by `(0.007, -0.007, 0.007)` (`TileEntityColonySignRenderer.java:107`,
+//! `:212`). Both truncate to 20 characters (`:106-110`, `:200-204`) and both are
+//! written in `0xdcdcdc00` (`:119`, `:213`). The **negative y** is what turns the
+//! glyphs upright; a positive y draws them mirrored.
+//!
+//! **The colour is not the light grey it reads as.** Java hands `drawInBatch` an
 //! **ARGB** int, so `0xdcdcdc00` is alpha `0xdc` (220), red `0xdc`, green `0xdc`,
 //! blue `0x00`: a saturated yellow at 86 % opacity, not a grey. Reading the four
 //! bytes the other way round — grey `#dcdcdc` plus a trailing `00` alpha — is the
@@ -33,8 +41,8 @@
 //! as Java reads them, and a test pins them.
 //!
 //! **What the port can and cannot do with the text.** The wrapping the sign does
-//! at 90 px is `Font.getSplitter().splitLines` (`:157`), and Horizon *does* have
-//! that call — `ClientTextClientHost::text_split`
+//! at 90 px is `Font.getSplitter().splitLines` (`TileEntityColonySignRenderer.java:147`),
+//! and Horizon *does* have that call — `ClientTextClientHost::text_split`
 //! (`crates/horizon-mod-vocab/src/host/client_text.rs:40-48`). What it does not
 //! have is a way to read the *rendered* width of a translation in the middle of a
 //! pose: `text_width` exists but takes a component, which this crate cannot build
@@ -62,47 +70,47 @@ pub const BLOCK_RENDERERS: &[BlockRenderer] = &[
         name: "EmptyTileEntitySpecialRenderer",
         block: "minecolonies:building",
         draws: "nothing: the hut block model draws the hut",
-        source: "ClientRegistryHandler.java:350",
+        source: "ClientRegistryHandler.java:348",
     },
     BlockRenderer {
         name: "TileEntityScarecrowRenderer",
         block: "minecolonies:scarecrow",
         draws: "the scarecrow model, plus a vanilla lantern when the block says so",
-        source: "ClientRegistryHandler.java:351",
+        source: "ClientRegistryHandler.java:349",
     },
     BlockRenderer {
         name: "TileEntityEnchanterRenderer",
         block: "minecolonies:enchanter",
         draws: "the book model, bobbing and turning on the block entity's tick",
-        source: "ClientRegistryHandler.java:352",
+        source: "ClientRegistryHandler.java:350",
     },
     BlockRenderer {
         name: "TileEntityColonyFlagRenderer",
         block: "minecolonies:colony_flag",
         draws: "the banner's pole, bar and cloth, with the colony's patterns",
-        source: "ClientRegistryHandler.java:353",
+        source: "ClientRegistryHandler.java:351",
     },
     BlockRenderer {
         name: "TileEntityNamedGraveRenderer",
         block: "minecolonies:named_grave",
-        draws: "up to four text lines on the grave's plate",
-        source: "ClientRegistryHandler.java:354",
+        draws: "every stored line on the grave's plate, 10 px apart",
+        source: "ClientRegistryHandler.java:352",
     },
     BlockRenderer {
         name: "TileEntityDecoControllerRenderer",
         block: "minecolonies:deco_controller",
-        draws: "the block in front of it, offset to that block's shape",
-        source: "ClientRegistryHandler.java:355",
+        draws: "its own block model, pushed by the shape of the block in front",
+        source: "ClientRegistryHandler.java:353",
     },
     BlockRenderer {
         name: "TileEntityColonySignRenderer",
         block: "minecolonies:colony_sign",
         draws: "a colony name and a distance, on both faces",
-        source: "ClientRegistryHandler.java:356",
+        source: "ClientRegistryHandler.java:354",
     },
 ];
 
-/// The block entity id whose renderer draws nothing (`:350`).
+/// The block entity id whose renderer draws nothing (`:348`).
 pub const EMPTY: &str = "minecolonies:building";
 
 /// The two scarecrow heads (`AbstractTileEntityScarecrow.getScarecrowType`).
@@ -258,8 +266,13 @@ pub struct TextLayout {
     pub max_chars: usize,
     /// The line height in the scaled frame: 10 for the grave, 8 for the sign.
     pub line_px: f32,
-    /// The scale applied to the pose before writing.
-    pub scale: f32,
+    /// The scale applied to the pose before writing, on the three axes:
+    /// `(0.006, -0.006, 0.006)` for the grave
+    /// (`TileEntityNamedGraveRenderer.java:65`), `(0.007, -0.007, 0.007)` for the
+    /// sign (`TileEntityColonySignRenderer.java:107`). **The sign of `y` is the
+    /// rule**: Java scales it by the negative value to turn the glyphs upright, and
+    /// a positive `y` draws them mirrored.
+    pub scale: [f32; 3],
     /// The colour written, `0xdcdcdc00`.
     pub colour: u32,
     /// The width past which a name is split, `0` when the renderer never splits.
@@ -268,37 +281,46 @@ pub struct TextLayout {
     pub wrap_lines: usize,
 }
 
-/// The grave's layout (`TileEntityNamedGraveRenderer.java:100-107`): 20 characters,
-/// 10 px per line, `0.006`, no wrapping.
+/// The grave's layout (`TileEntityNamedGraveRenderer.java:106-119`): 20 characters,
+/// 10 px per line, `(0.006, -0.006, 0.006)`, no wrapping.
+///
+/// Java's order is `translate` → `scale` → `mulPose(Y)` (`:64-66`), and the
+/// translation is per facing, so the rotation happens *after* the non-uniform
+/// scale; that is why the four facings are four literals in Java rather than one
+/// translate and four rotations.
 pub const GRAVE_LAYOUT: TextLayout = TextLayout {
     max_chars: 20,
     line_px: 10.0,
-    scale: 0.006,
+    scale: [0.006, -0.006, 0.006],
     colour: 0xdcdc_dc00,
     wrap_px: 0,
     wrap_lines: 1,
 };
 
-/// The sign's layout (`TileEntityColonySignRenderer.java:107`, `:155-166`,
-/// `:200-210`): 20 characters, 8 px per line, `0.007`, split at 90 px into two
-/// lines.
+/// The sign's layout (`TileEntityColonySignRenderer.java:107`, `:145-158`,
+/// `:200-213`): 20 characters, 8 px per line, `(0.007, -0.007, 0.007)`, split at
+/// 90 px into two lines.
+///
+/// The sign's order is the other way round: `translate` → `mulPose(Y)` → `translate`
+/// → `scale` (`:99-107`), so the scale is applied last and the rotation axes are
+/// the world's, unlike the grave's.
 pub const SIGN_LAYOUT: TextLayout = TextLayout {
     max_chars: 20,
     line_px: 8.0,
-    scale: 0.007,
+    scale: [0.007, -0.007, 0.007],
     colour: 0xdcdc_dc00,
     wrap_px: 90,
     wrap_lines: 2,
 };
 
 /// What the grave writes when it has no lines: `"Unknown Citizen"`
-/// (`:80-83`).
+/// (`:86-88`).
 pub const UNKNOWN_CITIZEN: &str = "Unknown Citizen";
 
-/// What the sign writes when it knows no colony: `"Unknown Colony"` (`:131-135`).
+/// What the sign writes when it knows no colony: `"Unknown Colony"` (`:111-115`).
 pub const UNKNOWN_COLONY: &str = "Unknown Colony";
 
-/// The grave's rows: its stored lines, or the one fallback (`:78-90`).
+/// The grave's rows: its stored lines, or the one fallback (`:86-96`).
 ///
 /// A grave line is `line * 10` with no offset, so the offset is always 0 here.
 pub fn grave_rows(lines: &[String]) -> Vec<SignRow> {
@@ -625,6 +647,14 @@ mod tests {
         assert_eq!(GRAVE_LAYOUT.line_px, 10.0);
         assert_eq!(SIGN_LAYOUT.line_px, 8.0);
         assert_ne!(GRAVE_LAYOUT.scale, SIGN_LAYOUT.scale);
+        // The y scale is negative on both, and it is the rule, not a typo:
+        // `TileEntityNamedGraveRenderer.java:65` and
+        // `TileEntityColonySignRenderer.java:107` both write `-0.00x` on y.
+        assert_eq!(GRAVE_LAYOUT.scale, [0.006, -0.006, 0.006]);
+        assert_eq!(SIGN_LAYOUT.scale, [0.007, -0.007, 0.007]);
+        assert!(GRAVE_LAYOUT.scale[1] < 0.0 && SIGN_LAYOUT.scale[1] < 0.0);
+        assert_eq!(GRAVE_LAYOUT.scale[0], -GRAVE_LAYOUT.scale[1]);
+        assert_eq!(SIGN_LAYOUT.scale[0], -SIGN_LAYOUT.scale[1]);
         assert_eq!(GRAVE_LAYOUT.wrap_px, 0, "the grave never splits a name");
         assert_eq!(SIGN_LAYOUT.wrap_px, 90);
         assert_eq!(SIGN_LAYOUT.wrap_lines, 2);

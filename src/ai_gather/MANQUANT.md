@@ -196,22 +196,51 @@ nommé plutôt qu'un état inventé :
 
 ---
 
-## 8. Le pêcheur ne peut pas lire les deux blocs de `tryDifferentAngles`
+## 8. Le pêcheur ne peut pas **lire** les deux blocs de `tryDifferentAngles`
 
-**Voulu.** Les deux questions que Java pose au monde dans
-`EntityAIWorkFisherman.tryDifferentAngles` (`:340-352`) : le bloc sur lequel le citoyen se
-tient est-il un **liquide**, et le bloc **sous** l'eau est-il **solide**.
+**Voulu.** Poser directement les deux questions que Java pose au monde dans
+`EntityAIWorkFisherman.tryDifferentAngles` (`:340-352`) : le bloc sous le citoyen est-il un
+**liquide**, et le bloc **sous** l'eau est-il **solide**.
 
-**Pourquoi ce n'est pas dans les faits.** `FishermanFacts` porte le résultat d'une
-recherche d'eau (`pond`, `pond_state`, `at_water`, `water_in_range`, `hook`) mais aucune
-lecture de bloc autour du citoyen, et `GatherBlocks` décrit l'étang, pas la position du
-pêcheur : la réponse n'est pas dérivable des faits actuels.
+**Pourquoi ce n'est pas dans les faits.** `GatherBlocks` décrit l'étang, pas la position du
+pêcheur, et une décision ne peut pas appeler `world.getBlockState`. Les deux réponses sont
+donc **observées** par l'appelant et posées dans `FishermanFacts::standing_in_liquid`
+(`:340`) et `FishermanFacts::pond_floor_solid` (`:342`).
 
-**Fait à la place.** `fisherman::try_different_angles` compte la rotation et laisse ces
-deux réponses à l'appelant ; c'est `MAX_ROTATIONS` (`:110`) qui finit par jeter un étang
-invariablement `SUBOPTIMAL` ou mort-né.
+**Fait à la place.** `fisherman::try_different_angles` garde **les deux branches** de Java,
+incrément compris : debout dans le liquide sans sol → `executedRotations = 0` et
+`START_WORKING` (`:342-347`) ; debout dans le liquide avec sol → un incrément (`:351`) puis
+l'incrément du virage (`:357`). C'est `MAX_ROTATIONS` (`:110`) qui finit par jeter un
+étang invariablement `SUBOPTIMAL`.
 
-**Coût.** Un étang dont l'eau repose sur un bloc non solide n'est pas abandonné au premier
-essai comme en Java : il l'est au bout des six rotations. Si les deux lectures arrivent un
-jour dans `FishermanFacts`, le `else { executedRotations++ }` de `:350-352` pourra être
-porté tel quel à côté du compteur.
+**Coût.** Aucun sur la règle : seule l'observation est côté appelant, comme tout le reste
+de ce module. (Entrée corrigée à l'audit du 17/11/2026 : la version précédente disait que
+les deux réponses n'étaient pas dérivables des faits, alors que `fisherman.rs` les lit
+depuis le portage.)
+
+---
+
+## 9. `afterDump` et `inventoryNeedsDump` ne sont pas réutilisables tels quels
+
+**Voulu.** Réutiliser les deux règles de `crate::ai::worker` plutôt que de les réécrire dans
+la couture : `after_dump` (`src/ai/worker.rs:1062-1071`) et `inventory_needs_dump`.
+
+**Ce qui existe.** Les deux sont écrites sur `crate::ai::worker::Scene`, pas sur un type
+générique :
+
+```rust
+pub fn after_dump(scene: &mut Scene) -> WorkerState
+fn inventory_needs_dump(...) // privée, sur Scene
+```
+
+Or `Machine<S, F>` est monomorphe et une machine de récolte tient un `GatherScene` (§3).
+Une fonction `fn(&mut Scene, _)` ne peut pas devenir une `Action::Run` d'une machine
+`Machine<GatherState, GatherScene>`.
+
+**Fait à la place.** Deux réécritures de trois lignes, chacune citant sa source et son
+commentaire : `mod::after_dump` (`AbstractEntityAIBasic.java:1213-1222`) et
+`mod::dump_due` (`:409-416`, quatre conditions, l'état passé en argument).
+
+**Coût.** Deux copies de deux règles courtes. La correction propre est de rendre ces deux
+fonctions génériques sur ce qu'elles lisent (`&WorldFacts` + un état, au lieu de `&Scene`) :
+c'est une modification de `src/ai/worker.rs`, hors de la frontière d'écriture de ce module.

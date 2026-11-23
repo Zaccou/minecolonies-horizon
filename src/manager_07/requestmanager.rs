@@ -5,10 +5,11 @@
 //! (682 lines), with the update ladder in
 //! `core/colony/requestsystem/management/handlers/UpdateHandler.java:23-28` and
 //! the state table it calls in
-//! `core/colony/requestsystem/management/handlers/RequestHandler.java:328-520`.
+//! `core/colony/requestsystem/management/handlers/RequestHandler.java:328-565`.
 //!
-//! **What is ported, and what is not.** The manager itself is nine token slots,
-//! five data stores, a version and a dirty flag: that is what this file owns,
+//! **What is ported, and what is not.** The manager itself is **seven token slots**
+//! (`:65-77`: five stores, the player resolver and the retrying resolver), a store
+//! book, a version and a dirty flag: that is what this file owns,
 //! because it is the only thing in the class that is not a call on a handler. The
 //! five handlers (`UpdateHandler`, `TokenHandler`, `ResolverHandler`,
 //! `RequestHandler`, `ProviderHandler`, `:96-108`) are **not** ported: they walk
@@ -229,7 +230,7 @@ pub const TICK_ORDER: [TickStep; 2] = [TickStep::UpdateManager, TickStep::Retry]
 // exhaustive: the manager's own refusals plus the request's, wrapped
 pub enum Refusal {
     /// No request with this id: Java's `getRequest` throws
-    /// (`RequestHandler.java:57-70`), and every one of the manager's entry points
+    /// (`RequestHandler.java:602-610`), and every one of the manager's entry points
     /// calls it first.
     Unknown { id: i32 },
     /// The request itself refused the move, with its own name
@@ -287,6 +288,12 @@ pub enum MendReason {
     /// for `Version` it is `getInt` answering `0`, which is under 15 and wipes the
     /// system just the same.
     Unreadable,
+    /// A token Java reads and this port cannot hold: a UUID whose top half is not
+    /// zero. Java deserializes it happily (`AbstractTokenFactory.java:59-60`); the
+    /// port keys by an `i32` (`datastores`' module note), so the system cannot be
+    /// rebuilt around it and the caller is told which half is out of reach instead
+    /// of being handed a truncated token.
+    NotExpressible { msb: i64, lsb: i64 },
 }
 
 impl MendReason {
@@ -294,6 +301,7 @@ impl MendReason {
         match self {
             Self::Missing => "requestmanager.mend.missing",
             Self::Unreadable => "requestmanager.mend.unreadable",
+            Self::NotExpressible { .. } => "requestmanager.mend.not_expressible",
         }
     }
 }
@@ -305,8 +313,15 @@ pub struct Loaded {
     pub mends: Vec<Mend>,
     /// Requests dropped by the orphan sweep (`:504-518`), in arrival order.
     pub orphans: Vec<Token>,
-    /// Whether the caller must call [`Manager::reset`] with fresh ids: no store
-    /// book, a key that was not read, or a version under [`CURRENT_VERSION`].
+    /// Whether the caller must call [`Manager::reset`] with fresh ids.
+    ///
+    /// Java's three ways in, and this field is the union of them: **no store
+    /// book** (`dataStoreManager == null` → `reset()`, `:499-502`), **any of the
+    /// eight token keys not read** (`markForUpdate` sets the version to `-1`,
+    /// `:557-580`, and `updateIfRequired` then wipes, `:663-669`), and **a version
+    /// under [`CURRENT_VERSION`]** (`:665`). A key that is present but unreadable
+    /// takes the same road as a missing one, because `markForUpdate` is the `catch`
+    /// as well as the `if`.
     pub needs_reset: bool,
     /// Entries of the store book the read refused or had to repair.
     pub skipped: Vec<Skip>,
@@ -498,20 +513,33 @@ impl Manager {
         }
 
         // `:463-466` — the book. Java's `if (dataStoreManager == null) reset()`
-        // is at `:499-502`: a present but empty book is *not* null.
+        // is at `:499-502`, and there are two ways to leave it null: the key is
+        // absent (`markForUpdate`, `:557-561`) or it holds no compound at all, in
+        // which case `getCompound` answers `{}`, the controller refuses it and the
+        // `catch` at `:563-572` marks for update. A book that *does* read — even an
+        // empty one, `{List: []}` — is a manager with no stores and is **not** null.
         let mut book_missing = false;
-        match nbt::compound(compound, KEY_DATA_STORES) {
+        match compound.get(&KEY_DATA_STORES.into()) {
             None => {
                 loaded.mends.push(Mend { key: KEY_DATA_STORES, reason: MendReason::Missing });
                 self.book = Book::new();
                 book_missing = true;
             }
-            Some(saved) => {
-                let (book, read) = Book::read(saved);
-                self.book = book;
-                loaded.book_mends = read.mends;
-                loaded.skipped = read.skipped;
-            }
+            Some(tag) => match super::datastores::payload(tag) {
+                Some(saved) => {
+                    let (book, read) = Book::read(saved);
+                    self.book = book;
+                    loaded.book_mends = read.mends;
+                    loaded.skipped = read.skipped;
+                }
+                None => {
+                    loaded
+                        .mends
+                        .push(Mend { key: KEY_DATA_STORES, reason: MendReason::Unreadable });
+                    self.book = Book::new();
+                    book_missing = true;
+                }
+            },
         }
 
         // `:468-497` — five store ids, then the player and the retrying resolver.
@@ -535,19 +563,28 @@ impl Manager {
         }
         loaded.orphans = orphans;
 
-        // `:663-669` — a save older than the ladder is reset, not migrated.
-        loaded.needs_reset = book_missing || self.version < CURRENT_VERSION;
+        // `:663-669` — a save older than the ladder is reset, not migrated. A key
+        // that was not read is one of the ways to get there: `markForUpdate`
+        // (`:577-580`) sets the version to `-1` so that the same test catches it,
+        // which is why the mends count as well as the version.
+        loaded.needs_reset =
+            book_missing || !loaded.mends.is_empty() || self.version < CURRENT_VERSION;
         loaded
     }
 
     /// `assignRequest` (`:230-234`): read, assign, mark dirty — in that order, so
     /// a refusal writes nothing.
     ///
-    /// Java's `assignRequest` also leaves the request in `ASSIGNING` before it
-    /// looks for a resolver (`RequestHandler.java:130`) and returns null when none
-    /// is found (`:218-221`), state untouched. This crate has neither the state
-    /// nor the search: `crate::requests::resolver::choose` answers who supplies,
-    /// and this call files the answer.
+    /// **What Java's assignment does that this one does not.** It sets the request
+    /// to `ASSIGNING` first (`RequestHandler.java:130`); a search that finds nobody
+    /// returns null and **leaves the request in `ASSIGNING`** (`:219-224`), so the
+    /// state is not untouched there — the port keeps `Created`, which is the closest
+    /// state its five-value model has. A search that succeeds goes further still: it
+    /// files the resolver, attaches the children and moves the request to
+    /// `IN_PROGRESS` in the same call (`:244-273`). The port splits that into
+    /// [`Manager::assign`] and [`Manager::begin`], because `crate::requests` has an
+    /// `Assigned` state between the two and no resolver to search
+    /// (`src/requests/resolver.rs` chooses the supplier instead of this call).
     pub fn assign(&mut self, queue: &mut Queue, id: i32, by: [i32; 3]) -> Result<(), Refusal> {
         let Some(request) = queue.get_mut(id) else {
             return Err(Refusal::Unknown { id });
@@ -571,9 +608,14 @@ impl Manager {
     /// Hand `stack` in: Java's delivery, and the state change it causes.
     ///
     /// The follow-up is `Completed` when this delivery is the one that fills the
-    /// request, `None` while it is partial — Java sets `COMPLETED` at that moment,
-    /// never before (`AbstractRequest.java:137-154` has no such rule, so it is the
-    /// resolver that decides; the port decides at the count).
+    /// request, `None` while it is partial. Java's request class has no such rule —
+    /// `setState` (`AbstractRequest.java:137-154`) writes the field and tells the
+    /// parent, nothing more — so it is the **resolver** that decides: the warehouse
+    /// resolver moves the request to `RESOLVED` once the deliveries cover it
+    /// (`AbstractWarehouseRequestResolver.java:233`), and the manager's ladder then
+    /// completes it when it has no children (`RequestHandler.java:354-357`). The port
+    /// has no resolver and no children, so it decides at the count, which is the same
+    /// moment for a request nobody split.
     pub fn deliver(
         &mut self,
         queue: &mut Queue,
@@ -605,7 +647,7 @@ impl Manager {
     /// The attempt itself is not here. Java cancels the old resolver's assignment
     /// and asks the resolver handler for another one (`RequestHandler.java:288-313`);
     /// this crate's `Request::assign` has no way back from `Assigned`, so the
-    /// reopen is a gap, not an omission — `MANQUANT.md` §5 names it. What is here
+    /// reopen is a gap, not an omission — `MANQUANT.md` §6 names it. What is here
     /// is the ordering rule, which is the half a caller cannot get wrong silently:
     /// the flag is set before the attempt, so a failed reassignment is still saved.
     pub fn reassign(&mut self, queue: &Queue, id: i32) -> Result<(), Refusal> {
@@ -652,19 +694,31 @@ impl Manager {
 }
 
 /// One of the eight token keys, read or marked (`:468-497`).
+///
+/// The extractor is `CompoundTag::getCompound` (`:470`), so two things follow.
+/// The controller envelope is opened first (`StandardFactoryController.java:305`),
+/// which is what lets a Java save be read at all. And a key that is present but
+/// holds no compound is an **empty** compound, which the controller refuses; the
+/// `catch` at `:563-572` turns that into `markForUpdate`, the same as an absent key.
 fn read_token(compound: &Compound, key: &'static str, mends: &mut Vec<Mend>) -> Option<Token> {
-    match compound.get(&key.into()) {
-        None => {
-            mends.push(Mend { key, reason: MendReason::Missing });
+    let Some(tag) = compound.get(&key.into()) else {
+        mends.push(Mend { key, reason: MendReason::Missing });
+        return None;
+    };
+    let Some(inner) = super::datastores::payload(tag) else {
+        mends.push(Mend { key, reason: MendReason::Unreadable });
+        return None;
+    };
+    match super::datastores::token_from(inner) {
+        Ok(token) => Some(token),
+        Err(super::datastores::TokenRefusal::NotExpressible { msb, lsb }) => {
+            mends.push(Mend { key, reason: MendReason::NotExpressible { msb, lsb } });
             None
         }
-        Some(tag) => match super::datastores::token_of(tag) {
-            Ok(token) => Some(token),
-            Err(_) => {
-                mends.push(Mend { key, reason: MendReason::Unreadable });
-                None
-            }
-        },
+        Err(_) => {
+            mends.push(Mend { key, reason: MendReason::Unreadable });
+            None
+        }
     }
 }
 
@@ -672,6 +726,7 @@ fn read_token(compound: &Compound, key: &'static str, mends: &mut Vec<Mend>) -> 
 mod tests {
     use super::*;
     use crate::inventory::ItemName;
+    use crate::manager_07::datastores::{NBT_LSB, NBT_MSB, TAG_LIST, WRAPPER_DATA, WRAPPER_TYPE};
     use crate::requests::Requester;
 
     const TOKENS: Tokens =
@@ -795,6 +850,131 @@ mod tests {
         );
         assert_eq!(manager.version(), 0, "getInt answers 0 for a tag it cannot read");
         assert!(loaded.needs_reset);
+    }
+
+    /// A token key as Java's controller writes it: `{NType, Data: {Id_MSB, Id_LSB}}`
+    /// (`StandardFactoryController.java:267-268`, read back at `:305`).
+    fn wrapped_token(token: Token) -> Tag {
+        Tag::compound([
+            (WRAPPER_TYPE, Tag::Short(9)),
+            (
+                WRAPPER_DATA,
+                Tag::compound([(NBT_MSB, Tag::Long(0)), (NBT_LSB, Tag::Long(i64::from(token)))]),
+            ),
+        ])
+    }
+
+    #[test]
+    fn a_save_java_wrote_is_read_through_the_controller_envelope() {
+        // `serializeNBT` (`:437-445`) passes the store book and all seven tokens
+        // through `getFactoryController().serialize`, which answers `{NType, Data}`
+        // (`StandardFactoryController.java:267-268`), and `deserializeNBT` reads
+        // each with `CompoundTag::getCompound` (`:465-497`), i.e. the inside of the
+        // envelope. Read without opening it, every token is the zero token and the
+        // book is opaque — that was the state of this file before.
+        let mut saved = Compound::from([(KEY_VERSION.into(), Tag::Int(CURRENT_VERSION))]);
+        saved.insert(
+            KEY_DATA_STORES.into(),
+            Tag::compound([
+                (WRAPPER_TYPE, Tag::Short(12)),
+                (
+                    WRAPPER_DATA,
+                    Tag::compound([(TAG_LIST, Tag::List(Vec::new()))]),
+                ),
+            ]),
+        );
+        for (index, kind) in Kind::ALL.into_iter().enumerate() {
+            saved.insert(kind.key().into(), wrapped_token(11 + index as Token));
+        }
+        saved.insert(KEY_PLAYER.into(), wrapped_token(16));
+        saved.insert(KEY_RETRYING.into(), wrapped_token(17));
+
+        let mut manager = Manager::new();
+        let loaded = manager.load(&saved, &mut Queue::new(), &|_: i32| true);
+        assert_eq!(loaded.mends, Vec::new(), "an envelope is not an unreadable key");
+        assert!(!loaded.needs_reset);
+        for (index, kind) in Kind::ALL.into_iter().enumerate() {
+            assert_eq!(manager.store_id(kind), Some(11 + index as Token), "{kind:?}");
+        }
+        assert_eq!(manager.player(), Some(16));
+        assert_eq!(manager.retrying(), Some(17));
+    }
+
+    #[test]
+    fn a_key_that_was_not_read_wipes_the_system_even_at_version_fifteen() {
+        // `markForUpdate` (`:577-580`) sets the version to `-1`, and
+        // `updateIfRequired` (`:665`) resets anything under 15 — so a save that says
+        // 15 and lacks a token key is still reset. The version on disk says nothing
+        // about whether the rest was read.
+        let mut saved = Compound::from([(KEY_VERSION.into(), Tag::Int(CURRENT_VERSION))]);
+        saved.insert(KEY_DATA_STORES.into(), Tag::Compound(Compound::new()));
+        for kind in Kind::ALL {
+            saved.insert(kind.key().into(), wrapped_token(20));
+        }
+        saved.insert(KEY_PLAYER.into(), wrapped_token(16));
+        // `KEY_RETRYING` is missing on purpose.
+        let mut manager = Manager::new();
+        let loaded = manager.load(&saved, &mut Queue::new(), &|_: i32| true);
+        assert_eq!(
+            loaded.mends,
+            vec![Mend { key: KEY_RETRYING, reason: MendReason::Missing }],
+            ":557-561 one key, named"
+        );
+        assert!(loaded.needs_reset, "`:579` version = -1, then `:665`");
+        assert_eq!(manager.retrying(), None);
+    }
+
+    #[test]
+    fn a_token_key_of_the_wrong_kind_is_unreadable_and_wipes_the_system() {
+        // `:468-497` reads with `getCompound`; a `String` reads as `{}`, the
+        // controller refuses it (`StandardFactoryController.java:291-300`) and the
+        // `catch` at `:563-572` marks for update. The port used to read it as the
+        // zero token and keep a manager that no Java server would have.
+        let mut saved = Compound::from([(KEY_VERSION.into(), Tag::Int(CURRENT_VERSION))]);
+        saved.insert(KEY_DATA_STORES.into(), Tag::Compound(Compound::new()));
+        saved.insert(KEY_REQUEST_IDENTITIES.into(), Tag::String("not a token".into()));
+        for kind in Kind::ALL.into_iter().skip(1) {
+            saved.insert(kind.key().into(), wrapped_token(20));
+        }
+        saved.insert(KEY_PLAYER.into(), wrapped_token(16));
+        saved.insert(KEY_RETRYING.into(), wrapped_token(17));
+        let mut manager = Manager::new();
+        let loaded = manager.load(&saved, &mut Queue::new(), &|_: i32| true);
+        assert_eq!(
+            loaded.mends,
+            vec![Mend { key: KEY_REQUEST_IDENTITIES, reason: MendReason::Unreadable }]
+        );
+        assert!(loaded.needs_reset);
+        assert_eq!(manager.store_id(Kind::RequestIdentities), None, "no store under 0");
+    }
+
+    #[test]
+    fn a_book_that_reads_is_not_a_missing_book_even_when_it_holds_nothing() {
+        // `:499-502`: `reset()` is for a **null** manager, and `deserialize` of an
+        // empty book answers a manager with no stores, not null (`:117`, `:134`).
+        let mut saved = Compound::from([(KEY_VERSION.into(), Tag::Int(CURRENT_VERSION))]);
+        saved.insert(KEY_DATA_STORES.into(), Tag::Compound(Compound::new()));
+        for (index, kind) in Kind::ALL.into_iter().enumerate() {
+            saved.insert(kind.key().into(), wrapped_token(30 + index as Token));
+        }
+        saved.insert(KEY_PLAYER.into(), wrapped_token(16));
+        saved.insert(KEY_RETRYING.into(), wrapped_token(17));
+        let mut manager = Manager::new();
+        let loaded = manager.load(&saved, &mut Queue::new(), &|_: i32| true);
+        assert!(!loaded.needs_reset, "an empty book is a book");
+        assert!(manager.book().is_empty());
+        assert_eq!(manager.store_id(Kind::RequestIdentities), Some(30));
+        // And a book key that holds no compound at all is the other case: the
+        // controller refuses `{}`, so the manager stays null and the system is wiped.
+        let mut saved = Compound::from([(KEY_VERSION.into(), Tag::Int(CURRENT_VERSION))]);
+        saved.insert(KEY_DATA_STORES.into(), Tag::String("not a book".into()));
+        let mut manager = Manager::new();
+        let loaded = manager.load(&saved, &mut Queue::new(), &|_: i32| true);
+        assert_eq!(
+            loaded.mends[0],
+            Mend { key: KEY_DATA_STORES, reason: MendReason::Unreadable }
+        );
+        assert!(loaded.needs_reset, ":499 a null manager is reset");
     }
 
     #[test]
@@ -965,6 +1145,7 @@ mod tests {
             Refusal::NotSetUp { key: KEY_PLAYER }.name(),
             MendReason::Missing.name(),
             MendReason::Unreadable.name(),
+            MendReason::NotExpressible { msb: 1, lsb: 2 }.name(),
         ];
         for (index, name) in names.iter().enumerate() {
             for other in &names[index + 1..] {

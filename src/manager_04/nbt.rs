@@ -16,8 +16,10 @@
 
 use mod_api::{Compound, Tag};
 
-/// A position, laid out as `BlockPosUtil` lays one out: three ints under `x`, `y`, `z`
-/// (`api/util/BlockPosUtil.java:219-226`).
+/// A position, laid out as `BlockPosUtil` lays one out: three ints under `x`, `y`, `z`,
+/// in a compound under the key the caller chose (`api/util/BlockPosUtil.java:88-96`,
+/// `write`; `writeToListNBT` at `:219-226` writes the same three ints into a list, which
+/// is not this shape).
 pub fn position(at: [i32; 3]) -> Tag {
     Tag::compound([
         ("x", Tag::Int(at[0])),
@@ -41,6 +43,16 @@ pub fn position_in(data: &Compound, key: &str) -> Option<[i32; 3]> {
 }
 
 /// An integer under `key`, in whichever width it was saved.
+///
+/// **Two widths wider than Java, and it costs nothing here.** `CompoundTag.getInt` reads
+/// **only** an `Int` tag and answers `0` for anything else (`contains(key, Tag.TAG_INT)`,
+/// in `net/minecraft/nbt/CompoundTag.java` — *not in this repository, `a verifier`*);
+/// this accepts a `Byte` and a `Short` too. Every key this module reads is written as an
+/// `Int` by Java (`putInt`) and by the port ([`position`], `Tag::Int`), so the tolerance
+/// only ever applies to a save another tool wrote, where the port reads the number and
+/// Java reads zero. Kept deliberately: the same helper is shared by the six readers of
+/// this module, and `crate::colony::nbt`, `crate::building::nbt` and
+/// `crate::requests::nbt` carry byte-identical copies.
 pub fn int(data: &Compound, key: &str) -> Option<i32> {
     number(data.get(&key.into())?)
 }
@@ -54,7 +66,10 @@ pub fn text(data: &Compound, key: &str) -> Option<String> {
 }
 
 /// Java's `CompoundTag.getBoolean`: **anything but a zero byte is true**, and an absent
-/// key is false (`net/minecraft/nbt/CompoundTag.java`, `getBoolean`).
+/// key is false. `getBoolean` delegates to `getByte`, which reads **only** a `Byte` tag
+/// (`net/minecraft/nbt/CompoundTag.java`, *not in this repository, `a verifier`*); the
+/// `Int` arm below is the port's tolerance, for a hand-written compound, and no writer of
+/// either side produces one under a boolean key.
 pub fn boolean(data: &Compound, key: &str) -> bool {
     match data.get(&key.into()) {
         Some(Tag::Byte(value)) => *value != 0,

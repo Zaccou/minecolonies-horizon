@@ -1,4 +1,8 @@
-//! La table : 41 lignes, une par `canHandle`, dans l'ordre où Java les essaie.
+//! La table : 40 lignes, une par `canHandle`, dans l'ordre où Java les essaie.
+//!
+//! Les deux listes Java en comptent 22 et 18 ; la seconde s'insère dans la première, et la
+//! ligne générale de structurize est **remplacée en place** par celle de MineColonies : le
+//! total reste 22 + 18 = 40, pas 41 (les 41 sont les classes, cf. [`Handler`]).
 //!
 //! Java n'a pas de score : `PlacementHandlers.getHandler`
 //! (`PlacementHandlers.java:162-184`) prend la **première** ligne qui accepte l'état, avec un
@@ -250,7 +254,7 @@ impl Handler {
             Handler::FallingBlock => "PlacementHandlers.java:331-337",
             Handler::Banner => "PlacementHandlers.java:982-988",
             Handler::StructurizeDoBlock => "placement/DoBlockPlacementHandler.java:44-47",
-            Handler::StructurizeDoDoor => "placement/DoDoorBlockPlacementHandler.java:39-43",
+            Handler::StructurizeDoDoor => "placement/DoDoorBlockPlacementHandler.java:31-35",
             Handler::Container => "PlacementHandlers.java:888-894",
             Handler::StructurizeGeneral => "PlacementHandlers.java:832-838",
         }
@@ -335,14 +339,19 @@ pub fn insert_at_three(rows: &mut Vec<Row>, row: Row) {
 }
 
 /// `PlacementHandlers.add(handler, override)` (`:87-101`) : remplace la ligne dont la classe
-/// est `override`, et n'ajoute rien si elle est absente.
+/// est `override`, et **quand elle est absente retombe sur `add(handler)`** (`:99`), donc
+/// insère la nouvelle ligne à l'index 3. Renvoie `true` quand elle a remplacé, `false` quand
+/// elle a inséré.
 pub fn replace(rows: &mut Vec<Row>, handler: Handler, row: Row) -> bool {
     match rows.iter().position(|existing| existing.handler == handler) {
         Some(index) => {
             rows[index] = row;
             true
         }
-        None => false,
+        None => {
+            insert_at_three(rows, row);
+            false
+        }
     }
 }
 
@@ -586,6 +595,25 @@ mod tests {
             let probe = state(id);
             assert_eq!(table.first_cached(&mut cache, &probe), table.first(&probe), "{id}");
         }
+    }
+
+    #[test]
+    fn an_absent_override_falls_back_to_the_index_three_insert() {
+        // `add(handler, override)` retombe sur `add(handler)` quand la classe est absente
+        // (`PlacementHandlers.java:99`), et `add(handler)` insère à l'index 3 (`:145`).
+        // Le doublon est voulu : Java ne le teste pas non plus.
+        let mut rows = vec![
+            Row::new(Handler::Air, Rule::Id(kind::AIR)),
+            Row::new(Handler::Substitution, Rule::Id(kind::SUBSTITUTION)),
+            Row::new(Handler::General, Rule::Always),
+        ];
+        assert!(!replace(
+            &mut rows,
+            Handler::StructurizeGeneral,
+            Row::new(Handler::General, Rule::Always)
+        ));
+        assert_eq!(rows.len(), 4, "inserted, not dropped");
+        assert_eq!(rows[3].handler, Handler::General);
     }
 
     #[test]

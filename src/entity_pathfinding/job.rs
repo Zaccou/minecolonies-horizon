@@ -12,13 +12,15 @@
 //! of a trait object per job, and lets a test build a job in one line.
 //!
 //! **What is not modelled.** Java's `PathJobFindWater` starts a whole second
-//! search (`PathJobFindFishingPos`, `:251-306`) from inside its goal test; a
-//! goal test here is a predicate, so the shore is a question asked of the caller
-//! ([`GoalFacts::has_fishing_shore`]). `PathJobRaiderPathing`'s `addCost` audit
-//! (`:136-144`) needs the raiders' own bookkeeping and is not reproduced; its
-//! two flat surcharges are ([`Job::modify_cost`]).
+//! search (`PathJobFindFishingPos`, `PathJobFindWater.java:94-104`) from inside
+//! its goal test; a goal test here is a predicate, so the shore is a question
+//! asked of the caller ([`GoalFacts::has_fishing_shore`]).
+//! `PathJobRaiderPathing`'s `addCost` audit (`PathJobRaiderPathing.java:130-149`)
+//! is reproduced as a per-step multiplier from the step's own geometry, because
+//! Java's field is one-shot across a single pricing call
+//! (`PathJobRaiderPathing.java:162-163`).
 
-use crate::pathfinding::{Costs, Pos, WorldView, down};
+use crate::pathfinding::{Costs, Pos, WorldView, down, up};
 
 // ---------------------------------------------------------------- distances
 
@@ -111,13 +113,13 @@ pub trait GoalFacts: WorldView {
     }
 
     /// The water cell is a usable pond: `Pond.checkPond` did not answer
-    /// `INVALID` (`PathJobFindWater.java:181-183`).
+    /// `INVALID` (`PathJobFindWater.java:82-84`).
     fn is_pond(&self, _water: Pos) -> bool {
         false
     }
 
     /// A shore within ten blocks of this pond is reachable — the answer of the
-    /// nested `PathJobFindFishingPos` search (`PathJobFindWater.java:193-203`).
+    /// nested `PathJobFindFishingPos` search (`PathJobFindWater.java:94-104`).
     fn has_fishing_shore(&self, _pond: Pos) -> bool {
         false
     }
@@ -130,7 +132,7 @@ pub trait GoalFacts: WorldView {
 
     /// Nothing solid on the line from one cell's eye to another's — Java's
     /// `level.clip(..., Block.COLLIDER, ...)` returning `MISS`
-    /// (`PathJobCanSee.java:254-259`).
+    /// (`PathJobCanSee.java:75-80`).
     fn can_see(&self, _from: Pos, _to: Pos) -> bool {
         false
     }
@@ -148,14 +150,41 @@ pub trait GoalFacts: WorldView {
         false
     }
 
-    /// There is room above this cell: `hasSpaceAbove`
-    /// (`PathJobRandomPos.java:168-186`, used at `:213`).
+    /// A solid block sits two to five blocks above this cell — Java's
+    /// `hasSpaceAbove` (`PathJobRandomPos.java:175-185`), **whose name says the
+    /// opposite of what it answers**: it returns `true` when there *is*
+    /// something above, and `PathJobRandomPos.isAtDestination` refuses such a
+    /// cell when `preferInside` (`:208-211`). Implement it with Java's sense.
     fn has_space_above(&self, _pos: Pos) -> bool {
         false
     }
 
-    /// A walker would be stopped here — Java's `super.isPassable(...)` in the
-    /// raider job (`PathJobRaiderPathing.java:164`).
+    /// A leaf block the lumberjack may walk through: `BlockTags.LEAVES`, a
+    /// dynamic trunk shell, or a huge-mushroom block — Java's `isLeafLike`
+    /// (`PathJobFindTree.java:227-231`), read by that job's `isPassable`
+    /// (`:188-192`) and by its `modifyCost` (`PathJobFindTree.java:194-227`).
+    ///
+    /// **A leaf is not air.** `modifyCost` asks `!state.isAir() && isLeafLike`
+    /// (`:198`), so a cell that answers [`Self::is_air`] here is not leaf-like
+    /// however [`Self::is_leaf_like`] answers: the two facts must agree, as
+    /// `BlockState.isAir` and `BlockTags.LEAVES` do in the game.
+    fn is_leaf_like(&self, _pos: Pos) -> bool {
+        false
+    }
+
+    /// The cell holds a liquid of any kind — `PathfindingUtils.isLiquid`
+    /// (`PathfindingUtils.java:262-265`): `state.liquid()` or a non-solid block
+    /// with a fluid state, which is water, lava and anything else a body sinks
+    /// in. Broader than [`WorldView::is_water`], and the distinction is what
+    /// `PathJobMoveToLocation.getEndNodeScore` prices
+    /// (`PathJobMoveToLocation.java:116-119`).
+    fn is_liquid(&self, pos: Pos) -> bool {
+        self.is_water(pos)
+    }
+
+    /// A walker would be stopped here — Java's `super.isPassable(x, y, z, true,
+    /// null)`, asked with the *head* flag and no parent, in the raider job
+    /// (`PathJobRaiderPathing.java:164`).
     fn blocked(&self, pos: Pos) -> bool {
         self.is_solid(pos)
     }
@@ -215,10 +244,16 @@ impl Reach {
 /// it prices a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Step {
-    /// The body has ground under it here (Java prices a step into the air
-    /// differently, `PathJobRaiderPathing.java:169-171`).
+    /// The body has ground under it here. Java does not read a flag for this:
+    /// it recomputes `SurfaceType.getSurfaceType(below)` in `modifyCost`
+    /// (`PathJobRaiderPathing.java:169-172`), which this struct's neighbours in
+    /// [`Job::modify_cost`] do through `WorldView::surface`. **It is not the
+    /// price**: a cell with ground under it that is not `WALKABLE` still costs
+    /// `THROUGH_BLOCK_COST`.
     pub on_ground: bool,
-    /// A walker could occupy this cell.
+    /// A walker could occupy this cell — the cell being entered, the way
+    /// `isPassable(x, y, z, head = true, parent = null)` reads it
+    /// (`PathJobRaiderPathing.java:164`).
     pub passable: bool,
 }
 
@@ -385,29 +420,38 @@ impl Options {
 
 /// Two ponds closer than this are one pond — `WATER_POOL_WIDTH_REQUIREMENT + 2`
 /// with `WATER_POOL_WIDTH_REQUIREMENT = 5` (`api/util/Pond.java:33`, used at
-/// `PathJobFindWater.java:187`).
+/// `PathJobFindWater.java:88`).
 pub const POND_SEPARATION: i32 = 7;
 
 /// How far from its hut a fisherman looks for water — `MAX_RANGE = 100`
-/// (`PathJobFindWater.java:131`).
+/// (`PathJobFindWater.java:32`).
 pub const FISHING_RANGE: i64 = 100;
+
+/// The heuristic multiplier every job starts with — `heuristicMod = 2`
+/// (`AbstractPathJob.java:155`), replaced only by the raider.
+pub const HEURISTIC_MODIFIER: f64 = 2.0;
+
+/// What a raider pays for a step through something a walker would not take —
+/// `THROUGH_BLOCK_COST = 30` (`PathJobRaiderPathing.java:31`).
+pub const THROUGH_BLOCK_COST: f64 = 30.0;
 
 /// What a job is: its target data, and nothing else.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Job {
-    /// `PathJobMoveToLocation` (`:39-151`): stand at, or next to, `destination`.
+    /// `PathJobMoveToLocation` (`:20-179`): stand at, or next to, `destination`.
     MoveToLocation {
         /// Where to end up.
         destination: Pos,
         /// `maxNodes += range` (`:43`).
         range: i32,
     },
-    /// `PathJobMoveToWithPassable` (`:138-201`): the same, through blocks a
-    /// caller's predicate calls passable, at three times the price.
+    /// `PathJobMoveToWithPassable` (`PathJobMoveToWithPassable.java:8-78`): the
+    /// same, through blocks a caller's predicate calls passable, at three times
+    /// the price.
     MoveToWithPassable {
         /// Where to end up.
         destination: Pos,
-        /// `maxNodes += range`.
+        /// `maxNodes += range` (`PathJobMoveToLocation.java:43`, inherited).
         range: i32,
     },
     /// `PathJobMoveAwayFromLocation` (`:19-153`): get further than
@@ -423,15 +467,16 @@ pub enum Job {
         /// The search range the caller asked for (`:54`).
         range: i32,
     },
-    /// `PathJobMoveTowards` (`:168-232`): travel at least `min_distance` in the
-    /// direction of `target`.
+    /// `PathJobMoveTowards` (`PathJobMoveTowards.java:15-79`): travel at least
+    /// `min_distance` in the direction of `target`.
     Towards {
         /// The far point the body heads for.
         target: Pos,
         /// How far to travel before the goal counts.
         min_distance: i32,
     },
-    /// `PathJobMoveCloseToXNearY` (`:17-123`): come within `distance` of
+    /// `PathJobMoveCloseToXNearY` (`PathJobMoveCloseToXNearY.java:17-123`): come
+    /// within `distance` of
     /// `desired` without standing in its column, staying near `nearby`.
     CloseTo {
         /// The block to approach (a hut door, a pile).
@@ -441,23 +486,25 @@ pub enum Job {
         /// The Manhattan radius that counts as close enough.
         distance: i32,
     },
-    /// `PathJobEscapeWater` (`:18-99`): get out of the water, towards
+    /// `PathJobEscapeWater` (`PathJobEscapeWater.java:18-99`): get out of the
+    /// water, towards
     /// `preferred`. The range is 500 (`:45`).
     EscapeWater {
         /// Where the body would rather be.
         preferred: Pos,
     },
-    /// `PathJobFindWater` (`:129-307`): find a pond within 100 blocks of `hut`
-    /// that no previous job used.
+    /// `PathJobFindWater` (`PathJobFindWater.java:30-208`): find a pond within
+    /// 100 blocks of `hut` that no previous job used.
     FindWater {
         /// The fisherman's hut.
         hut: Pos,
-        /// Ponds already fished (`:185-191`).
+        /// Ponds already fished (`:86-92`).
         ponds: Vec<Pos>,
-        /// The caller's range (`:154`).
+        /// The caller's range (`:51`).
         range: i32,
     },
-    /// `PathJobFindTree` (`:139-192`): stand next to a cuttable tree.
+    /// `PathJobFindTree` (`PathJobFindTree.java:139-192`): stand next to a
+    /// cuttable tree.
     FindTree {
         /// Which way to lean the search; `None` for the start (`:135`).
         towards: Option<Pos>,
@@ -466,19 +513,19 @@ pub enum Job {
         /// The caller's range (`:72`, `:102-109`).
         range: i32,
     },
-    /// `PathJobWalkRandomEdge` (`:220-279`): wander to an edge, within three
-    /// blocks of the guard post.
+    /// `PathJobWalkRandomEdge` (`PathJobWalkRandomEdge.java:30-78`): wander to
+    /// an edge, within three blocks of the guard post.
     RandomEdge {
         /// The post the body patrols around.
         around: Pos,
         /// Whether the one-in-ten edge draw succeeds on this node. Java draws
-        /// per node (`:262`); a deterministic port takes the draw.
+        /// per node (`:61`); a deterministic port takes the draw.
         on_edge: bool,
-        /// The caller's range (`:236`).
+        /// The caller's range (`:35`).
         range: i32,
     },
-    /// `PathJobRandomPos` (`:196-238`): wander at least `min_distance` away,
-    /// inside a box when there is one.
+    /// `PathJobRandomPos` (`PathJobRandomPos.java:108-166`): wander at least
+    /// `min_distance` away, inside a box when there is one.
     RandomPos {
         /// The random destination drawn when the job was built (`:129`).
         destination: Pos,
@@ -488,21 +535,24 @@ pub enum Job {
         max_distance: i32,
         /// The area to stay in.
         boxed: Option<Box3>,
-        /// Refuse a destination with room above it (`:213`).
+        /// Refuse a destination with room above it
+        /// (`PathJobRandomPos.java:208-211`).
         prefer_inside: bool,
         /// The caller's range (`:117`).
         range: i32,
     },
-    /// `PathJobCanSee` (`:199-260`): stand where `target` is visible.
+    /// `PathJobCanSee` (`PathJobCanSee.java:32-81`): stand where `target` is
+    /// visible.
     CanSee {
         /// The post to stay near.
         around: Pos,
         /// The entity to see.
         target: Pos,
-        /// The caller's range (`:215`).
+        /// The caller's range (`:38`).
         range: i32,
     },
-    /// `PathJobPathway` (`:46-124`): walk a road towards `end`, preferably
+    /// `PathJobPathway` (`PathJobPathway.java:46-124`): walk a road towards
+    /// `end`, preferably
     /// inside the colony.
     Pathway {
         /// The far end of the road.
@@ -510,7 +560,8 @@ pub enum Job {
         /// The colony the road is in.
         colony: u32,
     },
-    /// `PathJobRaiderPathing` (`:53-171`): reach a raider spawn point far from
+    /// `PathJobRaiderPathing` (`PathJobRaiderPathing.java:53-171`): reach a
+    /// raider spawn point far from
     /// where the raiders came in.
     Raider {
         /// Where the raiders started.
@@ -518,12 +569,13 @@ pub enum Job {
         /// The spawn point to reach.
         spawn: Pos,
     },
-    /// `PathJobSignConnection` (`:17-31`): reach within two blocks of a sign, at
-    /// the sign's own height.
+    /// `PathJobSignConnection` (`PathJobSignConnection.java:8-26`): reach within
+    /// two blocks of a sign, at the sign's own height.
     SignConnection {
         /// The sign.
         destination: Pos,
-        /// The caller's range (`:17`).
+        /// The caller's range (`:10`), which the job then overrides with a flat
+        /// 20 000 nodes (`:18`).
         range: i32,
     },
 }
@@ -567,13 +619,14 @@ impl Job {
                 options.swim_enter = 1.0;
                 options.climb = 1.0;
             }
-            // `swimCostEnter = 0`, `swimCost = 0` (`PathJobFindWater.java:238-239`).
+            // `swimCostEnter = 0`, `swimCost = 0`
+            // (`PathJobFindWater.java:139-140`).
             Job::FindWater { .. } => {
                 options.swim_enter = 0.0;
                 options.swim = 0.0;
             }
-            // `canDrop = false` (`PathJobWalkRandomEdge.java:251`,
-            // `PathJobRandomPos.java:246`).
+            // `canDrop = false` (`PathJobWalkRandomEdge.java:46-51`,
+            // `PathJobRandomPos.java:225-229`).
             Job::RandomEdge { .. } | Job::RandomPos { .. } => options.drop_allowed = false,
             // `withCanSwim(true).withCanEnterDoors(true).withCanEnterGates(true)`
             // (`PathJobSignConnection.java:19`).
@@ -629,7 +682,8 @@ impl Job {
 
     /// The nodes Java explores *after* the first goal, looking for a better
     /// end: `extraNodes` (`PathJobMoveToLocation.java:46`,
-    /// `PathJobMoveCloseToXNearY.java:46`, `PathJobWalkRandomEdge.java:238`).
+    /// `PathJobMoveCloseToXNearY.java:46`,
+    /// `PathJobWalkRandomEdge.java:37`).
     ///
     /// This is not the ceiling — it is a second, narrower pass over the frontier
     /// ordered by heuristic alone (`AbstractPathJob.java:428-489`).
@@ -641,12 +695,22 @@ impl Job {
         }
     }
 
-    /// `heuristicMod = 5.0` for the raiders (`PathJobRaiderPathing.java:57`), 1
-    /// elsewhere.
+    /// `heuristicMod`, the multiplier a job puts on its own estimate.
+    ///
+    /// **Two, not one.** `AbstractPathJob` initialises it to `2`
+    /// (`AbstractPathJob.java:155`) and the constructor only replaces it with
+    /// `1 + navigator.getAvgHeuristicModifier()` when the entity's navigation is
+    /// an `IDynamicHeuristicNavigator` (`:203-206`) — whose average starts at
+    /// `1` (`MinecoloniesAdvancedPathNavigate.java:91`), so a citizen also gets
+    /// two. A factor of one makes the port's A\* admissible where Java's is
+    /// weighted: same start, different path.
+    ///
+    /// The raider overrides it to `5.0` in its own constructor
+    /// (`PathJobRaiderPathing.java:57`), after the superclass has set it.
     pub fn heuristic_modifier(&self) -> f64 {
         match self {
             Job::Raider { .. } => 5.0,
-            _ => 1.0,
+            _ => HEURISTIC_MODIFIER,
         }
     }
 
@@ -654,7 +718,8 @@ impl Job {
     ///
     /// Every job but the raider keeps its estimate admissible; the raider
     /// multiplies it by five on purpose, which is why its paths are greedy
-    /// rather than shortest.
+    /// rather than shortest. All of them are then multiplied by
+    /// [`Self::heuristic_modifier`], which is Java's `heuristicMod`.
     pub fn heuristic<W: GoalFacts + ?Sized>(&self, view: &W, start: Pos, at: Pos) -> f64 {
         let base = match self {
             // `distManhattan(destination, x, y, z)` (`:70`).
@@ -665,20 +730,22 @@ impl Job {
             Job::MoveAway { preferred, .. } => distance(*preferred, at),
             // `dist(preferredDirection, ...) * 2` (`PathJobEscapeWater.java:67`).
             Job::EscapeWater { preferred } => distance(*preferred, at) * 2.0,
-            // `distManhattan(target, ...)` (`:210`).
+            // `distManhattan(target, ...)` (`PathJobMoveTowards.java:55-58`).
             Job::Towards { target, .. } => manhattan(*target, at),
             // `distManhattan(desired) + distManhattan(nearby) * 2` (`:52`).
             Job::CloseTo {
                 desired, nearby, ..
             } => manhattan(*desired, at) + manhattan(*nearby, at) * 2.0,
-            // `distManhattan(hutLocation, ...)` (`:169`).
+            // `distManhattan(hutLocation, ...)` (`PathJobFindWater.java:68-71`).
             Job::FindWater { hut, .. } => manhattan(*hut, at),
-            // `distManhattan(searchTowards ?? start, ...)` (`:133-136`).
+            // `distManhattan(searchTowards ?? start, ...)`
+            // (`PathJobFindTree.java:132-136`).
             Job::FindTree { towards, .. } => manhattan(towards.unwrap_or(start), at),
-            // `distManhattan(searchAroundPos, ...)` (`:244`, `PathJobCanSee.java:226`).
+            // `distManhattan(searchAroundPos, ...)`
+            // (`PathJobWalkRandomEdge.java:41-44`, `PathJobCanSee.java:44-48`).
             Job::RandomEdge { around, .. } | Job::CanSee { around, .. } => manhattan(*around, at),
             // `distManhattan(destination) + distManhattan(boxCentre) / 2` when
-            // there is a box (`:188-196`).
+            // there is a box (`PathJobRandomPos.java:187-196`).
             Job::RandomPos {
                 destination, boxed, ..
             } => match boxed {
@@ -739,7 +806,8 @@ impl Job {
                 avoid_distance,
                 ..
             } => distance(*avoid, at) > f64::from(*avoid_distance) && walkable,
-            // `distManhattan(start) > minDistance` (`:222`) — from the start,
+            // `distManhattan(start) > minDistance`
+            // (`PathJobMoveTowards.java:66-72`) — from the start,
             // not from the target.
             Job::Towards { min_distance, .. } => {
                 manhattan(start, at) > f64::from(*min_distance) && walkable
@@ -755,12 +823,13 @@ impl Job {
                     && manhattan(*desired, at) <= f64::from(*r)
                     && walkable
             }
-            // Air at the feet and at the head, ground under (`:79-81`).
+            // Air at the feet and at the head, ground under
+            // (`PathJobEscapeWater.java:79-81`).
             Job::EscapeWater { .. } => {
                 view.is_air(at) && view.is_air([at[0], at[1] + 1, at[2]]) && walkable
             }
             // A swimming node on a pond no earlier job used, with a shore
-            // (`:173-204`).
+            // (`PathJobFindWater.java:73-114`).
             Job::FindWater { hut, ponds, .. } => {
                 if sq(*hut, at) > FISHING_RANGE * FISHING_RANGE {
                     return false;
@@ -776,7 +845,7 @@ impl Job {
                 !reused && view.has_fishing_shore(water)
             }
             // In the box, a parent to have come from, a tree beside it
-            // (`:139-149`, `:151-170`).
+            // (`PathJobFindTree.java:138-149`, `:151-169`).
             Job::FindTree { boxed, .. } => {
                 let inside = match boxed {
                     Some(b) => b.holds(at),
@@ -785,7 +854,7 @@ impl Job {
                 inside && near_tree(view, reach) && walkable
             }
             // Within three blocks of the post, and the per-node edge draw
-            // succeeded (`:255-272`).
+            // succeeded (`PathJobWalkRandomEdge.java:53-71`).
             Job::RandomEdge {
                 around, on_edge, ..
             } => {
@@ -794,7 +863,7 @@ impl Job {
             }
             // Far from the start, inside the box, close enough to the drawn
             // destination, dry at the feet, and no headroom when the job asks
-            // for an enclosed spot (`:198-221`).
+            // for an enclosed spot (`PathJobRandomPos.java:198-216`).
             Job::RandomPos {
                 destination,
                 min_distance,
@@ -819,14 +888,15 @@ impl Job {
                     && !(*prefer_inside && view.has_space_above(at))
             }
             // No more than two blocks below the post, in sight of the target,
-            // on ground (`PathJobCanSee.java:230-240`).
+            // on ground (`PathJobCanSee.java:50-61`).
             Job::CanSee { around, target, .. } => {
                 around[1] - at[1] <= 2 && view.can_see(at, *target) && walkable
             }
             // Within five blocks of the end (`PathJobPathway.java:67-70`).
             Job::Pathway { end, .. } => sq(*end, at) < 25,
             // At least 50 from where the raiders came in, within 50 of the
-            // spawn point, on a valid spawn, on ground (`:68-78`).
+            // spawn point, on a valid spawn, on ground
+            // (`PathJobRaiderPathing.java:67-78`).
             Job::Raider { from, spawn } => {
                 sq(*from, at) >= 50 * 50
                     && sq(*spawn, at) < 50 * 50
@@ -844,46 +914,84 @@ impl Job {
     /// `getEndNodeScore(node)`: which node wins when no destination is reached.
     /// Lower is better.
     ///
-    /// Java's default is the node's heuristic (`AbstractPathJob.java:992-995`);
-    /// a job that overrides it says what a *good enough* end looks like.
-    pub fn end_score<W: GoalFacts + ?Sized>(&self, view: &W, start: Pos, at: Pos) -> f64 {
+    /// Java's default is the node's heuristic
+    /// (`AbstractPathJob.java:1001-1004`); a job that overrides it says what a
+    /// *good enough* end looks like. Two of the overrides need more than the
+    /// position — whether the node swims
+    /// (`PathJobMoveCloseToXNearY.java:77`), and the node's own accumulated cost
+    /// (`PathJobPathway.java:76`) — so [`Reach`] and `cost` are arguments.
+    pub fn end_score<W: GoalFacts + ?Sized>(
+        &self,
+        view: &W,
+        start: Pos,
+        reach: Reach,
+        cost: f64,
+    ) -> f64 {
+        let at = reach.at;
         match self {
+            // `PathJobMoveToLocation.getEndNodeScore`
+            // (`PathJobMoveToLocation.java:113-132`), inherited by
+            // `PathJobMoveToWithPassable` and `PathJobSignConnection`: 30 more
+            // for a liquid under the node, 10 more for a node with a collision
+            // shape in it.
+            Job::MoveToLocation { destination, .. }
+            | Job::MoveToWithPassable { destination, .. }
+            | Job::SignConnection { destination, .. } => {
+                let d = manhattan(*destination, at);
+                if view.is_liquid(down(at)) {
+                    d + 30.0
+                } else if view.is_solid(at) {
+                    d + 10.0
+                } else {
+                    d
+                }
+            }
             // `-dist(avoid)` (`PathJobMoveAwayFromLocation.java:123`).
             Job::MoveAway { avoid, .. } => -distance(*avoid, at),
             // `+1000` in the desired column, else `2 × near + far`, and 50 more
-            // in water (`:69-87`).
+            // for a swimming node or a plain water block under it
+            // (`PathJobMoveCloseToXNearY.java:69-87`).
             Job::CloseTo {
                 desired, nearby, ..
             } => {
                 if at[0] == desired[0] && at[2] == desired[2] {
                     1_000.0
                 } else {
-                    let wet = if view.is_water(down(at)) { 50.0 } else { 0.0 };
+                    let wet = if reach.swimming || view.is_water(down(at)) {
+                        50.0
+                    } else {
+                        0.0
+                    };
                     manhattan(*desired, at) * 2.0 + manhattan(*nearby, at) + wet
                 }
             }
-            // `-distManhattan(around)` (`PathJobWalkRandomEdge.java:275-278`):
+            // `-distManhattan(around)` (`PathJobWalkRandomEdge.java:74-77`):
             // the furthest edge found is the best one.
             Job::RandomEdge { around, .. } => -manhattan(*around, at),
-            // `dist` to the end (`PathJobPathway.java:73-82`); when it is under
-            // 15 Java returns the node's own cost instead, which is the caller's
-            // to substitute.
-            Job::Pathway { end, .. } => distance(*end, at),
-            // `distManhattan(hut)` (`PathJobFindWater.java:244`).
-            Job::FindWater { hut, .. } => manhattan(*hut, at),
-            // `distManhattan(start)` (`PathJobCanSee.java:249-251`,
-            // `PathJobRandomPos.java:225-228`, `PathJobFindTree.java:183-186`).
-            Job::CanSee { .. } | Job::RandomPos { .. } | Job::FindTree { .. } => {
-                manhattan(start, at)
+            // `dist` to the end (`PathJobPathway.java:73-82`) — but under
+            // fifteen blocks Java returns the node's own accumulated cost, so a
+            // search that stalls near its goal prefers the cheapest body, not
+            // the closest one.
+            Job::Pathway { end, .. } => {
+                let d = distance(*end, at);
+                if d < 15.0 { cost } else { d }
             }
+            // `distManhattan(hut)` (`PathJobFindWater.java:143-147`).
+            Job::FindWater { hut, .. } => manhattan(*hut, at),
+            // `distManhattan(searchTowards)` (`PathJobFindTree.java:182-186`),
+            // where `searchTowards` is the box centre — **not** the start.
+            Job::FindTree { towards, .. } => manhattan(towards.unwrap_or(start), at),
+            // `distManhattan(start)` for the watcher (`PathJobCanSee.java:69-73`)
+            // and for a wander (`PathJobRandomPos.java:218-222`).
+            Job::CanSee { .. } | Job::RandomPos { .. } => manhattan(start, at),
             // Java's default: the heuristic.
             _ => self.heuristic(view, start, at),
         }
     }
 
-    /// Whether a step is charged three times its price — `PASSING_COST = 3` for
-    /// `PathJobMoveToWithPassable`, applied to the block entered or to the one
-    /// above it (`:143`, `:176-197`).
+    /// Whether a step is charged three times its price — `PASSING_COST = 3`
+    /// (`PathJobMoveToWithPassable.java:14`), applied by that job's `modifyCost`
+    /// to the block entered or to the one above it (`:59-77`).
     pub fn passing_multiplier(&self, block_passable: bool, above_passable: bool) -> f64 {
         match self {
             Job::MoveToWithPassable { .. } if block_passable || above_passable => 3.0,
@@ -893,9 +1001,9 @@ impl Job {
 
     /// The extra charge a job puts on a step — `modifyCost`, with the Java line.
     ///
-    /// Four jobs charge one: a flat penalty for a region to avoid, a multiplier
-    /// for leaving the road's axis, and two for a raider walking through what a
-    /// walker would not.
+    /// Five jobs charge one: a flat penalty for a region to avoid, a multiplier
+    /// for leaving the road's axis, a multiplier for walking away from the hut,
+    /// the raider's own ladder of prices, and the lumberjack's leaves and box.
     pub fn modify_cost<W: GoalFacts + ?Sized>(
         &self,
         view: &W,
@@ -904,7 +1012,8 @@ impl Job {
         step: Step,
     ) -> f64 {
         match self {
-            // `dist(avoid) < 3` costs 100 more (`PathJobMoveAwayFromLocation.java:92-95`).
+            // `dist(avoid) < 3` costs 100 more
+            // (`PathJobMoveAwayFromLocation.java:92-98`).
             Job::MoveAway { avoid, .. } => {
                 if distance(*avoid, reach.at) < 3.0 {
                     cost + 100.0
@@ -913,7 +1022,7 @@ impl Job {
                 }
             }
             // Ten times the price for a step that leaves the axis its parent
-            // kept — a road is walked straight (`PathJobPathway.java:116-124`).
+            // kept — a road is walked straight (`PathJobPathway.java:113-125`).
             Job::Pathway { .. } => match (reach.from, reach.grandparent) {
                 (Some(parent), Some(grand)) => {
                     let left_x = parent[0] == grand[0] && reach.at[0] != parent[0];
@@ -922,7 +1031,8 @@ impl Job {
                 }
                 _ => cost,
             },
-            // Away from the hut, ten times the price (`PathJobFindWater.java:226-229`).
+            // Away from the hut, ten times the price
+            // (`PathJobFindWater.java:126-133`).
             Job::FindWater { hut, .. } => {
                 if sq(*hut, reach.at) > FISHING_RANGE * FISHING_RANGE {
                     cost * 10.0
@@ -930,19 +1040,57 @@ impl Job {
                     cost
                 }
             }
-            // `THROUGH_BLOCK_COST = 30` for a step a walker could not take and
-            // for a step without ground under it (`PathJobRaiderPathing.java:31`,
-            // `:164-171`).
+            // `PathJobRaiderPathing.modifyCost` (`:151-175`), which multiplies
+            // by `addCost` — set by `getGroundHeight` (`:130-149`) — and then
+            // overwrites it with `THROUGH_BLOCK_COST` in two cases.
             Job::Raider { .. } => {
-                if !step.passable
-                    || !view.surface(down(reach.at)).is_walkable()
-                    || !view.surface(down(reach.at)).is_walkable()
-                    || !step.on_ground
-                {
-                    cost * 30.0
-                } else {
-                    cost
+                // Java always prices a *move*: `parent` is the node being left
+                // and is never null there (`:108-113`). A [`Reach`] without a
+                // parent is the start, which has no step to price.
+                let Some(from) = reach.from else {
+                    return cost;
+                };
+                // `if (height != y) addCost = 0.5;` (`:134-137`): a step up or
+                // down is *cheaper* for a raider, which is how Java makes it
+                // climb and drop readily.
+                let mut modifier = if from[1] != reach.at[1] { 0.5 } else { 1.0 };
+                let walkable_below = view.surface(down(reach.at)).is_walkable();
+                // `if ((parent.x - x == 0 && parent.z - z == 0) || (|height-y|>1
+                //  && WALKABLE below)) addCost = 3.5;` (`:139-146`).
+                let unchanged_column = from[0] == reach.at[0] && from[2] == reach.at[2];
+                let drop_over_one = (from[1] - reach.at[1]).abs() > 1;
+                if unchanged_column || (drop_over_one && walkable_below) {
+                    modifier = 3.5;
                 }
+                // `if (!isPassable(x, y, z, true, null)) modifier =
+                // THROUGH_BLOCK_COST;` then, unconditionally, the surface under
+                // the cell (`:164-172`). Both overwrite, they do not multiply —
+                // which is why a step onto a floor that is not `WALKABLE` costs
+                // 30 whatever `addCost` had just been set to.
+                if !step.passable || !walkable_below {
+                    modifier = THROUGH_BLOCK_COST;
+                }
+                // `addCost` is a one-shot field, reset to 1.0 by the same call
+                // (`:162-163`): the next step starts from 1.0 again, so nothing
+                // of this is remembered here either.
+                cost * modifier
+            }
+            // `PathJobFindTree.modifyCost` (`PathJobFindTree.java:194-227`):
+            // three times the price for a step into a leaf — or under one — and
+            // twice the price for a step outside the box the lumberjack was
+            // given, which is what keeps the search in its plantation.
+            Job::FindTree { boxed, .. } => {
+                let mut total = cost;
+                let leaf = |pos: Pos| !view.is_air(pos) && view.is_leaf_like(pos);
+                if leaf(reach.at) || leaf(up(reach.at)) {
+                    total *= 3.0;
+                }
+                if let Some(box3) = boxed
+                    && !box3.holds(reach.at)
+                {
+                    total *= 2.0;
+                }
+                total
             }
             _ => cost,
         }
@@ -1084,7 +1232,15 @@ mod tests {
         let o = job.options();
         assert!(o.under_water, ":88");
         assert_eq!((o.swim, o.swim_enter, o.climb), (1.0, 1.0, 1.0));
-        assert_eq!(job.heuristic(&Floor, [0, 0, 0], [0, 0, 0]), 20.0, "×2");
+        // `dist(preferredDirection, ...) * 2` (`PathJobEscapeWater.java:67`),
+        // then the search multiplies by `heuristicMod = 2`
+        // (`AbstractPathJob.java:155`): ten blocks is forty.
+        assert_eq!(
+            job.heuristic(&Floor, [0, 0, 0], [0, 0, 0]),
+            40.0,
+            "×2 then ×2"
+        );
+        assert_eq!(job.heuristic_modifier(), 2.0, ":155");
     }
 
     #[test]
@@ -1189,9 +1345,76 @@ mod tests {
             "4 away"
         );
         assert_eq!(
-            job.end_score(&Floor, s, [5, 0, 5]),
+            job.end_score(&Floor, s, Reach::alone([5, 0, 5]), 4.0),
             1_000.0,
-            "and it scores 1000 when it does (:71-74)"
+            "and it scores 1000 when it does (PathJobMoveCloseToXNearY.java:69-75)"
+        );
+        // Outside the column the score is `2 × desired + nearby`, plus 50 for a
+        // swimming node or water under it (`:76-84`).
+        assert_eq!(
+            job.end_score(&Floor, s, Reach::alone([5, 0, 2]), 4.0),
+            13.0,
+            "2 × 3 + 7 (:76-84)"
+        );
+        let swimming = Reach {
+            swimming: true,
+            ..Reach::alone([5, 0, 2])
+        };
+        assert_eq!(
+            job.end_score(&Floor, s, swimming, 4.0),
+            63.0,
+            "a swimming node pays 50 more (PathJobMoveCloseToXNearY.java:77-80)"
+        );
+    }
+
+    #[test]
+    fn a_pathway_prefers_the_cheapest_body_under_fifteen_blocks() {
+        let job = Job::Pathway {
+            end: [20, 0, 0],
+            colony: 1,
+        };
+        assert_eq!(
+            job.end_score(&Floor, [0, 0, 0], Reach::alone([19, 0, 0]), 3.0),
+            3.0,
+            "under 15 blocks Java answers the node's own cost (:73-82)"
+        );
+        assert_eq!(
+            job.end_score(&Floor, [0, 0, 0], Reach::alone([0, 0, 0]), 3.0),
+            20.0,
+            "past 15 blocks it answers the distance"
+        );
+    }
+
+    #[test]
+    fn walking_to_a_place_prices_the_water_and_the_wall_it_ends_in() {
+        struct WetWall;
+        impl WorldView for WetWall {
+            fn is_solid(&self, pos: Pos) -> bool {
+                pos[1] < 0 || pos == [7, 0, 7]
+            }
+            fn is_water(&self, pos: Pos) -> bool {
+                pos == [7, -1, 5]
+            }
+        }
+        impl GoalFacts for WetWall {}
+        let job = Job::MoveToLocation {
+            destination: [5, 0, 5],
+            range: 10,
+        };
+        assert_eq!(
+            job.end_score(&WetWall, [0, 0, 0], Reach::alone([5, 0, 5]), 1.0),
+            0.0,
+            "standing on it: no distance, dry ground, no shape (:113-132)"
+        );
+        assert_eq!(
+            job.end_score(&WetWall, [0, 0, 0], Reach::alone([7, 0, 5]), 1.0),
+            32.0,
+            "2 blocks out, plus 30 for the liquid under the node (:116-119)"
+        );
+        assert_eq!(
+            job.end_score(&WetWall, [0, 0, 0], Reach::alone([7, 0, 7]), 1.0),
+            14.0,
+            "4 blocks out, plus 10 for a node with a collision shape (:121-124)"
         );
     }
 
@@ -1224,6 +1447,84 @@ mod tests {
         assert!(
             !job.is_at_destination(&Grove, [0, 0, 0], Reach::from([9, 0, 9], [9, 0, 8])),
             "nothing beside the node it walked from"
+        );
+        // `getEndNodeScore` is the distance to `searchTowards` — the box centre
+        // here — not to the start (`PathJobFindTree.java:182-186`).
+        let boxed = Job::FindTree {
+            towards: Some([20, 0, 20]),
+            boxed: None,
+            range: 20,
+        };
+        assert_eq!(
+            boxed.end_score(&Grove, [0, 0, 0], Reach::alone([5, 0, 5]), 1.0),
+            30.0,
+            "15 + 15 to the box centre, not 10 to the start"
+        );
+    }
+
+    #[test]
+    fn a_lumberjack_pays_three_times_to_walk_into_leaves_and_twice_outside_its_box() {
+        // The two facts `modifyCost` reads must agree, as `BlockState.isAir` and
+        // `BlockTags.LEAVES` do in the game: a leaf is not air
+        // (`PathJobFindTree.java:198`, `:227-231`).
+        struct Grove;
+        impl WorldView for Grove {
+            fn is_solid(&self, pos: Pos) -> bool {
+                pos[1] < 0
+            }
+        }
+        impl GoalFacts for Grove {
+            fn is_air(&self, pos: Pos) -> bool {
+                pos[1] >= 0 && !self.is_leaf_like(pos)
+            }
+            fn is_leaf_like(&self, pos: Pos) -> bool {
+                pos == [5, 1, 5] || pos == [6, 0, 5]
+            }
+        }
+        let job = Job::FindTree {
+            towards: None,
+            boxed: Some(Box3::between([0, 0, 0], [8, 2, 8])),
+            range: 20,
+        };
+        assert_eq!(
+            job.modify_cost(
+                &Grove,
+                1.0,
+                Reach::from([5, 0, 5], [5, 0, 4]),
+                Step::ORDINARY
+            ),
+            3.0,
+            "leaves at head height cost three times (:195-201)"
+        );
+        assert_eq!(
+            job.modify_cost(
+                &Grove,
+                1.0,
+                Reach::from([6, 0, 5], [6, 0, 4]),
+                Step::ORDINARY
+            ),
+            3.0,
+            "leaves under the feet cost three times too (:191, :202-209)"
+        );
+        assert_eq!(
+            job.modify_cost(
+                &Grove,
+                1.0,
+                Reach::from([9, 0, 5], [9, 0, 4]),
+                Step::ORDINARY
+            ),
+            2.0,
+            "outside the box, twice the price (:211-214)"
+        );
+        assert_eq!(
+            job.modify_cost(
+                &Grove,
+                1.0,
+                Reach::from([1, 0, 5], [1, 0, 4]),
+                Step::ORDINARY
+            ),
+            1.0,
+            "an ordinary step inside the box is free of surcharge"
         );
     }
 
@@ -1455,23 +1756,59 @@ mod tests {
             from: [0, 0, 0],
             spawn: [10, 0, 0],
         };
+        // A raider's four prices need ground under the cell it enters, so the
+        // world here is a terrace whose top is at y = 0: `Floor` is solid only
+        // below it, and `modifyCost` would answer 30 for every step above.
+        struct Terrace;
+        impl WorldView for Terrace {
+            fn is_solid(&self, pos: Pos) -> bool {
+                pos[1] <= 0
+            }
+        }
+        impl GoalFacts for Terrace {}
+        let step_east = Reach::from([1, 1, 1], [0, 1, 1]);
         assert_eq!(
-            raider.modify_cost(&Floor, 1.0, Reach::alone([1, 0, 1]), Step::ORDINARY),
+            raider.modify_cost(&Terrace, 1.0, step_east, Step::ORDINARY),
             1.0,
-            "ordinary ground"
+            "a level step onto walkable ground keeps its price (:162-163)"
         );
         assert_eq!(
             raider.modify_cost(
-                &Floor,
+                &Terrace,
                 1.0,
-                Reach::alone([1, 0, 1]),
+                step_east,
                 Step {
                     on_ground: true,
                     passable: false
                 }
             ),
             30.0,
-            "THROUGH_BLOCK_COST (:31, :164)"
+            "THROUGH_BLOCK_COST (:31, :164-167)"
+        );
+        assert_eq!(
+            raider.modify_cost(
+                &Terrace,
+                1.0,
+                Reach::from([1, 1, 1], [0, 0, 1]),
+                Step::ORDINARY
+            ),
+            0.5,
+            "a step up is cheaper for a raider (`addCost = 0.5`, :134-137)"
+        );
+        assert_eq!(
+            raider.modify_cost(
+                &Terrace,
+                1.0,
+                Reach::from([1, 1, 1], [1, 0, 1]),
+                Step::ORDINARY
+            ),
+            3.5,
+            "straight up its own column, `addCost = 3.5` (:139-146)"
+        );
+        assert_eq!(
+            raider.modify_cost(&Floor, 1.0, Reach::alone([1, 0, 1]), Step::ORDINARY),
+            1.0,
+            "no parent, no step to price"
         );
 
         let passable = Job::MoveToWithPassable {
@@ -1507,16 +1844,20 @@ mod tests {
             end: [10, 0, 0],
             colony: 1,
         };
-        assert_eq!(job.heuristic(&Town(true, 0), [0, 0, 0], [0, 0, 0]), 10.0);
+        assert_eq!(
+            job.heuristic(&Town(true, 0), [0, 0, 0], [0, 0, 0]),
+            20.0,
+            "sqrt(100) inside the colony, then × heuristicMod = 2 (:155, :58-60)"
+        );
         assert_eq!(
             job.heuristic(&Town(true, 4), [0, 0, 0], [0, 0, 0]),
-            2.0,
-            "divided by buildings + 1 (:60)"
+            4.0,
+            "10 / 5 = 2 inside the colony, × 2 (:60)"
         );
         assert_eq!(
             job.heuristic(&Town(false, 4), [0, 0, 0], [0, 0, 0]),
-            10.0,
-            "outside the colony, no discount"
+            20.0,
+            "outside the colony no discount, still × 2 (:63)"
         );
     }
 

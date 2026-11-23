@@ -35,6 +35,12 @@ use super::{Facts, Refusal};
 use crate::inventory::ItemName;
 use mod_api::serde_json::Value;
 
+/// `ModTags.excludedFood` (`TagConstants.java:30`): the item tag `ISFOOD`
+/// refuses even when the numbers would pass (`ItemStackUtils.java:151`).
+/// `minecraft:poisonous_potato`, `minecraft:rotten_flesh` and the rest of
+/// `DefaultItemTagsProvider.java:151-160`.
+pub const EXCLUDED_FOOD: &str = "minecolonies:excluded_food";
+
 /// An item id, and the NBT suffix a data file may glue to it.
 ///
 /// Java's `ItemStackUtils.idToItemStack` splits at the first `{` and keeps
@@ -114,6 +120,14 @@ impl Food {
     /// Java's `ISFOOD`: "at least some healing and some saturation, not purely
     /// for effects" (`ItemStackUtils.java:146-152`) — nutrition above zero,
     /// saturation above zero, and not in the excluded-food tag.
+    ///
+    /// The tag is the third clause of that predicate (`:151`,
+    /// `!stack.is(ModTags.excludedFood)`), whose id is
+    /// `minecolonies:excluded_food` (`TagConstants.java:30`), and it is **not**
+    /// a property of the food numbers: it is a data tag, so [`Food`] cannot answer
+    /// it and [`Ingredient::admits`] asks [`Facts::in_tag`] for it. A caller that
+    /// answers `false` there is saying "no tag is loaded", which is what
+    /// [`super::NoFacts`] says.
     pub fn is_standard(&self) -> bool {
         self.nutrition > 0 && self.saturation > 0.0
     }
@@ -144,9 +158,10 @@ impl FoodRange {
 
     /// `FoodIngredient.Builder.matchesFood` (`:114-121`), bound for bound.
     ///
-    /// The two `max` comparisons are `<`, not `<=`, on purpose: the source says
-    /// so in two places (`:42-43` in the class comment, `:118` and `:120` in the
-    /// code).
+    /// The two `max` comparisons are `<`, not `<=`, on purpose: the source states
+    /// the rule twice, in the class comment ("less than 1.0 saturation points
+    /// (not including 1.0 itself)", `:39`; "Min bounds are inclusive and max
+    /// bounds are exclusive", `:46`) and implements it at `:118` and `:120`.
     pub fn accepts(&self, food: &Food) -> bool {
         self.min_healing
             .map(|healing| food.nutrition >= healing)
@@ -247,7 +262,9 @@ impl Ingredient {
     /// `Ingredient.test` compares **items**, never counts or NBT for the two
     /// vanilla forms. `minecolonies:food` adds `ISFOOD` on top of the bounds:
     /// an item with no food, or food with no nutrition or no saturation, fits no
-    /// food ingredient at all (`FoodIngredient.java:72-79`, `:114-121`).
+    /// food ingredient at all (`FoodIngredient.java:72-79`, `:114-121`) — and one
+    /// in the excluded-food tag does not either, because `ISFOOD` tests that tag
+    /// too (`ItemStackUtils.java:151`).
     pub fn admits(&self, item: &ItemId, facts: &dyn Facts) -> bool {
         match self {
             Self::Any(alternatives) => alternatives
@@ -255,9 +272,14 @@ impl Ingredient {
                 .any(|alternative| alternative.admits(item, facts)),
             Self::Item(named) => named.name() == item.name(),
             Self::Tag(tag) => facts.in_tag(tag, item),
-            Self::Food(range) => facts
-                .food(item)
-                .is_some_and(|food| food.is_standard() && range.accepts(&food)),
+            Self::Food(range) => {
+                !facts.in_tag(EXCLUDED_FOOD, item)
+                    && facts
+                        .food(item)
+                        .is_some_and(|food| food.is_standard() && range.accepts(&food))
+            }
+            // `PlantIngredient`'s item list is a filter over the item registry
+            // (`PlantIngredient.java:34-39`), so the same tag rule does not apply.
             Self::Plant => facts.crop(item),
         }
     }
@@ -266,6 +288,10 @@ impl Ingredient {
     /// duplicates kept: an array asks one per member. Empty for an array with no
     /// member, which is what a caller needs to know before asking the host
     /// anything.
+    ///
+    /// `minecolonies:food` asks **two**: the excluded-food tag first (it can
+    /// refuse an item on its own, `ItemStackUtils.java:151`) and then the food
+    /// numbers.
     pub fn questions(&self) -> Vec<Question> {
         match self {
             Self::Any(alternatives) => alternatives
@@ -274,7 +300,7 @@ impl Ingredient {
                 .collect(),
             Self::Item(_) => Vec::new(),
             Self::Tag(_) => vec![Question::InTag],
-            Self::Food(_) => vec![Question::Food],
+            Self::Food(_) => vec![Question::InTag, Question::Food],
             Self::Plant => vec![Question::Crop],
         }
     }
@@ -439,6 +465,45 @@ mod tests {
             nutrition: 8,
             saturation: 1.0
         }));
+    }
+
+    #[test]
+    fn a_food_in_the_excluded_food_tag_is_not_a_food_ingredient_even_with_good_numbers() {
+        // ISFOOD is three clauses, and the third one is a tag:
+        // `!stack.is(ModTags.excludedFood)` (ItemStackUtils.java:151), id
+        // `minecolonies:excluded_food` (TagConstants.java:30). The first draft of
+        // this port tested nutrition and saturation only and its doc-comment
+        // claimed the tag; the tag is now asked of `Facts`.
+        let facts = Table {
+            foods: vec![
+                (
+                    item("minecraft:rotten_flesh"),
+                    Food {
+                        nutrition: 4,
+                        saturation: 0.8,
+                    },
+                ),
+                (
+                    item("minecraft:golden_apple"),
+                    Food {
+                        nutrition: 4,
+                        saturation: 1.2,
+                    },
+                ),
+            ],
+            tags: vec![(
+                EXCLUDED_FOOD.to_owned(),
+                item("minecraft:rotten_flesh"),
+            )],
+            ..Table::default()
+        };
+        let any_food = Ingredient::parse(&json(r#"{"type": "minecolonies:food"}"#), "input")
+            .expect("parses");
+        assert!(
+            !any_food.admits(&item("minecraft:rotten_flesh"), &facts),
+            "the numbers pass but the tag refuses: ItemStackUtils.java:151"
+        );
+        assert!(any_food.admits(&item("minecraft:golden_apple"), &facts));
     }
 
     #[test]

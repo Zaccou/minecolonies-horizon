@@ -3,7 +3,7 @@
 //!
 //! Java reference: `core/colony/buildings/modules/BuildingModules.java` — **157**
 //! `ModuleProducer`s, each with a serialisation key that is the module's
-//! identity (`api/colony/buildings/registry/BuildingEntry.java:204-220`) — and
+//! identity (`api/colony/buildings/registry/BuildingEntry.java:216-233`) — and
 //! `apiimp/initializer/ModBuildingsInitializer.java`, whose 54 entries attach
 //! **279** modules in total.
 //!
@@ -43,7 +43,17 @@
 //! [`crate::jobs::employ`] (`Capacity::at`), which is
 //! `WorkerBuildingModule.getModuleMax` reading `sizeLimit`; [`Role::Resident`]
 //! has no job and no `sizeLimit`, so it answers the building's level
-//! (`LivingBuildingModule.java:100-105`, `getModuleMax` → `getBuildingLevel()`).
+//! (`LivingBuildingModule.java:103-106`) — except the tavern, whose module
+//! overrides it to four (`TavernLivingBuildingModule.java:15-18`).
+//!
+//! **And a building's seats are not the sum of its modules' capacities.** Two
+//! module classes compare against `AbstractBuilding.getAllAssignedCitizen()`
+//! instead of their own list (`GuardBuildingModule.java:77-80`,
+//! `MinerBuildingModule.java:29-32`), so the guard modules of one tower and the
+//! two jobs of one mine share a single pool; the stable's cavalry module overrides
+//! that back to its own list (`StableCavalryBuildingModule.java:34-37`). [`seats`]
+//! is the function that knows it, and it reads the pooled set from
+//! [`crate::colony_buildings::staff_pool`] rather than writing a second table.
 
 use crate::building::Kind;
 use crate::jobs::{self, Job};
@@ -309,7 +319,7 @@ catalogue! {
 
 /// Which modules each kind carries, in the order the initialiser attaches them —
 /// which is the order Java's `getFirstModuleOccurance` walks
-/// (`AbstractBuilding.java:262-272`), and therefore the order that decides which
+/// (`api/colony/modules/IModuleContainer.java:91-130`, appended in registration order at `AbstractBuilding.java:218`), and therefore the order that decides which
 /// guard module's head count the citizen census reads. The rows are in `Kind::ALL`
 /// order, which is also alphabetical by registry path.
 macro_rules! attached {
@@ -450,10 +460,11 @@ pub fn attached_to(key: &str) -> Vec<Kind> {
 ///
 /// - a **worker** module asks `crate::jobs::employ`, which is
 ///   `WorkerBuildingModule.getModuleMax` reading the `sizeLimit` lambda it was
-///   built with (`WorkerBuildingModule.java:60`, `:236-239`);
-/// - a **resident** module answers the building's level
-///   (`LivingBuildingModule.java:100-105`) — the same number for the residence
-///   and for the tavern's rooms, because the tavern's module is a subclass;
+///   built with (`WorkerBuildingModule.java:60`, `:229-232`);
+/// - a **resident** module answers the building's level,
+///   `LivingBuildingModule.getModuleMax` (`:103-106`) — **except the tavern**,
+///   whose module overrides it: **four rooms at any built level, zero before**
+///   (`TavernLivingBuildingModule.java:15-18`, `:17`);
 /// - a module that holds nobody answers `0`, which is not "unknown": a settings
 ///   module has no capacity, and a caller that confused that with "one seat"
 ///   would hire into a furnace.
@@ -468,18 +479,70 @@ pub fn capacity_at(kind: Kind, key: &str, level: i32) -> Option<i32> {
     }
     Some(match module.role {
         Role::Worker { job, .. } => jobs::employ(kind, job).ok()?.capacity_at(level),
-        Role::Resident => level,
+        Role::Resident => resident_capacity(module.key, level),
         Role::Data | Role::View => 0,
     })
 }
 
-/// The seats a kind offers at a level, summed over the modules that hold
-/// citizens. A school has two holding modules and therefore two seats at level 1;
-/// a residence has one and holds one.
+/// What a `LivingBuildingModule` holds: the building's level
+/// (`LivingBuildingModule.java:103-106`), or the tavern's fixed four rooms
+/// (`TavernLivingBuildingModule.java:15-18`).
+///
+/// The override is not decoration: a tavern at level 1 houses **four** citizens,
+/// not one, and the census reads this number (`CitizenManager.java:441-448`).
+pub fn resident_capacity(key: &str, level: i32) -> i32 {
+    match key {
+        "tavern_living" => 4,
+        _ => level,
+    }
+}
+
+/// The seats a kind offers at a level, over the modules that hold citizens.
+///
+/// **Not a sum of the module maxima.** Java has one `isFull()` per module class
+/// and two of them count differently:
+///
+/// | Where | What is compared | Consequence |
+/// | --- | --- | --- |
+/// | `AbstractAssignedCitizenModule.isFull` (`:106-109`) | the **module's** own list to `getModuleMax()` | the module's own capacity |
+/// | `GuardBuildingModule.isFull` (`:77-80`) | **every citizen assigned to the building** (`AbstractBuilding.getAllAssignedCitizen`, `:637-646`) to `getModuleMax()` | the guard modules of one hut share one pool |
+/// | `MinerBuildingModule.isFull` (`:29-32`) | the same building-wide total | the mine's two jobs share one pool |
+/// | `StableCavalryBuildingModule.isFull` (`:34-37`) | its own list again | a stable holds 1 stablemaster **plus** its cavalry |
+///
+/// So a barracks tower at level 3 holds **three** guards across its five guard
+/// modules, not fifteen; a guard tower holds **one** at any level; a gatehouse
+/// **two**; a mine **one** between its miner and its quarrier. The pooled kinds
+/// and modules are Java's class hierarchy, already tabulated in
+/// [`crate::colony_buildings::staff_pool`] — this function reads that table
+/// rather than repeating it, and takes the largest pooled maxima (they are equal
+/// within a kind: `(b) -> 1` for a tower, `getBuildingLevel` for a barracks
+/// tower, `2` for a gatehouse, `1` for both mine modules).
+///
+/// A school is the case that is *not* pooled: a teacher module and a pupil module
+/// each keep their own list, so a level-1 school really offers three seats.
 pub fn seats(kind: Kind, level: i32) -> i32 {
-    Catalogue::holders(kind)
-        .filter_map(|module| capacity_at(kind, module.key, level))
-        .sum()
+    let mut total = 0;
+    let mut pooled: Option<i32> = None;
+    for module in Catalogue::holders(kind) {
+        let Some(capacity) = capacity_at(kind, module.key, level) else {
+            continue;
+        };
+        if shares_one_pool(module.key) {
+            pooled = Some(pooled.map_or(capacity, |held| held.max(capacity)));
+        } else {
+            total += capacity;
+        }
+    }
+    total + pooled.unwrap_or(0)
+}
+
+/// Whether this module's head count is compared against every citizen of the
+/// building rather than its own list — Java's `GuardBuildingModule` and
+/// `MinerBuildingModule`, and nothing else (`colony_buildings::staff_pool`).
+pub fn shares_one_pool(key: &str) -> bool {
+    crate::colony_buildings::ModuleKey::from_key(key)
+        .map(|module| crate::colony_buildings::staff_pool(module) == crate::colony_buildings::StaffPool::Building)
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -666,6 +729,12 @@ mod tests {
         assert_eq!(capacity_at(Kind::Residence, "living", 4), Some(4));
         assert_eq!(capacity_at(Kind::Residence, "home", 4), Some(0), "home is a stat, not a seat");
         assert_eq!(capacity_at(Kind::Builder, "living", 4), None, "no living module");
+        // The tavern overrides the living module's number: four rooms at any
+        // built level, zero before (`TavernLivingBuildingModule.java:15-18`).
+        assert_eq!(capacity_at(Kind::Tavern, "tavern_living", 1), Some(4));
+        assert_eq!(capacity_at(Kind::Tavern, "tavern_living", 5), Some(4));
+        assert_eq!(capacity_at(Kind::Tavern, "tavern_living", 0), Some(0));
+        assert_eq!(seats(Kind::Tavern, 3), 4, "a tavern's rooms, not its level");
     }
 
     #[test]
@@ -676,8 +745,9 @@ mod tests {
         assert_eq!(capacity_at(Kind::Builder, "builder_work", 5), Some(1));
         // Two heads at any level: the gatehouse's two guard modules.
         assert_eq!(capacity_at(Kind::GateHouse, "knight_gate_work", 3), Some(2));
-        // One per level: a guard tower's knight.
-        assert_eq!(capacity_at(Kind::GuardTower, "knight_tower_work", 3), Some(3));
+        // One at any level: a guard tower's knight (`BuildingModules.java:570`,
+        // GuardBuildingModule's size limit `(b) -> 1`).
+        assert_eq!(capacity_at(Kind::GuardTower, "knight_tower_work", 3), Some(1));
         // Two per level: the school's pupils, and a warehouse's couriers.
         assert_eq!(capacity_at(Kind::School, "pupil_work", 3), Some(6));
         assert_eq!(capacity_at(Kind::Warehouse, "warehouse_couriers", 2), Some(4));
@@ -711,8 +781,26 @@ mod tests {
         assert_eq!(seats(Kind::Residence, 0), 0, "a hut nobody built holds nobody");
         assert_eq!(seats(Kind::MysticalSite, 5), 0, "no module at all");
         assert_eq!(seats(Kind::Barracks, 5), 0, "a dormitory with no worker module");
-        assert_eq!(seats(Kind::Miner, 2), 2, "a miner and a quarrier, one head each");
-        assert_eq!(seats(Kind::BarracksTower, 3), 15, "five guard types, three heads each");
+        // The mine is one pool for its two jobs (`MinerBuildingModule.isFull`,
+        // `MinerBuildingModule.java:29-32`): one miner *or* one quarrier.
+        assert_eq!(seats(Kind::Miner, 2), 1, "one head between the two jobs");
+        // A barracks tower's five guard modules share the building's total
+        // (`GuardBuildingModule.isFull`, `GuardBuildingModule.java:77-80`).
+        assert_eq!(
+            seats(Kind::BarracksTower, 3),
+            3,
+            "three guards at level three, not five modules times three"
+        );
+        assert_eq!(
+            seats(Kind::GuardTower, 5),
+            1,
+            "a tower's four guard modules are `(b) -> 1` over one pool"
+        );
+        assert_eq!(seats(Kind::GateHouse, 3), 2, "two guards, `(b) -> 2`");
+        // The stable is the exception: `StableCavalryBuildingModule.isFull`
+        // counts its own list, so one stablemaster **plus** its cavalry
+        // (`StableCavalryBuildingModule.java:34-37`).
+        assert_eq!(seats(Kind::Stable, 3), 4);
     }
 
     #[test]

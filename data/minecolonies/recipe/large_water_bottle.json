@@ -2,14 +2,10 @@
   "type": "minecraft:crafting_shapeless",
   "category": "misc",
   "ingredients": [
-    {
-      "item": "minecolonies:large_empty_bottle"
-    },
-    {
-      "item": "minecraft:water_bucket"
-    }
+    "minecolonies:large_empty_bottle",
+    "minecraft:water_bucket"
   ],
   "result": {
-    "item": "minecolonies:large_water_bottle"
+    "id": "minecolonies:large_water_bottle"
   }
 }

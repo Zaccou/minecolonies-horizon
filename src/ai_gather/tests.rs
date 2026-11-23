@@ -150,28 +150,69 @@ fn a_scene_built_for_another_trade_is_refused_by_name() {
 #[test]
 fn the_dump_is_due_on_a_full_inventory_or_at_the_count() {
     // `inventoryNeedsDump` (`AbstractEntityAIBasic.java:409-416`): `:412` is the full
-    // inventory, `:413` the count, and the farmer adds its own flag (`:159`).
+    // inventory, `:413` the count, and the farmer adds its own flag (`:159`). The state
+    // is an argument because `:411` reads it twice: never from `INVENTORY_FULL`, never
+    // while the state is not interruptible.
+    let hoeing = GatherState::FarmerHoe;
     let mut scene = scene(GatherTrade::Farmer);
-    assert!(!dump_due(GatherTrade::Farmer, &scene), "empty inventory, no work");
+    assert!(
+        !dump_due(GatherTrade::Farmer, &scene, hoeing),
+        "empty inventory, no work"
+    );
 
     scene.facts.inventory.full = true; // `:412`
-    assert!(dump_due(GatherTrade::Farmer, &scene), "full inventory");
+    assert!(
+        dump_due(GatherTrade::Farmer, &scene, hoeing),
+        "full inventory"
+    );
     scene.facts.inventory.full = false;
 
     let threshold = super::farmer::MAX_BLOCKS_MINED; // `:80`, `:197-201`
     scene.facts.inventory.actions_done = threshold; // `:413`
-    assert!(dump_due(GatherTrade::Farmer, &scene), "the count is reached");
+    assert!(
+        dump_due(GatherTrade::Farmer, &scene, hoeing),
+        "the count is reached"
+    );
     scene.facts.inventory.actions_done = threshold - 1;
-    assert!(!dump_due(GatherTrade::Farmer, &scene), "one action short");
+    assert!(
+        !dump_due(GatherTrade::Farmer, &scene, hoeing),
+        "one action short"
+    );
 
     // `wantInventoryDumped` (`EntityAIWorkFarmer.java:156-165`): a farmer-only flag.
     scene.memory.farmer.should_dump_inventory = true;
-    assert!(dump_due(GatherTrade::Farmer, &scene));
+    assert!(dump_due(GatherTrade::Farmer, &scene, hoeing));
     let mut lumberjack = scene_with_lumberjack();
     lumberjack.memory.farmer.should_dump_inventory = true;
     assert!(
-        !dump_due(GatherTrade::Lumberjack, &lumberjack),
+        !dump_due(GatherTrade::Lumberjack, &lumberjack, GatherState::LumberjackGathering),
         "the flag is the farmer's, not every trade's"
+    );
+}
+
+#[test]
+fn a_worker_mid_gesture_does_not_go_and_dump() {
+    // `AbstractEntityAIBasic.java:411` — `getState() != INVENTORY_FULL && canBeInterrupted()`,
+    // and `canBeInterrupted()` is `getState().isOkayToEat()` (`AbstractAISkeleton.java:126-131`).
+    // `LUMBERJACK_CHOP_TREE` (`AIWorkerState.java:92`) and `FISHERMAN_START_FISHING` (`:76`)
+    // are the two harvest states that answer `false`.
+    let mut tree = scene_with_lumberjack();
+    tree.facts.inventory.full = true;
+    assert!(
+        !dump_due(GatherTrade::Lumberjack, &tree, GatherState::LumberjackChopTree),
+        "a forester mid-tree is not interrupted"
+    );
+    assert!(
+        dump_due(GatherTrade::Lumberjack, &tree, GatherState::LumberjackGathering),
+        "between two trees it is"
+    );
+    assert!(
+        !dump_due(
+            GatherTrade::Lumberjack,
+            &tree,
+            GatherState::Base(WorkerState::InventoryFull)
+        ),
+        "`:411` — and a dump does not interrupt a dump"
     );
 }
 

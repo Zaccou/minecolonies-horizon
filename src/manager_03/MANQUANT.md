@@ -26,8 +26,10 @@ pas le raid dû (`:769`). Il rend `NightStep::RaidDue` ; l'appelant appelle
 seule façon de garder ce fichier sans `Level`, et c'est aussi ce que fait Java,
 juste en un seul corps de méthode.
 
-`setPassThroughRaid` (`:1100-1103`) n'a **aucun appelant** dans cette version du
-dépôt : la méthode est portée, elle n'est branchée sur rien.
+`setPassThroughRaid` (`:1100-1103`) est appelé par
+`AbstractEntityMinecoloniesRaider.java:363` (un raider qui entre dans un chunk
+d'une autre colonie) : la méthode est portée, et le champ qu'elle arme n'est
+jamais remis à zéro — le port le dit, l'appelant n'a rien à faire.
 
 ## 2. `AnimalManager` : l'entité et le réseau
 
@@ -39,12 +41,20 @@ dépôt : la méthode est portée, elle n'est branchée sur rien.
 | `update(tickRate)` | `AnimalData.java:97-106` | le corps est un no-op, littéralement |
 | `tickAnimalData` et `onColonyTick` | `AnimalManager.java:360-374` | boucle vides |
 
-**Deux choses à savoir avant de brancher `write`/`read`.** Le compound écrit est
-celui de la **colonie** (`{animalManager: {animals, nextID}}`), pas celui que
-`Colony.write:940-942` fabrique (double imbrication, voir la note du module). Et
-`Entry::uuid` est un `Option` : Java invente un UUID aléatoire à chaque
-sauvegarde quand il n'en a pas (`AnimalData.java:155`), ce qu'un fichier de
-colonie ne peut pas se permettre.
+**Deux choses à savoir avant de brancher `write`/`read`.** `Registry::write` rend
+le compound que `Colony.write:940-942` met sous sa clé `animalManager`, et
+`Registry::read` prend celui que `Colony.read:772` lui passe : c'est le niveau
+`AnimalManager` lui-même, et le double imbriquement du fichier est symétrique
+(voir la note du module — la version précédente de ce fichier le disait cassé,
+à tort). Et `Entry::uuid` est un `Option` : Java invente un UUID aléatoire à la
+lecture (`AnimalData.java:184`) comme à la sauvegarde (`:155`), ce qu'un fichier
+de colonie ne peut pas se permettre.
+
+**Une chose que le port ne peut pas faire seul** : `AnimalData.serializeNBT:151`
+écrit la position de l'**entité** quand elle est liée
+(`getManagedAnimal().isPresent() ? entity.blockPosition() : lastPosition`). Il
+n'y a pas d'entité ici : l'appelant doit rafraîchir `Entry::last_position` depuis
+l'entité avant `write`, sinon la sauvegarde enregistre l'ancienne position.
 
 ## 3. `JobDataManager` : le registre et le tampon
 

@@ -60,8 +60,10 @@
 //!    sans tester les doublons, donc un citoyen encore en file au tick suivant y entre
 //!    deux fois et peut être servi deux fois. Copié — voir `MANQUANT.md` §3.
 //! 3. **Le menu vide n'arrête rien.** `requestSmeltable` (`:149-157`) lève une
-//!    interaction et ne change aucun état : le cuisinier continue de cuisiner ce qu'il a.
-//!    Copié, et c'est pourquoi la plainte est un booléen de [`Start`] et non un refus.
+//!    interaction — et **seulement si le menu est vide** — puis ne change aucun état :
+//!    le cuisinier continue de cuisiner ce qu'il a. Copié, et c'est pourquoi la plainte
+//!    est le booléen [`Start::complain_no_food`], distinct de la requête
+//!    [`Start::ask_food`] qui part même avec un menu rempli, et non un refus.
 //! 4. **`POOR_MENU_INTERACTION` ne dépend pas de la faim de qui que ce soit** : au
 //!    niveau 3, il suffit que le menu n'ait aucun plat MineColonies (`:350-366`).
 //! 5. **La comparaison du logement est `>` et non `>=`** (`:231`) : un citoyen logé un
@@ -399,9 +401,16 @@ pub struct Start {
     pub walk_to: Option<Pos>,
     /// Le `needsCurrently` posé (`:251`, `:256`, `EntityAIWorkCook.java:386`, `:404`).
     pub gather: Option<Gather>,
-    /// `requestSmeltable()` a été appelé (`:239`) : c'est-à-dire, pour un cuisinier,
-    /// `FURNACE_USER_NO_FOOD` parce que le menu est vide (`EntityAIWorkCook.java:153-156`).
+    /// `requestSmeltable()` a été appelé (`AbstractEntityAIUsesFurnace.java:237-240`) :
+    /// plus rien à cuire en hutte ni en poche, et la hutte peut encore en garder.
     pub ask_food: bool,
+    /// `FURNACE_USER_NO_FOOD` a été levée (`EntityAIWorkCook.java:153-156`).
+    ///
+    /// **Ce n'est pas [`Start::ask_food`].** La requête de nourriture part dès que les
+    /// deux comptes sont vides ; l'interaction, elle, exige **en plus** que le menu du
+    /// restaurant soit vide (`menuModule.getMenu().isEmpty()`, `:153`). Un cuisinier
+    /// dont le menu est rempli demande de la nourriture sans se plaindre de rien.
+    pub complain_no_food: bool,
     /// Un `StackList` de carburant a été demandé (`:245-247`), de
     /// `STACKSIZE × nombre de fours` items.
     pub ask_fuel: u32,
@@ -424,6 +433,7 @@ impl Start {
             walk_to: None,
             gather: None,
             ask_food: false,
+            complain_no_food: false,
             ask_fuel: 0,
             complain_no_fuel_list: false,
             complain_no_furnaces: false,
@@ -490,8 +500,11 @@ pub fn start_working(facts: &CookFacts, memory: &mut CookMemory) -> Start {
     // rempli `smeltable_in_building` et `smeltable_in_inventory` avec son prédicat.
     let smeltable_total = facts.furnace.smeltable_total();
     let fuel_total = facts.furnace.fuel_total();
-    // :237-240 — plus rien à cuire, et la hutte peut encore en garder : `requestSmeltable`.
+    // :237-240 — plus rien à cuire, et la hutte peut encore en garder :
+    // `requestSmeltable()` est appelé.
     start.ask_food = smeltable_total == 0 && !reached_max_to_keep(facts);
+    // :149-157 — et l'interaction du cuisinier n'est levée que si le menu est vide.
+    start.complain_no_food = start.ask_food && facts.menu_empty;
     // :242-247 — plus de carburant, et aucune requête de carburant ouverte.
     if fuel_total == 0 && !facts.furnace.open_fuel_request {
         start.ask_fuel = STACKSIZE.saturating_mul(facts.furnace.furnaces.len() as u32);
@@ -532,13 +545,20 @@ pub fn food_request(building_level: u32) -> (u32, u32) {
 }
 
 /// `extractFromFurnace` (`EntityAIWorkCook.java:113-121`) : le résultat passe dans le
-/// sac, l'expérience tombe, et le compteur d'actions avance d'un cran
-/// (`incrementActionsDoneAndDecSaturation`, `:120`).
+/// sac, l'expérience tombe, et le compteur d'actions avance de **deux** crans.
+///
+/// **Deux, et c'est le Java.** Le cuisinier surcharge `extractFromFurnace` et y appelle
+/// `incrementActionsDoneAndDecSaturation()` (`EntityAIWorkCook.java:120`) ; le parent
+/// l'appelle **une seconde fois** juste après l'extraction
+/// (`AbstractEntityAIUsesFurnace.java:410-411`). Une sortie de four vaut donc deux
+/// actions et deux baisses de saturation — exactement la paire de lignes que porte le
+/// mineur (`EntityAIWorkSmelter.java:145` + `:411`), et que
+/// `crate::ai_work_04::smelter` compte déjà à deux (son audit, règle 42).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Extraction {
-    /// `getCitizenExperienceHandler().addExperience(BASE_XP_GAIN)` (`:119`).
+    /// `getCitizenExperienceHandler().addExperience(BASE_XP_GAIN)` (`:119`) : une fois.
     pub xp: f64,
-    /// `incrementActionsDone` (`:120`).
+    /// `incrementActionsDone` deux fois : la surcharge (`:120`) puis le parent (`:411`).
     pub actions: u32,
 }
 
@@ -546,7 +566,7 @@ pub struct Extraction {
 pub fn extraction() -> Extraction {
     Extraction {
         xp: BASE_XP_GAIN,
-        actions: 1,
+        actions: 2, // `EntityAIWorkCook.java:120` + `AbstractEntityAIUsesFurnace.java:411`
     }
 }
 
@@ -566,6 +586,12 @@ pub fn serve_food_to_citizen(facts: &CookFacts, memory: &mut CookMemory) -> Deci
     let Some(target) = facts.citizen_target else {
         return Decision::refuse(Refusal::NoTargetObservation);
     };
+    // `citizenToServe.peek()` (`:172`, `:179`) **est** la tête de la file : servir une
+    // observation qui n'est pas celle-là servirait un citoyen que Java n'aurait pas
+    // regardé. Le contrôle est une erreur d'appelant, pas une branche Java.
+    if memory.first_citizen() != Some(target.id) {
+        return Decision::refuse(Refusal::TargetIsNotTheHead);
+    }
     // :172-177 — il a quitté la hutte : sorti de la file, et on reste dans l'état.
     if !target.in_building {
         memory.poll_citizen();
@@ -630,6 +656,10 @@ pub fn serve_food_to_player(facts: &CookFacts, memory: &mut CookMemory) -> Decis
     let Some(target) = facts.player_target else {
         return Decision::refuse(Refusal::NoTargetObservation);
     };
+    // `playerToServe.peek()` (`:263`, `:270`) : même contrôle que pour un citoyen.
+    if memory.first_player() != Some(target.id) {
+        return Decision::refuse(Refusal::TargetIsNotTheHead);
+    }
     // :263-268 — il a quitté la hutte : sorti de la file, et retour au travail.
     if !target.in_building {
         memory.poll_player();
@@ -970,23 +1000,30 @@ pub fn register(machine: &mut Machine<TradeState, Scene>) {
     register_handover(machine);
 }
 
-/// Les deux retours d'état de base du parent : `INVENTORY_FULL` → `IDLE` par `afterDump`
-/// (`AbstractEntityAIBasic.java:1213-1222`) et `GATHERING_REQUIRED_MATERIALS` → `IDLE`
-/// par `getStateAfterPickUp` (`:323-326`).
+/// Les deux retours d'état de base du parent, avec **la cible et la cadence du Java**.
+///
+/// Ce ne sont pas deux règles de métier : ce sont deux cibles de
+/// `AbstractEntityAIBasic`, que le cuisinier ne surcharge pas. Chacune a sa cadence
+/// propre, et ce n'est pas `STANDARD_DELAY` pour l'une comme pour l'autre.
 fn register_handover(machine: &mut Machine<TradeState, Scene>) {
+    // `new AITarget(INVENTORY_FULL, this::dumpInventory, 20)` (`:226`), dont la dernière
+    // ligne est l'`afterDump()` qui répond `IDLE` (`:1213-1222`). Cadence **20**.
     machine.add(crate::ai::Transition::goto(
         TradeState::Furnace(SmeltState::InventoryFull),
         TradeState::Furnace(SmeltState::Idle),
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:226,:1213-1222",
+        TICKS_SECOND,
     ));
+    // `new AITarget(GATHERING_REQUIRED_MATERIALS, this::getNeededItem, TICKS_SECOND)`
+    // (`:242`), qui finit sur `getStateAfterPickUp()` : `START_WORKING`
+    // (`:323-326`), que ni le four ni le cuisinier ne surchargent. Cadence **20**.
     machine.add(crate::ai::Transition::goto(
         TradeState::Furnace(SmeltState::GatheringRequiredMaterials),
-        TradeState::Furnace(SmeltState::Idle),
-        "getNeededItem",
-        "AbstractEntityAIBasic.java:323-326",
-        STANDARD_DELAY,
+        TradeState::Furnace(SmeltState::StartWorking),
+        "getStateAfterPickUp",
+        "AbstractEntityAIBasic.java:242,:323-326",
+        TICKS_SECOND,
     ));
 }
 
@@ -1019,7 +1056,79 @@ mod tests {
         assert_eq!(ACTIONS_UNTIL_DUMP, 1);
         assert_eq!(START_WORKING_RATE, 60);
         assert_eq!(LEVEL_TO_CHECK_MENU, 3);
-        assert_eq!(extraction().actions, ACTIONS_UNTIL_DUMP);
+        // Deux incréments pour une sortie de four (`:120` **et** `:411`) : ce n'est pas
+        // le seuil de vidage (1), c'est la somme des deux appels.
+        assert_eq!(extraction().actions, 2);
+        assert_ne!(extraction().actions, ACTIONS_UNTIL_DUMP);
+        assert_eq!(extraction().xp, BASE_XP_GAIN);
+    }
+
+    #[test]
+    fn a_product_out_of_the_furnace_counts_two_actions() {
+        // `EntityAIWorkCook.java:120` — la surcharge `extractFromFurnace` appelle
+        // `incrementActionsDoneAndDecSaturation()`…
+        // … et `AbstractEntityAIUsesFurnace.java:411` l'appelle **encore** après elle.
+        // `EntityAIWorkSmelter.java:145` fait la même paire, et `ai_work_04` la compte
+        // déjà à deux : une barre sortie = deux actions.
+        let extraction = extraction();
+        assert_eq!(extraction.actions, 2);
+        assert_eq!(extraction.xp, 2.0, "l'expérience, elle, ne tombe qu'une fois");
+    }
+
+    #[test]
+    fn the_food_claim_needs_an_empty_menu_not_just_an_empty_furnace() {
+        // `AbstractEntityAIUsesFurnace.java:237-240` : la requête part dès que les deux
+        // comptes sont vides. `EntityAIWorkCook.java:153` : le message
+        // `FURNACE_USER_NO_FOOD`, lui, exige **en plus** un menu vide.
+        let mut facts = CookFacts::new();
+        let mut memory = CookMemory::default();
+        facts.furnace.smeltable_in_building = 0;
+        facts.furnace.smeltable_in_inventory = 0;
+        // Menu rempli : il demande de la nourriture et ne se plaint de rien.
+        let start = start_working(&facts, &mut memory);
+        assert!(start.ask_food, "la requête part quand même");
+        assert!(
+            !start.complain_no_food,
+            "un menu rempli n'a jamais levé `FURNACE_USER_NO_FOOD`"
+        );
+        // Menu vide : les deux.
+        facts.menu_empty = true;
+        let start = start_working(&facts, &mut memory);
+        assert!(start.ask_food);
+        assert!(start.complain_no_food);
+    }
+
+    #[test]
+    fn the_two_base_handovers_use_the_java_s_targets_and_rates() {
+        // `:226` (20), `:242` (20) — ni l'un ni l'autre n'est `STANDARD_DELAY`.
+        let ai = super::super::TradeAi::new(super::super::Trade::Cook);
+        let machine = ai.machine();
+        let after_dump = machine
+            .transitions()
+            .iter()
+            .find(|transition| transition.rule == "afterDump")
+            .expect("afterDump");
+        assert_eq!(after_dump.tick_rate, 20, "`new AITarget(INVENTORY_FULL, …, 20)`");
+        let pickup = machine
+            .transitions()
+            .iter()
+            .find(|transition| transition.rule == "getStateAfterPickUp")
+            .expect("getStateAfterPickUp");
+        assert_eq!(pickup.tick_rate, 20, "`:242` est en `TICKS_SECOND`");
+        // Et la cible est `START_WORKING`, pas `IDLE` : `getStateAfterPickUp` (`:323-326`)
+        // n'est surchargé ni par le four ni par le cuisinier.
+        match pickup.action {
+            crate::ai::Action::Fixed(to) => assert_eq!(
+                to,
+                Some(TradeState::Furnace(SmeltState::StartWorking)),
+                "`:323-326` rend `START_WORKING`"
+            ),
+            _ => panic!("un retour d'état de base est une constante"),
+        }
+        assert_eq!(
+            pickup.state,
+            Some(TradeState::Furnace(SmeltState::GatheringRequiredMaterials))
+        );
     }
 
     #[test]
@@ -1268,6 +1377,30 @@ mod tests {
             !important_jobs(&facts, &mut memory).poor_menu,
             "niveau 2 : rien"
         );
+    }
+
+    #[test]
+    fn an_observation_of_a_citizen_who_is_not_the_head_is_refused() {
+        // `citizenToServe.peek()` (`:172`, `:179`) rend **la tête** de la file ; le port
+        // reçoit l'observation en fait et l'identifiant en mémoire. Les deux doivent
+        // coïncider, sinon il servirait un citoyen que Java n'aurait pas regardé.
+        let mut facts = CookFacts::new();
+        let mut memory = CookMemory::default();
+        memory.queue_citizen(4);
+        memory.queue_citizen(5);
+        facts.citizen_target = Some(ServeCitizen::ready(5, 5.0));
+        let decision = serve_food_to_citizen(&facts, &mut memory);
+        assert_eq!(decision.refusal, Some(Refusal::TargetIsNotTheHead));
+        assert_eq!(decision.next, None);
+        assert_eq!(decision.effect, None, "personne n'est servi");
+        assert_eq!(
+            memory.citizens_to_serve,
+            vec![4, 5],
+            "la file n'est pas touchée"
+        );
+        // Le bon citoyen, lui, passe.
+        facts.citizen_target = Some(ServeCitizen::ready(4, 5.0));
+        assert!(serve_food_to_citizen(&facts, &mut memory).effect.is_some());
     }
 
     #[test]
@@ -1550,6 +1683,10 @@ mod tests {
         facts.furnace.fuel_in_inventory = 0;
         let start = start_working(&facts, &mut memory);
         assert!(start.ask_food, "`requestSmeltable` a été appelé");
+        assert!(
+            start.complain_no_food,
+            "`:153-156` : menu vide ⇒ `FURNACE_USER_NO_FOOD`"
+        );
         assert_eq!(start.ask_fuel, STACKSIZE, "un four, donc un stack de 64");
         // Le cuisinier ne s'arrête pas pour autant : il n'y a simplement plus rien à
         // mettre dans le four, ce que `checkIfAbleToSmelt` dit.

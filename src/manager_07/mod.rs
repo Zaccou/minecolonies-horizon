@@ -14,14 +14,17 @@
 //! | `requestmanager` | the nine saved keys, the version that wipes them, the order of the writes | `StandardRequestManager.java` |
 //! | `nbt` | the five tag reads all four share | `CompoundTag.getInt`/`getLong`/… |
 //!
-//! **Three of the four take their data from `crate::requests`, and none of them
-//! duplicates it.** A request is `crate::requests::Request`, filed in
-//! `crate::requests::Queue` by the id its colony handed out; this module changes
+//! **One of the four takes its data from `crate::requests`, and does not duplicate
+//! it.** A request is `crate::requests::Request`, filed in
+//! `crate::requests::Queue` by the id its colony handed out; `requestmanager` changes
 //! one only through the four moves `Request` already defines (`assign`, `begin`,
-//! `deliver`, `cancel`) and answers Java's follow-up table beside them. The one
-//! question `crate::requests` already answered — who supplies a request — stays
-//! where it is (`src/requests/resolver.rs`); `requestmanager` does not re-ask it.
-//! And `src/requests/mod.rs` says, in its own note, that the manager was
+//! `deliver`, `cancel`) and answers Java's follow-up table beside them. The other
+//! three own no request: `visitors` keys a visitor by an `i32`, `datastores` holds an
+//! opaque store body, and `recipes` holds a recipe compound — none of them can name a
+//! `Request` and none of them tries to.
+//! The one question `crate::requests` already answered — who supplies a request —
+//! stays where it is (`src/requests/resolver.rs`); `requestmanager` does not re-ask
+//! it. And `src/requests/mod.rs` says, in its own note, that the manager was
 //! deliberately left out: this is that manager, arriving in its own folder.
 //!
 //! **What was already covered, and is therefore not written twice.**
@@ -120,3 +123,5 @@ mod tests {
         assert_eq!(follow_up(crate::requests::State::Delivered), FollowUp::Completed);
     }
 }
+
+pub mod building_requester;

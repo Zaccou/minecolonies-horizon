@@ -11,7 +11,7 @@
 //!
 //! **The one question everything else asks.** In Java a position is resolved by
 //! reading the owning colony off the *chunk's* capability and then looking that id
-//! up (`ColonyUtils.getOwningColony`, `api/util/ColonyUtils.java:170-175`). The
+//! up (`ColonyUtils.getOwningColony`, `api/util/ColonyUtils.java:157-161`). The
 //! port reads the same id out of [`super::claims::ClaimBook`] and then out of the
 //! colony store, and it names the two ways that can fail instead of answering
 //! `null`:
@@ -59,7 +59,8 @@ pub enum LookupRefusal {
     /// world's capability and finds nothing (`:244-260`).
     WrongDimension { id: i32, expected: String, asked: String },
     /// Two colonies with one id, which `ColonyList.add` refuses and logs
-    /// (`:85-95`).
+    /// (`:85-95`) — and which the create path refuses too, with its own message
+    /// (`:51-55`).
     IdTaken { id: i32 },
     /// No building stands at that position, in the colony there or in any other
     /// of the dimension (`getBuilding`, `:263-286`).
@@ -153,7 +154,7 @@ impl Manager {
 
     /// Takes a colony out of the list and frees its id, nothing else: the list
     /// operation of `ColonyList.remove` (`:148-162`), which
-    /// `IColonyManagerCapability.deleteColony` is (`:88-91`). The rest of a deletion
+    /// `IColonyManagerCapability.deleteColony` is (`:91-95`). The rest of a deletion
     /// is [`Manager::dissolve`].
     pub fn remove(&mut self, id: i32) -> Result<Colony, LookupRefusal> {
         let colony = self
@@ -249,13 +250,17 @@ impl Manager {
         })
     }
 
-    /// `getClosestColony` (`:481-507`): **the owning colony of the chunk wins
-    /// outright**, whatever the distance; only an unowned position scans for the
-    /// nearest colony of this dimension. Ties keep the first sealed one, so the
-    /// lowest id answers (`:498`, `:501`).
+    /// `getClosestColony` (`:481-507`): **a chunk with an owner answers with that
+    /// colony and never scans**, whatever the distance. Java returns
+    /// `getColonyByWorld(owningColony, w)` at `:484-488` even when that answer is
+    /// `null`, so a chunk whose owner was deleted has **no** closest colony rather
+    /// than the nearest survivor; only a position whose chunk nobody owns scans for
+    /// the nearest colony of this dimension (`:490-505`). Ties keep the first
+    /// strictly-closer one (`:498`), and the store walks its ids ascending, so the
+    /// lowest id answers.
     pub fn closest(&self, dimension: &str, at: [i32; 3]) -> Option<ColonyAt<'_>> {
-        if let Ok(colony) = self.record_at(dimension, at) {
-            return Some(ColonyAt::of(colony));
+        if self.claims.owner(dimension, Rules::chunk(at)).is_some() {
+            return self.record_at(dimension, at).ok().map(ColonyAt::of);
         }
         Colonies::closest(&self.records, dimension, at)
     }
@@ -292,7 +297,7 @@ impl Manager {
         Ok(claimed)
     }
 
-    /// One static claim. The repair of `addColony` (`IColonyTagCapability.java:134-141`)
+    /// One static claim. The repair of `addColony` (`IColonyTagCapability.java:137-141`)
     /// needs to know whether the recorded owner still exists, which the book cannot
     /// know and the manager can.
     fn claim_static_chunk(&mut self, dimension: &str, chunk: Chunk, id: i32) -> bool {
@@ -305,7 +310,7 @@ impl Manager {
     }
 
     /// One building's claim on the chunk its plot covers (`claimBuildingChunks`,
-    /// `ChunkDataHelper.java:152-162` → `addBuildingClaim`, `:185-218`). The ceiling
+    /// `ChunkDataHelper.java:152-162` → `addBuildingClaim`, `:185-217`). The ceiling
     /// of [`Proximity::may_claim`] is the caller's: it is a rule about a position,
     /// not about the book.
     pub fn claim_building(
@@ -324,7 +329,7 @@ impl Manager {
     }
 
     /// One building's claim removed, with the owner falling to a colony whose
-    /// building still stands (`removeBuildingClaim`, `:220-283`).
+    /// building still stands (`removeBuildingClaim`, `:220-282`).
     pub fn release_building(&mut self, dimension: &str, at: [i32; 3], id: i32) -> RemoveOutcome {
         let records = &self.records;
         let standing = move |colony: i32, position: [i32; 3]| {
@@ -468,7 +473,7 @@ impl Manager {
     }
 
     /// The same for every colony, `watched` deciding per colony whether somebody is
-    /// near it (Java's `importantColonyPlayers` being empty, `:143`). Answers the
+    /// near it (Java's `importantColonyPlayers` being empty, `:144`). Answers the
     /// colonies whose hour count moved, ascending.
     pub fn tick_all(&mut self, watched: &dyn Fn(i32) -> bool) -> Vec<i32> {
         let ids: Vec<i32> = self.attendance.keys().copied().collect();
@@ -504,7 +509,11 @@ impl Manager {
         self.auto_deletable.get(&id).copied()
     }
 
-    /// Sets it, as `/colony setdeletable` does (`CommandSetDeletable`).
+    /// Sets it, as the `/colony setDeleteable` command does
+    /// (`CommandSetDeletable.java:32`, spelled with the extra `e`; the class itself
+    /// is marked `TODO: Unused, maybe drop or add an auto delete feature` at
+    /// `:16`, which is the same reason nothing sweeps on its own — see
+    /// [`super::lifecycle`]).
     pub fn set_auto_deletable(&mut self, id: i32, allowed: bool) {
         if self.auto_deletable.contains_key(&id) {
             self.auto_deletable.insert(id, allowed);
@@ -663,6 +672,9 @@ mod tests {
         let mut claims = ChunkClaims::new();
         claims.set_owning(Some(42));
         manager.insert_claims(OVERWORLD, [0, 0], claims);
+        // A live colony 400 blocks away: without the gate below, the distance scan
+        // would happily answer it for a chunk whose owner was deleted.
+        manager.insert(colony(1, OVERWORLD, [400, 70, 0])).expect("a free id");
         assert_eq!(manager.owner_at(OVERWORLD, [0, 70, 0]), Some(42), "the claim is kept");
         assert_eq!(
             manager.record_at(OVERWORLD, [0, 70, 0]).map(|colony| colony.id),
@@ -675,7 +687,13 @@ mod tests {
         assert_eq!(
             manager.closest(OVERWORLD, [0, 70, 0]),
             None,
-            "a stale owner is no closest colony, so the distance scan answers"
+            "an owned chunk never scans: getClosestColony returns getColonyByWorld, \
+             which is null here, ColonyManager.java:484-488"
+        );
+        assert_eq!(
+            manager.closest(OVERWORLD, [40, 70, 0]).map(|colony| colony.id),
+            Some(1),
+            "and a chunk nobody owns does scan, :490-505"
         );
     }
 
@@ -713,6 +731,31 @@ mod tests {
             "id 0 is the tombstone, not a colony"
         );
         assert_eq!(LookupRefusal::InvalidId { id: 0 }.to_string(), "manager.refusal.invalid_id");
+    }
+
+    #[test]
+    fn releasing_a_building_drops_the_claim_of_a_colony_the_store_does_not_hold() {
+        // Java skips an unresolvable colony **without touching its claims**
+        // (`IColonyTagCapability.java:254-257`, the `continue`), so the claim of a
+        // colony whose record vanished survives the scan and can still be elected
+        // owner. The port answers "that building does not stand" for a colony it
+        // cannot resolve, which drops the claim: divergence 4 of MANQUANT.md.
+        let mut manager = Manager::new();
+        manager.insert(colony(1, OVERWORLD, [0, 70, 0])).expect("a free id");
+        let mut claims = ChunkClaims::new();
+        claims.add_building_claim(1, HUT);
+        claims.restore_building_claim(9, [12, 70, 12]);
+        manager.insert_claims(OVERWORLD, [0, 0], claims);
+        assert_eq!(manager.owner_at(OVERWORLD, HUT), Some(1));
+        assert_eq!(
+            manager.release_building(OVERWORLD, HUT, 1),
+            RemoveOutcome::OwnerCleared,
+            "colony 1 has no claim left and colony 9 has no record: nobody stands here"
+        );
+        assert!(
+            manager.claims().is_empty(),
+            "Java keeps colony 9's claim here, :254-257"
+        );
     }
 
     #[test]
@@ -811,7 +854,12 @@ mod tests {
             .expect("the colony exists");
         assert_eq!(dissolution.id, 1);
         assert_eq!(dissolution.dimension, OVERWORLD);
-        assert_eq!(dissolution.chunks.len(), 82, "the 8-chunk box plus the far chunk");
+        assert_eq!(
+            dissolution.chunks.len(),
+            82,
+            "the 81 chunks of the 9x9 founding box plus the far one; the release walk is \
+             17x17 but only claimed chunks come back"
+        );
         assert_eq!(dissolution.chunks.last(), Some(&[25, 25]), "x then z, sorted");
         assert_eq!(dissolution.citizens.len(), 1);
         assert_eq!(dissolution.buildings.len(), 1);

@@ -33,7 +33,7 @@ pub enum Rank {
 
 impl Rank {
     /// The five stock ranks, in ladder order. MineColonies lets a colony add
-    /// ranks (`Permissions.java:1054-1076`); the port does not.
+    /// ranks (`Permissions.java:1053-1069`); the port does not.
     pub const ALL: [Rank; 5] = [
         Rank::Owner,
         Rank::Officer,
@@ -72,7 +72,7 @@ impl Rank {
 
     /// `Rank.isHostile` (`Permissions.java:214`, `Rank.java:28-30`): the rank
     /// the "free to interact" escape does not cover
-    /// (`ColonyPermissionEventHandler.java:356`).
+    /// (`ColonyPermissionEventHandler.java:357`).
     pub fn is_hostile(self) -> bool {
         self == Rank::Hostile
     }
@@ -92,6 +92,15 @@ impl Rank {
     }
 
     /// Whether this rank carries `action` in its default mask.
+    ///
+    /// **Two clauses of `hasPermission` are not here, and neither can fire.**
+    /// Java refuses `EDIT_PERMISSIONS` and `TELEPORT_TO_COLONY` to `Neutral`
+    /// whatever its mask says (`Permissions.java:641-644`) — a mask cannot say
+    /// otherwise in the port, since [`Rank::mask`] is the stock table and nothing
+    /// edits it (`alterPermission`, `:303-312`). Java also lets a *fully
+    /// abandoned* colony grant almost every action to everyone
+    /// (`:646-648`, the flag built at `:60-74`); the port has no abandoned state
+    /// (`MANQUANT.md` §3).
     pub fn allows(self, action: Action) -> bool {
         self.mask() & action.flag() != 0
     }
@@ -140,10 +149,12 @@ fn own_bits(rank: Rank) -> u64 {
 ///
 /// Each variant's discriminant **is** its bit, so the bit is documented next to
 /// the name and `as u32` reads it. Bits 1, 20, 23 and 24 are gaps Java keeps for
-/// actions it removed (`:11`, `:20`, `:23-24`): reusing one would remap a saved
-/// mask. Placing a hut, breaking one and recruiting are `PlaceHuts`,
-/// `BreakHuts` and `ManageHuts` (`HireMercenaryMessage.java:29-32`: a hire is a
-/// GUI button, and every GUI button is `MANAGE_HUTS`).
+/// actions it removed — `GUARDS_ATTACK` (`:11`), `ACCESS_FREE_BLOCKS` (`:32-33`),
+/// `RECEIVE_MESSAGES_FAR_AWAY` and `CAN_KEEP_COLONY_ACTIVE_WHILE_AWAY` (`:36-37`)
+/// — because reusing one would remap a saved mask. Placing a hut, breaking one
+/// and recruiting are `PlaceHuts`, `BreakHuts` and `ManageHuts`
+/// (`HireMercenaryMessage.java:29-32`: a hire is a GUI button, and every GUI
+/// button is `MANAGE_HUTS`, `AbstractColonyServerMessage.java:61-64`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 // exhaustive: this port's own value, not a `mod_api` type
@@ -204,7 +215,7 @@ pub enum Refusal {
     /// Expelling a member who is not hostile needs a colony manager on top of
     /// the bit (`PermissionsMessage.java:562-565`). Unreachable with the five
     /// stock ranks — the only rank with `EditPermissions` is `Owner`, which is a
-    /// manager — but a colony that adds a rank (`Permissions.java:1054-1076`)
+    /// manager — but a colony that adds a rank (`Permissions.java:1053-1069`)
     /// reaches it.
     NotManager { rank: Rank },
     /// The target is not in the colony. Java dereferences the lookup without
@@ -332,7 +343,14 @@ impl Members {
     }
 
     /// The list as a compound: `{id, rank}` per member, the id written as Java
-    /// writes a UUID, `UUID.toString()` (`Permissions.java:616`).
+    /// writes a UUID, `UUID.toString()` (`Permissions.java:581`), and the list
+    /// under the key Java uses for it — `owners`, which is Java's name for the
+    /// whole player list, not only the owner (`:39`, written at `:576-586`, read
+    /// at `:387-418`).
+    ///
+    /// Java also saves each player's **name** beside the id and the rank
+    /// (`:582`) and reads it back to have a name when the profile cache has none
+    /// (`:392-396`). A `u128` here has no name to give: `MANQUANT.md` §10.
     pub fn to_compound(&self) -> Compound {
         let records = self
             .iter()
@@ -346,14 +364,19 @@ impl Members {
                 ])
             })
             .collect();
-        Compound::from([(uuid::KEY_MEMBERS.into(), nbt::compound_list(records))])
+        Compound::from([(uuid::KEY_OWNERS.into(), nbt::compound_list(records))])
     }
 
     /// Reads a list. A record with no uuid, or with a rank id the port does not
     /// know, is skipped rather than guessed.
+    ///
+    /// Java's own read has an older branch in front of this one: before
+    /// `permissionVersion` 3 a rank is saved as the `OldRank` **name** and not as
+    /// its id (`Permissions.java:398-406`). The port reads the id only
+    /// (`MANQUANT.md` §10).
     pub fn from_compound(data: &Compound) -> Members {
         let mut members = Members::new();
-        for record in nbt::compounds(data, uuid::KEY_MEMBERS) {
+        for record in nbt::compounds(data, uuid::KEY_OWNERS) {
             let player = nbt::text(record, uuid::KEY_ID).and_then(|id| uuid::parse(&id));
             let rank = nbt::int(record, uuid::KEY_RANK).and_then(Rank::from_id);
             if let (Some(player), Some(rank)) = (player, rank) {
@@ -365,9 +388,11 @@ impl Members {
 }
 
 /// A player id as MineColonies saves it: the string `UUID.toString()` gives,
-/// read back with `UUID.fromString` (`Permissions.java:428`, `:616`).
+/// read back with `UUID.fromString` (`Permissions.java:428`, `:581`).
 pub mod uuid {
-    pub const KEY_MEMBERS: &str = "members";
+    /// Java's key for the player list: `TAG_OWNERS = "owners"`
+    /// (`Permissions.java:39`).
+    pub const KEY_OWNERS: &str = "owners";
     pub const KEY_ID: &str = "id";
     pub const KEY_RANK: &str = "rank";
 
@@ -530,12 +555,21 @@ mod tests {
     }
 
     #[test]
-    fn the_member_list_round_trips_and_skips_what_it_cannot_read() {
+    fn the_member_list_round_trips_under_javas_key_and_skips_what_it_cannot_read() {
         let members = colony();
-        assert_eq!(Members::from_compound(&members.to_compound()), members);
+        let written = members.to_compound();
+        assert_eq!(Members::from_compound(&written), members);
+        assert!(
+            nbt::compounds(&written, "owners").len() == members.iter().count(),
+            "the list lives under `owners` (Permissions.java:39)"
+        );
+        assert!(
+            nbt::compounds(&written, "members").is_empty(),
+            "`members` is not a key Java reads"
+        );
         let id = uuid::to_text(OWNER);
         let broken = Compound::from([(
-            uuid::KEY_MEMBERS.into(),
+            uuid::KEY_OWNERS.into(),
             nbt::compound_list(vec![
                 Compound::from([(uuid::KEY_ID.into(), Tag::String("nope".into()))]),
                 Compound::from([

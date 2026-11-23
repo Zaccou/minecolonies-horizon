@@ -90,8 +90,8 @@ pub use entities::{
 pub use models::{
     CITIZEN_PATH, DEFAULT_FOLDER, DEFAULT_SUFFIX, FALLBACK_JOBS, HALLOWEEN_STYLE, JOB_MODELS,
     JobModel, MODEL_TYPES, MULTI_TEXTURE, ModelType, Part, Refusal, StyleCache, TexturePath,
-    april_first, april_hidden_part, citizen_model, halloween_window, job_model_row, model_by_path,
-    model_for, style_folder,
+    april_first, april_hidden_part, citizen_model, halloween_style_enabled, halloween_window,
+    job_model_row, model_by_path, model_for, style_folder,
 };
 pub use overlay::{
     ANCHOR_BOX, BLUEPRINT_RULES, BUILDER_BOX, BlueprintRule, OWN_COLOUR, OTHER_COLOUR, PathNode,
@@ -99,8 +99,9 @@ pub use overlay::{
     halved, highlight_expired, highlight_ticks,
 };
 pub use states::{
-    ArmPose, CARRY_LEAN, Condition, Ctx, Hand, HatInputs, MODEL_INPUTS, MARKS, Mark, SHOWN, Shown,
-    UseAnim, WORKING, arm_pose, body_rotation, display_hat, effective_hand, is_working,
+    ArmPose, CARRY_LEAN, Condition, Ctx, Hand, HatInputs, MARK_DECLARATIONS, MARKS, MODEL_INPUTS,
+    Mark, SHOWN, Shown, UseAnim, WORKING, arm_pose, body_rotation, display_hat, effective_hand,
+    is_working,
 };
 
 #[cfg(test)]

@@ -6,45 +6,47 @@
 //! `CustomRecipeManager.java:87-302` for the store, and the 163 shipped files
 //! (161 `recipe`, 2 `recipe-template`, counted with `grep -c type`).
 //!
-//! **The type table.** `CustomRecipe` declares five type strings (`:52-62`); the
-//! listener's `switch` has four cases and **no `default`** (`:53-66`). The missing
+//! **The type table.** `CustomRecipe` declares five type strings (`:52-72`); the
+//! listener's `switch` has four cases and **no `default`** (`:50-63`). The missing
 //! one is `recipe-multi-in`, declared and never handled:
 //!
 //! | Type | Listener | Effect |
 //! | --- | --- | --- |
-//! | `recipe` | `:54-56` | added |
-//! | `recipe-multi-out` | `:54-56` | added |
-//! | `recipe-template` | `:57-59` | stored raw, parsed after the tags load |
-//! | `remove` | `:60-63` | deferred to the next read |
+//! | `recipe` / `recipe-multi-out` | `:52-55` | added |
+//! | `recipe-template` | `:56-58` | stored raw, parsed after the tags load |
+//! | `remove` | `:59-62` | deferred to the next read |
 //! | `recipe-multi-in` | **absent** | silently ignored, not even a log line |
-//! | `""` (no `type` field, the default at `:52`) | **absent** | silently ignored |
+//! | `""` (no `type` field, the default at `:50`) | **absent** | silently ignored |
 //!
 //! No shipped file uses `recipe-multi-in`, so nothing is broken today; a data pack
 //! that did would get a crafter that cannot craft, with no diagnostic anywhere.
 //! [`Fate::Ignored`] is that outcome, named.
 //!
 //! **Why a removal does not depend on the order of the pack.** `removeRecipe`
-//! only appends the id to a list (`CustomRecipeManager.java:115-122`); the entries
+//! only appends the id to a list (`CustomRecipeManager.java:115-121`); the entries
 //! are actually dropped in `removeRecipes`, called from `getRecipes` (`:154`,
 //! `:249-275`), i.e. **after** the whole pack is read. So a `remove` file and the
 //! `recipe` file it kills may arrive in either order and the answer is the same —
 //! [`Table::read`] is where the removal lands, and the two orders are a test.
 //!
 //! **Two phases, and the window between them.** A template cannot be parsed before
-//! the item tags exist (`resolveTemplates`, `:280-302`, called from
+//! the item tags exist (`resolveTemplates`, `:282-300`, called from
 //! `DataPackSyncEventHandler.java:56`), so a `recipe-template` row is a *promise*
 //! and not a recipe until then. [`super::timeline`] measures that window.
 //!
-//! **The catch that is narrower than its neighbours.** Every other listener catches
-//! `Exception` (`CitizenNameListener.java:84`, `DiseasesListener.java:145` …);
-//! this one catches `JsonParseException` (`:63`). An `IllegalArgumentException` or
+//! **The catch that is narrower than its neighbours.** The listeners that catch at
+//! all catch `Exception` (`CitizenNameListener.java:84`,
+//! `CustomVisitorListener.java:160`, `ItemNbtListener.java:74`,
+//! `QuestJsonListener.java:113`); `DiseasesListener` catches nothing and abandons
+//! the pack with a bare `return` (`:163`); this one catches only
+//! `JsonParseException` (`:65`). An `IllegalArgumentException` or
 //! an NPE thrown by `CustomRecipe.parse` therefore leaves `apply`, aborts the rest
 //! of the pack, and propagates out of the reload listener — with the store already
-//! reset at `:48`. [`caught`] keeps that asymmetry as a value.
+//! reset at `:42`. [`caught`] keeps that asymmetry as a value.
 
 use super::Refused;
 
-/// The five `RECIPE_TYPE_*` strings, in declaration order (`CustomRecipe.java:52-62`).
+/// The five `RECIPE_TYPE_*` strings, in declaration order (`CustomRecipe.java:52-72`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the five constants, and no pack can add a sixth
 pub enum Kind {
@@ -84,13 +86,13 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the four statements in the switch, and the fall-through
 pub enum Fate {
-    /// `addRecipe` (`:55`).
+    /// `addRecipe` (`:54`).
     Added,
-    /// `addRecipeTemplate` (`:58`): a promise, resolved after the tags.
+    /// `addRecipeTemplate` (`:57`): a promise, resolved after the tags.
     Deferred,
     /// `removeRecipe` (`:61`): dropped at the next read, not now.
     Removed,
-    /// The `switch` fell through with no case: no log, no entry (`:53-66`).
+    /// The `switch` fell through with no case: no log, no entry (`:50-63`).
     Ignored,
 }
 
@@ -99,9 +101,9 @@ pub enum Fate {
 // exhaustive: this port's own refusal set, closed on purpose
 pub enum Refusal {
     /// A `type` that is neither of the five nor the empty default. **Stricter than
-    /// Java**, whose `switch` says nothing (`:53-66`).
+    /// Java**, whose `switch` says nothing (`:50-63`).
     UnknownType { id: &'static str, kind: &'static str },
-    /// `recipe-multi-in`: declared at `CustomRecipe.java:62`, unhandled at `:53-66`.
+    /// `recipe-multi-in`: declared at `CustomRecipe.java:62`, unhandled at `:50-63`.
     /// The port refuses it, because the file meant something.
     DeclaredButUnhandled { id: &'static str },
 }
@@ -119,7 +121,7 @@ impl Refused for Refusal {
     }
 }
 
-/// The only failure the listener's `catch` sees (`:63`).
+/// The only failure the listener's `catch` sees (`:65`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the catch is `JsonParseException`, everything else escapes
 pub enum Failure {
@@ -132,7 +134,7 @@ pub enum Failure {
 /// Whether `apply` survives this failure.
 ///
 /// `false` means the exception leaves the listener, aborts the remaining files and
-/// escapes the reload — with the store already reset (`:48`).
+/// escapes the reload — with the store already reset (`:42`).
 pub fn caught(failure: Failure) -> bool {
     failure == Failure::Parse
 }
@@ -166,7 +168,7 @@ impl Table {
         Table::default()
     }
 
-    /// `CustomRecipeManager.reset` (`:138-146`): every map, list and template
+    /// `CustomRecipeManager.reset` (`:138-145`): every map, list and template
     /// cleared, so a reload never inherits another world's recipes.
     pub fn reset(&mut self) {
         self.recipes.clear();
@@ -188,7 +190,7 @@ impl Table {
                 Fate::Deferred
             }
             Kind::Remove => {
-                // `removeRecipe` (`:115-122`): recorded, not applied.
+                // `removeRecipe` (`:115-121`): recorded, not applied.
                 if !self.pending_removals.contains(&id) {
                     self.pending_removals.push(id);
                 }
@@ -209,7 +211,7 @@ impl Table {
         self.recipes.clone()
     }
 
-    /// `resolveTemplates` (`:282-302`): every template becomes the recipes it
+    /// `resolveTemplates` (`:282-300`): every template becomes the recipes it
     /// describes, then the raw list is cleared.
     ///
     /// `produced` is the parser's answer for each template id, which is the part
@@ -250,7 +252,7 @@ mod tests {
 
     #[test]
     fn recipe_multi_in_is_refused_as_declared_and_unhandled() {
-        // `CustomRecipe.java:62` declares it; `CrafterRecipeListener.java:53-66` has
+        // `CustomRecipe.java:62` declares it; `CrafterRecipeListener.java:50-63` has
         // no case, and no `default` either.
         let refusal = classify("crafterrecipes/x", "recipe-multi-in").expect_err("declared, unhandled");
         assert_eq!(
@@ -261,7 +263,7 @@ mod tests {
 
     #[test]
     fn an_empty_or_unknown_type_is_refused_instead_of_falling_through() {
-        // `GsonHelper.getAsString(recipeJson, "type", "")` (`:52`): absent means
+        // `GsonHelper.getAsString(recipeJson, "type", "")` (`:50`): absent means
         // empty, and the empty string matches no case.
         for spelling in ["", "recipes", "Remove"] {
             let refusal = classify("crafterrecipes/x", spelling).expect_err("no case");
@@ -298,7 +300,7 @@ mod tests {
         table.resolve_templates(&[("tpl/planks", &["planks/oak", "planks/spruce"])]);
         assert_eq!(table.read(), vec!["planks/oak", "planks/spruce"]);
         assert!(table.complete());
-        // `resolveTemplates` clears the raw list (`:301`).
+        // `resolveTemplates` clears the raw list (`:299`).
         assert!(table.templates.is_empty());
     }
 
@@ -306,7 +308,7 @@ mod tests {
     fn only_a_parse_error_is_caught_and_the_rest_escapes_the_reload() {
         assert!(caught(Failure::Parse));
         assert!(!caught(Failure::Other));
-        // And the reset happened before the file was read (`:48`), so the store is
+        // And the reset happened before the file was read (`:42`), so the store is
         // empty rather than old when the exception escapes.
         let mut table = Table::new();
         table.accept("kept", Kind::Recipe);

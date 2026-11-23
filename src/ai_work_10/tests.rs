@@ -141,10 +141,10 @@ fn the_base_decision_has_exactly_five_answers() {
 #[test]
 fn every_refusal_carries_a_line_and_a_unique_key() {
     let mut keys: Vec<&str> = TradeRefusal::ALL.iter().map(|refusal| refusal.key()).collect();
-    assert_eq!(keys.len(), 26);
+    assert_eq!(keys.len(), 27);
     keys.sort_unstable();
     keys.dedup();
-    assert_eq!(keys.len(), 26, "deux refus partagent une clé");
+    assert_eq!(keys.len(), 27, "deux refus partagent une clé");
     for refusal in TradeRefusal::ALL {
         assert!(!refusal.java().is_empty());
         assert!(refusal.key().starts_with("herd.refusal."));
@@ -172,12 +172,23 @@ fn arrival_is_a_less_or_equal_test_like_walk_to_pos() {
 
 #[test]
 fn the_hut_is_reached_within_the_building_range() {
+    // `AbstractEntityAIBasic.java:757-766` → `EntityNavigationUtils.java:115-124`, qui
+    // passe `BUILDING_REACH_DIST` = 4 (`:20`), et l'arrivée est `dist <= reach` (`:168`).
+    // **Quatre, pas les sept de `WOKR_IN_BUILDING_DIST`** (`:25`), qui est la portée d'un
+    // poste de travail.
     let (_, mut scene) = empty(HerdTrade::Stablemaster);
     assert!(at_hut(&scene));
     scene.facts.building.position = Pos::new(20, 64, 0);
     assert!(!at_hut(&scene));
-    scene.facts.worker.at = Pos::new(14, 64, 0);
-    assert!(at_hut(&scene)); // `WOKR_IN_BUILDING_DIST = 7`, strict
+    // Exactement quatre blocs : arrivé (test inclusif).
+    scene.facts.worker.at = Pos::new(16, 64, 0);
+    assert!(at_hut(&scene));
+    // Cinq : encore en marche.
+    scene.facts.worker.at = Pos::new(15, 64, 0);
+    assert!(!at_hut(&scene));
+    // Sept, la valeur de `WOKR_IN_BUILDING_DIST` : c'est le test que ce module ne fait pas.
+    scene.facts.worker.at = Pos::new(13, 64, 0);
+    assert!(!at_hut(&scene));
 }
 
 #[test]
@@ -388,11 +399,12 @@ fn a_landed_hit_butchers_and_a_miss_does_not() {
         rabbit::butcher_animal(&mut scene, 2),
         Ok(HerdAct::Butchered { id: 2 })
     );
-    assert_eq!(scene.memory.hand, Hand::Axe);
     assert_eq!(scene.memory.act, Some(HerdAct::Butchered { id: 2 }));
+    // `:59-66` — ni `swing`, ni `hurt`, ni `damageItemInHand` ne changent l'objet tenu :
+    // la hache est en main depuis `AbstractEntityAIHerder.java:344`, coup réussi ou non.
+    assert_eq!(scene.memory.hand, Hand::Empty);
 
-    // Le tirage 5 rate : rien n'est usé, la main ne change pas.
-    scene.memory.hand = Hand::Empty;
+    // Le tirage 5 rate : rien n'est usé, rien n'est touché.
     scene.memory.act = None;
     scene.draws.hit = 5;
     assert_eq!(
@@ -704,7 +716,12 @@ fn the_roundup_needs_its_cooldown_and_a_horse() {
     let (_, mut scene) = calm_stable();
     scene.memory.roundup_cooldown = 1;
     scene.draws.roundup = 0.14;
-    scene.pen.animals.push(PenAnimal::horse(6, Pos::new(4, 64, 0)));
+    // `:746-747` — la liste vient de `getEntitiesOfClass(AbstractHorse.class, …)`, pas
+    // de `searchForAnimals`.
+    scene
+        .pen
+        .nearby_horses
+        .push(PenAnimal::horse(6, Pos::new(4, 64, 0)));
     scene.decide(HerdChoice::StartWorking);
     let decision =
         stablemaster::decide_what_to_do(&mut scene, HerdState::Base(WorkerState::Decide));
@@ -1030,30 +1047,92 @@ fn a_rider_that_mounts_during_the_walk_ends_the_goal() {
 #[test]
 fn a_reserved_mount_outside_the_stable_is_still_rounded_up() {
     // `:753` teste `horseToRetrieve`, pas `horse` : le filtre de réservation ne mord
-    // jamais sur un candidat. Le port reproduit le Java et le mesure.
+    // jamais sur un *candidat*. Ici `horseToRetrieve` est nul, donc la requête rend la
+    // bête réservée — ce que Java fait aussi.
     let (_, mut scene) = calm_stable();
-    scene.pen.animals.push(PenAnimal::cavalry(3, Pos::new(4, 64, 0)));
-    scene.pen.animals[0].has_reservation = true;
+    scene
+        .pen
+        .nearby_horses
+        .push(PenAnimal::cavalry(3, Pos::new(4, 64, 0)));
+    scene.pen.nearby_horses[0].has_reservation = true;
     assert_eq!(stablemaster::find_nearby_unstabled_horses(&scene), vec![3]);
+}
+
+#[test]
+fn a_reserved_mount_being_tracked_empties_the_roundup_query() {
+    // `:753` — le terme nomme `horseToRetrieve`, donc il est constant sur toute la
+    // requête : une bête **suivie** qui est une monture réservée rend le prédicat faux
+    // pour toutes les candidates, et la liste revient vide (`:253` l'affecte telle
+    // quelle, ce qui vide `wanderingHorses`).
+    let (_, mut scene) = calm_stable();
+    scene
+        .pen
+        .nearby_horses
+        .push(PenAnimal::cavalry(3, Pos::new(4, 64, 0)));
+    scene
+        .pen
+        .nearby_horses
+        .push(PenAnimal::horse(4, Pos::new(6, 64, 0)));
+    assert_eq!(stablemaster::find_nearby_unstabled_horses(&scene), vec![3, 4]);
+
+    // Une bête réservée qu'on ne suit pas ne ferme rien.
+    scene.pen.nearby_horses[0].has_reservation = true;
+    assert_eq!(stablemaster::find_nearby_unstabled_horses(&scene), vec![3, 4]);
+
+    // Celle qu'on suit, oui — et elle est exclue comme les autres.
+    scene.memory.to_retrieve = Some(3);
+    assert!(
+        stablemaster::find_nearby_unstabled_horses(&scene).is_empty(),
+        "la bête suivie est réservée : le prédicat est faux pour toutes"
+    );
+
+    // Une monture suivie mais **non** réservée laisse la requête ouverte.
+    scene.pen.nearby_horses[0].has_reservation = false;
+    assert_eq!(stablemaster::find_nearby_unstabled_horses(&scene), vec![3, 4]);
 }
 
 #[test]
 fn the_roundup_skips_riders_stabled_and_dead_horses_and_the_far_ones() {
     // `:749-754`.
     let (_, mut scene) = calm_stable();
-    scene.pen.animals.push(PenAnimal::horse(1, Pos::new(2, 64, 0)));
-    scene.pen.animals.push(PenAnimal::cavalry(2, Pos::new(3, 64, 0)));
-    scene.pen.animals[1].has_cavalry_rider = true;
-    scene.pen.animals.push(PenAnimal::cavalry(3, Pos::new(4, 64, 0)));
-    scene.pen.animals[2].in_stable = true;
-    scene.pen.animals.push(PenAnimal::horse(4, Pos::new(5, 64, 0)));
-    scene.pen.animals[3].removed = true;
-    scene.pen.animals.push(PenAnimal::horse(5, Pos::new(6, 64, 0)));
-    scene.pen.animals[4].alive = false;
+    let near = &mut scene.pen.nearby_horses;
+    near.push(PenAnimal::horse(1, Pos::new(2, 64, 0)));
+    near.push(PenAnimal::cavalry(2, Pos::new(3, 64, 0)));
+    near[1].has_cavalry_rider = true;
+    near.push(PenAnimal::cavalry(3, Pos::new(4, 64, 0)));
+    near[2].in_stable = true;
+    near.push(PenAnimal::horse(4, Pos::new(5, 64, 0)));
+    near[3].removed = true;
+    near.push(PenAnimal::horse(5, Pos::new(6, 64, 0)));
+    near[4].alive = false;
     // `:737` — rayon 30, donc 31 blocs est dehors.
-    scene.pen.animals.push(PenAnimal::horse(6, Pos::new(31, 64, 0)));
-    scene.pen.animals.push(PenAnimal::horse(7, Pos::new(29, 64, 0)));
+    near.push(PenAnimal::horse(6, Pos::new(31, 64, 0)));
+    near.push(PenAnimal::horse(7, Pos::new(29, 64, 0)));
     assert_eq!(stablemaster::find_nearby_unstabled_horses(&scene), vec![1, 7]);
+}
+
+#[test]
+fn the_roundup_reads_the_nearby_query_and_not_the_pen() {
+    // `:746-747` — `getEntitiesOfClass(AbstractHorse.class, …)` sur le niveau, à trente
+    // blocs : un animal de l'enclos qui n'est pas un cheval n'est jamais candidat, et une
+    // bête sortie du rayon de `searchForAnimals` l'est.
+    let (_, mut scene) = calm_stable();
+    scene.pen.animals.push(PenAnimal::sheep(1, Pos::new(2, 64, 0)));
+    scene.pen.animals.push(PenAnimal::cavalry(2, Pos::new(3, 64, 0)));
+    assert!(
+        stablemaster::find_nearby_unstabled_horses(&scene).is_empty(),
+        "l'enclos n'est pas la requête du ramassage"
+    );
+
+    scene
+        .pen
+        .nearby_horses
+        .push(PenAnimal::cavalry(2, Pos::new(3, 64, 0)));
+    assert_eq!(stablemaster::find_nearby_unstabled_horses(&scene), vec![2]);
+
+    // Et la bête hors de l'enclos reste suivable : Java garde une référence d'entité
+    // (`horseToRetrieve`, `:80`), le port retrouve l'identifiant dans les deux listes.
+    assert_eq!(scene.pen.by_id(2).map(|horse| horse.at), Some(Pos::new(3, 64, 0)));
 }
 
 #[test]
@@ -1212,6 +1291,40 @@ fn mounts_are_never_butchered() {
 }
 
 #[test]
+fn a_stablemaster_never_goes_butchering() {
+    // `:220-225` + `:234` — la surcharge rend `0`, donc `HERDER_BUTCHER` est
+    // inatteignable pour ce métier. Une réponse `Butcher` vient forcément de la chance du
+    // parent (`AbstractEntityAIHerder.java:673-696`) ; le port refuse de la suivre.
+    // Neuf montures pour une limite de deux : le troupeau où la chance du parent est la
+    // plus haute.
+    let (_, mut scene) = calm_stable();
+    scene.job = HerdJob::Stable(StableFacts {
+        mounts: 9,
+        ..StableFacts::default()
+    });
+    scene.decide(HerdChoice::Butcher);
+    let decision =
+        stablemaster::decide_what_to_do(&mut scene, HerdState::Base(WorkerState::Decide));
+    assert_eq!(decision.next, None, "l'état reste DECIDE");
+    assert_eq!(decision.refusal, Some(TradeRefusal::ButcheringNeverWanted));
+
+    // Les effets de bord de `:235-236` ont bien eu lieu avant le refus.
+    assert_eq!(scene.memory.train_cooldown, 49);
+    assert_eq!(scene.memory.roundup_cooldown, 99);
+
+    // Et la machine ne peut pas y aller non plus.
+    let (mut ai, mut scene) = calm_stable();
+    scene.job = HerdJob::Stable(StableFacts {
+        mounts: 9,
+        ..StableFacts::default()
+    });
+    scene.decide(HerdChoice::Butcher);
+    let outcome = ai.tick(&mut scene);
+    assert_ne!(outcome.goal(), HerdState::HerderButcher);
+    assert_eq!(outcome.why_not(), Some(TradeRefusal::ButcheringNeverWanted));
+}
+
+#[test]
 fn breeding_stops_at_two_mounts_per_building_level() {
     // `:189-209`.
     let base = StableFacts {
@@ -1321,7 +1434,12 @@ fn the_stablemaster_sequence_rounds_up_a_wandering_horse() {
     scene.draws.ready = 0.9;
     scene.draws.roundup = 0.0;
     scene.memory.roundup_cooldown = 1;
-    scene.pen.animals.push(PenAnimal::horse(5, Pos::new(1, 64, 0)));
+    // `:253` remplit `wanderingHorses` depuis `findNearbyUnstabledHorses`, donc depuis la
+    // requête de trente blocs et non de l'enclos (`:746-747`).
+    scene
+        .pen
+        .nearby_horses
+        .push(PenAnimal::horse(5, Pos::new(1, 64, 0)));
     scene.decide(HerdChoice::StartWorking);
 
     let decided = ai.tick(&mut scene);
@@ -1337,8 +1455,8 @@ fn the_stablemaster_sequence_rounds_up_a_wandering_horse() {
     assert_eq!(leashed.acted(), Some(HerdAct::Leashed { id: 5 }));
 
     // L'appelant applique la laisse : les faits changent, la bête est à la laisse.
-    scene.pen.animals[0].leashed = true;
-    scene.pen.animals[0].leash_holder = true;
+    scene.pen.nearby_horses[0].leashed = true;
+    scene.pen.nearby_horses[0].leash_holder = true;
     let home = until_work(&mut ai, &mut scene);
     assert_eq!(home.goal(), HerdState::Base(WorkerState::Decide));
     assert_eq!(home.acted(), Some(HerdAct::RoundupDone));
@@ -1423,7 +1541,7 @@ fn every_trade_starts_on_decide_and_can_leave_its_own_states() {
 
 #[test]
 fn a_reset_sends_the_machine_back_to_decide() {
-    // `AbstractAISkeleton.resetAI` (`:145-152`) → `BasicStateMachine.reset` (`:373-380`).
+    // `AbstractAISkeleton.resetAI` (`:134-138`) → `BasicStateMachine.reset` (`:274-278`).
     let (mut ai, mut scene) = shearing_scene();
     scene.decide(HerdChoice::StartWorking);
     ai.tick(&mut scene);

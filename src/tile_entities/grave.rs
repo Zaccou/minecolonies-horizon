@@ -1,7 +1,7 @@
 //! La tombe : deux décompositions, puis le butin tombe et le bloc disparaît.
 //!
-//! Référence Java : `core/tileentities/TileEntityGrave.java` (259 lignes) sur
-//! `api/tileentities/AbstractTileEntityGrave.java` (76 lignes).
+//! Référence Java : `core/tileentities/TileEntityGrave.java` (252 lignes) sur
+//! `api/tileentities/AbstractTileEntityGrave.java` (73 lignes).
 //!
 //! **Deux morts, pas une.** `onColonyTick(delay)` (`:228-250`) décrémente un
 //! compteur ; quand il tombe à zéro la première fois, la tombe **se décompose**
@@ -16,8 +16,8 @@
 //! tick.
 //!
 //! **Ce qui est sauvé** : `decaytimer`, `decayed`, et `gravedata` quand il y en a
-//! un (`:145-168`). Le contenu, lui, est l'inventaire du rack (`:54`, 54 slots :
-//! `AbstractTileEntityGrave.java:44`), et le port réutilise
+//! un (`:145-168`). Le contenu, lui, est l'inventaire du rack (`:46`, 54 slots :
+//! `AbstractTileEntityGrave.java:42`), et le port réutilise
 //! [`super::rack::Content`] au lieu d'une seconde table.
 //!
 //! **Ce qui n'est pas ici** : `GraveData` (`api/colony/GraveData.java`, le
@@ -34,7 +34,7 @@ use super::rack::Content;
 pub const TYPE_ID: &str = "minecolonies:grave";
 
 /// Les slots d'une tombe : deux fois la taille d'un rack
-/// (`AbstractTileEntityGrave.java:44`).
+/// (`AbstractTileEntityGrave.java:42`, `DEFAULT_SIZE * 2`).
 pub const SLOTS: usize = super::rack::DEFAULT_SIZE * 2;
 /// Le temps de décomposition, en ticks : dix minutes
 /// (`AbstractTileEntityGrave.java:22`).

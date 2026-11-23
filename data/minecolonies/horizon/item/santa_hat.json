@@ -1,0 +1,32 @@
+{
+  "template": "minecraft:leather_helmet",
+  "max_stack_size": 1,
+  "components": {
+    "minecraft:max_damage": 5500,
+    "minecraft:enchantable": {
+      "value": 5
+    },
+    "minecraft:equippable": {
+      "asset_id": "minecolonies:santa_hat",
+      "slot": "head",
+      "equip_sound": "minecraft:item.armor.equip_leather"
+    },
+    "minecraft:attribute_modifiers": [
+      {
+        "type": "minecraft:armor",
+        "amount": 0.0,
+        "id": "minecraft:armor.helmet",
+        "operation": "add_value",
+        "slot": "head"
+      },
+      {
+        "type": "minecraft:armor_toughness",
+        "amount": 0.0,
+        "id": "minecraft:armor.helmet",
+        "operation": "add_value",
+        "slot": "head"
+      }
+    ],
+    "!minecraft:repairable": {}
+  }
+}

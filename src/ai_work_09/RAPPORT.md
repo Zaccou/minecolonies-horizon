@@ -8,16 +8,16 @@ métier, ses faits, ses refus nommés, et les durées que le Java y met.
 
 | Fichier | Lignes | Question qu'il répond | Java |
 | --- | ---: | --- | --- |
-| `mod.rs` | 571 | le moteur : `WorkAi`, `WorkTrade`, `WorkScene`, `Decision`, `WorkOutcome`, les quatre cibles de retour des états de base | `AbstractAISkeleton.java`, `AbstractEntityAIBasic.java` |
-| `state.rs` | 497 | les 19 états (8 de base + 11 de métier), leur drapeau `isOkayToEat`, les 34 refus nommés | `AIWorkerState.java` |
-| `facts.rs` | 755 | ce que les trois buts demandent au monde, en observations | les trois classes + les deux modules |
-| `planter.rs` | 996 | les six états de champ + les deux du parent d'artisanat | `EntityAIWorkPlanter.java` (490 lignes) |
-| `herder.rs` | 1201 | les huit états d'élevage, partagés par les deux éleveurs, + la frappe au tirage de l'éleveur de poulets | `AbstractEntityAIHerder.java` (874) + `EntityAIWorkChickenHerder.java` (74) |
+| `mod.rs` | 583 | le moteur : `WorkAi`, `WorkTrade`, `WorkScene`, `Decision`, `WorkOutcome`, les quatre cibles de retour des états de base | `AbstractAISkeleton.java`, `AbstractEntityAIBasic.java` |
+| `state.rs` | 500 | les 19 états (8 de base + 11 de métier), leur drapeau `isOkayToEat`, les 34 refus nommés | `AIWorkerState.java` |
+| `facts.rs` | 785 | ce que les trois buts demandent au monde, en observations | les trois classes + les deux modules |
+| `planter.rs` | 1077 | les six états de champ + les deux du parent d'artisanat | `EntityAIWorkPlanter.java` (490 lignes) |
+| `herder.rs` | 1219 | les huit états d'élevage, partagés par les deux éleveurs, + la frappe au tirage de l'éleveur de poulets | `AbstractEntityAIHerder.java` (874) + `EntityAIWorkChickenHerder.java` (74) |
 | `cowboy.rs` | 529 | les deux états de traite et la surcharge de `decideWhatToDo` | `EntityAIWorkCowboy.java` (270) |
 | `tests.rs` | 433 | les scénarios : une suite de faits doit produire la suite d'états du Java | — |
-| `MANQUANT.md` | 161 | ce que l'API ne permet pas, et neuf constats mesurés sur le Java | — |
+| `MANQUANT.md` | 171 | ce que l'API ne permet pas, et neuf constats mesurés sur le Java | — |
 
-**83 tests**, tous dans le module : ils compilent avec `cargo test`.
+**85 tests**, tous dans le module : ils compilent avec `cargo test`.
 
 Le test qui compte est `tests::the_planter_walks_its_six_states_in_java_s_order` : un
 scénario de faits, six ticks, et la suite
@@ -122,7 +122,10 @@ dépôt sont dans d'autres modules (`colony/colonie.rs`, `commands/reply.rs`,
 
 ## 6. Écart avec la cible de la tranche
 
-Le brief visait 900 à 1 400 lignes et 40 tests. Ce module en fait 5 268 et 83 tests.
+Le brief visait 900 à 1 400 lignes et 40 tests. Ce module en fait 5 427 et 85 tests.
+Après la relecture de fidélité (`RAPPORT_AUDIT.md`), le compte a bougé de deux tests et de
+159 lignes : la limite d'action du planteur est maintenant portée par sa mémoire, et le
+ramassage de l'éleveur lit `walkWithProxy` dans le bon sens.
 L'écart n'est pas du remplissage : les trois classes Java totalisent 1 708 lignes, la
 table d'élevage est écrite une fois pour deux métiers, chaque règle porte sa ligne, et
 chaque fait porte la ligne Java qu'il remplace. C'est aussi la taille des modules

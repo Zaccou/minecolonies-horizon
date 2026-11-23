@@ -34,11 +34,11 @@ avance au hasard ne l'est pas.
 
 `Requirement::met` a besoin des bâtiments qui existent : la lecture `building`
 **somme** les niveaux de tous ceux du même type
-(`api/colony/managers/interfaces/ICommonRegisteredStructureManager.java:207-231`),
+(`api/colony/managers/interfaces/ICommonRegisteredStructureManager.java:207-232`),
 la lecture `single-building` prend le maximum. `crate::colony::Colony` garde ses
-bâtiments dans une table indexée par position et n'expose que
-`building_at(at)` (`src/colony/colonie.rs:216-219`) : il n'y a pas d'itérateur,
-donc pas moyen de calculer une somme.
+bâtiments dans un `Vec<Building>` et n'expose que `building_at(at)`, qui le
+parcourt (`src/colony/colonie.rs:283-285`) : il n'y a pas d'itérateur public,
+donc pas moyen de calculer une somme sans sortir du module.
 
 D'où `cost::Buildings`, la vue que l'appelant remplit. La bonne correction est
 une ligne dans `colony` (`pub fn buildings(&self) -> impl Iterator<Item = &Building>`),
@@ -69,13 +69,14 @@ dans un sens qui ne dupe personne.
 ## 5. Annuler une recherche ne coûte rien
 
 `attemptResetResearch` fait payer `server.researchResetCost`
-(`core/colony/managers/ResearchManager.java` → `GlobalResearchTree.getResearchResetCosts`,
-`:302-344`) : une liste d'ids d'items avec NBT, lue dans la configuration
-serveur. Un mod wasm n'a pas de configuration serveur (`config.rs` de l'API
-expose les options du mod, pas celles d'un autre), donc `Progress::undo` ne
-facture pas. Le refus nommé existe (`Immutable`, `AutoStarts`, `ChildInTheWay`) ;
-seul le prix manque, et il manque **en moins**, ce qui est le bon sens de
-l'erreur : personne ne perd d'items à cause d'un port.
+(`GlobalResearchTree.getResearchResetCosts`, `:295-343`) — une liste d'ids
+d'items avec NBT, lue dans la configuration serveur — mais seulement pour une
+recherche **finie** et seulement si le joueur n'est pas créatif
+(`LocalResearchTree.java:250-280`). Un mod wasm n'a pas de configuration serveur
+(`config.rs` de l'API expose les options du mod, pas celles d'un autre), donc
+`Progress::undo` ne facture pas. Le refus nommé existe (`Immutable`,
+`AutoStarts`, `ChildInTheWay`) ; seul le prix manque, et il manque **en moins**,
+ce qui est le bon sens de l'erreur : personne ne perd d'items à cause d'un port.
 
 ## 6. Cinq tags seulement, et c'est dit
 
@@ -120,3 +121,49 @@ correspondant.
   **0** des 186 exigences. Même raison. Son test dit explicitement qu'aucune
   ligne livrée ne le déclare (`tree::tests`), pour que le jour où une ligne en
   ajoute une, ce soit le test qui casse et pas le joueur.
+
+## 10. Le démarrage automatique n'est pas ici — il est dans `src/manager_06/autostart.rs`
+
+`ResearchManager.checkAutoStartResearch` (`:140-212`) et `startCostlessResearch`
+(`:218-265`) sont portés, mais **pas par ce module** : ils vivent dans
+`src/manager_06/autostart.rs` (étapes 1 à 6, `Outcome` et `Write` pour chaque
+effet de bord). Ce module-ci n'en dépend pas et n'a pas à le faire.
+
+Deux règles de ce chemin méritent d'être citées ici parce qu'elles croisent
+`src/research/` :
+
+- une branche `UNLOCKABLES` saute le contrôle de niveau d'université
+  (`ResearchManager.java:154-173`) — appliqué dans `manager_06::autostart`
+  (`autostart.rs:356-369`), **pas** dans `research::gate` : `GlobalResearch.canResearch`
+  (`:156-166`) n'exempte personne, donc le clic manuel reste contrôlé ;
+- `startCostlessResearch` applique les effets tout de suite quand la recherche
+  est `instant` **ou** quand un joueur de la colonie est en créatif et que
+  `researchCreativeCompletion` est vrai (`:218-253`).
+
+Ce qui manque encore à l'ensemble, et qui n'est pas dans cette tranche : le
+déclencheur. Java appelle `checkAutoStartResearch` à quatre endroits
+(`Colony.java:791` au chargement, `AbstractBuilding.java:969` sur une
+amélioration, `BuildingUniversity.java:176`, et l'interface), et rien dans le
+port ne l'appelle depuis un tick ou un événement.
+
+## 11. Une règle d'affichage du GUI n'est pas portée
+
+`WindowResearchTree.java:289-296` cache `WORKING_IN_RAIN` quand la config serveur
+`workersAlwaysWorkInRain` est déjà active et que la colonie ne l'a pas encore :
+la recherche ne servirait à rien et bloquerait les autres du même palier. C'est
+uniquement une règle d'affichage, et elle dépend d'une config serveur, donc elle
+est hors de portée d'un mod wasm pour la même raison que le §5.
+
+## 12. Un coût déclaré dans `requirements` est refusé, pas facturé
+
+`parseResearchRequirements` (`ResearchListener.java:312-360`) lit le tableau
+`requirements` et accepte **deux** registres : une entrée dont le `type` est une
+exigence devient une exigence (`:330-338`), une entrée dont le `type` est un
+**coût** devient un coût (`:341-349`) — c'est le format ancien, où tout était
+mélangé. (`parseResearchCosts`, `:367-390`, reçoit ce même tableau en second
+argument et ne l'utilise pas : le paramètre est mort.)
+
+`Tree::load` n'a qu'un encodage par champ : un coût dans `requirements` est
+refusé en `BadRequirement`. **0** des 186 exigences livrées n'est un coût, donc
+rien ne casse aujourd'hui ; c'est un refus nommé au lieu d'un coût silencieusement
+ignoré, ce qui est le bon sens de l'erreur.

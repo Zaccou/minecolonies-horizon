@@ -30,9 +30,9 @@
 //! `LOAD_STRUCTURE` and `BUILDING_STEP` are the structure AI's states and are carried
 //! by `crate::ai::builder` over `WorkerState`. This module hands those two back
 //! ([`super::register_handover`]) and ports the shaft machine; `MINE_BLOCK` stays here
-//! because `doMining` is *overridden* by the miner (`:258-290`), and
-//! `afterStructureLoading` sends `BUILDING_STEP` back to `MINER_CHECK_MINESHAFT`
-//! (`:828-832`).
+//! because `doMining` is *overridden* by the miner (`:258-290`), and the miner's own
+//! `afterStructureLoading` answers `BUILDING_STEP` (`:828-832`) where the base class
+//! answers `START_BUILDING` (`AbstractEntityAIStructure.java:318-321`).
 //!
 //! **One number is not a constant.** `getActionsDoneUntilDumping()` is
 //! `building.getBuildingLevel() * MAX_BLOCKS_MINED` (`:222-225`): a level-3 miner dumps
@@ -123,7 +123,7 @@ pub fn depth_limit(
     }
     let world_max_depth = min_build_height + 5; // :205
     if setting_is_default {
-        world_max_depth.max(y_level) // :208
+        world_max_depth.max(y_level) // :209
     } else {
         world_max_depth.max(y_level.max(max_depth_setting)) // :211
     }
@@ -191,6 +191,11 @@ pub struct ShaftTarget {
 ///    `distSqr(cur, ladder) + distSqr(cur, working)²` (`:598-621`), then the closest air
 ///    cell around it as the standing position (`:622-643`).
 ///
+/// **`currentStandingPosition` starts on the block being worked.** Java assigns it at
+/// `:569` — right after the early return, before the ring is even scanned — so a tick
+/// that finds nothing to mine still leaves the miner standing on `minerWorkingLocation`,
+/// not on whatever the previous tick chose. The port keeps that assignment.
+///
 /// **The `x == 0 && z == 0` skip tests absolute coordinates, not the ring's centre**
 /// (`:582`, `:602`): with an offset — the ladder is not the ring's origin — Java skips
 /// the ladder's own column and *not* the cell at the offset. The port keeps that,
@@ -216,6 +221,8 @@ pub fn next_block_in_shaft(facts: &MinerFacts, memory: &GatherMemory) -> ShaftTa
             fluids,
         };
     }
+    // :569 — `currentStandingPosition = minerWorkingLocation`, unconditionally.
+    let mut standing = Some(working);
 
     // :577-594 — the water sweep, 7x7 plus two on every side.
     let mut x = SHAFT_RADIUS + x_offset + 2;
@@ -261,13 +268,15 @@ pub fn next_block_in_shaft(facts: &MinerFacts, memory: &GatherMemory) -> ShaftTa
     let Some((to_mine, _)) = best else {
         return ShaftTarget {
             to_mine: None,
-            standing: memory.miner.standing_position,
+            // :569 — still the block the miner was working, which is where Java leaves
+            // `currentStandingPosition` when the ring has nothing left.
+            standing,
             fluids,
         };
     };
 
-    // :622-643 — the closest air cell around the block, as the standing position.
-    let mut standing = memory.miner.standing_position;
+    // :622-643 — the closest air cell around the block, as the standing position; with
+    // no air neighbour the miner keeps `minerWorkingLocation` (`:569`).
     let mut best_distance = f64::MAX;
     let mut x = 1;
     while x >= -1 {
@@ -429,12 +438,16 @@ pub fn do_shaft_mining(
     memory: &mut GatherMemory,
 ) -> Decision {
     let target = next_block_in_shaft(trade, memory);
+    // :452 — `minerWorkingLocation = getNextBlockInShaftToMine()`, null included: a clear
+    // ring leaves it null, and the next call re-initialises it to the ladder column
+    // (`:554-557`).
+    memory.miner.working_location = target.to_mine;
+    // `currentStandingPosition` is written inside the scan itself (`:565`, `:569`,
+    // `:638`), so it is copied here whatever the scan found.
+    memory.miner.standing_position = target.standing;
     if target.to_mine.is_none() {
         return advance_ladder(trade, memory); // :453-456
     }
-    // :452 — `minerWorkingLocation` is kept for the next tick.
-    memory.miner.working_location = target.to_mine.or(memory.miner.working_location);
-    memory.miner.standing_position = target.standing.or(memory.miner.standing_position);
     // :461-464 — the mine result and the saturation drop are the caller's; Java carries
     // on in `MINER_MINING_SHAFT` either way ("omitted because end of method", `:459-460`).
     Decision::go(GatherState::MinerMiningShaft)
@@ -476,7 +489,10 @@ pub fn advance_ladder(trade: &MinerFacts, memory: &mut GatherMemory) -> Decision
                 safe_cobble.z + z + z_offset,
             );
             if needs_securing(trade.blocks.at(cur)) {
-                // `setDelay(1)` then `return state` (`:768-771`): securing goes fast.
+                // `secureBlock` (`:760-782`) mines the block, fills it and answers `false`,
+                // which returns the state; the `setDelay(1)` of `:768-771` is Java's
+                // "make securing go fast". The port cannot ask `mineBlock` mid-decision, so
+                // the securing step always retries with that short delay.
                 memory.base.delay = 1;
                 return Decision::stay();
             }
@@ -485,11 +501,17 @@ pub fn advance_ladder(trade: &MinerFacts, memory: &mut GatherMemory) -> Decision
         x -= 1;
     }
 
-    // :509-518 — the shaft's starting level, four blocks under the first step.
-    if memory.miner.starting_level_shaft == 0 {
-        memory.miner.starting_level_shaft = next_cobble.y - 4;
+    // :510-518 — the shaft's starting level, four blocks under the first step. Java reads
+    // the module's value, writes it only when it is still 0, then compares against the
+    // module's value: `module.getStartingLevelShaft() == 0` (`:510`), `setStartingLevelShaft`
+    // (`:512`), `nextCobble.getY() < module.getStartingLevelShaft()` (`:515`). The fact is
+    // that stored value; the memory only records the write for the caller.
+    let mut starting = trade.starting_level_shaft;
+    if starting == 0 {
+        starting = next_cobble.y - 4;
+        memory.miner.starting_level_shaft = starting;
     }
-    if next_cobble.y < memory.miner.starting_level_shaft {
+    if next_cobble.y < starting {
         return Decision::go(GatherState::MinerBuildingShaft); // the level's blueprint now
     }
 
@@ -722,14 +744,15 @@ pub fn register(machine: &mut crate::ai::state::Machine<GatherState, super::Gath
         TICKS_SECOND,
         start_working_action,
     );
-    // The remaining exit of `START_BUILDING`: the structure table owns it
-    // (`AbstractEntityAIStructure.java:207-214`) and answers `IDLE`, which is where the
-    // miner's `decide` picks the shaft up again.
+    // The remaining exit of `START_BUILDING`: the structure table runs it
+    // (`AbstractEntityAIStructure.java:178`) and its run ends at `IDLE`
+    // (`completeBuild`, `:275-282`), which is where the miner's `decide` picks the shaft
+    // up again. The run itself is `crate::ai::builder`'s.
     machine.add(Transition::goto(
         GatherState::Base(WorkerState::StartBuilding),
         GatherState::Base(WorkerState::Idle),
-        "startBuilding",
-        "AbstractEntityAIStructure.java:207-214",
+        "structureRun",
+        "AbstractEntityAIStructure.java:275-282",
         super::STANDARD_DELAY,
     ));
 }

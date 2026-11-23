@@ -1,5 +1,11 @@
 # Rapport — les messages réseau de MineColonies, portés en données
 
+> **Audit de fidélité du 17/11/2026** : `RAPPORT_AUDIT.md`, dans ce même dossier. Il
+> re-derive chaque règle depuis le Java, corrige 13 ordres de champs, une table de
+> compétences fausse et 16 citations, et compte ce qui est enregistré par
+> `NetworkChannel` (139 identifiants) contre ce que ce module porte (134 types). Ce
+> rapport-ci décrit le port ; l'audit dit ce qui a été vérifié et corrigé depuis.
+
 Périmètre : `src/main/java/com/minecolonies/core/network/messages/`, **128 fichiers
 `.java`** (mesure : `find … -name '*.java' | wc -l` sur l'arbre), 12 783 lignes de Java.
 Livré : `src/network/`, **16 fichiers `.rs`** (`mod.rs`, les 14 familles — `common`

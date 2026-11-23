@@ -73,8 +73,10 @@ macro_rules! rules {
     };
 }
 
-/// `GuardConstants.MAX_GUARD_DERIVATION`: how far a guard chases while it is on its
-/// own post (`GuardConstants` neighbour `AbstractEntityAIGuard.java:83`).
+/// `GuardConstants` has **no** `MAX_GUARD_DERIVATION`; the constant lives on the AI
+/// class, `AbstractEntityAIGuard.MAX_GUARD_DERIVATION = 10`
+/// (`core/entity/ai/workers/guard/AbstractEntityAIGuard.java:83`), and is the
+/// `default:` arm of `getPersecutionDistance` (`:770-771`).
 pub const MAX_GUARD_DERIVATION: i32 = 10;
 
 /// `AbstractEntityAIGuard.MAX_PATROL_DERIVATION`: how far it chases while
@@ -592,9 +594,11 @@ pub fn ranged_attack_delay(marksman: bool) -> i32 {
 /// The reach of a ranged guard, in blocks — `RangeCombatAI.java:230-258`.
 ///
 /// `10 + hut level + (Adaptability / 50) × 15`, capped at 24, plus 10 when the guard
-/// is on its own post, plus the height difference. The height term is the caller's:
-/// a guard above its target reaches further and one below reaches less, unbounded,
-/// which is Java's behaviour and not a rounding of the port.
+/// is on its own post (`GUARD_BONUS_RANGE`, `RangeCombatAI.java:84`, added at
+/// `:252-255` — **only for the `GUARD` task**), plus the height difference. The
+/// height term is the caller's: a guard above its target reaches further and one
+/// below reaches less, unbounded, which is Java's behaviour (`:247-250`) and not a
+/// rounding of the port.
 pub fn ranged_attack_distance(
     hut_level: i32,
     adaptability: i32,

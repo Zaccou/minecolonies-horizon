@@ -4,8 +4,8 @@
 //! Java reference: `core/colony/buildings/AbstractBuilding.java:784-830`
 //! (`requestUpgrade`, which decides *what kind of work order* to raise) and
 //! `:940-990` (`onUpgradeComplete`, which is what actually happens when the
-//! builder has finished), `managers/RegisteredStructureManager.java:734-745`
-//! (`onBuildingUpgradeComplete`), `managers/CitizenManager.java:120-155`
+//! builder has finished), `managers/RegisteredStructureManager.java:847-856`
+//! (`onBuildingUpgradeComplete`), `managers/CitizenManager.java:424-459`
 //! (`calculateMaxCitizens`) and `AbstractSchematicProvider.java:480-490` (the
 //! level write itself).
 //!
@@ -42,7 +42,7 @@
 //! `getModuleMax()`; the port's `building::Building` holds **one worker per
 //! building** (`instance.rs` says why), so a school with a teacher and two pupils
 //! contributes one head here and four there. And a residence in `HiringMode.LOCKED`
-//! counts its *assigned* citizens instead of its capacity (`CitizenManager.java:145-148`);
+//! counts its *assigned* citizens instead of its capacity (`CitizenManager.java:442-450`);
 //! the port has no hiring mode on a building, so a residence always counts its
 //! capacity. Both gaps are `MANQUANT.md`'s, not this file's inventions.
 
@@ -93,7 +93,7 @@ impl Research {
 /// 1. `cachedRotation = -1` — the rotation is re-read from the blueprint;
 /// 2. `claimBuildingChunks(…, newLevel, …)` — only for a hut with no parent;
 /// 3. `recheckGuardBuildingNear = true` — the guard coverage of this hut and its
-///    neighbours is stale (`RegisteredStructureManager.java:713-725`);
+///    neighbours is stale (`RegisteredStructureManager.java:713-726`);
 /// 4. `removeConstructionTape` — the tape of the level just finished;
 /// 5. `calculateCorners` — the new schematic is bigger or smaller;
 /// 6. `isBuilt = true`;
@@ -101,9 +101,9 @@ impl Research {
 /// 8. every module's `onUpgradeComplete(newLevel)` (`IBuildingEventsModule`);
 /// 9. `checkAutoStartResearch` — the university may now start something;
 /// 10. `onBuildingUpgradeComplete` → `calculateMaxCitizens`
-///     (`RegisteredStructureManager.java:736-741`);
+///     (`RegisteredStructureManager.java:851`);
 /// 11. `calculatePrestige(blueprint)` — only when a blueprint was pasted, and the
-///     port has no `SchemAnalyzerUtil`, so `MANQUANT.md` §4 carries it.
+///     port has no `SchemAnalyzerUtil`, so `MANQUANT.md` §3 carries it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 // exhaustive: eleven statements, closed on purpose
 pub enum Recalculated {
@@ -150,7 +150,7 @@ pub enum Kept {
     Workers,
     /// The parent link and, with it, the children (`AbstractSchematicProvider.java:309-321`).
     Parent,
-    /// The player's custom name (`AbstractBuilding.java:349-355`).
+    /// The player's custom name (`AbstractBuilding.java:340-343`, written at `:382`).
     CustomName,
     /// The open requests: an upgrade cancels **tool** requests only, because the
     /// new level may accept a better tool (`:952-966`).
@@ -171,13 +171,13 @@ pub const CONSERVED: [Kept; 6] = [
 
 /// The colony's ceiling on citizens, and the ceiling it could reach.
 ///
-/// `calculateMaxCitizens` (`CitizenManager.java:120-155`) walks every built
+/// `calculateMaxCitizens` (`CitizenManager.java:424-459`) walks every built
 /// building and takes one of two branches:
 ///
 /// | Condition | Contribution | Where |
 /// | --- | --- | --- |
-/// | has a `bed` **and** a `WorkAtHomeBuildingModule` | the workers actually assigned, plus room to spare | `:133-140` |
-/// | has a `LivingBuildingModule` | the module's capacity | `:141-152` |
+/// | has a `bed` **and** a `WorkAtHomeBuildingModule` | the workers actually assigned, plus room to spare | `:433-438` |
+/// | has a `LivingBuildingModule` | the module's capacity | `:439-450` |
 /// | neither | nothing | — |
 ///
 /// The two lists are deliberately different: a guard tower houses the guards it
@@ -194,7 +194,14 @@ pub struct Census {
 /// The colony's citizen ceiling, from the buildings that stand.
 ///
 /// A building at level 0 contributes nothing (`if (b.getBuildingLevel() > 0)`,
-/// `:128`): a hut nobody built houses nobody.
+/// `:431`): a hut nobody built houses nobody.
+///
+/// **One arithmetic detail.** Java adds `module.getModuleMax() -
+/// getAllAssignedCitizen().size()` to the potential without a floor (`:437`), so
+/// an over-staffed hut could make the potential smaller than the maximum. The
+/// port floors it at zero, and the two cannot differ here: this record holds one
+/// worker, so `heads` never exceeds the module's capacity for the shapes Java's
+/// data uses (`(b) -> 1`, `(b) -> 2`, `getBuildingLevel`, `2 * getBuildingLevel`).
 pub fn census(standing: &Standing) -> Census {
     let mut max = 0;
     let mut spare = 0;
@@ -246,6 +253,12 @@ pub struct Step {
     pub claim: [i32; 2],
     /// Every module that holds a citizen, with its seats before and after:
     /// `(key, before, after)`.
+    ///
+    /// **Per module, which is `getModuleMax()`** — so a barracks tower's five
+    /// guard modules each report `level`, although the hut holds `level` guards in
+    /// total. [`super::seats`] is the building's answer; it knows that
+    /// `GuardBuildingModule` and `MinerBuildingModule` count the whole hut
+    /// (`GuardBuildingModule.java:77-80`, `MinerBuildingModule.java:29-32`).
     pub seats: Vec<(&'static str, i32, i32)>,
     /// The colony's ceiling before and after: `[before, after]`.
     pub citizens: [Census; 2],
@@ -254,6 +267,10 @@ pub struct Step {
 impl Step {
     /// The modules whose seat count goes up, which is the only reason a level
     /// ever matters to a player.
+    ///
+    /// **Read the total, not the sum, for a pooled hut.** This lists the modules
+    /// whose own `getModuleMax()` grew; a barracks tower's five guard modules all
+    /// grow while the hut gains one guard. [`super::seats`] is the total.
     pub fn gained(&self) -> Vec<(&'static str, i32)> {
         self.seats
             .iter()
@@ -606,7 +623,7 @@ mod tests {
     #[test]
     fn a_school_grows_two_seats_a_level_and_the_citizen_ceiling_not_at_all() {
         // A school's two modules hold citizens, and neither houses anybody: the
-        // census takes neither branch (CitizenManager.java:133-152).
+        // census takes neither branch (CitizenManager.java:433-450).
         let standing = standing_with(&[(Kind::School, HUT, 2)]);
         let step = check(
             &standing,
@@ -626,21 +643,22 @@ mod tests {
     #[test]
     fn a_guard_tower_houses_the_guard_it_hired_and_keeps_room_for_the_rest() {
         // The WorkAtHome branch: the assigned heads count, and the free beds do
-        // not (CitizenManager.java:133-140).
+        // not (CitizenManager.java:433-438).
         let standing = standing_with(&[(Kind::GuardTower, HUT, 3)]);
-        // One knight module holds three heads at level three; nobody is hired.
-        assert_eq!(census(&standing), Census { max: 0, potential: 3 });
-        // With the worker in place, the same tower counts one head and keeps two
-        // beds spare.
+        // One knight module holds ONE head at any level
+        // (`BuildingModules.java:570`, the `(b) -> 1` size limit); nobody is hired.
+        assert_eq!(census(&standing), Census { max: 0, potential: 1 });
+        // With the worker in place the tower is full: its one head is taken.
         let mut staffed = Standing::new();
         let mut tower = hut(Kind::GuardTower, HUT, 3);
         tower.hire(7).expect("a built tower hires");
         staffed.insert(tower.clone());
-        assert_eq!(census(&staffed), Census { max: 1, potential: 3 });
-        // Level 3 → 4 adds a bed, not a worker.
+        assert_eq!(census(&staffed), Census { max: 1, potential: 1 });
+        // Level 3 → 4 leaves the knight slot at one head: the module's size limit
+        // is a constant `(b) -> 1`, not a per-level count.
         let step = check(&standing, &tower, &requirements(), Research::none()).expect("grow");
-        assert_eq!(step.citizens[0], Census { max: 0, potential: 3 });
-        assert_eq!(step.citizens[1], Census { max: 0, potential: 4 }, "four heads at level four");
+        assert_eq!(step.citizens[0], Census { max: 0, potential: 1 });
+        assert_eq!(step.citizens[1], Census { max: 0, potential: 1 });
     }
 
     #[test]
@@ -655,10 +673,12 @@ mod tests {
         two.insert(hut(Kind::Residence, HUT, 2));
         two.insert(hut(Kind::Residence, [20, 70, 0], 3));
         assert_eq!(census(&two), Census { max: 5, potential: 5 });
-        // A tavern's rooms count the same way, through the same module.
+        // A tavern's rooms count the same way, through the same module — but the
+        // module overrides the number: four rooms at any built level
+        // (`TavernLivingBuildingModule.java:15-18`), not the level.
         let mut tavern = Standing::new();
         tavern.insert(hut(Kind::Tavern, HUT, 2));
-        assert_eq!(census(&tavern), Census { max: 2, potential: 2 });
+        assert_eq!(census(&tavern), Census { max: 4, potential: 4 });
     }
 
     #[test]

@@ -15,25 +15,29 @@
 //! **`RecipeStorage.equals` does not look at the token** (`:529-594`: grid size,
 //! cleaned inputs, primary output, alternates, secondaries, tools, source, loot
 //! table, type, intermediate — the token is not in the list). That is why "same
-//! body" is the right identity here, and the two places where tag equality is
-//! **stricter** than `equals` are named rather than hidden:
+//! body" is the right identity here, and the **three** places where tag equality is
+//! stricter than `equals` are named rather than hidden:
 //!
 //! 1. `equals` compares the primary output with
-//!    `compareItemStacksIgnoreStackSize(..., false, true)` (`:547`), so two
-//!    recipes differing only by output *count* are equal in Java and different
-//!    here.
-//! 2. `getCleanedInput()` is built by merging duplicate inputs and dropping the
-//!    build tool (`RecipeStorage.java:350-420`), so two `input` lists that merge
+//!    `compareItemStacksIgnoreStackSize(..., matchDamage = false, matchNBT = true)`
+//!    (`:551`, `api/util/ItemStackUtils.java:513`), so two recipes differing only by
+//!    output *count* are equal in Java and different here.
+//! 2. The same call passes `matchDamage = false` (`ItemStackUtils.java:513`), so two
+//!    outputs differing only by damage are also equal in Java and different here.
+//! 3. `getCleanedInput()` is built by merging duplicate inputs and dropping the
+//!    build tool (`RecipeStorage.java:348-420`), so two `input` lists that merge
 //!    to the same cleaned list are equal in Java and different here.
 //!
 //! Both directions of the port use the same identity, which is the point: Java's
 //! two directions do not. `hashCode` (`:598-614`) hashes the cleaned inputs, the
 //! primary output's **item and count**, the intermediate, the grid size, the tool
 //! and the three stack lists — it ignores `recipeSource`, the loot table, the
-//! type and the primary output's NBT, all of which `equals` compares. A
-//! `HashMap`-backed inverse built on that pair can therefore **miss** a recipe
-//! `containsValue` finds, so `checkOrAddRecipe` can file a duplicate that `read`
-//! would have dropped. The port answers one thing in both directions.
+//! type and the primary output's NBT, all of which `equals` compares. Because
+//! `equals` ignores the count while `hashCode` hashes it (`:551` against `:604`),
+//! the pair is broken in both directions: a `HashMap`-backed inverse built on it
+//! can **miss** a recipe `containsValue` finds, so `checkOrAddRecipe` can file a
+//! duplicate that `read` would have dropped. The port answers one thing in both
+//! directions.
 //!
 //! **The write is gated, and that is the rule worth reading twice.** Only recipes
 //! **used** since the manager was created are written (`:101`), and `used` is
@@ -49,7 +53,7 @@
 //! so a Java `write` right after a `reset` puts the **pre-reset list** back,
 //! resurrecting every recipe the reset deleted. [`RecipeBook::reset`] clears both
 //! caches, because a reset that can be undone by the next save is not a reset.
-//! The cost is stated in `MANQUANT.md` §4: a port instance that resets and then
+//! The cost is stated in `MANQUANT.md` §12: a port instance that resets and then
 //! writes produces the same file Java would have produced *before* its own bug,
 //! not the same file Java produces with it.
 
@@ -57,25 +61,28 @@ use std::collections::BTreeSet;
 
 use mod_api::{Compound, Tag};
 
-use super::datastores::{Token, token_of, token_tag};
+use super::datastores::{Token, payload, token_from, token_tag};
 use super::nbt;
 
 /// `TAG_RECIPES` (`StandardRecipeManager.java:24`).
 pub const TAG_RECIPES: &str = "recipes";
 /// `TAG_TOKEN` (`NbtTagConstants.java:236`), written inside each recipe by
-/// `RecipeStorageFactory.serialize` (`:135`).
+/// `RecipeStorageFactory.serialize` (`:117`).
 pub const TAG_TOKEN: &str = "Token";
-/// `INPUT_TAG` (`RecipeStorageFactory.java:58`).
+/// `INPUT_TAG` (`RecipeStorageFactory.java:52`).
 pub const KEY_INPUT: &str = "input";
-/// `ALTOUTPUT_TAG` (`:70`).
+/// `ALTOUTPUT_TAG` (`:57`).
 pub const KEY_ALTERNATE: &str = "alternate-output";
-/// `LOOT_TAG` (`:82`).
+/// `LOOT_TAG` (`:77`).
 pub const KEY_LOOT: &str = "loot-table";
 /// The key an `ItemStack` saves its item under, which both branches of
-/// `RecipeStorageFactory.deserialize` read (`:163-172`).
+/// `RecipeStorageFactory.deserialize` read (`:167`, `:172`).
 pub const KEY_ITEM: &str = "id";
+/// The key `ItemStack.save` writes the count under, and only when it is not one.
+/// It is a **byte** on disk; `nbt::int` reads that width too.
+pub const KEY_COUNT: &str = "Count";
 /// What `ItemStack.EMPTY` names: an item id of air is an empty stack
-/// (`ItemStack.isEmpty` is `getItem() == AIR && count == 0`), and an absent `id`
+/// (`ItemStack.isEmpty` is `getItem() == AIR || count <= 0`), and an absent `id`
 /// reads as empty too (`ItemStack.of`).
 pub const AIR: &str = "minecraft:air";
 
@@ -88,14 +95,25 @@ pub struct Storage {
 
 impl Storage {
     /// A recipe read from its saved compound, or the reason it is not one.
+    ///
+    /// The compound handed in is the recipe's own fields — the inside of the
+    /// controller envelope, which [`RecipeBook::read`] has already opened.
     pub fn from_tag(tag: &Compound) -> Result<Storage, SkipReason> {
         let Some(token_tag_value) = tag.get(&TAG_TOKEN.into()) else {
-            // Java reads an absent `Token` as an empty compound and hands it to
-            // the controller, which cannot name a factory for it: the whole
-            // `deserialize` throws and the entry is dropped.
+            // `:177` reads the token with `getCompound(TAG_TOKEN)`, which answers an
+            // **empty** compound for an absent key; the controller then finds
+            // neither `NType` nor `Type` and answers null from its own `catch`
+            // (`StandardFactoryController.java:307-311`), and `:115`'s first term
+            // drops it. The `try` at `:117-124` is not this one — it guards the
+            // `recipes.put`.
             return Err(SkipReason::NoToken);
         };
-        let token = token_of(token_tag_value).map_err(|_| SkipReason::NoToken)?;
+        let Some(inner) = payload(token_tag_value) else {
+            return Err(SkipReason::NoToken);
+        };
+        let Ok(token) = token_from(inner) else {
+            return Err(SkipReason::NoToken);
+        };
         let mut body = tag.clone();
         body.remove(&TAG_TOKEN.into());
         Ok(Storage { token, body })
@@ -142,8 +160,11 @@ pub enum SkipReason {
     /// The entry is not a compound, so `deserialize` has nothing to read: Java's
     /// `recipe == null` (`:114-115`).
     NotARecipe,
-    /// No `Token`, or one this port cannot express: `deserialize` throws and the
-    /// catch at `:121-124` eats it.
+    /// No `Token`, or one this port cannot express. Java's
+    /// `StandardFactoryController.deserialize` answers **null** when the factory
+    /// throws (`StandardFactoryController.java:307-311`) — the `deserialize` at
+    /// `:114` is *outside* the `try` at `:117-124`, which only guards the
+    /// `recipes.put` — and `:115`'s first term drops the null.
     NoToken,
     /// A recipe already in the book has the same body (`:115`
     /// `!recipes.containsValue(recipe)`).
@@ -306,7 +327,11 @@ impl RecipeBook {
         let mut skipped = Vec::new();
         let raw: Vec<Tag> = nbt::list(compound, TAG_RECIPES).cloned().unwrap_or_default();
         for (index, item) in raw.iter().enumerate() {
-            let Tag::Compound(entry) = item else {
+            // `:101` wraps each storage with the controller, and `:114` hands the
+            // factory only the inside of that envelope
+            // (`StandardFactoryController.java:305`). An entry that is not a
+            // compound at all is the `recipe == null` case of `:115`.
+            let Some(entry) = payload(item) else {
                 skipped.push(Skip { index, reason: SkipReason::NotARecipe });
                 continue;
             };
@@ -365,16 +390,29 @@ fn has_input(entry: &Compound) -> bool {
 
 /// Whether a recipe produces anything (`:115`, the three-way disjunction).
 fn has_output(entry: &Compound) -> bool {
-    let primary = entry
-        .get(&KEY_ITEM.into())
-        .and_then(nbt::text_of)
-        .is_some_and(|item| item != AIR);
+    let primary = !primary_is_empty(entry);
     let loot = nbt::has(entry, KEY_LOOT);
     let alternates = match entry.get(&KEY_ALTERNATE.into()) {
         Some(Tag::List(items)) => !items.is_empty(),
         _ => false,
     };
     primary || loot || alternates
+}
+
+/// Whether the primary output is `ItemStack.EMPTY`, which is what `:115`'s
+/// `!recipe.getPrimaryOutput().isEmpty()` asks.
+///
+/// `RecipeStorageFactory.serialize` writes the primary output with
+/// `ItemStack.save(compound)` (`:110`), which puts the item under `id` and the count
+/// under `Count` — and `ItemStack.isEmpty` is true for an air item **or** a count of
+/// zero, either arm. `ItemStack.of` reads a missing `Count` as one, so an `id` alone
+/// is a single item; a recipe whose output count was zeroed is dropped by Java and
+/// used to be kept here.
+fn primary_is_empty(entry: &Compound) -> bool {
+    let Some(item) = entry.get(&KEY_ITEM.into()).and_then(nbt::text_of) else {
+        return true;
+    };
+    item == AIR || nbt::int(entry, KEY_COUNT).unwrap_or(1) <= 0
 }
 
 /// Whether anything inside this tag names an item that is not air, which is what
@@ -397,6 +435,7 @@ fn names_an_item(tag: &Tag) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manager_07::datastores::{WRAPPER_DATA, WRAPPER_TYPE};
 
     /// A recipe body: one input and a primary output, which is the smallest thing
     /// Java keeps.
@@ -499,7 +538,7 @@ mod tests {
         let written = book.write();
         let entries = nbt::compounds(&written, TAG_RECIPES);
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].get(&TAG_TOKEN.into()), Some(&token_tag(3)), ":135");
+        assert_eq!(entries[0].get(&TAG_TOKEN.into()), Some(&token_tag(3)), ":117");
         let mut read = RecipeBook::new();
         assert!(read.read(&written).is_empty());
         assert_eq!(read.get(3), book.get(3), "the body survives the trip");
@@ -571,6 +610,50 @@ mod tests {
         let skipped = book.read(&saved);
         assert_eq!(book.len(), 1);
         assert_eq!(skipped, vec![Skip { index: 1, reason: SkipReason::Duplicate { token: 1 } }]);
+    }
+
+    #[test]
+    fn a_primary_output_of_zero_count_is_empty_as_java_says() {
+        // `:115` `!recipe.getPrimaryOutput().isEmpty()`: `ItemStack.isEmpty` is true
+        // for an air item **or** a count of zero, and `ItemStack.save` (`:110`)
+        // writes the count under `Count`. A recipe whose only output was zeroed is
+        // not a recipe.
+        let mut zeroed = body("stick");
+        zeroed.insert(KEY_COUNT.into(), Tag::Byte(0));
+        let saved = Compound::from([(
+            TAG_RECIPES.into(),
+            nbt::compound_list(vec![with_token(1, zeroed)]),
+        )]);
+        let mut book = RecipeBook::new();
+        let skipped = book.read(&saved);
+        assert!(book.is_empty(), "a zero-count output produces nothing");
+        assert_eq!(skipped, vec![Skip { index: 0, reason: SkipReason::NoOutput }]);
+        // A count of one, written or implied, is a recipe.
+        let mut one = body("stick");
+        one.insert(KEY_COUNT.into(), Tag::Byte(1));
+        let saved =
+            Compound::from([(TAG_RECIPES.into(), nbt::compound_list(vec![with_token(1, one)]))]);
+        assert!(RecipeBook::new().read(&saved).is_empty());
+    }
+
+    #[test]
+    fn a_recipe_java_wrote_is_read_out_of_its_controller_envelope() {
+        // `StandardRecipeManager.write` serializes each storage with the controller
+        // (`:101`), which answers `{NType, Data}` (`StandardFactoryController.java:267-268`),
+        // and `read` hands the factory only `getCompound(NBT_DATA)` (`:305`). The
+        // `Token` inside that `Data` is wrapped the same way (`:117`).
+        let inner = with_token(3, body("stick"));
+        let entry = Compound::from([
+            (WRAPPER_TYPE.into(), Tag::Short(12)),
+            (WRAPPER_DATA.into(), Tag::Compound(inner)),
+        ]);
+        let saved = Compound::from([(
+            TAG_RECIPES.into(),
+            Tag::List(vec![Tag::Compound(entry)]),
+        )]);
+        let mut book = RecipeBook::new();
+        assert!(book.read(&saved).is_empty(), "an envelope is not a reason to refuse");
+        assert_eq!(book.get(3), Some(&storage(3, "stick")), "token and body both came out");
     }
 
     #[test]

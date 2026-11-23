@@ -1,29 +1,34 @@
-//! The four tag reads and the one tag shape `quests` and `loot` need, in Java's
+//! The four tag reads and the one tag shape `quests` needs, in Java's
 //! own answers.
 //!
 //! Java reference: `net.minecraft.nbt.CompoundTag`'s `getInt`, `getDouble`,
 //! `getString`, `getList` and `putDouble` — the five calls `QuestManager.java`
-//! makes (`:254-300`) plus the one `DatagenLootTableManager` does not need (it
-//! reads a file, not a compound).
+//! makes between `:245` (the one `putDouble`) and `:300` (the last read). The
+//! `DatagenLootTableManager` needs none of them: it reads a file, not a compound.
 //!
-//! **This is a fifth copy, on purpose and with the same regret the four others
-//! state.** `src/requests/nbt.rs`, `src/persistence/nbt.rs`,
-//! `src/manager_04/nbt.rs` and `src/manager_07/nbt.rs` are all `mod nbt;` —
-//! private, so a sibling cannot name them — and widening one would be an edit
-//! outside this folder. Two differences from `src/manager_07/nbt.rs`, both
-//! deliberate:
+//! **One more copy, on purpose.** Seven other modules carry an `nbt.rs` with the
+//! same `text` / `int` pair today — `building`, `colony`, `manager_04`,
+//! `manager_05`, `manager_06`, `research` and `tile_entities` — and each one is
+//! `mod nbt;` inside its own module, hence private, so a sibling cannot name it;
+//! widening one would be an edit outside this folder. Two points about the reads,
+//! one of them a difference from `src/manager_07/nbt.rs`:
 //!
-//! - [`double`] exists, because `getDouble(TAG_REPUTATION)` is a real read and
+//! - [`double`] is added, because `getDouble(TAG_REPUTATION)` is a real read and
 //!   Java's `getDouble` accepts every numeric width.
-//! - [`int`] answers `None` for an absent key, like `manager_07`'s and unlike
-//!   Java's `getInt`, because `QuestManager` has one place where "the file says
-//!   zero" and "the file says nothing" differ: a `finishedquests` record with no
-//!   `quantity` is a quest completed zero times
-//!   (`QuestManager.java:290` reads it and `:288` writes it).
+//! - [`int`] answers `None` for an absent key, exactly as `manager_07`'s does and
+//!   unlike Java's `getInt`, which answers `0`. The one caller that has to
+//!   pretend it is Java — [`super::quests::QuestBook::read`] — applies that
+//!   default itself with `unwrap_or(0)` at the `quantity` read
+//!   (`QuestManager.java:290` reads it, `:232` writes it).
 
 use mod_api::{Compound, Tag};
 
-/// `CompoundTag.getInt`: an integer in whichever width it was saved.
+/// `CompoundTag.getInt`: an integer saved as `Int`, `Short` or `Byte`. Java's
+/// `getInt` also narrows any other numeric tag — a `Float` or a `Double` — and
+/// this does not, so a `quantity` stored as a float would read `0` here where
+/// Java reads its integer part. Nothing MineColonies writes does that
+/// (`putInt` at `QuestManager.java:232`), so the gap only shows on a hand-edited
+/// file; it is listed in `RAPPORT_AUDIT.md` rather than guessed at.
 pub fn int(data: &Compound, key: &str) -> Option<i32> {
     match data.get(&key.into())? {
         Tag::Int(value) => Some(*value),
@@ -60,7 +65,7 @@ pub fn text(data: &Compound, key: &str) -> Option<String> {
 /// fallback to an empty compound, so a caller can tell "absent" from "empty".
 /// `Colony.deserializeNBT` does **not** tell them apart for this manager
 /// (`Colony.java:783` reads `quest_manager` with no `contains` guard, unlike the
-/// request manager two lines earlier at `:863`).
+/// request manager, which guards its own read with one at `:863-866`).
 pub fn compound<'a>(data: &'a Compound, key: &str) -> Option<&'a Compound> {
     match data.get(&key.into())? {
         Tag::Compound(inner) => Some(inner),
@@ -68,10 +73,20 @@ pub fn compound<'a>(data: &'a Compound, key: &str) -> Option<&'a Compound> {
     }
 }
 
-/// Every compound of the list under `key`, in order. An absent or corrupt list is
-/// empty — `getList(key, Tag.TAG_COMPOUND)` answers an empty list for both, and
-/// so does this.
-pub fn compounds<'a>(data: &'a Compound, key: &str) -> Vec<&'a Compound> {    match data.get(&key.into()) {
+/// Every compound of the list under `key`, in order. An absent list, or one that
+/// is not a list at all, is empty — that is what `getList(key, Tag.TAG_COMPOUND)`
+/// answers in both cases.
+///
+/// **One deliberate divergence, unreachable from a file.** Vanilla's `getList`
+/// also answers an empty list when the stored list's *element type* is not
+/// `TAG_COMPOUND`; this keeps the records of a **mixed** list instead, because
+/// `Tag::List` here carries no element type
+/// (`.horizon/sdk/api/crates/horizon-core/src/nbt.rs:42`). A list read off a real
+/// save or packet is homogeneous (its type id is written once), so the two agree
+/// on every file; the lenient branch is what lets a test build a mixed list at
+/// all (`a_list_of_records_keeps_its_order_and_drops_what_is_not_a_record`).
+pub fn compounds<'a>(data: &'a Compound, key: &str) -> Vec<&'a Compound> {
+    match data.get(&key.into()) {
         Some(Tag::List(items)) => items
             .iter()
             .filter_map(|item| match item {

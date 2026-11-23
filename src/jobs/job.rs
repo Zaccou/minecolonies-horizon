@@ -27,11 +27,12 @@
 //! `"com." + namespace + ".job." + path` (`api/colony/jobs/registry/JobEntry.java:129`),
 //! and the English text is a resource line, not code — this port carries both:
 //! [`Job::translation_key`] rebuilds Java's key and [`Job::display`] holds the
-//! string `manual_en_us.json:2271-2320` gives it, so a log line and a test can
+//! string `manual_en_us.json:2272-2318` gives it (the chef's own line is further
+//! down, `:2792`), so a log line and a test can
 //! both read a job without a lang file. `Placeholder` is the one job Java never
 //! names (there is no `com.minecolonies.job.placeholder` line): "Used if a
 //! certain building doesn't have a job yet"
-//! (`core/colony/jobs/JobPlaceholder.java:9`), and its AI is `null` (`:31-34`).
+//! (`core/colony/jobs/JobPlaceholder.java:8`), and its AI is `null` (`:29-32`).
 
 use super::tool::ToolKind;
 
@@ -134,9 +135,45 @@ jobs! {
 impl Job {
     /// The job a bare registry path names, or `None`.
     ///
-    /// `None` for `cookassistant`: see the module table.
+    /// `None` for `cookassistant`: see the module table. That is the answer to
+    /// "is this a [`Job`] variant", not the answer to "what does a save holding
+    /// this id load as" — [`Self::from_saved_path`] is that one.
     pub fn from_path(path: &str) -> Option<Job> {
         Job::ALL.into_iter().find(|job| job.path() == path).copied()
+    }
+
+    /// The job Java's registry produces for a **saved** path — the lookup
+    /// `AbstractJob.deserializeNBT` does when it reads `TAG_JOB_TYPE`
+    /// (`core/colony/jobs/AbstractJob.java:192`, `:209-228`).
+    ///
+    /// The one difference from [`Self::from_path`] is `cookassistant`: the entry is
+    /// still registered and its producer is `JobChef::new`
+    /// (`apiimp/initializer/ModJobsInitializer.java:298-302`), so a colony saved
+    /// before the cook/chef split loads a **chef**, exactly as this answers. Java
+    /// marks the id `@Deprecated` (`api/colony/jobs/ModJobs.java:64-65`) and never
+    /// creates it anew.
+    pub fn from_saved_path(path: &str) -> Option<Job> {
+        match path {
+            "cookassistant" => Some(Job::Chef),
+            other => Job::from_path(other),
+        }
+    }
+
+    /// The job a saved **key** names, `minecolonies:builder` as
+    /// `AbstractJob.serializeNBT` writes it
+    /// (`AbstractJob.java:192`; `JobEntry.getKey()` is a `ResourceLocation`), or
+    /// `None` when the namespace is not this mod's or the path is unknown.
+    ///
+    /// A key without a namespace is read as a bare path, because that is what a
+    /// hand-written tag usually holds.
+    pub fn from_saved_key(key: &str) -> Option<Job> {
+        match key.split_once(':') {
+            Some((namespace, path)) if namespace == "minecolonies" => {
+                Job::from_saved_path(path)
+            }
+            Some(_) => None,
+            None => Job::from_saved_path(key),
+        }
     }
 
     /// Java's translation key for the job, `com.minecolonies.job.builder`
@@ -179,9 +216,25 @@ mod tests {
             assert_eq!(Job::from_path(job.path()), Some(*job));
         }
         // The id Java keeps for a save from before the split: same class, no
-        // translation key, deprecated. It is not a job a citizen can hold.
+        // translation key, deprecated. It is not a job a citizen can hold, and a
+        // save that still holds it loads a chef.
         assert_eq!(Job::from_path("cookassistant"), None);
         assert_ne!(Job::from_path("chef"), None);
+        assert_eq!(
+            Job::from_saved_path("cookassistant"),
+            Some(Job::Chef),
+            "ModJobsInitializer.java:298-302 produces a JobChef for that id"
+        );
+        assert_eq!(Job::from_saved_path("chef"), Some(Job::Chef));
+        assert_eq!(Job::from_saved_path("nobody"), None);
+        // The saved key carries the namespace (`AbstractJob.java:192`).
+        assert_eq!(Job::from_saved_key("minecolonies:builder"), Some(Job::Builder));
+        assert_eq!(
+            Job::from_saved_key("minecolonies:cookassistant"),
+            Some(Job::Chef)
+        );
+        assert_eq!(Job::from_saved_key("othermod:builder"), None);
+        assert_eq!(Job::from_saved_key("builder"), Some(Job::Builder));
     }
 
     #[test]

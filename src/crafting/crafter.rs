@@ -63,6 +63,9 @@ use mod_api::serde_json::Value;
 // owned one is `crate::inventory::ItemName`, which `ItemId` wraps.
 use super::ItemId;
 
+/// `minecraft:air`, the one id `ItemStorage.isEmpty` turns into "no input at all".
+pub const AIR: &str = "minecraft:air";
+
 /// An item and a count, as `ItemStorage`'s JSON constructor reads one
 /// (`ItemStorage.java:152-168`).
 #[derive(Clone, Debug, PartialEq)]
@@ -78,15 +81,23 @@ pub struct Input {
 impl Input {
     /// One `inputs` element.
     ///
-    /// `count` defaults to one, `matchType` to `"exact"`. An element **without**
-    /// an `item` key becomes an empty storage in Java (`ItemStorage.java:160-167`)
-    /// and is then dropped by the caller (`CustomRecipe.java:265-269`); this port
-    /// drops it here instead of carrying a hole.
+    /// `count` defaults to one, `matchType` to `"exact"`. Java builds an
+    /// `ItemStorage` and keeps it **only if it is not empty**
+    /// (`CustomRecipe.java:265-273`), and `ItemStorage.isEmpty` is
+    /// `ItemStackUtils.isEmpty(stack) || amount <= 0`
+    /// (`ItemStorage.java:316-319`). Two shapes reach that: an element with no
+    /// `item` key, which becomes a stack of air with amount 0
+    /// (`ItemStorage.java:160-167`), and an element whose id **is** air, which
+    /// `idToItemStack` resolves to an empty stack (`ItemStackUtils.java:824-827`).
+    /// Both are dropped here, so `inputs` holds what Java holds.
     pub fn parse(value: &Value) -> Result<Option<Self>, Refusal> {
         if !super::has(value, "item") {
             return Ok(None);
         }
         let item = ItemId::parse("inputs", super::text(value, "item")?)?;
+        if item.name().as_str() == AIR {
+            return Ok(None);
+        }
         let count = int_or(value, "count", 1)?;
         let count = u32::try_from(count)
             .ok()
@@ -191,11 +202,21 @@ impl CrafterRecipe {
             Some(text) => Some(ItemId::parse("result", text)?),
             None => None,
         };
-        let count = int_or(value, "count", 1)?;
-        let count = u32::try_from(count)
-            .ok()
-            .filter(|count| *count > 0)
-            .ok_or(Refusal::CountNotPositive { field: "count" })?;
+        // `count` is read **only when there is a result**:
+        // `recipeJson.has(COUNT_PROP) && !ItemStackUtils.isEmpty(recipe.result)`
+        // (`CustomRecipe.java:341`). Without a result Java never looks at the
+        // field, so an outputless file with `"count": 0` is valid there and must
+        // not be refused here — a loot-table recipe looks exactly like that.
+        let count = match &result {
+            Some(_) => {
+                let count = int_or(value, "count", 1)?;
+                u32::try_from(count)
+                    .ok()
+                    .filter(|count| *count > 0)
+                    .ok_or(Refusal::CountNotPositive { field: "count" })?
+            }
+            None => 1,
+        };
 
         let loot_table = match super::text_or(value, "loot-table")? {
             Some(text) => Some(super::ident("loot-table", text)?),
@@ -297,28 +318,75 @@ impl CrafterRecipe {
 
     /// Whether this is the same recipe as `other`, for the `must-exist` rule.
     ///
-    /// `isPrecursorRecipeMissing` (`:771-796`) matches a stored recipe when the
-    /// outputs are the same item ignoring counts and the two input **sets** are
-    /// equal — `containsAll` both ways. A set of `ItemStorage` compares **items**,
-    /// not amounts: `ItemStorage.equals` is
-    /// `compareItemStacksIgnoreStackSize` (`ItemStorage.java:255-267`), so one
-    /// wool and three wool are the same element of that set.
+    /// `isPrecursorRecipeMissing` (`:771-796`) matches a stored recipe on **two**
+    /// disjuncts and this method implements both:
+    ///
+    /// ```text
+    /// storage.getRecipeSource() != null && storage.getRecipeSource().equals(recipeId)   // :782
+    ///   || (same primary output item && same cleaned inputs both ways)                  // :783-786
+    /// ```
+    ///
+    /// The first one is the file's own id: the same `crafterrecipes/` file taught
+    /// again is the same recipe **whatever its inputs say**, and it short-circuits
+    /// before the second is even tested. The second compares the outputs by item
+    /// ignoring counts — `compareItemStacksIgnoreStackSize(…, false, true)`, so
+    /// damage *is* compared and NBT is not — and the two input **sets** by
+    /// `containsAll` both ways. A set of `ItemStorage` compares items, not
+    /// amounts: `ItemStorage.equals` is
+    /// `compareItemStacksIgnoreStackSize(that, this, !(ignoreDamage || ignoreDamage),
+    /// !(ignoreNbt || ignoreNbt))` (`ItemStorage.java:255-267`), so one wool and
+    /// three wool are the same element, and two stacks whose `matchType` is
+    /// `"ignore"` are equal even when their NBT differs (`:158-159`).
     pub fn same_recipe(&self, other: &CrafterRecipe) -> bool {
+        // :782 — same recipe source, before any stack comparison.
+        if let (Some(mine), Some(theirs)) = (&self.id, &other.id) {
+            if mine == theirs {
+                return true;
+            }
+        }
         let same_output = match (&self.result, &other.result) {
             (None, None) => true,
             (Some(mine), Some(theirs)) => mine.name() == theirs.name(),
             _ => false,
         };
-        same_output && self.cleaned_items() == other.cleaned_items()
+        same_output && self.same_cleaned_inputs(other)
     }
 
-    /// The input items with air removed and duplicates merged, sorted — the set
-    /// `same_recipe` compares.
+    /// The `containsAll` pair of `:784-786` over [`CrafterRecipe::cleaned_items`],
+    /// comparing NBT the way `ItemStorage.equals` does: ignored when **either**
+    /// side says so (`ItemStorage.java:266`, `:158-159`).
+    fn same_cleaned_inputs(&self, other: &CrafterRecipe) -> bool {
+        let mine = self.compared_inputs();
+        let theirs = other.compared_inputs();
+        mine.iter().all(|one| {
+            theirs
+                .iter()
+                .any(|two| one.item.same_item(&two.item, one.ignore_nbt || two.ignore_nbt))
+        }) && theirs.iter().all(|two| {
+            mine.iter()
+                .any(|one| one.item.same_item(&two.item, one.ignore_nbt || two.ignore_nbt))
+        })
+    }
+
+    /// The inputs with air removed — Java's `getCleanedInput` keeps what survived
+    /// `processInputsAndTools` (`RecipeStorage.java:365-412`), which skips an
+    /// empty or build-tool input (`:369-372`). Amounts are deliberately left on
+    /// the element: no comparison in this file reads them.
+    fn compared_inputs(&self) -> Vec<&Input> {
+        self.inputs
+            .iter()
+            .filter(|input| input.item.name().as_str() != AIR)
+            .collect()
+    }
+
+    /// The input items with air removed and duplicates merged, sorted — the name
+    /// projection of [`CrafterRecipe::compared_inputs`]. It carries each input's
+    /// NBT suffix, so two inputs that differ only in NBT are two entries here;
+    /// [`CrafterRecipe::same_recipe`] is where `matchType: "ignore"` is honoured.
     pub fn cleaned_items(&self) -> Vec<String> {
         let mut items: Vec<String> = self
-            .inputs
+            .compared_inputs()
             .iter()
-            .filter(|input| input.item.name().as_str() != "minecraft:air")
             .map(|input| input.item.to_string())
             .collect();
         items.sort();
@@ -327,11 +395,14 @@ impl CrafterRecipe {
     }
 
     /// The inputs with air removed and equal items merged, sorted — Java's
-    /// `getCleanedInput` (`RecipeStorage.java:348-359`, read back at `:423-440`).
+    /// `getCleanedInput`. The merge loop is `RecipeStorage.processInputsAndTools`
+    /// (`:365-412`: skip empty and build-tool inputs at `:369-372`, merge an input
+    /// equal to one already kept by summing the amounts at `:393-405`), and the
+    /// getter is `getCleanedInput` (`:423-426`).
     pub fn cleaned_inputs(&self) -> Vec<(String, u32)> {
         let mut merged: Vec<(String, u32)> = Vec::new();
         for input in &self.inputs {
-            if input.item.name().as_str() == "minecraft:air" {
+            if input.item.name().as_str() == AIR {
                 continue;
             }
             let name = input.item.to_string();
@@ -635,13 +706,15 @@ fn substitute_value(
 /// | --- | --- |
 /// | `[NS]` | the base item's namespace |
 /// | `[PATH]` | its path |
-/// | `[PATH:from=to]` | its path with `from` replaced by `to` — all occurrences, like `String.replace` |
+/// | `[PATH:from=to]` | its path with `from` replaced by `to` — all occurrences, like `String.replace` (`:861`) |
 ///
-/// An NBT suffix survives: Java cuts the id at the first `{`, substitutes in what
-/// is left, and glues the suffix back (`:854-865`). A `[PATH:…]` whose `from` is
-/// not in the path yields the path unchanged, which is why
-/// `[PATH:_stem=_hyphae]` and `[PATH:_stem=_wood]` on a stem produce one real
-/// rename and one duplicate.
+/// Anything else between brackets — `[PATHX]`, `[NSX]`, `[FOO]` — is copied
+/// through unchanged, because Java's pattern (`:68`) does not match it and the
+/// registry check that follows rejects the member. An NBT suffix survives: Java
+/// cuts the id at the first `{`, substitutes in what is left, and glues the
+/// suffix back (`:853-867`). A `[PATH:…]` whose `from` is not in the path yields
+/// the path unchanged, which is why `[PATH:_stem=_hyphae]` and
+/// `[PATH:_stem=_wood]` on a stem produce one real rename and one duplicate.
 pub fn substitute(value: &str, base: &Identifier) -> String {
     let (pattern, suffix) = match value.find('{') {
         Some(at) => (&value[..at], &value[at..]),
@@ -682,6 +755,13 @@ fn resolve(placeholder: &str, base: &Identifier) -> String {
     let Some(rest) = inner.strip_prefix("PATH") else {
         return placeholder.to_owned();
     };
+    // Java's pattern is `\[PATH(?::([^=]*)=([^]]*))?]`
+    // (`ItemStackUtils.java:68`): after `PATH` it accepts either `]` or a `:`.
+    // `[PATHX]` matches neither, so the text survives untouched and the registry
+    // check rejects that member — it is not "the path, ignoring the X".
+    if !rest.is_empty() && !rest.starts_with(':') {
+        return placeholder.to_owned();
+    }
     let Some(pair) = rest.strip_prefix(':') else {
         return base.path().to_owned();
     };
@@ -849,6 +929,33 @@ mod tests {
         assert_eq!(recipe.result.map(|id| id.name().as_str().to_owned()), Some("minecolonies:compost".to_owned()));
     }
 
+    /// `count` is read only with a result present
+    /// (`CustomRecipe.java:341`: `recipeJson.has(COUNT_PROP) && !ItemStackUtils.isEmpty(recipe.result)`).
+    /// A loot-table recipe has no result, so Java never reads its `count` — the
+    /// port used to refuse the whole file over a field the source ignores.
+    #[test]
+    fn a_count_without_a_result_is_not_read_and_cannot_refuse_the_file() {
+        let loot_only = CrafterRecipe::parse(&json(
+            r#"{"inputs": [], "loot-table": "minecolonies:recipes/baker", "count": 0}"#,
+        ))
+        .expect("CustomRecipe.java:341 never reads this count");
+        assert!(loot_only.result.is_none());
+        assert!(loot_only.loot_table.is_some());
+        assert_eq!(
+            loot_only.count, 1,
+            "the field is not read, so it keeps the field's default"
+        );
+
+        // With a result, the same field is read and a zero stack is refused by
+        // name instead of becoming an empty stack.
+        assert_eq!(
+            CrafterRecipe::parse(&json(
+                r#"{"inputs": [], "result": "minecraft:bread", "count": 0}"#
+            )),
+            Err(Refusal::CountNotPositive { field: "count" })
+        );
+    }
+
     #[test]
     fn a_bad_tool_id_is_named_not_left_null() {
         assert_eq!(
@@ -874,6 +981,29 @@ mod tests {
         .expect("parses");
         assert_eq!(recipe.inputs.len(), 1, "CustomRecipe.java:265-269 drops it");
         assert_eq!(recipe.inputs[0].item.name().as_str(), "minecraft:white_wool");
+    }
+
+    /// The **second** way `ItemStorage.isEmpty` is true, which the first version
+    /// of this parse did not cover: an id that resolves to air
+    /// (`ItemStorage.java:316-319`, `ItemStackUtils.java:824-827`). Java keeps
+    /// neither, so `inputs` here must not either — the count of inputs is what a
+    /// crafted recipe's requests are sized from.
+    #[test]
+    fn an_input_that_is_air_is_dropped_like_an_input_with_no_item() {
+        let recipe = CrafterRecipe::parse(&json(
+            r#"{"inputs": [
+                {"item": "minecraft:air"},
+                {"item": "minecraft:air", "count": 3},
+                {"item": "minecraft:white_wool"}
+            ], "result": "minecraft:bread"}"#,
+        ))
+        .expect("parses");
+        assert_eq!(
+            recipe.inputs.len(),
+            1,
+            "ItemStorage.isEmpty drops air at CustomRecipe.java:270-273"
+        );
+        assert_eq!(recipe.cleaned_inputs(), vec![("minecraft:white_wool".to_owned(), 1)]);
     }
 
     #[test]
@@ -1020,6 +1150,76 @@ mod tests {
         assert!(!one.same_recipe(&wool_and_string), "containsAll both ways");
     }
 
+    /// The **first** disjunct of `isPrecursorRecipeMissing`, which the port
+    /// claimed to implement and did not: the recipe's own source id
+    /// (`CustomRecipe.java:782`,
+    /// `storage.getRecipeSource().equals(recipeSource)`). It is tested before the
+    /// stacks, so a re-taught file is the same recipe whatever its inputs say.
+    #[test]
+    fn the_same_recipe_source_is_the_same_recipe_before_any_input_is_compared() {
+        let mine = CrafterRecipe::parse(&json(
+            r#"{"inputs": [{"item": "minecraft:white_wool"}], "result": "minecraft:bread"}"#,
+        ))
+        .expect("parses")
+        .with_id(ident("minecolonies:baker/bread"));
+        let retaught = CrafterRecipe::parse(&json(
+            r#"{"inputs": [{"item": "minecraft:stick"}], "result": "minecraft:stick"}"#,
+        ))
+        .expect("parses")
+        .with_id(ident("minecolonies:baker/bread"));
+        assert!(
+            mine.same_recipe(&retaught),
+            "same id, different inputs: :782 answers first"
+        );
+
+        // Different ids and different inputs stay different recipes.
+        let other = CrafterRecipe::parse(&json(
+            r#"{"inputs": [{"item": "minecraft:stick"}], "result": "minecraft:bread"}"#,
+        ))
+        .expect("parses")
+        .with_id(ident("minecolonies:baker/other"));
+        assert!(!mine.same_recipe(&other));
+        // And an id on one side only cannot match.
+        let anonymous = CrafterRecipe::parse(&json(
+            r#"{"inputs": [{"item": "minecraft:white_wool"}], "result": "minecraft:bread"}"#,
+        ))
+        .expect("parses");
+        assert!(mine.same_recipe(&anonymous), "the stacks still match");
+    }
+
+    /// `ItemStorage.equals` compares NBT only when **both** sides ask for it
+    /// (`ItemStorage.java:266`: `!(this.shouldIgnoreNBTValue || that.shouldIgnoreNBTValue)`),
+    /// and `matchType: "ignore"` is exactly that flag (`:158-159`).
+    #[test]
+    fn two_inputs_differing_only_in_nbt_are_the_same_when_either_says_ignore() {
+        let explicit = CrafterRecipe::parse(&json(
+            r#"{"inputs": [{"item": "minecraft:potion{A:1}"}], "result": "minecraft:bread"}"#,
+        ))
+        .expect("parses");
+        let other_nbt = CrafterRecipe::parse(&json(
+            r#"{"inputs": [{"item": "minecraft:potion{B:2}"}], "result": "minecraft:bread"}"#,
+        ))
+        .expect("parses");
+        assert!(
+            !explicit.same_recipe(&other_nbt),
+            "both default to matchType exact, so the NBT is compared"
+        );
+
+        let ignoring = CrafterRecipe::parse(&json(
+            r#"{"inputs": [{"item": "minecraft:potion", "matchType": "ignore"}],
+                "result": "minecraft:bread"}"#,
+        ))
+        .expect("parses");
+        assert!(
+            ignoring.same_recipe(&explicit) && explicit.same_recipe(&ignoring),
+            "one side ignoring NBT is enough: ItemStorage.java:266"
+        );
+        assert!(
+            ignoring.same_recipe(&other_nbt),
+            "and it holds from either side, not just the left one"
+        );
+    }
+
     #[test]
     fn the_cleaned_inputs_merge_the_same_item_and_drop_air() {
         let recipe = CrafterRecipe::parse(&json(
@@ -1094,7 +1294,7 @@ mod tests {
     fn a_replacement_whose_pattern_is_absent_leaves_the_path_alone() {
         // `String.replace` cannot be "absent" when the pattern is a substring of
         // every wood path: `crimson_stem` with `_stem` → `_wood` really is
-        // `crimson_wood` (`ItemStackUtils.java:42`,
+        // `crimson_wood` (`ItemStackUtils.java:861`,
         // `baseItemId.getPath().replace(m.group(1), m.group(2))`).
         let stem = ident("minecraft:crimson_stem");
         assert_eq!(
@@ -1130,6 +1330,19 @@ mod tests {
         // Java's regex `\[PATH(?::([^=]*)=([^]]*))?]` does not match this, so the
         // text survives untouched and the registry check rejects it.
         assert_eq!(substitute("[NS]:[PATH", &base), "minecraft:[PATH");
+    }
+
+    /// The same rule for a bracket that *opens* like a placeholder and is not one:
+    /// `[PATHX]` matches neither branch of the pattern
+    /// (`ItemStackUtils.java:68`: `PATH` then `]` or `:`), so Java leaves it and
+    /// the member is rejected. Substituting the path there would invent an item
+    /// the source never names.
+    #[test]
+    fn a_bracket_that_only_starts_like_a_placeholder_is_copied_through() {
+        let base = ident("minecraft:oak_log");
+        assert_eq!(substitute("[NS]:[PATHX]", &base), "minecraft:[PATHX]");
+        assert_eq!(substitute("[NS]:[NSX]", &base), "minecraft:[NSX]");
+        assert_eq!(substitute("[FOO]:[PATH]", &base), "[FOO]:oak_log");
     }
 
     #[test]

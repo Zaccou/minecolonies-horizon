@@ -1,8 +1,8 @@
 //! What the player reads: the lines of each answer, with the real values.
 //!
-//! Java reference: `CommandColonyInfo.java:48-56` and
+//! Java reference: `CommandColonyInfo.java:47-56` and
 //! `CommandListColonies.java:95-125`, which build their lines from **literal**
-//! format strings, and `CommandTranslationConstants.java:13-105` for the keys of
+//! format strings, and `CommandTranslationConstants.java:15-101` for the keys of
 //! the messages that are translated.
 //!
 //! **Two kinds of line, as in Java.** A line Java composes from literals
@@ -13,14 +13,22 @@
 //! write one — an English `fallback`, so the line reads as a sentence even
 //! before the key is added. The report lists every key.
 //!
-//! **What a mod cannot do.** Java styles the coordinate line green, makes the
-//! `list` lines clickable and turns the two delete answers into buttons
-//! (`CommandDeleteColony.java:96-120`). `TextStyle` is `#[non_exhaustive]` and
-//! has no setter (`crates/horizon-mod-vocab/src/text/mod.rs:107-135`), so a mod
-//! can neither colour nor attach a click: those lines are plain here, and the
-//! report says so instead of pretending.
+//! **What a mod can do, and what it cannot.** Java styles the coordinate line
+//! green, makes the `list` lines clickable and turns the two delete answers into
+//! buttons (`CommandColonyInfo.java:53-55`, `CommandListColonies.java:101-120`,
+//! `CommandDeleteColony.java:99-113`). `TextStyle` is `#[non_exhaustive]`, but it
+//! implements `Default` and all its fields are public, click included
+//! (`crates/horizon-mod-vocab/src/text/mod.rs:106-134`, `:295-312`), so every one
+//! of those is reproducible here and is reproduced. What a mod cannot do is what
+//! Java does **outside** the component: markup is theirs, the message text ours.
+//!
+//! **The `english` of a [`Msg`] is Java's own sentence**, copied from
+//! `assets/minecolonies/lang/manual_en_us.json` at the line named above each key.
+//! It is not a paraphrase: this crate owns no lang file, so a fallback is the only
+//! text a player reads until the key is translated, and a paraphrase would be the
+//! one thing they ever see.
 
-use mod_api::text::TextContent;
+use mod_api::text::{TextClick, TextContent};
 use mod_api::Text;
 
 use crate::colony::permissions::{uuid, Refusal as PermissionRefusal};
@@ -30,8 +38,8 @@ use super::rules::{Fleet, owner};
 use super::syntax::ColonyCommand;
 use super::Refusal;
 
-/// One message: Java's key, and the English a caller reads while the key is not
-/// in the language file. The fallback is a placeholder, not a translation.
+/// One message: Java's key, and Java's own English for it, which is what a caller
+/// reads while the key is not in a language file.
 #[derive(Clone, Copy, Debug)]
 // exhaustive: static message data, read only
 pub struct Msg {
@@ -50,57 +58,84 @@ impl Msg {
     }
 }
 
-/// Java's message keys, kept verbatim (`CommandTranslationConstants.java`).
+/// Java's message keys, kept verbatim (`CommandTranslationConstants.java`), with
+/// the English of `manual_en_us.json` — the line is named above each one.
 pub mod key {
     use super::Msg;
 
+    /// `CommandTranslationConstants.java:69`, raised by
+    /// `TeleportHelper.java:177` once the player is standing in the colony.
     pub const TELEPORT_SUCCESS: Msg = Msg {
         key: "com.minecolonies.command.teleport.success",
-        english: "Teleported to %s",
+        english: "Teleporting you to colony %s.",
     };
+    /// `:75`, sent by `CommandAddOfficer.java:57`.
     pub const OFFICER_ADD_SUCCESS: Msg = Msg {
         key: "com.minecolonies.command.addofficer.success",
-        english: "%s is now an officer of %s",
+        english: "Added %s as officer to colony %s",
     };
+    /// `:89`, sent by `CommandDeleteColony.java:174` **after** the backup of
+    /// `:172` — so the sentence says a backup was taken, and the hook owes one.
     pub const DELETE_SUCCESS: Msg = Msg {
         key: "com.minecolonies.command.delete.success",
-        english: "%s was deleted",
+        english: "Created backup and deleted colony %s.",
     };
+    /// `:91`, the first prompt (`CommandDeleteColony.java:112-113`).
     pub const DELETE_CONFIRM_BUILDING: Msg = Msg {
         key: "com.minecolonies.command.delete.confirm.building",
-        english: "Delete the buildings too? %s keep them (false), %s delete them (true)",
+        english: "Do you want to %s / %s all placed buildings in the world?",
     };
+    /// `:93`, the answer that keeps them.
     pub const DELETE_CONFIRM_BUILDING_KEEP: Msg = Msg {
         key: "com.minecolonies.command.delete.confirm.building.keep",
-        english: "keep",
+        english: "Keep",
     };
+    /// `:95`, the answer that takes them.
     pub const DELETE_CONFIRM_BUILDING_DELETE: Msg = Msg {
         key: "com.minecolonies.command.delete.confirm.building.delete",
-        english: "delete",
+        english: "Delete",
     };
+    /// `:97`, the second prompt (`CommandDeleteColony.java:142-143`). Its first
+    /// `%s` is the buildings clause below, empty when they stay.
     pub const DELETE_CONFIRM_FINAL: Msg = Msg {
         key: "com.minecolonies.command.delete.confirm.final",
-        english: "Confirm the deletion: %s %s (add true to run it)",
+        english: "Are you sure you want to delete the colony? %sThis action is irreversible! Click %s to confirm!",
     };
+    /// `:99`, printed only when the buildings go, with the trailing space Java
+    /// appends (`CommandDeleteColony.java:139`).
     pub const DELETE_CONFIRM_FINAL_BUILDING: Msg = Msg {
         key: "com.minecolonies.command.delete.confirm.final.building",
-        english: "and every building",
+        english: "Buildings will be deleted. ",
     };
+    /// `:101`, the confirmation button.
     pub const DELETE_CONFIRM_FINAL_HERE: Msg = Msg {
         key: "com.minecolonies.command.delete.confirm.final.here",
-        english: "confirm",
+        english: "Here",
     };
+    /// `:15`, sent by `CommandColonyInfo.java:43`, `CommandTeleport.java:37`,
+    /// `CommandAddOfficer.java:32` and `CommandDeleteColony.java:152`. It takes
+    /// **no** argument: the sentence does not name the switch.
     pub const DISABLED_IN_CONFIG: Msg = Msg {
         key: "com.minecolonies.command.notenabledinconfig",
-        english: "That command is disabled in the server's config (%s)",
+        english: "This command is disabled in the config.",
     };
+    /// `:17`. One of the **two** sentences Java has for an unknown colony; this
+    /// one is the number's (`ColonyIdArgument.java:110-112`).
     pub const COLONY_ID_NOT_FOUND: Msg = Msg {
         key: "com.minecolonies.command.colonyidnotfound",
-        english: "There is no colony %s",
+        english: "Colony with ID %s could not be found in this dimension!",
     };
+    /// The other one: `ColonyIdArgument.ERROR_UNKNOWN_COLONY` (`:32-33`, raised at
+    /// `:123` for an owner and `:142` for `@here`), and it takes no argument.
+    pub const NO_COLONY_HERE: Msg = Msg {
+        key: "com.minecolonies.command.argument.colony.unknown",
+        english: "There is no colony here",
+    };
+    /// `:25`, sent by `CommandAddOfficer.java:51` — and only for a player the
+    /// profile cache **knows** but the server does not have connected (`:48`).
     pub const PLAYER_NOT_FOUND: Msg = Msg {
         key: "com.minecolonies.command.playernotfound",
-        english: "There is no player named %s",
+        english: "Player %s could not be found.",
     };
 }
 
@@ -170,6 +205,13 @@ pub mod port_key {
         key: "colony.command.denied.not_member",
         english: "That player is not a member of this colony",
     };
+    /// The second line of a config refusal: Java's own sentence
+    /// (`…notenabledinconfig`) does not say **which** switch is off, so an admin
+    /// reading it has nothing to change.
+    pub const DISABLED_FLAG: Msg = Msg {
+        key: "colony.command.disabled.flag",
+        english: "Switched off by %s",
+    };
 }
 
 /// The lines one command answers. `colony` is the record the words resolved to;
@@ -185,6 +227,10 @@ pub fn render(fleet: &Fleet, colony: Option<&Colony>, command: &ColonyCommand) -
     };
     match command {
         ColonyCommand::Info { .. } => info(fleet, colony),
+        // `TeleportHelper.colonyTeleport` sends this line **after** the player is
+        // standing in the colony (`:176-177`) and sends nothing at all when no
+        // landing was found (`:163-166`) — so the hook owes the same order and the
+        // same silence, which `Effect::Teleport` states (see `rules`).
         ColonyCommand::Here { .. } | ColonyCommand::Teleport { .. } => {
             vec![key::TELEPORT_SUCCESS.text(vec![Text::literal(colony.name.as_str())])]
         }
@@ -207,23 +253,33 @@ pub fn render(fleet: &Fleet, colony: Option<&Colony>, command: &ColonyCommand) -
     }
 }
 
-/// The four lines of `info`, then one line per member.
+/// The summary: Java's first four lines, then one line per member.
 ///
-/// Java prints `Citizens: 3/8`; the maximum is
-/// `CitizenManager.getMaxCitizens` = `min(housing, research, config)`
-/// (`CitizenManager.java:503-506`), and neither research nor the config is in
-/// the colony record, so the port shows the count alone instead of inventing a
-/// denominator.
+/// Java prints **five** lines and a conditional sixth
+/// (`CommandColonyInfo.java:48-61`): id and name, mayor, `Citizens: n/max`,
+/// coordinates, `Last contact … hours ago`, and "This colony is unable to be
+/// raided" when that holds. The port prints the first four — the maximum of
+/// `Citizens: n/max` is `CitizenManager.getMaxCitizens` =
+/// `max(1, min(housing, research, config))` (`CitizenManager.java:503-506`) and
+/// neither research nor the config is in the colony record — and skips the last
+/// two because the record carries neither fact (`MANQUANT.md` §1-2). The member
+/// list is the port's, not Java's: `info` prints no roster.
 fn info(fleet: &Fleet, colony: &Colony) -> Vec<Text> {
     let center = colony.center;
     let mut lines = vec![
         Text::literal(format!("ID: {} Name: {}", colony.id, colony.name)),
         Text::literal(format!("Mayor: {}", name_of(fleet, owner(colony)))),
         Text::literal(format!("Citizens: {}", colony.citizens.len())),
-        Text::literal(format!(
-            "Coordinates: x={} y={} z={}",
-            center[0], center[1], center[2]
-        )),
+        // `CommandColonyInfo.java:53-55`: `Style.EMPTY.withColor(GREEN)`.
+        styled(
+            Text::literal(format!(
+                "Coordinates: x={} y={} z={}",
+                center[0], center[1], center[2]
+            )),
+            "green",
+            false,
+            None,
+        ),
         port_key::MEMBERS.text(Vec::new()),
     ];
     for (player, rank) in colony.members.iter() {
@@ -235,8 +291,10 @@ fn info(fleet: &Fleet, colony: &Colony) -> Vec<Text> {
     lines
 }
 
-/// The page of the colony list, with Java's own arithmetic: nine a page, a page
-/// out of range falls back to the first (`CommandListColonies.java:63-91`).
+/// The page of the colony list, with Java's own arithmetic: nine a page
+/// (`COLONIES_ON_PAGE`, `CommandListColonies.java:38`), a page out of range falls
+/// back to the first (`:74-77`), and the slice is `[9*(page-1), min(9*page,
+/// count))` (`:79-93`).
 fn list(fleet: &Fleet, page: i32) -> Vec<Text> {
     const PER_PAGE: i32 = 9;
     let colonies: Vec<&Colony> = fleet.iter().collect();
@@ -258,28 +316,52 @@ fn list(fleet: &Fleet, page: i32) -> Vec<Text> {
     ))];
     for colony in shown {
         let center = colony.center;
-        lines.push(Text::literal(format!(
-            "ID: {}  Name: {} Mayor: {}",
-            colony.id,
-            colony.name,
-            name_of(fleet, owner(colony))
-        )));
-        lines.push(Text::literal(format!(
-            "Citizens:{} Coordinates: x={} y={} z={}",
-            colony.citizens.len(),
-            center[0],
-            center[1],
-            center[2]
-        )));
+        // `CommandListColonies.java:101-104`: the line runs `/minecolonies colony
+        // info <id>` on click (`COMMAND_COLONY_INFO`, `:37`).
+        lines.push(styled(
+            Text::literal(format!(
+                "ID: {}  Name: {} Mayor: {}",
+                colony.id,
+                colony.name,
+                name_of(fleet, owner(colony))
+            )),
+            "",
+            false,
+            Some(format!("/minecolonies colony info {}", colony.id)),
+        ));
+        // `:107-112`: the count, then a **gold bold** coordinates part that runs
+        // `/minecolonies colony teleport <id>` (`TELEPORT_COMMAND`, `:29`).
+        lines.push(
+            Text::literal(format!("Citizens:{} ", colony.citizens.len())).append(styled(
+                Text::literal(format!(
+                    "Coordinates: x={} y={} z={}",
+                    center[0], center[1], center[2]
+                )),
+                "gold",
+                true,
+                Some(format!("/minecolonies colony teleport {}", colony.id)),
+            )),
+        );
     }
-    // The two page buttons are click events in Java (`:113-120`); a mod cannot
-    // set one, so the line keeps Java's text and the page is asked for by
-    // number. The link targets Java puts there are `max(1, page-1)` and
-    // `min(page+1, count/9 + half)` (`:81-82`), and another page name is a
-    // `ColonyCommand::List` away.
-    lines.push(Text::literal(
-        " ---------------- <- prev | next ->  ----------------",
+    // `:81-82`: the floor of the previous page is 1, the ceiling of the next is
+    // `count/9 + half` — so the first page's `prev` and the last page's `next`
+    // both point at a page that exists. `:115-125`: the two buttons are gold,
+    // bold, and run `/minecolonies colony list <page>` (`:28`).
+    let prev = (page - 1).max(1);
+    let next = (page + 1).min(count / PER_PAGE + half);
+    let mut footer = Text::literal(" ----------------").append(styled(
+        Text::literal(" <- prev"),
+        "gold",
+        true,
+        Some(format!("/minecolonies colony list {prev}")),
     ));
+    footer = footer.append(Text::literal(" | ")).append(styled(
+        Text::literal("next -> "),
+        "gold",
+        true,
+        Some(format!("/minecolonies colony list {next}")),
+    ));
+    lines.push(footer.append(Text::literal(" ----------------")));
     lines
 }
 
@@ -287,36 +369,90 @@ fn list(fleet: &Fleet, page: i32) -> Vec<Text> {
 /// (`CommandDeleteColony.java:92-146`).
 fn delete(colony: &Colony, buildings: Option<bool>, confirm: Option<bool>) -> Vec<Text> {
     match (buildings, confirm) {
-        (None, _) => vec![key::DELETE_CONFIRM_BUILDING.text(vec![
-            brace(&key::DELETE_CONFIRM_BUILDING_KEEP),
-            brace(&key::DELETE_CONFIRM_BUILDING_DELETE),
-        ])],
+        // `:112-113`: the sentence is sent as one grey component whose two
+        // arguments are the two buttons.
+        (None, _) => vec![styled(
+            key::DELETE_CONFIRM_BUILDING.text(vec![
+                button(
+                    &key::DELETE_CONFIRM_BUILDING_KEEP,
+                    format!("/minecolonies colony delete {} false", colony.id),
+                    "dark_green",
+                ),
+                button(
+                    &key::DELETE_CONFIRM_BUILDING_DELETE,
+                    format!("/minecolonies colony delete {} true", colony.id),
+                    "dark_red",
+                ),
+            ]),
+            "gray",
+            false,
+            None,
+        )],
+        // `:136-143`: the buildings clause is bold and printed only when they go,
+        // the confirmation button is the same dark red one.
         (Some(buildings), None) => {
             let detail = if buildings {
-                key::DELETE_CONFIRM_FINAL_BUILDING.text(Vec::new())
+                styled(
+                    key::DELETE_CONFIRM_FINAL_BUILDING.text(Vec::new()),
+                    "",
+                    true,
+                    None,
+                )
             } else {
                 Text::literal("")
             };
-            vec![key::DELETE_CONFIRM_FINAL.text(vec![
-                detail,
-                brace(&key::DELETE_CONFIRM_FINAL_HERE),
-            ])]
+            vec![styled(
+                key::DELETE_CONFIRM_FINAL.text(vec![
+                    detail,
+                    button(
+                        &key::DELETE_CONFIRM_FINAL_HERE,
+                        format!(
+                            "/minecolonies colony delete {} {} true",
+                            colony.id, buildings
+                        ),
+                        "dark_red",
+                    ),
+                ]),
+                "gray",
+                false,
+                None,
+            )]
         }
         // Both answers given. Java deletes on `true`, and on `false` it returns
         // 1 **without a message** (`CommandDeleteColony.java:167-170`): the
         // cancellation is silent, and the port keeps it silent.
         (Some(_), Some(false)) => Vec::new(),
-        (Some(buildings), Some(true)) => vec![key::DELETE_SUCCESS.text(vec![
-            Text::literal(colony.name.as_str()),
-        ])],
+        (Some(_), Some(true)) => vec![key::DELETE_SUCCESS.text(vec![Text::literal(
+            colony.name.as_str(),
+        )])],
     }
 }
 
-/// Java's `braceButtonComponent`: the button between square brackets
-/// (`CommandDeleteColony.java:81-88`).
-fn brace(label: &Msg) -> Text {
-    Text::literal("[")
-        .append(label.text(Vec::new()))
+/// A component with Java's style, written through the public fields of
+/// `TextStyle` — which is `#[non_exhaustive]`, so it is built from `Default` and
+/// then filled, never as a struct literal
+/// (`crates/horizon-mod-vocab/src/text/mod.rs:106-134`, `:295-312`).
+///
+/// `color` empty and `bold` false mean "inherit": an unset field of `TextStyle`
+/// is what lets the enclosing line keep its colour and weight.
+fn styled(mut text: Text, color: &str, bold: bool, command: Option<String>) -> Text {
+    if !color.is_empty() {
+        text.style.color = Some(color.to_owned());
+    }
+    if bold {
+        text.style.bold = Some(true);
+    }
+    if let Some(command) = command {
+        text.style.click = Some(TextClick::RunCommand(command));
+    }
+    text
+}
+
+/// A button: the label between square brackets, in its own colour, with the
+/// command the click runs (`CommandDeleteColony.java:81-110`).
+fn button(label: &Msg, command: String, color: &str) -> Text {
+    styled(Text::literal("["), "", false, None)
+        .append(styled(label.text(Vec::new()), color, true, Some(command)))
         .append(Text::literal("]"))
 }
 
@@ -356,9 +492,20 @@ pub fn refusal(refusal: &Refusal) -> Vec<Text> {
         Refusal::BadPosition { word } => vec![port_key::BAD_POSITION.text(vec![Text::literal(
             word.as_str(),
         )])],
-        Refusal::UnknownColony { reference } => vec![key::COLONY_ID_NOT_FOUND.text(vec![
-            Text::literal(reference.as_str()),
-        ])],
+        // **Two sentences, and Java's own rule picks which** — the same rule
+        // `ColonyIdOption.matches` applies (`ColonyIdArgument.java:178-189`): a
+        // word that parses as an integer is the number option, and its failure is
+        // `COMMAND_COLONY_ID_NOT_FOUND` with the number (`:107-113`); every other
+        // option's failure is `ERROR_UNKNOWN_COLONY`, with no argument (`:123`,
+        // `:142`). Sending the id sentence for `@here` would print
+        // "Colony with ID @here could not be found in this dimension!".
+        Refusal::UnknownColony { reference } => {
+            if reference.parse::<i32>().is_ok() {
+                vec![key::COLONY_ID_NOT_FOUND.text(vec![Text::literal(reference.as_str())])]
+            } else {
+                vec![key::NO_COLONY_HERE.text(Vec::new())]
+            }
+        }
         Refusal::UnknownPlayer { name } => vec![key::PLAYER_NOT_FOUND.text(vec![
             Text::literal(name.as_str()),
         ])],
@@ -379,9 +526,16 @@ pub fn refusal(refusal: &Refusal) -> Vec<Text> {
             }
             PermissionRefusal::NotAMember => vec![port_key::DENIED_NOT_MEMBER.text(Vec::new())],
         },
-        Refusal::DisabledInConfig { flag } => {
-            vec![key::DISABLED_IN_CONFIG.text(vec![Text::literal(*flag)])]
-        }
+        // `CommandColonyInfo.java:43` and the four siblings send the key alone:
+        // Java's sentence names no switch. The port keeps that sentence first and
+        // adds the switch on a second line, which is the port-wide habit of
+        // naming the rule that fired (`citizen_admin/RAPPORT_AUDIT.md`, K2) — the
+        // flag survives here instead of being dropped or smuggled into Java's
+        // sentence.
+        Refusal::DisabledInConfig { flag } => vec![
+            key::DISABLED_IN_CONFIG.text(Vec::new()),
+            port_key::DISABLED_FLAG.text(vec![Text::literal(*flag)]),
+        ],
     }
 }
 
@@ -539,9 +693,11 @@ mod tests {
                 confirm: None,
             },
         );
-        assert_eq!(step_one.len(), 1);
-        assert!(step_one[0].contains("[keep]"), "{}", step_one[0]);
-        assert!(step_one[0].contains("[delete]"), "{}", step_one[0]);
+        assert_eq!(
+            step_one,
+            ["Do you want to [Keep] / [Delete] all placed buildings in the world?"],
+            "`manual_en_us.json:423-425`, the two buttons in Java's capitals"
+        );
 
         let step_two = lines(
             Some(&colony),
@@ -551,7 +707,11 @@ mod tests {
                 confirm: None,
             },
         );
-        assert!(step_two[0].contains("[confirm]"), "{}", step_two[0]);
+        assert_eq!(
+            step_two,
+            ["Are you sure you want to delete the colony? Buildings will be deleted. This action is irreversible! Click [Here] to confirm!"],
+            "`manual_en_us.json:426-428`, and the clause of `CommandDeleteColony.java:139`"
+        );
 
         let kept = lines(
             Some(&colony),
@@ -561,8 +721,9 @@ mod tests {
                 confirm: None,
             },
         );
-        assert!(
-            !kept[0].contains("and every building"),
+        assert_eq!(
+            kept,
+            ["Are you sure you want to delete the colony? This action is irreversible! Click [Here] to confirm!"],
             "the buildings clause is added only when they go: {}",
             kept[0]
         );
@@ -575,7 +736,156 @@ mod tests {
                 confirm: Some(true),
             },
         );
-        assert_eq!(done, ["Colony 7 was deleted"]);
+        assert_eq!(done, ["Created backup and deleted colony Colony 7."]);
+    }
+
+    /// `CommandDeleteColony.java:99-110`: the two answers are buttons, each with
+    /// its own colour and the boolean it puts on the command line (`:72`).
+    #[test]
+    fn the_delete_answers_are_coloured_buttons_that_type_their_own_answer() {
+        let colony = colony(7);
+        let prompt_lines = render(
+            &Fleet::new(Vec::new()),
+            Some(&colony),
+            &ColonyCommand::Delete {
+                colony: ColonyRef::Id(7),
+                buildings: None,
+                confirm: None,
+            },
+        );
+        let prompt = &prompt_lines[0];
+        assert_eq!(prompt.style.color.as_deref(), Some("gray"), ":113");
+        let TextContent::Translatable { arguments, .. } = &prompt.content else {
+            panic!("the first prompt is a translatable component");
+        };
+        assert_eq!(
+            arguments.len(),
+            2,
+            "the sentence is the component, the two buttons its arguments (`:112`)"
+        );
+        // Each argument is `[` + the label + `]`.
+        let keep = &arguments[0].children[0];
+        let delete = &arguments[1].children[0];
+        assert_eq!(keep.style.color.as_deref(), Some("dark_green"), ":101");
+        assert_eq!(
+            keep.style.click,
+            Some(TextClick::RunCommand(
+                "/minecolonies colony delete 7 false".to_owned()
+            )),
+            ":102 — the keep button types `false`"
+        );
+        assert_eq!(delete.style.color.as_deref(), Some("dark_red"), ":106");
+        assert_eq!(
+            delete.style.click,
+            Some(TextClick::RunCommand(
+                "/minecolonies colony delete 7 true".to_owned()
+            )),
+            ":107 — the delete button types `true`"
+        );
+        assert_eq!(keep.style.bold, Some(true));
+    }
+
+    /// `CommandColonyInfo.java:53-55`: the coordinate line is green, and it is the
+    /// only line of `info` that is styled.
+    #[test]
+    fn the_coordinates_of_info_are_green_and_nothing_else_is() {
+        let colony = colony(7);
+        let read = render(
+            &Fleet::new(Vec::new()).with_name(OWNER, "Ada"),
+            Some(&colony),
+            &ColonyCommand::Info {
+                colony: ColonyRef::Id(7),
+            },
+        );
+        assert_eq!(read[3].style.color.as_deref(), Some("green"));
+        for (index, line) in read.iter().enumerate() {
+            if index == 3 {
+                continue;
+            }
+            assert_eq!(line.style.color, None, "{:?}", plain(line));
+        }
+    }
+
+    /// `CommandListColonies.java:101-120`: two clicks per colony and two on the
+    /// footer, with the pages Java's arithmetic names (`:81-82`).
+    #[test]
+    fn the_list_lines_click_and_the_footer_carries_the_pages_java_computes() {
+        let fleet = Fleet::new((1..=10).map(colony).collect()).with_name(OWNER, "Ada");
+        let page_two = list(&fleet, 2);
+        assert_eq!(
+            page_two[1].style.click,
+            Some(TextClick::RunCommand(
+                "/minecolonies colony info 10".to_owned()
+            )),
+            "`:103-104`, `COMMAND_COLONY_INFO` at `:37`"
+        );
+        let coordinates = &page_two[2].children[0];
+        assert_eq!(coordinates.style.color.as_deref(), Some("gold"), ":109");
+        assert_eq!(coordinates.style.bold, Some(true));
+        assert_eq!(
+            coordinates.style.click,
+            Some(TextClick::RunCommand(
+                "/minecolonies colony teleport 10".to_owned()
+            )),
+            "`:110`, `TELEPORT_COMMAND` at `:29`"
+        );
+        let footer = page_two.last().expect("a footer");
+        assert_eq!(
+            footer.children[0].style.click,
+            Some(TextClick::RunCommand(
+                "/minecolonies colony list 1".to_owned()
+            )),
+            "`max(1, page-1)` (`:81`)"
+        );
+        assert_eq!(
+            footer.children[2].style.click,
+            Some(TextClick::RunCommand(
+                "/minecolonies colony list 2".to_owned()
+            )),
+            "`min(page+1, count/9 + half)` is 2 on the last page (`:82`)"
+        );
+    }
+
+    /// The twelve keys of Java, verbatim: `manual_en_us.json`, line by line. A
+    /// paraphrase here is the only text a player ever reads, because this crate
+    /// owns no lang file.
+    #[test]
+    fn every_java_key_carries_javas_own_english() {
+        let cases = [
+            (&key::TELEPORT_SUCCESS, ":419", "Teleporting you to colony %s."),
+            (&key::OFFICER_ADD_SUCCESS, ":413", "Added %s as officer to colony %s"),
+            (&key::DELETE_SUCCESS, ":420", "Created backup and deleted colony %s."),
+            (
+                &key::DELETE_CONFIRM_BUILDING,
+                ":423",
+                "Do you want to %s / %s all placed buildings in the world?",
+            ),
+            (&key::DELETE_CONFIRM_BUILDING_KEEP, ":424", "Keep"),
+            (&key::DELETE_CONFIRM_BUILDING_DELETE, ":425", "Delete"),
+            (
+                &key::DELETE_CONFIRM_FINAL,
+                ":426",
+                "Are you sure you want to delete the colony? %sThis action is irreversible! Click %s to confirm!",
+            ),
+            (&key::DELETE_CONFIRM_FINAL_BUILDING, ":427", "Buildings will be deleted. "),
+            (&key::DELETE_CONFIRM_FINAL_HERE, ":428", "Here"),
+            (&key::DISABLED_IN_CONFIG, ":471", "This command is disabled in the config."),
+            (
+                &key::COLONY_ID_NOT_FOUND,
+                ":468",
+                "Colony with ID %s could not be found in this dimension!",
+            ),
+            (&key::NO_COLONY_HERE, ":393", "There is no colony here"),
+            (&key::PLAYER_NOT_FOUND, ":470", "Player %s could not be found."),
+        ];
+        for (message, line, expected) in cases {
+            assert_eq!(message.english, expected, "{} at {line}", message.key);
+            assert!(
+                message.key.starts_with("com.minecolonies.command."),
+                "{}",
+                message.key
+            );
+        }
     }
 
     #[test]
@@ -604,17 +914,33 @@ mod tests {
                 },
                 "~ is not a block position",
             ),
+            // A number is `ColonyIdOption`, whose failure is the id sentence
+            // (`ColonyIdArgument.java:107-113`, `manual_en_us.json:468`).
+            (
+                Refusal::UnknownColony {
+                    reference: "8".to_owned(),
+                },
+                "Colony with ID 8 could not be found in this dimension!",
+            ),
+            // Any other option's failure is `ERROR_UNKNOWN_COLONY`
+            // (`:123`, `:142`), with no argument (`manual_en_us.json:393`).
             (
                 Refusal::UnknownColony {
                     reference: "@here".to_owned(),
                 },
-                "There is no colony @here",
+                "There is no colony here",
+            ),
+            (
+                Refusal::UnknownColony {
+                    reference: "Cy".to_owned(),
+                },
+                "There is no colony here",
             ),
             (
                 Refusal::UnknownPlayer {
                     name: "Zoe".to_owned(),
                 },
-                "There is no player named Zoe",
+                "Player Zoe could not be found.",
             ),
             (
                 Refusal::NotManager { rank: Rank::Friend },
@@ -631,12 +957,6 @@ mod tests {
                 Refusal::Denied(PermissionRefusal::TargetIsOwner),
                 "The colony's owner can never be demoted or removed",
             ),
-            (
-                Refusal::DisabledInConfig {
-                    flag: "canPlayerUseDeleteColonyCommand",
-                },
-                "That command is disabled in the server's config (canPlayerUseDeleteColonyCommand)",
-            ),
         ];
         for (case, expected) in cases {
             assert_eq!(plain(&refusal(&case)[0]), expected, "{case:?}");
@@ -649,6 +969,25 @@ mod tests {
         assert_eq!(Refusal::NotAPlayer.name(), "colony.command.not_a_player");
     }
 
+    /// `CommandColonyInfo.java:43`: Java's sentence first, then the switch, so an
+    /// admin knows what to change (`manual_en_us.json:471` takes no argument).
+    #[test]
+    fn a_config_refusal_says_javas_sentence_then_names_the_switch() {
+        let read = refusal(&Refusal::DisabledInConfig {
+            flag: "canPlayerUseDeleteColonyCommand",
+        })
+        .iter()
+        .map(plain)
+        .collect::<Vec<_>>();
+        assert_eq!(
+            read,
+            [
+                "This command is disabled in the config.",
+                "Switched off by canPlayerUseDeleteColonyCommand",
+            ]
+        );
+    }
+
     #[test]
     fn a_teleport_add_and_rename_answer_with_the_values_they_used() {
         let colony = colony(7);
@@ -658,7 +997,7 @@ mod tests {
                 colony: ColonyRef::Id(7),
             },
         );
-        assert_eq!(teleport, ["Teleported to Colony 7"]);
+        assert_eq!(teleport, ["Teleporting you to colony Colony 7."]);
 
         let added = lines(
             Some(&colony),
@@ -667,7 +1006,7 @@ mod tests {
                 player: "Cy".to_owned(),
             },
         );
-        assert_eq!(added, ["Cy is now an officer of Colony 7"]);
+        assert_eq!(added, ["Added Cy as officer to colony Colony 7"]);
 
         let renamed = lines(
             Some(&colony),

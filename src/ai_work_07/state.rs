@@ -190,8 +190,11 @@ pub enum WorkRefusal {
     Travelling,
     /// `job.isInNether()` — nothing of the hut's business happens while away (`:186`).
     InNether,
-    /// The crafting half answered a state of its own (`:203-206`); the port hands that
-    /// half back to `src/crafting` instead of inventing its states.
+    /// The crafting half answered one of its own states — `QUERY_ITEMS`
+    /// (`AbstractEntityAICrafting.java:313`) or `GET_RECIPE` (`:316`) at
+    /// `EntityAIWorkNether.java:203-206`; the port hands those two back to
+    /// `src/crafting` instead of inventing them. `INVENTORY_FULL` (`:308`), the third
+    /// answer of that branch, **is** carried ([`super::CrafterState::Base`]).
     CraftingHalfOwnsIt,
     /// An input of the hut's first recipe is neither in the hut nor requested
     /// (`:225-236`).

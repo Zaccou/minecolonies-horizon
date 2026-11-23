@@ -1,7 +1,7 @@
 //! L'épouvantail : la taille du champ qu'il délimite, une valeur par direction.
 //!
 //! Référence Java : `core/tileentities/TileEntityScarecrow.java` (131 lignes) sur
-//! `api/tileentities/AbstractTileEntityScarecrow.java` (44 lignes), plus les deux
+//! `api/tileentities/AbstractTileEntityScarecrow.java` (34 lignes), plus les deux
 //! bornes de `core/colony/buildingextensions/FarmField.java:40-41`.
 //!
 //! **Quatre rayons, dans l'ordre de `Direction`.** `get2DDataValue()` numérote
@@ -144,24 +144,16 @@ impl FieldSize {
     pub fn radii(&self) -> [i32; 4] {
         self.radii
     }
-
-    /// La case couverte par ce côté, à partir de la position de l'épouvantail :
-    /// `radius` blocs d'un côté et de l'autre sur un axe, `2 × radius + 1`
-    /// blocs de large. Le port la rend en positions, pas en boîte : un champ
-    /// n'est pas carré, puisqu'il a quatre rayons indépendants.
-    pub fn span(&self, at: [i32; 3], side: Side) -> Vec<[i32; 3]> {
-        let radius = self.get(side);
-        let [dx, dz] = side.offset();
-        let mut cells = Vec::new();
-        if radius <= 0 {
-            return cells;
-        }
-        for step in 1..=radius {
-            cells.push([at[0] + dx * step, at[1], at[2] + dz * step]);
-        }
-        cells
-    }
 }
+
+// **Pas de « boîte » du champ ici.** Le rayon dit jusqu'où le fermier travaille
+// dans une direction (`FarmField.getRadius`, `FarmField.java:200-203`), mais ce
+// n'est **pas** la définition d'une case du champ : celle-ci se lit dans le
+// monde, bloc par bloc — la case ne doit pas être vide, et le bloc au-dessus ne
+// doit pas être un délimiteur (`FarmField.isNoPartOfField`, `:221-223`). Un
+// rectangle calculé à partir des quatre rayons serait une règle que Java n'a
+// pas : elle est restée dehors, et l'appelant qui a le monde applique
+// `:221-223`.
 
 /// Les deux textures d'épouvantail (`ScareCrowType.java:8-10`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,19 +237,6 @@ mod tests {
         // Une autre sorte de tag aussi.
         let wrong = Compound::from([(KEY_RADIUS.into(), Tag::Int(4))]);
         assert_eq!(FieldSize::from_compound(&wrong), FieldSize::new());
-    }
-
-    #[test]
-    fn un_cote_couvre_son_rayon_sans_toucher_au_centre() {
-        let mut field = FieldSize::new();
-        field.set(Side::North, 3);
-        let cells = field.span([10, 64, 10], Side::North);
-        assert_eq!(cells, vec![[10, 64, 9], [10, 64, 8], [10, 64, 7]]);
-        assert!(!cells.contains(&[10, 64, 10]), "le centre n'est pas le champ");
-        // Un rayon nul ou négatif ne couvre rien.
-        let mut empty = FieldSize::new();
-        empty.set(Side::East, 0);
-        assert!(empty.span([0, 0, 0], Side::East).is_empty());
     }
 
     #[test]

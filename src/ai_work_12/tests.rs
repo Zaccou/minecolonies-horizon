@@ -240,3 +240,40 @@ fn the_outcome_carries_the_rule_and_the_java_line_of_the_transition() {
     assert_eq!(blocked.why_not(), Some(ServiceRefusal::NotAtHut));
     assert_eq!(blocked.goal(), ServiceState::Base(WorkerState::StartWorking));
 }
+
+#[test]
+fn the_three_base_handovers_tick_at_the_rate_of_the_target_that_calls_them() {
+    // Les trois retours vers `IDLE` ne tiennent pas leur cadence de `afterDump()` ni de
+    // `afterRequestPickUp()` — ces méthodes n'en portent aucune — mais de la **cible**
+    // qui les exécute :
+    //   - `new AITarget(INVENTORY_FULL, this::dumpInventory, 20)` (`:226`) ;
+    //   - `new AITarget(NEEDS_ITEM, this::waitForRequests, 40)` (`:238`) ;
+    //   - `new AITarget(GATHERING_REQUIRED_MATERIALS, this::getNeededItem, TICKS_SECOND)`
+    //     (`:242`), dont `getStateAfterPickUp()` (`AIC:436-439`) est la valeur de retour.
+    // Le port lisait `STANDARD_DELAY` (5) aux trois.
+    for trade in ServiceTrade::ALL {
+        let ai = ServiceAi::new(trade);
+        let rates: Vec<(&str, u32)> = ai
+            .machine()
+            .transitions()
+            .iter()
+            .filter(|transition| {
+                matches!(
+                    transition.rule,
+                    "afterDump" | "afterRequestPickUp" | "getStateAfterPickUp"
+                )
+            })
+            .map(|transition| (transition.rule, transition.tick_rate))
+            .collect();
+        assert_eq!(
+            rates,
+            vec![
+                ("afterDump", 20),
+                ("afterRequestPickUp", 40),
+                ("getStateAfterPickUp", 20),
+            ],
+            "{}",
+            trade
+        );
+    }
+}

@@ -10,11 +10,11 @@ fictif.
 
 **Un gestionnaire du brief était déjà couvert pour sa moitié intéressante** : la lecture d'un
 bâtiment depuis son compound est `crate::building::Building::from_compound`
-(`src/building/instance.rs:373-421`) plus `crate::persistence::workshop::read`
-(`src/persistence/workshop.rs:56-124`). `src/manager_02/building_data.rs` n'ajoute donc que la
+(`src/building/instance.rs:450`) plus `crate::persistence::workshop::read`
+(`src/persistence/workshop.rs:61-109`). `src/manager_02/building_data.rs` n'ajoute donc que la
 question du **type** — dont l'alias `home` — et l'ordre qui fait qu'aucune écriture n'a lieu avant
 un refus ; le détail est dans le rapport et dans la doc de `mod.rs`. Le seul gestionnaire réellement
-absent était le **magasin** de `CustomRecipeManager`, que `src/crafting/crafter.rs:48-52` et
+absent était le **magasin** de `CustomRecipeManager`, que `src/crafting/crafter.rs:49-53` et
 `src/crafting/MANQUANT.md` §6 nomment tous les deux comme « une couche au-dessus ».
 
 ---
@@ -94,7 +94,7 @@ esprit par `Store::ingest` : `reset()` d'abord (`:414`), `crafterNum` puis `reci
 dernier (`:436-443`).
 
 **D'où ça vient, et c'est mesuré.** Le message est **déjà déclaré sans layout** dans le port :
-`src/channel/registry.rs:313` lui donne l'id 129, la classe Java et la direction `Client`, et
+`src/channel/registry.rs:349` lui donne l'id 129, la classe Java et la direction `Client`, et
 `rust: ""` — pas de type de port. Le corps d'une recette est `src/crafting/crafter.rs` (le modèle),
 pas ce module ; sa sérialisation est le trou déclaré de ce dossier-là.
 
@@ -108,18 +108,20 @@ Un détail à ne pas oublier le jour où on l'écrit : le format Java **n'écrit
 
 ## 5. `LootTableAnalyzer` — l'analyse, pas la table
 
-**Ce qui manque.** `LootTableAnalyzer.toDrops` (`core/colony/crafting/LootTableAnalyzer.java:80-…`)
-marche un JSON de table de butin — pools, rolls, entrées pondérées, conditions, alternatives — et en
-tire une liste de [`LootDrop`] avec une probabilité, une qualité et un drapeau « conditionnel ».
-C'est explicitement approximatif (`:33-38`).
+**Ce qui manque.** `LootTableAnalyzer.toDrops` (`core/colony/crafting/LootTableAnalyzer.java:93-463`,
+l'analyse du JSON ; les deux surcharges qui la précèdent sont `:56-60` et `:69-83`) marche un
+JSON de table de butin — pools, rolls, entrées pondérées, conditions, alternatives — et en
+tire une liste de [`LootDrop`] avec une probabilité, une qualité et un drapeau
+« conditionnel ». C'est explicitement approximatif (`:33-42`).
 
 **D'où ça vient.** La table elle-même **est lisible** : `Host::resource(PackType::ServerData,
 "minecraft:loot_table/blocks/oak_log")` rend son JSON
 (`crates/horizon-mod-vocab/src/host/resources.rs:8-22`, qui lit « les data packs du monde choisis
 par-dessus les données du jeu et des mods »). Ce qui manque est l'**analyse** — pools, rolls,
-entrées pondérées, conditions, alternatives, les 468 lignes de `LootTableAnalyzer` — et les deux
-sources qui ne sont pas des fichiers : les tables des blocs de culture (`ModBlocks.getCrops()`,
-`:324-330`) et celles des modules d'élevage et d'artisanat (`BuildingEntry.getALlModuleProducers()`,
+entrées pondérées, conditions, alternatives, les 371 lignes de `toDrops` (`:93-463`, dans un
+fichier de 535 lignes dont `LootDrop` occupe `:468-534`) — et les deux sources qui ne sont
+pas des fichiers : les tables des blocs de culture (`ModBlocks.getCrops()`, `:324-330`) et
+celles des modules d'élevage et d'artisanat (`BuildingEntry.getALlModuleProducers()`,
 `:332-355`).
 
 **Ce que ça coûte.** `Store::loot_ids` porte la **première moitié** de `buildLootData` : l'ensemble

@@ -1,8 +1,8 @@
 //! L'étagère d'entrepôt : ce qu'elle contient, sa taille, et la variante double.
 //!
-//! Référence Java : `core/tileentities/TileEntityRack.java` (790 lignes) sur
-//! `api/tileentities/AbstractTileEntityRack.java` (400 lignes), plus l'énumération
-//! `api/blocks/types/RackType.java` (5 variantes).
+//! Référence Java : `core/tileentities/TileEntityRack.java` (784 lignes) sur
+//! `api/tileentities/AbstractTileEntityRack.java` (282 lignes), plus l'énumération
+//! `api/blocks/types/RackType.java` (76 lignes, 5 variantes).
 //!
 //! **Le contenu est un cache, pas la vérité.** Java relit ses 27 slots à chaque
 //! changement et en tire une table `ItemStorage → compte` plus un nombre de
@@ -15,7 +15,7 @@
 //! voir `MANQUANT.md`.
 //!
 //! **L'identité d'un objet est son nom.** Java compare un `ItemStorage` avec ses
-//! drapeaux `ignoreDamageValue` / `ignoreNBT` (`AbstractTileEntityRack.java:203-215`) ;
+//! drapeaux `ignoreDamageValue` / `ignoreNBT` (`AbstractTileEntityRack.java:190-196`) ;
 //! le modèle d'objet du port n'a ni dégât ni composant (`src/inventory/stack.rs:97-101`),
 //! donc les trois variantes de `getCount` répondent la même chose, et c'est un
 //! fait de ce port, pas un oubli : `hasSimilarStack` (l'onglet créatif de
@@ -51,8 +51,8 @@ pub const KEY_IN_WAREHOUSE: &str = "inWarehouse";
 pub const KEY_POS: &str = "pos";
 pub const KEY_VERSION: &str = "version";
 
-/// La variante du bloc (`RackType.java:14-18`), dans l'ordre de l'énumération :
-/// `getInvBasedVariant` en dépend (`:57-75`).
+/// La variante du bloc (`RackType.java:12-16`), dans l'ordre de l'énumération :
+/// `getInvBasedVariant` (`:51-68`) en dépend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustif : les cinq variantes de RackType
 pub enum RackType {
@@ -81,7 +81,7 @@ impl RackType {
     }
 
     /// La variante qui correspond au contenu, quand il vient de changer
-    /// (`getInvBasedVariant`, `:57-75`) : une simple reste simple, une double
+    /// (`getInvBasedVariant`, `:51-68`) : une simple reste simple, une double
     /// reste double, et le rendu masqué le reste.
     pub fn inv_based_variant(self, empty: bool) -> RackType {
         match self {
@@ -103,7 +103,9 @@ impl RackType {
         }
     }
 
-    /// Le nom que Java écrit dans l'état du bloc (`getName`, `:36-39`).
+    /// Le nom que Java écrit dans l'état du bloc (`getName`, `:36-39`). C'est le
+    /// nom **sérialisé** de `getSerializedName` (`:70-75`), celui que l'état de
+    /// bloc porte.
     pub fn name(self) -> &'static str {
         match self {
             RackType::Empty => "blockrackemptysingle",
@@ -173,9 +175,24 @@ impl Content {
         self.counts.is_empty()
     }
 
-    /// Les slots libres (`getFreeSlots`, `:172`), recomptés à chaque lecture.
+    /// Les slots libres (`getFreeSlots`, `:170-173`), recomptés à chaque lecture.
     pub fn free_slots(&self) -> usize {
         self.free_slots
+    }
+
+    /// Le caractère vide tel que `updateItemStorage` le calcule (`:309-316`) : une
+    /// étagère **double** dont la voisine n'est pas vide n'est jamais vide — Java
+    /// force alors `afterEmpty = false` (`:312-316`), parce que les deux moitiés
+    /// partagent une seule apparence.
+    pub fn effective_empty(&self, neighbour_non_empty: bool) -> bool {
+        self.is_empty() && !neighbour_non_empty
+    }
+
+    /// L'état du bloc doit-il être réécrit ? Java ne le fait que si le caractère
+    /// vide a **changé** (`:318-323`) : `(beforeEmpty && !afterEmpty) ||
+    /// (!beforeEmpty && afterEmpty)`.
+    pub fn flips_variant(&self, before_empty: bool, neighbour_non_empty: bool) -> bool {
+        before_empty != self.effective_empty(neighbour_non_empty)
     }
 }
 
@@ -186,7 +203,7 @@ pub struct Rack {
     /// Le nombre d'agrandissements, `0` pour une étagère de 27 slots (`:82`).
     size: i32,
     /// Vrai quand l'étagère est dans un entrepôt : tout ajout réveille alors les
-    /// requêtes de la colonie (`AbstractTileEntityRack.java:132-146`).
+    /// requêtes de la colonie (`AbstractTileEntityRack.java:136-140`).
     in_warehouse: bool,
     /// La position du bâtiment propriétaire, `None` pour aucune
     /// (`BlockPos.ZERO` en Java, `:45`).
@@ -211,15 +228,20 @@ impl Rack {
         Rack::default()
     }
 
+    /// `load` (`:401-436`) : la taille, le rattachement, la position du bâtiment
+    /// et la version. **La version se lit comme `getByte`** : NBT rend un octet
+    /// pour n'importe quel tag numérique (`as i8` tronque comme `getAsByte`), donc
+    /// un `version` écrit en `Int` à la main ne se lit pas comme une absence.
     pub fn from_compound(data: &Compound) -> Rack {
         Rack {
+            // Java ne borne pas (`:406`) : une taille négative lui ferait créer un
+            // inventaire plus petit que 27 slots, et `ItemStackHandler` lèverait
+            // sur une capacité négative. Le port ramène à zéro, la seule valeur
+            // qui laisse l'étagère utilisable.
             size: nbt::int(data, KEY_SIZE).unwrap_or(0).max(0),
             in_warehouse: nbt::boolean(data, KEY_IN_WAREHOUSE).unwrap_or(false),
             building: nbt::position_in(data, KEY_POS),
-            version: match data.get(&KEY_VERSION.into()) {
-                Some(Tag::Byte(value)) => *value,
-                _ => 0,
-            },
+            version: nbt::int(data, KEY_VERSION).unwrap_or(0) as i8,
         }
     }
 
@@ -248,8 +270,8 @@ impl Rack {
         self.in_warehouse
     }
 
-    /// `setInWarehouse` (`:165-168`), posé par l'entrepôt lui-même quand il est
-    /// construit (`TileEntityWareHouse.java:39`).
+    /// `setInWarehouse` (`:163-167`), posé par l'entrepôt lui-même quand il est
+    /// construit (`TileEntityWareHouse.java:38`).
     pub fn set_in_warehouse(&mut self, in_warehouse: bool) {
         self.in_warehouse = in_warehouse;
     }
@@ -258,10 +280,18 @@ impl Rack {
         self.building
     }
 
-    /// `setBuildingPos` (`AbstractTileEntityRack.java:249-255`) : la position du
+    /// `setBuildingPos` (`AbstractTileEntityRack.java:232-239`) : la position du
     /// bâtiment dont cette étagère compte le stock.
     pub fn set_building(&mut self, at: [i32; 3]) {
         self.building = Some(at);
+    }
+
+    /// L'étagère est-elle rattachée à un bâtiment ? Java teste
+    /// `!buildingPos.equals(BlockPos.ZERO)` (`:126`), pas « la position existe » :
+    /// une position à l'origine compte comme **aucun** bâtiment, même si elle a
+    /// été posée explicitement.
+    pub fn has_building(&self) -> bool {
+        matches!(self.building, Some(pos) if pos != [0, 0, 0])
     }
 
     /// Le nombre de slots de cette étagère : `DEFAULT_SIZE + size × SLOT_PER_LINE`
@@ -299,14 +329,14 @@ impl Rack {
     }
 
     /// Ce qu'un changement de contenu réveille (`updateWarehouseIfAvailable`,
-    /// `AbstractTileEntityRack.java:122-160`).
+    /// `AbstractTileEntityRack.java:122-153`).
     ///
     /// Trois conditions, dans l'ordre de Java : il faut être dans une colonie
-    /// (`:126-130`), et être soit dans l'entrepôt soit rattaché à un bâtiment
-    /// (`:132`) ; ensuite l'entrepôt réveille le gestionnaire de requêtes, un
-    /// bâtiment réveille sa propre file (`:138-157`).
+    /// (`:128-130`), et être soit dans l'entrepôt soit rattaché à un bâtiment
+    /// (`:126`) ; ensuite l'entrepôt réveille le gestionnaire de requêtes
+    /// (`:138-140`), un bâtiment réveille sa propre file (`:143-148`).
     pub fn notification(&self, in_colony: bool) -> Option<Notify> {
-        if !in_colony || (!self.in_warehouse && self.building.is_none()) {
+        if !in_colony || (!self.in_warehouse && !self.has_building()) {
             return None;
         }
         if self.in_warehouse {
@@ -461,5 +491,42 @@ mod tests {
         rack.set_in_warehouse(false);
         rack.set_building([1, 2, 3]);
         assert_eq!(rack.notification(true), Some(Notify::Building));
+    }
+
+    #[test]
+    fn une_position_a_l_origine_ne_compte_pas_comme_un_batiment() {
+        // `!buildingPos.equals(BlockPos.ZERO)` (`:126`) : l'origine est la valeur
+        // par défaut du champ (`:34`), donc elle veut dire « aucun bâtiment »,
+        // qu'elle vienne d'un défaut ou d'un `setBuildingPos` explicite.
+        let mut rack = Rack::new();
+        assert!(!rack.has_building());
+        rack.set_building([0, 0, 0]);
+        assert!(!rack.has_building());
+        assert_eq!(rack.notification(true), None);
+        rack.set_building([0, 0, 1]);
+        assert!(rack.has_building());
+        assert_eq!(rack.notification(true), Some(Notify::Building));
+    }
+
+    #[test]
+    fn une_etagere_double_dont_la_voisine_est_pleine_n_est_jamais_vide() {
+        // `:311-316` : `afterEmpty` tombe à faux dès que la voisine n'est pas
+        // vide, et l'état du bloc n'est réécrit que si le caractère vide a changé
+        // (`:318-323`).
+        let empty = Content::default();
+        assert!(empty.effective_empty(false));
+        assert!(!empty.effective_empty(true), "la voisine tient quelque chose");
+        assert!(!empty.flips_variant(true, false), "vide qui le reste : rien à réécrire");
+        assert!(empty.flips_variant(false, false), "pleine devenue vide");
+        assert!(empty.flips_variant(true, true), "vide, mais la voisine se remplit");
+        assert!(
+            !empty.flips_variant(false, true),
+            "pleine, et la voisine l'est aussi : jamais vide"
+        );
+        // Une étagère qui contient quelque chose est pleine quoi qu'il arrive.
+        let full = Content::from_slots(&[stack("minecraft:stone", 64)]);
+        assert!(!full.effective_empty(false));
+        assert!(!full.flips_variant(false, false));
+        assert!(full.flips_variant(true, false), "elle s'est remplie");
     }
 }

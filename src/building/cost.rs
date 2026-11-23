@@ -20,9 +20,10 @@
 //!   why the list is made of `Stack`s: it is inventory-compatible by
 //!   construction;
 //! - **how high the data goes**, which is the builder's real ceiling: Java's
-//!   `getMaxBuildingLevel` is a constant 5
-//!   (`api/util/constant/BuildingConstants.java:11`), a pack may ship fewer
-//!   levels, and both bounds hold.
+//!   `getMaxBuildingLevel` is the constant `5`
+//!   (`api/util/constant/BuildingConstants.java:11`) for most kinds and lower for
+//!   six of them (`behaviour::max_level`), a pack may ship fewer levels, and both
+//!   bounds hold.
 
 use std::collections::BTreeMap;
 

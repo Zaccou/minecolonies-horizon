@@ -18,13 +18,15 @@
 //! ce module garde la forme de `src/ui` et rend le texte composé
 //! ([`depth_text`], [`nodes_text`]), ce que le panneau affiche vraiment.
 //!
-//! # La profondeur affichée est décalée de un, et c'est écrit dans le code
+//! # La profondeur stockée n'est pas celle qui est affichée
 //!
-//! `getB() + 1`, avec le commentaire « Extra 1 is for Y depth fix »
-//! (`WindowHutMinerModule.java:102-106`) : le couple stocké porte la coordonnée du
-//! **plafond** du niveau, la fenêtre affiche celle du sol. La **recherche** d'ordre de
-//! travail, elle, compare le Y brut (`MinerLevelManagementModuleView.java:106-112`) — les
-//! deux nombres ne sont donc pas interchangeables, et [`Level`] garde `depth` tel quel.
+//! Le couple stocké porte la coordonnée Y du niveau (`MinerLevel.depth`, « the depth of
+//! the level stored as the y coordinate », `MinerLevel.java:68-70`) ; la fenêtre affiche
+//! cette valeur `+ 1`, avec le seul commentaire « Extra 1 is for Y depth fix »
+//! (`WindowHutMinerModule.java:102-106`), que Java n'explique pas plus loin. La
+//! **recherche** d'ordre de travail, elle, compare le Y brut
+//! (`MinerLevelManagementModuleView.java:106-112`) — les deux nombres ne sont donc pas
+//! interchangeables, et [`Level`] garde `depth` tel quel.
 //!
 //! # L'onglet disparaît quand un carrier y travaille
 //!
@@ -87,7 +89,8 @@ pub const REPAIR_ENQUEUED_KEY: &str = "com.minecolonies.coremod.gui.workerhuts.m
 pub struct Level {
     /// `getA()` : combien de nœuds ce niveau contient (`WindowHutMinerModule.java:108`).
     pub nodes: i32,
-    /// `getB()` : la coordonnée Y du plafond du niveau (`:106`, affichée `+ 1`).
+    /// `getB()` : la coordonnée Y du niveau (`MinerLevel.java:68-70`), affichée `+ 1`
+    /// (`:106`).
     pub depth: i32,
 }
 
@@ -267,9 +270,16 @@ impl Levels {
     /// Le clic sur `mine` : le niveau courant devient `index`, **localement**, et le
     /// message part (`WindowHutMinerModule.java:70-78`).
     ///
-    /// Les trois conditions de Java, dans son ordre : `row != current`, `row >= 0`,
-    /// `row < levelsInfo.size()`. La première est un refus ([`Refusal::CurrentLevel`]),
-    /// les deux autres aussi, réunies en [`Refusal::LevelOutOfRange`].
+    /// Java teste trois choses dans cet ordre (`:73`) : `row != current`, `row >= 0`,
+    /// `row < levelsInfo.size()`. Quand l'une manque il ne se passe **rien** : pas de
+    /// refus, la fenêtre se tait. Le port nomme les deux cas que Java avale —
+    /// [`Refusal::CurrentLevel`] pour la première, [`Refusal::LevelOutOfRange`] pour les
+    /// deux autres réunies (un `usize` ne peut pas être négatif).
+    ///
+    /// **L'ordre des deux tests est inversé ici**, et cela ne change qu'un nom : pour un
+    /// `index` qui vaut `current` *et* sort de la liste (un `current` reçu avant les
+    /// niveaux), Java échoue sur le premier test, le port sur la borne. Aucun des deux
+    /// n'envoie de message et aucun ne déplace `current`.
     pub fn mine(&mut self, index: usize) -> Result<usize, Refusal> {
         if index >= self.levels.len() {
             return Err(Refusal::LevelOutOfRange {
@@ -287,10 +297,13 @@ impl Levels {
     /// Le clic sur `repair` : l'ordre de réparation est mis dans la file du mineur
     /// (`WindowHutMinerModule.java:58-63`).
     ///
-    /// Java ne teste rien d'autre que la ligne : le bouton est grisé quand un ordre
-    /// existe (`:99`), et `repairClicked` envoie sans vérifier. Le port refuse
-    /// explicitement le cas, parce qu'un clic peut arriver sur un bouton grisé par un
-    /// rendu retardé.
+    /// **Java n'y teste rien, et le serveur pas davantage.** `repairClicked` envoie
+    /// `MinerRepairLevelMessage` avec l'index de la ligne sans lire l'état du bouton
+    /// (`:58-63`), et `MinerLevelManagementModule.repairLevel` (`:266-282`) monte la
+    /// structure du niveau reçu sans regarder si un ordre y existe déjà. Le seul garde-fou
+    /// est le bouton grisé du rendu (`:99`), qui ne couvre pas un clic arrivé entre deux
+    /// images. Le refus ci-dessous est donc une **politique du port**, plus stricte que
+    /// Java : il empêche d'enfiler un second ordre de réparation que Java enfilerait.
     pub fn repair(&self, index: usize, orders: &[MineOrder]) -> Result<Notice, Refusal> {
         let level = self.levels.get(index).ok_or(Refusal::LevelOutOfRange {
             row: index,
@@ -314,10 +327,16 @@ impl Levels {
 /// (`MinerLevelManagementModuleView.java:86-96`).
 ///
 /// Faux dès qu'un module de travail de la hutte a le métier `quarrier` **et** au moins un
-/// citoyen : la hutte est alors une carrière, et ses « niveaux » n'ont pas de sens. Java
-/// parcourt **tous** les modules de travail, pas seulement le premier.
-pub fn visible(quarriers_assigned: usize) -> bool {
-    quarriers_assigned == 0
+/// citoyen assigné (`:90`) : la hutte est alors une carrière, et ses « niveaux » n'ont pas
+/// de sens. Java parcourt **tous** les modules de travail de la hutte, pas seulement le
+/// premier.
+///
+/// L'argument est donc **le nombre de citoyens du module `quarrier`**, et non un nombre de
+/// carriers : c'est la conjonction de `:90` que l'appelant a déjà résolue, puisque
+/// `crate::colony::Citizen` ne porte pas l'affectation à un module (MANQUANT §6). Un
+/// module `farmer_work` qui aurait trois citoyens répond `true` ici comme dans Java.
+pub fn visible(citizens_in_quarrier_module: usize) -> bool {
+    citizens_in_quarrier_module == 0
 }
 
 #[cfg(test)]
@@ -392,6 +411,12 @@ mod tests {
             Err(Refusal::LevelOutOfRange { row: 7, levels: 3 })
         );
         assert_eq!(levels.current(), 2, "a refused click changes nothing");
+        // An index that is both current and out of range — a `current` the client received
+        // before the levels. Java's first test (:73) wins and nothing happens at all; the
+        // port names the bound. Neither sends a message and neither moves `current`.
+        let mut stale = Levels::new(vec![Level::new(4, 30)], 5);
+        assert_eq!(stale.mine(5), Err(Refusal::LevelOutOfRange { row: 5, levels: 1 }));
+        assert_eq!(stale.current(), 5);
     }
 
     #[test]
@@ -412,6 +437,9 @@ mod tests {
             Err(Refusal::WorkOrderExists { level: 30 }),
             "the refusal names the depth the player sees, not the stored one"
         );
+        // Java would send anyway: `repairClicked` (:58-63) ignores the button state and
+        // `repairLevel` (:266-282) does not look for an existing order either. Refusing is
+        // this port's policy, and this assertion is here so the difference stays visible.
         assert_eq!(levels.repair(0, &orders), Ok(Notice::RepairEnqueued));
         assert_eq!(
             levels.row(1, &orders).expect("row").may_repair,

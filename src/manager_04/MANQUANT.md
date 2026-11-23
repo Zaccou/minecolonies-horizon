@@ -202,6 +202,16 @@ effacer. Le refus vient **avant** toute écriture : `remove` sur un id inconnu n
 **Ce que ça coûte.** Un ordre de travail peut rester accroché à un citoyen mort jusqu'à ce que
 l'appelant fasse le nettoyage — Java le fait dans la foulée.
 
+**Et le paquet « ce citoyen est parti » n'est pas envoyé non plus.** `removeCivilian` prévient chaque
+abonné proche avant de recompter (`CitizenManager.java:399-402`,
+`Network.sendToPlayer(new ColonyViewRemoveCitizenMessage(colony, id), player)`). La charge utile est
+portée (`crate::network::views::ColonyViewRemoveCitizen`) et la liste des destinataires aussi
+([`subscribers::Subscribers::close`]); ce qui manque est le lien entre les deux : le port rend un
+[`citizens::Departure`] et n'écrit aucun paquet. Un client qui affiche la liste des citoyens garde donc
+le mort jusqu'au prochain envoi complet. **La sortie** n'est pas une primitive d'hôte : c'est un appel
+de l'appelant, `for player in subscribers.close() { send(ColonyViewRemoveCitizen { … }) }`, dès qu'il lit
+le `Departure`.
+
 ---
 
 ## 12. Les cinq familles que le gestionnaire de colis appelle sont d'autres gestionnaires
@@ -218,6 +228,13 @@ manquait, et elle est là.
 
 **Ce que ça coûte.** Rien : l'appelant passe le même `Recipients` à ses propres gestionnaires.
 
+**Le bit par joueur, lui, n'est pas dans `Recipients`.** Java sérialise la charge utile **une fois** avec
+`!newSubscribers.isEmpty()` (`:208`) puis envoie à chacun avec `newSubscribers.contains(player)`
+(`:218`, `ColonyViewMessage.isNewSubscription`) : un même corps, deux sortes de destinataires.
+`Recipients::complete` porte le bit du corps ; le bit par joueur est `Subscribers::fresh().contains(&id)`
+au moment de l'envoi, et `fresh` n'est vidé qu'au `settle` — donc l'appelant l'a. Rien n'est perdu, mais
+un appelant qui ne lit que `Recipients` traite un ancien abonné comme un nouveau.
+
 ---
 
 ## 13. Le gestionnaire de colis ne garde pas la dernière heure de contact
@@ -229,3 +246,31 @@ manquait, et elle est là.
 `UPDATE_STATE_INTERVAL`, `TICKS_HOUR`, et le défaut qu'un compteur négatif devient zéro. Ce module
 ne le réécrit pas ; `Subscribers::watched()` fournit le seul bit que `Attendance::update` consomme
 (`importantColonyPlayers` non vide, `:144`).
+
+---
+
+## 14. Le compte des lits est dans un autre dossier, et il n'est pas fidèle sur deux points
+
+**Ce qui manque.** Deux règles de `calculateMaxCitizens` (`CitizenManager.java:429-452`) que
+`crate::building::behaviour::census` (`src/building/behaviour/amelioration.rs:205-237`) ne porte pas :
+
+* `:442-445` — une résidence dont le `HiringMode` est `LOCKED` compte **ses citoyens assignés**
+  (`module.getAssignedCitizen().size()`) au lieu de `module.getModuleMax()`. Le port compte toujours la
+  capacité : une maison verrouillée et vide ajoute donc ses lits vides au plafond.
+* `:437` — Java fait `potentialMax += module.getModuleMax() - assigned.size()` **sans borne** ; le port
+  écrit `(capacity - heads).max(0)`, puis `(counted.potential - counted.max).max(0)` dans
+  [`citizens::Manager::recalculate`]. Un bâtiment sur-rempli ne peut donc pas rendre `potential` inférieur
+  à `max`, là où Java le ferait.
+
+**D'où ça vient.** Le fichier est `src/building/behaviour/amelioration.rs`, qui appartient au dossier
+`building` et pas à celui-ci ; son `HiringMode` vit dans `crate::ui::action` (`HiringMode::Locked`), et
+`census` ne le lit pas.
+
+**Ce que fait le port.** Rien, et c'est écrit ici plutôt que corrigé ailleurs : `citizens.rs` se raccorde
+à `census` et n'en réécrit pas une deuxième version (règle 6 du brief).
+
+**Ce que ça coûte.** `getMaxCitizens()` peut répondre **plus** que Java pour une colonie qui a verrouillé
+une résidence, et le `else` de `:453-458` peut décider d'un changement que Java ne verrait pas.
+
+**La sortie.** Un champ `hiring_mode: HiringMode` sur le module « living » de `crate::building`, lu par
+`census`, et la suppression des deux `.max(0)`.

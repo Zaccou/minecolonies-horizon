@@ -2,12 +2,8 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
-    "P": {
-      "item": "minecolonies:compost"
-    },
-    "X": {
-      "item": "minecraft:dirt"
-    }
+    "P": "minecolonies:compost",
+    "X": "minecraft:dirt"
   },
   "pattern": [
     "XXX",
@@ -15,7 +11,7 @@
     "XXX"
   ],
   "result": {
-    "item": "minecolonies:composted_dirt"
+    "id": "minecolonies:composted_dirt"
   },
   "show_notification": true
 }

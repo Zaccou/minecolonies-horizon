@@ -134,12 +134,48 @@ pour le jour où la condition changerait.
 ## 7. Ce que le port ne modélise pas, volontairement
 
 - **L'état visible et les métadonnées de rendu** (`setVisibleStatus(GARDENING)` `:221`,
-  `setRenderMetadata(RENDER_META_FLOWERS)` `:135-142`) : cosmétique, aucune décision n'en
+  `setRenderMetadata(RENDER_META_FLOWERS)` `:139-144`) : cosmétique, aucune décision n'en
   dépend.
-- **Les statistiques** (`StatsUtil.trackStatByName(FLOWERS_PICKED, …)` `:279-282`) et
-  l'expérience (`addExperience(XP_PER_FLOWER)` `:277`) : rendues comme un champ de
-  `AgriWork::Harvest { experience }`, appliquées par l'appelant.
+- **Les statistiques** (`StatsUtil.trackStatByName(FLOWERS_PICKED, …)` `:279-282`) : il
+  n'existe aucun `StatsUtil` dans le port, et `getFlowerDropAtPos` (`:401-415`) demande les
+  drops du bloc **avant** la casse, ce qu'une décision sans monde ne peut pas calculer.
+  L'expérience, elle, est rendue : `AgriWork::Harvest { experience }` porte
+  `XP_PER_BLOCK + XP_PER_FLOWER` (`AbstractEntityAIInteract.java:234`,
+  `EntityAIWorkFlorist.java:277`).
+- **La saturation** (`worker.decreaseSaturationForContinuousAction()`, `:246`, `:285`) :
+  aucune saturation n'existe dans `WorldFacts` ; elle est comptée côté citoyen
+  (`EntityCitizen.decreaseSaturationForContinuousAction`, `SATURATION_DECREASE_FACTOR`
+  `0.02`, `CitizenConstants.java:141`).
 - **Le son** (`playNeedRodSound`, `playCaughtFishSound` côté pêcheur) : cosmétique.
 - **La recherche d'eau et de terre** (`searchWater` `EntityAIWorkFisherman.java:383-396`,
   `PathJobFindWater`) : déjà portée comme faits et décisions par
   `crate::ai_gather::fisherman` (`find_water`, `set_random_water`).
+
+---
+
+## 8. Deux comportements de Java que le port ne peut pas reproduire tel quel
+
+### 8.1 `building.getFlowerToGrow()` est appelé deux fois par `compost`
+
+**Ce que fait Java.** `compost` teste la nullité d'un tirage (`:231`) puis en **retire un
+second** pour l'argument du bloc (`:236`). `BuildingFlorist.getFlowerToGrow()`
+(`:149-157`) tire une fleur au hasard dans la liste des plantables du niveau à chaque
+appel : la fleur testée n'est donc pas forcément celle plantée.
+
+**Ce que fait le port.** Une seule valeur (`FloristFacts::flower_to_grow`), donc la fleur
+testée et la fleur plantée coïncident toujours. Reproduire le double tirage demanderait
+deux faits et rendrait la décision non rejouable — c'est le contraire du but de ce module.
+
+**Coût.** Un tick sur des millions plante une fleur différente de celle du tirage de
+contrôle. Sans effet observable en jeu : les deux passent le même filtre de niveau.
+
+### 8.2 `holdEfficientTool` est surchargé par le fleuriste
+
+**Ce que fait Java.** `EntityAIWorkFlorist.holdEfficientTool` (`:290-299`) rend `true`
+quand `getMostEfficientTool` répond `NO_TOOL` : le fleuriste ne va pas chercher d'outil
+pour casser une fleur, il la casse à main nue après le délai de `getBlockMiningTime`.
+
+**Ce que fait le port.** Il ne modélise aucun port d'outil : `mineBlock` est une réponse
+(`GoalAnswers::mined`) et `mining_time` (`:336-340`) donne le délai. La surcharge n'a donc
+rien à surcharger — mais un appelant qui déciderait « pas d'outil efficace, donc pas de
+casse » contredirait cette ligne, et c'est écrit ici pour qu'il ne le fasse pas.

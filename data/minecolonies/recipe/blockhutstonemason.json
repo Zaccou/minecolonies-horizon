@@ -2,15 +2,9 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
-    "B": {
-      "item": "minecraft:stone_bricks"
-    },
-    "T": {
-      "item": "structurize:sceptergold"
-    },
-    "X": {
-      "tag": "minecraft:planks"
-    }
+    "B": "minecraft:stone_bricks",
+    "T": "structurize:sceptergold",
+    "X": "#minecraft:planks"
   },
   "pattern": [
     "XTX",
@@ -18,7 +12,7 @@
     "XXX"
   ],
   "result": {
-    "item": "minecolonies:blockhutstonemason"
+    "id": "minecolonies:blockhutstonemason"
   },
   "show_notification": true
 }

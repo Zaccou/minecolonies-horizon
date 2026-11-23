@@ -1,12 +1,12 @@
 //! Taking a hut away: what comes back, what is destroyed, and what is left to
 //! clean up.
 //!
-//! Java reference: `core/colony/buildings/AbstractBuilding.java:389-441`
-//! (`destroy`, which runs the three steps in order), `:418-441` (`onDestroyed`),
+//! Java reference: `core/colony/buildings/AbstractBuilding.java:400-433`
+//! (`destroy`, which runs the three steps in order), `:418-433` (`onDestroyed`),
 //! `:832-871` (`requestRemoval` and `pickUp`), `:884-897` (`deconstruct`, the
 //! block-by-block emptying) and `:523-527` (`canDeconstruct`), plus
-//! `managers/RegisteredStructureManager.java:620-689` (`removeBuilding`) and
-//! `core/blocks/huts/BlockHutBarracksTower.java:88-92` (the one kind that refuses
+//! `managers/RegisteredStructureManager.java:623-681` (`removeBuilding`) and
+//! `core/colony/buildings/workerbuildings/BuildingBarracksTower.java:88-92` (the one kind that refuses
 //! to be deconstructed).
 //!
 //! **Three answers, and the brief asks for exactly these three.**
@@ -17,7 +17,7 @@
 //! | what is destroyed | the blocks of [`Removal::plot`], the record, and every child hut, recursively |
 //! | what is left to clean | [`Cleanup`], in Java's order: the claim, the tape, the modules, the citizens, the requests, the data store |
 //!
-//! **The order is `destroy`'s own** (`AbstractBuilding.java:389-411`): the
+//! **The order is `destroy`'s own** (`AbstractBuilding.java:400-433`): the
 //! building is un-dressed first (`onDestroyed` — unclaim, tape, modules), then it
 //! leaves the colony's map (`removeBuilding` — the record, the side list, the
 //! citizens, the requests, the citizen ceiling), then its request data store, and
@@ -47,18 +47,18 @@ use super::{Refusal, max_level};
 
 /// The hut block's registry path for a kind: `minecolonies:blockhutbuilder`.
 ///
-/// Java takes the block off the world (`AbstractBuilding.java:851`: `new
+/// Java takes the block off the world (`AbstractBuilding.java:839`: `new
 /// ItemStack(world.getBlockState(getPosition()).getBlock(), 1)`), so the name is
 /// the **block**'s, not the building's — and the two disagree five times:
 ///
 /// | Kind | Block | Where |
 /// | --- | --- | --- |
 /// | residence | `blockhutcitizen` | `BlockHutCitizen.java:21-24` |
-/// | postbox | `blockpostbox` | `BlockPostBox` (`:63`) |
-/// | stash | `blockstash` | `BlockStash` |
+/// | postbox | `blockpostbox` | `BlockPostBox.java:29-33` |
+/// | stash | `blockstash` | `BlockStash.java:43-46` |
 /// | simplequarry | `simplequarry` | `SimpleQuarry.java:21-24` |
 /// | mediumquarry | `mediumquarry` | `MediumQuarry.java:21-24` |
-/// | every other kind | `blockhut<name>` | `AbstractBlockHut.getHutName` |
+/// | every other kind | `blockhut<name>` | `getHutName` is abstract at `AbstractColonyBlock.java:136` and overridden per block, e.g. `BlockHutBuilder.java:21-24` |
 ///
 /// The quarries are the odd ones: they return `ModBuildings.SIMPLE_QUARRY_ID`
 /// itself, so their block is `minecolonies:simplequarry` and not
@@ -77,10 +77,15 @@ pub fn hut_block(kind: Kind) -> String {
 }
 
 /// The two tags `pickUp` writes on the block it gives back
-/// (`AbstractBuilding.java:850-853`): the colony the hut belonged to, and the
+/// (`AbstractBuilding.java:839-843`): the colony the hut belonged to and the
 /// level it had — so a hut placed back into a colony keeps its level instead of
 /// starting at one.
-pub const KEY_COLONY: &str = "colonyID";
+///
+/// The keys are Java's own: `TAG_COLONY_ID` is the string **`colony`**
+/// (`api/util/constant/NbtTagConstants.java:61`) and `TAG_OTHER_LEVEL` is
+/// `otherLevel` (`:77`). The first one is not `colonyID`, which is what this
+/// file said before the audit; a tag read back by that name would find nothing.
+pub const KEY_COLONY: &str = "colony";
 pub const KEY_LEVEL: &str = "otherLevel";
 
 /// The kind a hut **block** names, which is the reverse of [`hut_block`] and not
@@ -110,19 +115,19 @@ pub fn kind_of_block(block: &str) -> Option<Kind> {
 pub struct Pickup {
     /// [`hut_block`].
     pub item: String,
-    /// `TAG_COLONY_ID` (`:851`).
+    /// `TAG_COLONY_ID` (`:841`).
     pub colony: i32,
-    /// `TAG_OTHER_LEVEL` (`:852`).
+    /// `TAG_OTHER_LEVEL` (`:842`).
     pub level: i32,
 }
 
 /// The ring of blocks the construction tape occupies, which is what
 /// `ConstructionTapeHelper.removeConstructionTape` walks
-/// (`core/entity/ai/workers/util/ConstructionTapeHelper.java:66-70` and its two
-/// loops).
+/// (`core/entity/ai/workers/util/ConstructionTapeHelper.java:192-202` and its
+/// four side loops).
 ///
 /// The box is the building's corners **grown by one in x and z** and by five
-/// below and one above in y (`:66-71`): the tape stands outside the schematic's
+/// below and one above in y (`:194`, `:201-202`): the tape stands outside the schematic's
 /// footprint and reaches down a slope. It is a ring, not a volume — the middle is
 /// the building — but a ring is exactly what a removal has to sweep, and its two
 /// corners are what a caller needs to name the sweep.
@@ -173,20 +178,20 @@ pub enum Cleanup {
     /// (`AbstractAssignedCitizenModule.java:80-87`) and a tavern's visitors go
     /// home (`TavernBuildingModule.java:306-312`).
     ReleaseModules,
-    /// The record leaves the colony's list (`RegisteredStructureManager.java:625-644`).
+    /// The record leaves the colony's list (`RegisteredStructureManager.java:625-636`).
     DropRecord { at: [i32; 3] },
     /// The side list it was in is cleared (`:646-656`).
     DropSideList { at: [i32; 3] },
     /// Each citizen is told the hut is gone — its job, its bed and its requests
-    /// (`:662-666`).
+    /// (`:663-667`).
     FreeCitizens,
     /// Every request the hut had is cancelled (`:666`, `:675-676`).
     CancelRequests,
-    /// The colony's citizen ceiling is counted again (`:679`).
+    /// The colony's citizen ceiling is counted again (`:678`).
     RecountCitizens,
     /// The hut's request data store is dropped (`AbstractBuilding.java:401`).
     DropDataStore { at: [i32; 3] },
-    /// A child hut is destroyed the same way, recursively (`:405-411`).
+    /// A child hut is destroyed the same way, recursively (`:407-414`).
     DestroyChild { at: [i32; 3] },
 }
 
@@ -204,7 +209,7 @@ pub struct Removal {
     /// fact of the kind — see [`pickup`] for the first and [`Refusal::InventoryFull`]
     /// for the second.
     pub pickup: Pickup,
-    /// The huts nested in this one, which go with it (`AbstractBuilding.java:405-411`).
+    /// The huts nested in this one, which go with it (`AbstractBuilding.java:407-414`).
     pub children: Vec<[i32; 3]>,
     /// The steps after the blocks, in `destroy`'s order.
     pub cleanup: Vec<Cleanup>,
@@ -309,7 +314,7 @@ pub fn plan(standing: &Standing, at: [i32; 3], plot: Footprint) -> Result<Remova
     cleanup.push(Cleanup::RemoveTape(Tape::around(plot)));
     // 3. The modules let their citizens go (`:432`).
     cleanup.push(Cleanup::ReleaseModules);
-    // 4-5. The record and its side list (`RegisteredStructureManager.java:625-656`).
+    // 4-5. The record and its side list (`RegisteredStructureManager.java:625-660`).
     cleanup.push(Cleanup::DropRecord { at });
     if super::pose::SideList::of(kind).is_some() {
         cleanup.push(Cleanup::DropSideList { at });
@@ -320,7 +325,7 @@ pub fn plan(standing: &Standing, at: [i32; 3], plot: Footprint) -> Result<Remova
     cleanup.push(Cleanup::RecountCitizens);
     // 9. The data store (`AbstractBuilding.java:401`).
     cleanup.push(Cleanup::DropDataStore { at });
-    // 10. Every child, in the order they were found (`:405-411`).
+    // 10. Every child, in the order they were found (`:407-414`).
     for child in &children {
         cleanup.push(Cleanup::DestroyChild { at: *child });
     }
@@ -342,7 +347,7 @@ pub fn plan(standing: &Standing, at: [i32; 3], plot: Footprint) -> Result<Remova
 }
 
 /// The pickup a player would get, and the one rule that refuses it: a hut nested
-/// in another one cannot be taken back (`AbstractBuilding.java:845-849`,
+/// in another one cannot be taken back (`AbstractBuilding.java:833-836`,
 /// `WARNING_BUILDING_PICKUP_DENIED`).
 ///
 /// The other refusal, "the player has no room", needs an inventory and therefore a
@@ -380,7 +385,7 @@ pub fn demolish(colony: &mut Colony, removal: &Removal) -> Result<usize, Refusal
 
 /// The level a picked-up hut comes back at, which is the level it had — capped by
 /// its kind's ceiling, because a `/data` edited record is not a level a hut can be
-/// placed at (`AbstractBuilding.java:852` writes what it finds).
+/// placed at (`AbstractBuilding.java:842` writes what it finds).
 pub fn restored_level(pickup: &Pickup, kind: Kind) -> i32 {
     pickup.level.clamp(0, max_level(kind))
 }
@@ -532,7 +537,7 @@ mod tests {
         assert_eq!(
             pickup(&standing, TOWER_A, 7),
             Err(Refusal::NestedPickup { at: TOWER_A }),
-            "AbstractBuilding.java:845-849"
+            "AbstractBuilding.java:833-836"
         );
         assert_eq!(
             pickup(&standing, [1, 2, 3], 7),
@@ -579,7 +584,7 @@ mod tests {
                 "destroy_child",
                 "destroy_child",
             ],
-            "AbstractBuilding.java:389-411 then RegisteredStructureManager.java:662-679"
+            "AbstractBuilding.java:400-433 then RegisteredStructureManager.java:663-678"
         );
         assert_eq!(
             removal.children,

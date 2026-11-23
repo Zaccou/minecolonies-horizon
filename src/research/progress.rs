@@ -5,13 +5,19 @@
 //! serialisers `LocalResearchFactory.java:42-70` and
 //! `LocalResearchTree.java:344-357`.
 //!
-//! **A record is four numbers and two names.** `LocalResearchFactory.serialize`
+//! **A record is three numbers and two names.** `LocalResearchFactory.serialize`
 //! writes `state` (the enum's ordinal), `id`, `branch`, `progress` and `depth`
-//! (`:49-53`); the records are a list under `researchTree`
-//! (`LocalResearchTree.java:344-357`, `TAG_RESEARCH_TREE` in
-//! `ResearchConstants.java:21`). [`Progress`] keeps exactly that, and
-//! [`Progress::to_compound`] writes it back tag for tag so an existing save reads
-//! and a written one could be read by Java.
+//! (`:49-53`) — three `int`s (`state`, `progress`, `depth`) and two strings. The
+//! records are a list under `researchTree` (`LocalResearchTree.java:344-356`,
+//! `TAG_RESEARCH_TREE` in `ResearchConstants.java:20`), and **every element is an
+//! envelope**: `StandardFactoryController.serialize` puts a short factory id
+//! under `NType` and the record under `Data` (`:262-271`), with
+//! `LOCAL_RESEARCH_ID` = 29 (`SerializationIdentifierConstants.java:37`).
+//! [`Progress`] keeps the five fields and [`Progress::to_compound`] writes the
+//! envelope and the `minecolonies:` namespaces back, which is what makes a save
+//! written here readable by Java and a Java save readable here — without the
+//! namespace, `hasResearch` answers false on the next load and every finished
+//! research is silently lost.
 //!
 //! **Three sets, which Java keeps as three.** `researchTree` (branch → id →
 //! record), `inProgress` and `isComplete` are three views of the same records
@@ -51,7 +57,7 @@
 
 use std::collections::BTreeMap;
 
-use super::branch::Branch;
+use super::branch::{self, Branch};
 use super::cost::Buildings;
 use super::effect;
 use super::gate::{self, Refusal};
@@ -83,7 +89,7 @@ impl State {
 
     /// The state of an ordinal, or `None` for a number no `ResearchState` holds.
     /// Java indexes `ResearchState.values()[state]` and throws on a bad one
-    /// (`LocalResearchFactory.java:66`); [`Progress::from_compound`] drops the
+    /// (`LocalResearchFactory.java:69`); [`Progress::from_compound`] drops the
     /// record instead.
     pub fn from_ordinal(ordinal: i32) -> Option<State> {
         match ordinal {
@@ -127,14 +133,62 @@ pub struct Progress {
 }
 
 /// The compound key the records live under, `TAG_RESEARCH_TREE`
-/// (`api/research/util/ResearchConstants.java:21`).
+/// (`api/research/util/ResearchConstants.java:20`).
 pub const KEY_TREE: &str = "researchTree";
-/// The five record keys, `ResearchConstants.java:28-40` and `:48`.
+/// The five record keys, `ResearchConstants.java:31-33` and `:48-50`.
 pub const KEY_STATE: &str = "state";
 pub const KEY_ID: &str = "id";
 pub const KEY_BRANCH: &str = "branch";
 pub const KEY_PROGRESS: &str = "progress";
 pub const KEY_DEPTH: &str = "depth";
+/// The envelope every factory record travels in:
+/// `StandardFactoryController.serialize` writes a **short** factory id under
+/// `NType` (`:31`, `:267`) and the record itself under `Data` (`:30`, `:268`).
+pub const KEY_FACTORY: &str = "NType";
+pub const KEY_DATA: &str = "Data";
+/// `SerializationIdentifierConstants.LOCAL_RESEARCH_ID`
+/// (`api/util/constant/SerializationIdentifierConstants.java:37`).
+pub const TYPE_LOCAL_RESEARCH: i16 = 29;
+/// The mod id the tree's ids live in: a research is `minecolonies:civilian/keen`
+/// and its branch `minecolonies:civilian`, because both are
+/// `ResourceLocation.toString()` (`LocalResearchFactory.java:50-51`).
+pub const MOD_ID: &str = "minecolonies";
+
+/// The two halves of a resource location, `None` when the string is not one.
+fn split_namespace(resource: &str) -> (Option<&str>, &str) {
+    match resource.split_once(':') {
+        Some((namespace, path)) => (Some(namespace), path),
+        None => (None, resource),
+    }
+}
+
+/// A saved `id` and `branch` as this module keys them: the path alone.
+///
+/// Java writes both as full resource locations
+/// (`LocalResearchFactory.java:50-51`). A `minecolonies:` prefix is the mod's
+/// own and is dropped. A record whose **branch** namespace contains `minecraft`
+/// is re-keyed to the same path, which is `LocalResearchTree.readFromNBT`'s
+/// compat helper (`:371-378`: a research absent from the tree, in a `minecraft`
+/// branch, is rebuilt as `new ResourceLocation(MOD_ID, id.getPath())`); a
+/// branch string with no `:` is in `minecraft` by `ResourceLocation`'s default,
+/// exactly as Java reads it. Any other namespace is kept, so a record from a
+/// data pack that went away is still reported by [`Progress::unknown`] instead
+/// of quietly disappearing.
+fn normalise(id: &str, branch: &str) -> (String, String) {
+    let (id_namespace, id_path) = split_namespace(id);
+    let (branch_namespace, branch_path) = split_namespace(branch);
+    let legacy = branch_namespace.unwrap_or("minecraft").contains("minecraft");
+    let path_of = |namespace: Option<&str>, path: &str, whole: &str| -> String {
+        match namespace {
+            Some(namespace) if namespace == MOD_ID || legacy => path.to_string(),
+            _ => whole.to_string(),
+        }
+    };
+    (
+        path_of(id_namespace, id_path, id),
+        path_of(branch_namespace, branch_path, branch),
+    )
+}
 
 impl Progress {
     pub fn new() -> Progress {
@@ -174,9 +228,13 @@ impl Progress {
         self.records.is_empty()
     }
 
-    /// How many records a read refused, for a caller that wants to log it. Java
-    /// logs one line per unknown research when `researchDebugLog` is on
-    /// (`LocalResearchTree.java:382-390`).
+    /// How many records a read refused, for a caller that wants to log it.
+    ///
+    /// This has no Java counterpart: `LocalResearchFactory.deserialize` throws on
+    /// a malformed record (`:62-70`) rather than counting it. The other half —
+    /// a record that reads but names a research the tree no longer holds — is
+    /// [`Self::unknown`], and that one Java does warn about, per record, when
+    /// `researchDebugLog` is on (`LocalResearchTree.java:382-386`).
     pub fn dropped(&self) -> u32 {
         self.dropped
     }
@@ -190,7 +248,7 @@ impl Progress {
     }
 
     /// Every research in progress, sorted by id. Java's
-    /// `getResearchInProgress` (`:121-126`).
+    /// `getResearchInProgress` (`:125-128`).
     pub fn running(&self) -> impl Iterator<Item = &str> {
         self.records
             .iter()
@@ -218,9 +276,10 @@ impl Progress {
     }
 
     /// The depth-6 record a branch already holds, if any. Named for
-    /// `branchFinishedHighestLevel` (`LocalResearchTree.java:119-123`), which
+    /// `branchFinishedHighestLevel` (`LocalResearchTree.java:119-122`), which
     /// `canResearch` calls — but Java's set is filled by *adding* a depth-6
-    /// record (`:113-116`), so a running research closes the branch too.
+    /// record (`:112-115`), so a running research closes the branch too, and
+    /// emptied on a reset (`removeResearch`, `:307-310`).
     pub fn branch_ceiling(&self, branch: Branch) -> Option<&str> {
         self.records
             .iter()
@@ -283,7 +342,15 @@ impl Progress {
     }
 
     /// One study action on one research. `Ok(true)` when that action finished
-    /// it — `LocalResearch.research`'s own return value (`:56-75`).
+    /// it — `LocalResearch.research`'s own return value (`:56-73`).
+    ///
+    /// The target is the **record's** branch and depth, not the tree's current
+    /// reading: `LocalResearch.research` compares `progress` with
+    /// `getBranchData(this.branch).getBaseTime(this.depth)` (`:58-62`), and both
+    /// of those are fields of the record (`:19`, `:34`). A data pack that moves a
+    /// research to another depth therefore does not shorten a run already in
+    /// progress, which is the difference between a finished research and one the
+    /// player has to buy again.
     ///
     /// The caller chooses which research the action applies to; Java draws one
     /// at random from the ones in progress (`EntityAIWorkResearcher.java:86`),
@@ -308,7 +375,7 @@ impl Progress {
             });
         }
         local.progress = local.progress.saturating_add(1);
-        if local.progress >= research.ticks() {
+        if local.progress >= branch::ticks_of(&local.branch, local.depth) {
             local.state = State::Finished;
             effects.apply_research(research);
             return Ok(true);
@@ -356,31 +423,69 @@ impl Progress {
         effects
     }
 
-    /// The records as a compound: `{researchTree: [{state, id, branch, depth,
-    /// progress}, …]}`, tag for tag `LocalResearchFactory.serialize`'s layout.
+    /// The records as a compound Java can read back: one `{NType, Data}` element
+    /// per record, `Data` holding `{state, id, branch, depth, progress}` —
+    /// `LocalResearchTree.writeToNBT` builds the list under `researchTree`
+    /// (`:344-356`), `StandardFactoryController.serialize` wraps it
+    /// (`:262-271`) and `LocalResearchFactory.serialize` fills it (`:49-53`).
+    ///
+    /// `id` and `branch` are written with the [`MOD_ID`] namespace Java uses
+    /// (`LocalResearchFactory.java:50-51`), because the table here keys rows by
+    /// the path alone: a save written without it answers `hasResearch` false on
+    /// the next load, and every finished research is silently lost.
     pub fn to_compound(&self) -> Compound {
         let mut records = Vec::with_capacity(self.records.len());
         for (id, local) in &self.records {
-            records.push(Compound::from([
+            let data = Compound::from([
                 (KEY_STATE.into(), Tag::Int(local.state.ordinal())),
-                (KEY_ID.into(), Tag::String(id.as_str().into())),
-                (KEY_BRANCH.into(), Tag::String(local.branch.as_str().into())),
-                (KEY_PROGRESS.into(), Tag::Int(local.progress.min(i32::MAX as u32) as i32)),
+                (
+                    KEY_ID.into(),
+                    Tag::String(format!("{MOD_ID}:{id}").as_str().into()),
+                ),
+                (
+                    KEY_BRANCH.into(),
+                    Tag::String(format!("{MOD_ID}:{}", local.branch).as_str().into()),
+                ),
+                (
+                    KEY_PROGRESS.into(),
+                    Tag::Int(local.progress.min(i32::MAX as u32) as i32),
+                ),
                 (KEY_DEPTH.into(), Tag::Int(i32::from(local.depth))),
+            ]);
+            records.push(Compound::from([
+                (KEY_FACTORY.into(), Tag::Short(TYPE_LOCAL_RESEARCH)),
+                (KEY_DATA.into(), Tag::Compound(data)),
             ]));
         }
         Compound::from([(KEY_TREE.into(), nbt::compound_list(records))])
     }
 
-    /// Reads the records back. A record without an id, with a state no
-    /// `ResearchState` holds, or otherwise unreadable is **dropped and counted**
-    /// ([`Self::dropped`]): the save is wrong, not the tree, and one bad record
-    /// must not cost a colony every other research. Java throws on the state
-    /// ordinal (`LocalResearchFactory.java:66`) and only warns on a research it
-    /// no longer knows (`LocalResearchTree.java:382-390`).
+    /// Reads the records back, in the shape Java writes them: each element is
+    /// the `{NType, Data}` envelope of `StandardFactoryController` (`:262-271`)
+    /// and the five fields live in `Data`. A bare record — the port's own first
+    /// encoding, and what a hand-written `/data merge` looks like — is read as
+    /// its own `Data`, which is the tolerant side this module keeps.
+    ///
+    /// The ids come back namespaced, and Java's compat remap is applied:
+    /// `LocalResearchTree.readFromNBT` re-keys a record whose branch namespace
+    /// contains `minecraft` to `minecolonies:<path>` (`:368-388`), and that is
+    /// exactly what [`normalise`] does here. Every other unknown namespace
+    /// is kept as it is, so a record from a removed data pack stays visible
+    /// instead of vanishing.
+    ///
+    /// A record without an id, with a state no `ResearchState` holds, or
+    /// otherwise unreadable is **dropped and counted** ([`Self::dropped`]): the
+    /// save is wrong, not the tree, and one bad record must not cost a colony
+    /// every other research. Java throws on the state ordinal
+    /// (`LocalResearchFactory.java:69`) and only warns on a research it no
+    /// longer knows (`LocalResearchTree.java:382-386`).
     pub fn from_compound(data: &Compound) -> Progress {
         let mut progress = Progress::new();
-        for record in nbt::compounds(data, KEY_TREE) {
+        for element in nbt::compounds(data, KEY_TREE) {
+            let record = match element.get(&KEY_DATA.into()) {
+                Some(Tag::Compound(inner)) => inner,
+                _ => element,
+            };
             let (Some(id), Some(state), Some(branch)) = (
                 nbt::text(record, KEY_ID),
                 nbt::int(record, KEY_STATE).and_then(State::from_ordinal),
@@ -389,6 +494,11 @@ impl Progress {
                 progress.dropped += 1;
                 continue;
             };
+            let (id, branch) = normalise(&id, &branch);
+            if id.is_empty() {
+                progress.dropped += 1;
+                continue;
+            }
             let depth = nbt::int(record, KEY_DEPTH).unwrap_or(1).clamp(0, i32::from(MAX_DEPTH)) as u8;
             let progress_count = nbt::int(record, KEY_PROGRESS).unwrap_or(0).max(0) as u32;
             // A `NOT_STARTED` record is not a record: `addResearch` never writes
@@ -496,7 +606,7 @@ impl Effects {
         }
     }
 
-    /// Forgets every effect, `removeAllEffects` (`:57-60`).
+    /// Forgets every effect, `removeAllEffects` (`ResearchEffectManager.java:48-52`).
     pub fn clear(&mut self) {
         self.strengths.clear();
     }
@@ -808,21 +918,158 @@ mod tests {
         assert_eq!(rebuilt.len(), 2, "levelingmultiplier and blockhutlibrary");
     }
 
+    /// The five keys `LocalResearchFactory.serialize` writes (`:49-53`), inside
+    /// the `{NType, Data}` envelope `StandardFactoryController.serialize` puts
+    /// around every factory record (`:262-271`), with the ids namespaced as
+    /// `ResourceLocation.toString()` spells them (`:50-51`).
     #[test]
-    fn the_report_writes_the_five_keys_a_record_needs() {
+    fn the_report_writes_the_envelope_java_wraps_a_record_in() {
         let keen = row("civilian/keen");
         let mut progress = Progress::new();
         progress.record(&keen, State::InProgress, 40);
         let data = progress.to_compound();
         let records = nbt::compounds(&data, KEY_TREE);
         assert_eq!(records.len(), 1);
-        let record = records[0];
+        let element = records[0];
+        assert_eq!(element.len(), 2, "NType and Data");
+        assert_eq!(
+            nbt::int(element, KEY_FACTORY),
+            Some(i32::from(TYPE_LOCAL_RESEARCH)),
+            "LOCAL_RESEARCH_ID is 29, and it is a short"
+        );
+        let record = match element.get(&KEY_DATA.into()) {
+            Some(Tag::Compound(inner)) => inner.clone(),
+            other => panic!("Data is a compound, got {other:?}"),
+        };
         assert_eq!(record.len(), 5, "state, id, branch, progress, depth");
-        assert_eq!(nbt::int(record, KEY_STATE), Some(1));
-        assert_eq!(nbt::text(record, KEY_ID).as_deref(), Some("civilian/keen"));
-        assert_eq!(nbt::text(record, KEY_BRANCH).as_deref(), Some("civilian"));
-        assert_eq!(nbt::int(record, KEY_PROGRESS), Some(40));
-        assert_eq!(nbt::int(record, KEY_DEPTH), Some(1));
+        assert_eq!(nbt::int(&record, KEY_STATE), Some(1));
+        assert_eq!(
+            nbt::text(&record, KEY_ID).as_deref(),
+            Some("minecolonies:civilian/keen"),
+            "a bare `civilian/keen` answers hasResearch false on the next load"
+        );
+        assert_eq!(
+            nbt::text(&record, KEY_BRANCH).as_deref(),
+            Some("minecolonies:civilian")
+        );
+        assert_eq!(nbt::int(&record, KEY_PROGRESS), Some(40));
+        assert_eq!(nbt::int(&record, KEY_DEPTH), Some(1));
+    }
+
+    /// A save written by Java, key for key: the envelope, the namespaces, and a
+    /// record the tree knows. Before the envelope was read, every one of these
+    /// was dropped and the colony came back with no research at all.
+    #[test]
+    fn a_java_save_reads_its_envelope_and_its_namespaces() {
+        let keen = Compound::from([
+            (KEY_STATE.into(), Tag::Int(2)),
+            (
+                KEY_ID.into(),
+                Tag::String("minecolonies:civilian/keen".into()),
+            ),
+            (
+                KEY_BRANCH.into(),
+                Tag::String("minecolonies:civilian".into()),
+            ),
+            (KEY_PROGRESS.into(), Tag::Int(72)),
+            (KEY_DEPTH.into(), Tag::Int(1)),
+        ]);
+        let saved = Compound::from([(
+            KEY_TREE.into(),
+            nbt::compound_list(vec![Compound::from([
+                (KEY_FACTORY.into(), Tag::Short(29)),
+                (KEY_DATA.into(), Tag::Compound(keen)),
+            ])]),
+        )]);
+        let progress = Progress::from_compound(&saved);
+        assert_eq!(progress.dropped(), 0, "a Java record is not a broken one");
+        assert!(progress.is_finished("civilian/keen"));
+        assert_eq!(progress.state("civilian/keen"), State::Finished);
+        let tree = tree();
+        assert!(progress.unknown(&tree).is_empty());
+        assert_eq!(
+            progress.rebuild_effects(&tree).strength("blockhutlibrary"),
+            5.0,
+            "its effect comes back with it"
+        );
+    }
+
+    /// `readFromNBT`'s compat helper: a record the tree does not know, in a
+    /// branch whose namespace contains `minecraft`, is rebuilt as
+    /// `new ResourceLocation(MOD_ID, id.getPath())` (`LocalResearchTree.java:371-378`)
+    /// — the path is what survives a namespace move.
+    #[test]
+    fn a_minecraft_namespaced_record_is_remapped_to_the_mod_namespace() {
+        let old = Compound::from([
+            (KEY_STATE.into(), Tag::Int(2)),
+            (
+                KEY_ID.into(),
+                Tag::String("minecraft:civilian/keen".into()),
+            ),
+            (
+                KEY_BRANCH.into(),
+                Tag::String("minecraft:civilian".into()),
+            ),
+            (KEY_PROGRESS.into(), Tag::Int(72)),
+            (KEY_DEPTH.into(), Tag::Int(1)),
+        ]);
+        let saved = Compound::from([(KEY_TREE.into(), nbt::compound_list(vec![old]))]);
+        let progress = Progress::from_compound(&saved);
+        assert!(progress.is_finished("civilian/keen"), "re-keyed by its path");
+        assert_eq!(progress.dropped(), 0);
+    }
+
+    /// The other half of that rule: a namespace Java would *not* rewrite is kept
+    /// verbatim, so the record is still named instead of silently disappearing
+    /// (`LocalResearchTree.java:380-386` warns on exactly this case).
+    #[test]
+    fn a_foreign_namespace_is_kept_and_named() {
+        let foreign = Compound::from([
+            (KEY_STATE.into(), Tag::Int(2)),
+            (KEY_ID.into(), Tag::String("othermod:civilian/keen".into())),
+            (KEY_BRANCH.into(), Tag::String("othermod:civilian".into())),
+            (KEY_PROGRESS.into(), Tag::Int(5)),
+            (KEY_DEPTH.into(), Tag::Int(1)),
+        ]);
+        let saved = Compound::from([(KEY_TREE.into(), nbt::compound_list(vec![foreign]))]);
+        let progress = Progress::from_compound(&saved);
+        assert!(!progress.is_finished("civilian/keen"), "not re-keyed");
+        assert_eq!(
+            progress.unknown(&tree()),
+            vec!["othermod:civilian/keen"],
+            "kept, and reported as unknown rather than dropped"
+        );
+    }
+
+    /// A run in progress owes the time of the depth it **started** with.
+    /// `LocalResearch.research` compares against
+    /// `getBranchData(this.branch).getBaseTime(this.depth)` (`:58-62`), and both
+    /// are fields of the record (`:19`, `:34`) — so a save carrying depth 2 owes
+    /// 144 actions even if the table now says depth 1.
+    #[test]
+    fn a_running_research_owes_the_time_of_the_depth_it_started_with() {
+        let tree = tree();
+        assert_eq!(tree.get("civilian/keen").map(|row| row.depth), Some(1));
+        let started_at_two = Compound::from([
+            (KEY_STATE.into(), Tag::Int(1)),
+            (KEY_ID.into(), Tag::String("civilian/keen".into())),
+            (KEY_BRANCH.into(), Tag::String("civilian".into())),
+            (KEY_PROGRESS.into(), Tag::Int(71)),
+            (KEY_DEPTH.into(), Tag::Int(2)),
+        ]);
+        let saved = Compound::from([(
+            KEY_TREE.into(),
+            nbt::compound_list(vec![started_at_two]),
+        )]);
+        let mut progress = Progress::from_compound(&saved);
+        let mut effects = Effects::new();
+        assert_eq!(
+            progress.advance(&tree, "civilian/keen", &mut effects),
+            Ok(false),
+            "72 of 144: the tree's own depth-1 count must not finish it"
+        );
+        assert_eq!(progress.progress_of("civilian/keen"), 72);
+        assert!(!progress.is_finished("civilian/keen"));
     }
 
     #[test]

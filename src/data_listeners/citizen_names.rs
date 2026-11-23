@@ -2,24 +2,24 @@
 //! a name file can be unusable while looking fine.
 //!
 //! Java reference: `core/datalistener/CitizenNameListener.java` (89 lines) and
-//! `core/colony/CitizenData.java:626-690`, which is where the file is actually
+//! `core/colony/CitizenData.java:626-678`, which is where the file is actually
 //! consumed. 22 files ship, in `data/minecolonies/citizennames/`, and
 //! `default.json` is the one every colony falls back to
 //! (`Colony.java:1949`: `getOrDefault(nameStyle, get("default"))`).
 //!
 //! **The listener reads five fields and checks none of them.**
-//! `parts` is stored as-is (`CitizenNameListener.java:63`), the three arrays are
+//! `parts` is stored as-is (`CitizenNameListener.java:58`), the three arrays are
 //! copied, and `order` is the only value that can fail — `NameOrder.valueOf`
-//! throws on anything but `EASTERN`/`WESTERN` (`:64`), and the throw is caught by
+//! throws on anything but `EASTERN`/`WESTERN` (`:59`), and the throw is caught by
 //! the per-file `try` (`:84-87`), so a misspelled order costs exactly that file.
 //!
 //! **What the missing checks cost, measured downstream.**
 //!
 //! | Input | Java | Line |
 //! | --- | --- | --- |
-//! | `parts` is neither 2 nor 3 | silently a **one-word name**: the `else` branch keeps the first name only | `CitizenData.java:655-658` |
+//! | `parts` is neither 2 nor 3 | silently a **one-word name**: the `else` branch keeps the first name only | `CitizenData.java:660-662` |
 //! | an empty first-name or surname array | `rand.nextInt(0)` throws `IllegalArgumentException` on the first citizen | `:458-461` |
-//! | more citizens than the file can name | **infinite recursion**, no depth bound | `:660-670` |
+//! | more citizens than the file can name | **infinite recursion**, no depth bound | `:666-675` |
 //!
 //! The port refuses all three by name ([`Refusal`]) because the first is a typo
 //! that changes 22 files' worth of output, the second is a crash at spawn, and the
@@ -108,13 +108,13 @@ pub struct Row {
 // exhaustive: this port's own refusal set, closed on purpose
 pub enum Refusal {
     /// A field Java reads without a default is missing
-    /// (`CitizenNameListener.java:63-64`).
+    /// (`CitizenNameListener.java:58-59`).
     MissingField { id: &'static str, field: &'static str },
     /// `order` is neither `EASTERN` nor `WESTERN`
-    /// (`NameOrder.valueOf` throws, `:64`).
+    /// (`NameOrder.valueOf` throws, `:59`).
     UnknownOrder { id: &'static str, order: &'static str },
     /// `parts` outside 2..=3: Java silently produces a **one-word** name
-    /// (`CitizenData.java:655-658`).
+    /// (`CitizenData.java:660-662`).
     UnsupportedParts { id: &'static str, parts: i32 },
     /// An empty array: `rand.nextInt(0)` throws at the first citizen
     /// (`CitizenData.java:458-461`).
@@ -174,7 +174,7 @@ pub fn parse(id: &'static str, row: &Row) -> Result<NameFile, Refusal> {
 }
 
 /// Assembles one name, line for line with `CitizenData.generateName`
-/// (`:632-659`).
+/// (`:633-664`).
 ///
 /// The middle initial is the caller's: Java draws it (`:642`) and a wasm mod that
 /// drew its own could not be replayed.
@@ -190,7 +190,7 @@ pub fn compose(file: &NameFile, first: &str, initial: char, last: &str) -> Strin
 /// How many distinct names a file can produce — the bound Java does not have.
 ///
 /// `generateName` retries by recursion when a name is taken and stops only when the
-/// stack does (`:660-670`). This is `male·surnames + female·surnames`, times 26 when
+/// stack does (`:666-675`). This is `male·surnames + female·surnames`, times 26 when
 /// the middle initial is part of the name (`parts == 3` and `WESTERN`), which is
 /// exactly the set of strings [`compose`] can return.
 pub fn room_for(file: &NameFile) -> usize {
@@ -222,8 +222,13 @@ mod tests {
         let file = parse("names/japanese.json", &Row { order: Some("EASTERN"), ..row() })
             .expect("EASTERN is a valid order");
         assert_eq!(compose(&file, "Akira", 'Q', "Tanaka"), "Tanaka Akira");
-        // `parts` is ignored by the eastern branch, so 4 is not a refusal here.
-        assert_eq!(file.parts, 3);
+        // `CitizenData.java:645-649` branches on the order first, so the eastern
+        // branch never reads `parts`: a file declaring 4 is accepted, and `parts` is
+        // normalised to the only two values the western branch knows.
+        let four = parse("names/kuwaiti.json", &Row { order: Some("EASTERN"), parts: Some(4), ..row() })
+            .expect("the eastern branch ignores `parts`");
+        assert_eq!(compose(&four, "Akira", 'Q', "Tanaka"), "Tanaka Akira");
+        assert_eq!(four.parts, 3);
     }
 
     #[test]

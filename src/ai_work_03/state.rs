@@ -161,13 +161,21 @@ pub enum TradeRefusal {
     ResultSlotEmpty,
     /// Le slot d'entrée ne porte pas ce que la recette demande (`:293-296`).
     SmeltableNotEmpty,
-    /// `burning > 0 && burning >= getMaxUsableFurnaces()` (`:486-491`).
+    /// `burning > 0 && burning >= getMaxUsableFurnaces()` (`:486-491`) dans
+    /// `executeCraftingAction`, et `burningFurnaces > maxFurnaces` (`:362-365`) dans
+    /// `fillUpFurnace` : deux comparaisons voisines, deux sites, un seul nom. Les deux
+    /// rendent `getState()` à `:490` mais `START_WORKING` à `:364` — la ligne de l'appel
+    /// le dit, [`java`](Self::java) nomme les deux.
     AllFurnacesBusy,
-    /// Une entrée manque et la hutte n'en a pas : la recette est abandonnée
-    /// (`AbstractEntityAICrafting.java:497-499`).
+    /// Une entrée manque et la hutte n'en a pas : `fillUpFurnace` pose son
+    /// `needsCurrently` et part en cueillette (`:353-358`). Le cas « la hutte n'en a
+    /// pas du tout » qui abandonne la recette est `AbstractEntityAICrafting.java:497-499`,
+    /// et il appartient au crafter, pas à ce refus.
     NoSmeltableForTheHut,
-    /// Le plating `fillUpFurnace` n'a plus rien à faire avancer cette fois
-    /// (`:348-351`, `:373-376`) : la tâche est couverte par ce qui cuit déjà.
+    /// Le chemin de `fillUpFurnace` n'a plus rien à faire avancer cette fois
+    /// (`:348-351`) : la tâche est couverte par ce qui cuit déjà. Java re-teste la même
+    /// quantité après la marche (`:372-376`), ce que le port ne refait pas — les faits ne
+    /// changent pas dans un tick, donc la seconde réponse est la première.
     AlreadySmelting,
 }
 
@@ -185,8 +193,10 @@ impl TradeRefusal {
             TradeRefusal::NotAtFurnace => "AbstractEntityAIRequestSmelter.java:241-244",
             TradeRefusal::ResultSlotEmpty => "AbstractEntityAIRequestSmelter.java:235",
             TradeRefusal::SmeltableNotEmpty => "AbstractEntityAIRequestSmelter.java:293-296",
-            TradeRefusal::AllFurnacesBusy => "AbstractEntityAIRequestSmelter.java:486-491",
-            TradeRefusal::NoSmeltableForTheHut => "AbstractEntityAICrafting.java:497-499",
+            TradeRefusal::AllFurnacesBusy => {
+                "AbstractEntityAIRequestSmelter.java:486-491, :362-365"
+            }
+            TradeRefusal::NoSmeltableForTheHut => "AbstractEntityAIRequestSmelter.java:353-358",
             TradeRefusal::AlreadySmelting => "AbstractEntityAIRequestSmelter.java:348-351",
         }
     }
@@ -284,12 +294,15 @@ pub enum TradeAction {
         /// `targetCount` (`:346`).
         count: u32,
     },
-    /// `FurnaceBlockEntity.serverTick(...)` appelé `ticks` fois sur un four qui brûle
-    /// (`:131-137`) : l'accélération par la compétence secondaire.
-    Accelerate {
-        /// Le four.
-        at: Pos,
-        /// `(secondaire / 10) * 2` (`:122`).
+    /// La boucle de `accelerateFurnaces` (`:124-140`) : **tous** les fours chargés et
+    /// allumés de la hutte reçoivent `ticks` ticks de four dans la même passe. Java les
+    /// parcourt d'une seule boucle ; `Scene` ne portant qu'une action par tick, une
+    /// action par four en perdrait tous sauf le premier.
+    AccelerateFurnaces {
+        /// Les fours chargés et allumés, dans l'ordre de la hutte (`:124`, `:126`).
+        furnaces: Vec<Pos>,
+        /// `(secondaire / 10) * 2` (`:122`). L'appelant refait le test `isLit` à chaque
+        /// tick, comme la boucle interne de `:131-137`.
         ticks: u32,
     },
     /// `building.getModule(FURNACE).removeFromFurnaces(pos)` (`:597`) : la position
@@ -310,13 +323,17 @@ impl TradeAction {
             TradeAction::TransferSmeltable { .. } => "AbstractEntityAIRequestSmelter.java:413-418",
             TradeAction::RequestFuel { .. } => "AbstractEntityAIRequestSmelter.java:111",
             TradeAction::RequestSmeltable { .. } => "AbstractEntityAIRequestSmelter.java:355-357",
-            TradeAction::Accelerate { .. } => "AbstractEntityAIRequestSmelter.java:131-137",
+            TradeAction::AccelerateFurnaces { .. } => {
+                "AbstractEntityAIRequestSmelter.java:124-140"
+            }
             TradeAction::ForgetFurnace(_) => "AbstractEntityAIRequestSmelter.java:597",
             TradeAction::HitFurnace(_) => "AbstractEntityAIRequestSmelter.java:412",
         }
     }
 
-    /// Le four que cette action vise, s'il y en a un.
+    /// Le four que cette action vise, `None` quand elle n'en vise aucun — ou quand elle
+    /// en vise plusieurs ([`TradeAction::AccelerateFurnaces`]), auquel cas `furnaces`
+    /// porte la liste.
     pub fn at(&self) -> Option<Pos> {
         match self {
             TradeAction::WalkToFurnace(at)
@@ -324,10 +341,11 @@ impl TradeAction {
             | TradeAction::ExtractUnrelated { at, .. }
             | TradeAction::TransferFuel { at, .. }
             | TradeAction::TransferSmeltable { at, .. }
-            | TradeAction::Accelerate { at, .. }
             | TradeAction::ForgetFurnace(at)
             | TradeAction::HitFurnace(at) => Some(*at),
-            TradeAction::RequestFuel { .. } | TradeAction::RequestSmeltable { .. } => None,
+            TradeAction::RequestFuel { .. }
+            | TradeAction::RequestSmeltable { .. }
+            | TradeAction::AccelerateFurnaces { .. } => None,
         }
     }
 }
@@ -533,7 +551,6 @@ mod tests {
             },
             TradeAction::TransferFuel { at, count: 64 },
             TradeAction::TransferSmeltable { at, count: 7 },
-            TradeAction::Accelerate { at, ticks: 4 },
             TradeAction::ForgetFurnace(at),
             TradeAction::HitFurnace(at),
         ];
@@ -541,8 +558,18 @@ mod tests {
             assert_eq!(action.at(), Some(at), "{action:?}");
             assert!(action.java().contains(".java:"), "{action:?}");
         }
-        // The two request actions target no furnace: they ask the hut or the colony.
-        assert_eq!(TradeAction::RequestFuel { fuels: Vec::new(), size: 64, min: 1 }.at(), None);
+        // The two request actions target no furnace, and neither does the acceleration:
+        // it carries a list, because Java's loop (`:124-140`) visits every furnace in one
+        // pass.
+        assert_eq!(
+            TradeAction::RequestFuel {
+                fuels: Vec::new(),
+                size: 64,
+                min: 1
+            }
+            .at(),
+            None
+        );
         assert_eq!(
             TradeAction::RequestSmeltable {
                 key: NeedKey::plain("minecraft:sand"),
@@ -550,6 +577,15 @@ mod tests {
             }
             .at(),
             None
+        );
+        let accelerating = TradeAction::AccelerateFurnaces {
+            furnaces: vec![at, Pos::new(9, 64, 9)],
+            ticks: 4,
+        };
+        assert_eq!(accelerating.at(), None);
+        assert_eq!(
+            accelerating.java(),
+            "AbstractEntityAIRequestSmelter.java:124-140"
         );
     }
 }

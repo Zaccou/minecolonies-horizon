@@ -62,7 +62,7 @@
 //!   `crate::ai_build::delivery::DeliveryState` (livreur). Seuls les deux états du
 //!   cuisinier sont neufs.
 //! - **Les refus** : [`Refusal`] enveloppe les trois énumérations des voisins et n'ajoute
-//!   que les quatorze raisons du cuisinier et les deux erreurs d'appelant.
+//!   que les quatorze branches du cuisinier et les trois erreurs d'appelant.
 //! - **Les règles du four** : `crate::ai_work_04::smelter` — `fill_up_furnace`,
 //!   `retrieve_product`, `retrieve_used_fuel`, `check_if_able_to_smelt`,
 //!   `oven_to_retrieve_from`, `oven_to_retrieve_fuel_from`, `reached_max_to_keep`,

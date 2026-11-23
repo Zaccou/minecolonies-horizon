@@ -2,21 +2,13 @@
   "type": "minecraft:crafting_shapeless",
   "category": "misc",
   "ingredients": [
-    {
-      "item": "minecolonies:onion"
-    },
-    {
-      "item": "minecolonies:butternut_squash"
-    },
-    {
-      "item": "minecraft:bowl"
-    },
-    {
-      "item": "minecraft:bowl"
-    }
+    "minecolonies:onion",
+    "minecolonies:butternut_squash",
+    "minecraft:bowl",
+    "minecraft:bowl"
   ],
   "result": {
     "count": 2,
-    "item": "minecolonies:squash_soup"
+    "id": "minecolonies:squash_soup"
   }
 }

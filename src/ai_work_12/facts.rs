@@ -35,11 +35,21 @@ use super::undertaker::{
 
 // ------------------------------------------------------------------- enchanteur
 
-/// Un citoyen affecté au bâtiment que l'enchanteur draine.
+/// Un citoyen que `gatherAndDrain` peut drainer.
 ///
 /// Référence Java : `getModuleForJob().getAssignedEntities()`
-/// (`EntityAIWorkEnchanter.java:329-330`), `citizen.getCitizenData()`
-/// (`:349`) et `citizenToGatherFrom.getEntity().isPresent()` (`:354`).
+/// (`EntityAIWorkEnchanter.java:329-330`), `citizen.getCitizenData()` (`:349`) et
+/// `citizenToGatherFrom.getEntity().isPresent()` (`:354`).
+///
+/// **`getModuleForJob()`, c'est la hutte de l'enchanteur, pas la station drainée.**
+/// `getModuleForJob()` rend `(WorkerBuildingModule) job.getWorkModule()`
+/// (`AbstractEntityAIBasic.java:670-673`), et `AbstractJob.getWorkModule()`
+/// (`core/colony/jobs/AbstractJob.java:148-152`) est le module qui **emploie** le
+/// citoyen. Java prend donc le citoyen à drainer parmi les affectés de sa **propre**
+/// hutte, alors que la marche, elle, va à la station tirée (`:313-317`) : les deux
+/// positions ne sont pas la même. Le port garde la règle telle quelle et laisse
+/// l'appelant fournir exactement la liste que Java lirait ; savoir si MineColonies
+/// voulait l'autre bâtiment est `a verifier` (aucune ligne ne le dit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrainWorker {
     /// `AbstractEntityCitizen.getId()` : ce que la mémoire retient du choix.
@@ -75,11 +85,16 @@ pub struct EnchanterFacts {
     /// `wantInventoryDumped()` (`:135`). L'enchanteur ne l'écrase pas :
     /// `AbstractEntityAIBasic.wantInventoryDumped()` rend `false` (`:435-438`).
     pub want_inventory_dumped: bool,
-    /// `getPrimarySkillLevel()` (`:141`, `:213`) : la compétence du métier, brute.
+    /// `getPrimarySkillLevel()` (`:141`) : pour l'enchanteur, la compétence primaire est
+    /// `Skill.Mana` (`BuildingModules.java:606-607` :
+    /// `new CraftingWorkerBuildingModule(ModJobs.enchanter.get(), Skill.Mana,
+    /// Skill.Knowledge, false, (b) -> 1)`), brute `0..99`.
     pub primary_skill: i32,
-    /// `getSecondarySkillLevel()` (`:412`, `:420`) : la mana, brute `0..99`. Elle donne
-    /// `attempts = mana / 5` essais d'enchantement par drain (`:412`).
-    pub mana_level: i32,
+    /// `getSecondarySkillLevel()` (`:412`, `:420`) : pour l'enchanteur, la compétence
+    /// **secondaire** est `Skill.Knowledge` (`BuildingModules.java:606-607`), et **pas**
+    /// la mana — celle-ci est la primaire. Elle donne `attempts = secondaire / 5` essais
+    /// d'enchantement par drain (`:412`) et le niveau 2 au-dessus de 50 (`:420`).
+    pub secondary_skill: i32,
     /// `building.getBuildingLevel()` (`:141`, `:235`) : divise la durée d'un
     /// enchantement et multiplie l'exigence de mana.
     pub building_level: u8,
@@ -108,8 +123,17 @@ pub struct EnchanterFacts {
     /// (`:313`).
     pub drain_building_exists: bool,
     /// `walkToBuilding(buildingWorker)` (`:314`) : le citoyen est arrivé.
+    ///
+    /// **Un bâtiment absent compte comme « arrivé ».** `walkToBuilding(building)` rend
+    /// `true` quand son argument est nul (`AbstractEntityAIBasic.java:815-820`), donc
+    /// `:314-317` ne refuse pas sur un bâtiment disparu : c'est `:319-324` qui le voit
+    /// (`DrainBuildingGone`). Un appelant qui n'a pas trouvé le bâtiment doit donc poser
+    /// `at_drain_building: true`, sinon le refus rendu est `NotAtHut` et le drain attend
+    /// une station qui n'existe plus.
     pub at_drain_building: bool,
-    /// Les citoyens du bâtiment à drainer (`:329-330`).
+    /// Les citoyens que `getModuleForJob().getAssignedEntities()` rend (`:329-330`) : ceux
+    /// de la **hutte de l'enchanteur**, et non ceux de la station drainée (voir
+    /// [`DrainWorker`]).
     pub workers: Vec<DrainWorker>,
     /// **Pas un appel Java.** `random.nextInt(workers.size())` (`:337`).
     pub worker_draw: usize,
@@ -119,6 +143,11 @@ pub struct EnchanterFacts {
     /// `getFirstFulfillableRecipe(ItemStackUtils::isEmpty, 1, false) != null`
     /// (`:228`).
     pub enchant_recipe_available: bool,
+    /// `fullfillRecipeAndCopy(...) != null` (`:271-272`) : le butin de la recette existe.
+    /// Java n'applique la mana, les statistiques et l'action comptée que sous cette garde
+    /// (`:272-282`) ; sans butin il remet seulement `progressTicks` à zéro et rend `IDLE`
+    /// (`:285-287`).
+    pub loot_obtained: bool,
     /// `enchantmentLevel` du butin, c'est-à-dire ce que
     /// `incrementLevel(Skill.Mana, -enchantmentLevel)` retire (`:274-279`).
     pub enchant_mana_cost: i32,
@@ -358,9 +387,13 @@ pub struct HealerFacts {
     /// `walkToSafePos` / `walkToUnSafePos` sur la cible de l'état courant
     /// (`:256`, `:326`, `:405`, `:458`, `:488`).
     pub at_target: bool,
-    /// `getSecondarySkillLevel()` = `Skill.Mana` (`:515`) : le diviseur du tirage de
-    /// guérison gratuite.
-    pub mana_level: i32,
+    /// `getSecondarySkillLevel()` (`:515`) : le diviseur du tirage de guérison gratuite.
+    ///
+    /// Pour le guérisseur, la compétence **secondaire** est `Skill.Knowledge`, pas la mana
+    /// (`BuildingModules.java:481-483` :
+    /// `new HospitalAssignmentModule(ModJobs.healer.get(), Skill.Mana, Skill.Knowledge,
+    /// true, (b) -> 1)` — la mana est la primaire).
+    pub secondary_skill: i32,
     /// `building.getBuildingLevel()` (`:220`, `:228`, `:463`).
     pub building_level: u8,
     /// **Pas un appel Java.** `worker.getRandom().nextInt(60 * 60)` (`:515`).
@@ -434,9 +467,14 @@ pub struct UndertakerFacts {
     pub at_burial: bool,
     /// `module.buryCitizenHere(burialPos, worker)` (`:485`).
     pub bury_succeeds: bool,
-    /// `getPrimarySkillLevel()` (`:213`, `:343`, `:479`) : les points d'effort par geste.
+    /// `getPrimarySkillLevel()` (`:213`, `:479`) : les points d'effort par geste —
+    /// `Skill.Strength` (`BuildingModules.java:614-616` :
+    /// `new WorkerBuildingModule(ModJobs.undertaker.get(), Skill.Strength, Skill.Mana,
+    /// false, (b) -> 1)`).
     pub primary_skill: i32,
-    /// `getSecondarySkillLevel()` = `Skill.Mana` (`:343`, `:391`).
+    /// `getSecondarySkillLevel()` (`:343`, `:391`) : les points d'effort de la
+    /// résurrection et le second terme de la chance. Pour le croque-mort, la compétence
+    /// secondaire **est** `Skill.Mana` (`BuildingModules.java:614-616`).
     pub mana_level: i32,
     /// `building.getBuildingLevel()` (`:390`).
     pub building_level: u8,

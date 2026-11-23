@@ -12,7 +12,14 @@
 //! So the nine listeners run **first**, all of them, before anything else in the
 //! mod sees the new pack. Then [`Step::CompatLists`] rebuilds the three caches
 //! that need vanilla's tags (`:52-57`), then [`Step::Send`] ships five packets in a
-//! fixed order (`:68-73`).
+//! fixed order (`:69-73`).
+//!
+//! **Where the nine come from.** They are not discovered: `FMLEventHandler` adds
+//! exactly nine `SimpleJsonResourceReloadListener`s on `AddReloadListenerEvent`
+//! (`FMLEventHandler.java:46-57`), and the tenth class of the package that extends
+//! that base (`core/event/ColonyStoryListener.java`) is a story listener, not a data
+//! listener. [`REGISTERED`] is that list, so "the nine" is checkable against Java
+//! instead of being a count this module asserts about itself.
 //!
 //! **The one rule this file exists for.** `CrafterRecipeListener.apply` stores
 //! `recipe-template` files raw and parses them later
@@ -71,7 +78,7 @@ pub const COMPAT: &[&str] = &[
     "CustomRecipeManager.buildLootData (:57)",
 ];
 
-/// The five packets `sendPackets` sends, in its order (`:68-73`).
+/// The five packets `sendPackets` sends, in its order (`sends` at `:69-73`).
 ///
 /// Note which listeners are **not** in it: study items, recruitment costs and
 /// visitor data have no client copy, which is why three of the nine carry
@@ -82,6 +89,24 @@ pub const PACKETS: &[&str] = &[
     "IGlobalResearchTree (the tree)",
     "QuestJsonListener (the raw quest JSON)",
     "DiseasesListener (the parsed diseases)",
+];
+
+/// The nine listeners, in the order `FMLEventHandler` registers them
+/// (`FMLEventHandler.java:48-56`), which is neither the package order nor the
+/// packet order.
+///
+/// This is the Java side of [`super::LISTENERS`]: a listener missing here is a
+/// listener whose store stays whatever the previous pack left.
+pub const REGISTERED: &[&str] = &[
+    "CrafterRecipeListener",
+    "ResearchListener",
+    "CustomVisitorListener",
+    "CitizenNameListener",
+    "QuestJsonListener",
+    "ItemNbtListener",
+    "StudyItemListener",
+    "DiseasesListener",
+    "RecruitmentItemsListener",
 ];
 
 /// Whether `early` runs before `late`. Total on [`Step`], so the comparison is the
@@ -124,8 +149,13 @@ pub const POSTED_ON_RELOAD: &[Topic] = &[];
 /// `CustomRecipesReloadedEvent` is posted on **Forge's** bus from
 /// `CustomRecipeManager.handleCustomRecipeManagerMessage` (`:412`, the post is at
 /// `:438`) — the handler that reads the recipe manager off the network on the
-/// **client**. It fires when a client has received the table, not when a data pack
-/// has been read, so wiring it to a reload would announce the wrong moment.
+/// **client**. Its own javadoc says it fires "whenever data-packs are reloaded"
+/// (`CustomRecipesReloadedEvent.java:6-7`), and on a client that is true only
+/// indirectly: it announces that the table has **arrived**, one step after the
+/// listeners ran, and it does not fire at all for the single-player owner, whom
+/// `sendPackets` skips (`DataPackSyncEventHandler.java:99`). So it is not the
+/// listeners' moment, and a subscriber that took it for one would run before the
+/// recipes exist on a dedicated client and never in single player.
 pub const LOOKS_LIKE_RELOAD: (Topic, &str) = (
     Topic::CustomRecipesReloaded,
     "CustomRecipeManager.java:438 — client packet handler (:412), not apply",
@@ -153,7 +183,7 @@ mod tests {
     #[test]
     fn the_template_resolution_happens_after_the_listeners() {
         // `DataPackSyncEventHandler.java:56` is inside `discoverCompatLists`, which
-        // the reload branch calls at `:92`, after `JsonReloadListeners` (`:30-32`).
+        // the reload branch calls at `:93`, after `JsonReloadListeners` (`:30-32`).
         assert!(before(Step::Listeners, Step::CompatLists));
         assert_eq!(COMPAT[2], "CustomRecipeManager.resolveTemplates (:56)");
     }
@@ -173,6 +203,22 @@ mod tests {
             assert_eq!(complete_at(entry), Step::Listeners, "{class}");
             assert!(readable_immediately(entry), "{class}");
         }
+    }
+
+    #[test]
+    fn the_nine_registered_by_java_are_the_nine_of_the_table() {
+        // `FMLEventHandler.java:48-56` adds nine, in that order.
+        assert_eq!(REGISTERED.len(), 9);
+        assert_eq!(REGISTERED[0], "CrafterRecipeListener");
+        assert_eq!(REGISTERED[8], "RecruitmentItemsListener");
+        let mut declared: Vec<&str> = crate::data_listeners::LISTENERS
+            .iter()
+            .map(|entry| entry.class)
+            .collect();
+        let mut registered: Vec<&str> = REGISTERED.to_vec();
+        declared.sort_unstable();
+        registered.sort_unstable();
+        assert_eq!(registered, declared);
     }
 
     #[test]

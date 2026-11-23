@@ -185,3 +185,55 @@ recopier aurait donné deux tables à corriger à chaque fois.
 (mesuré dans `src/ai/MANQUANT.md` §1), donc `coin_a`, `coin_b` et `pick` sont des faits. `pick` est pris
 **modulo la taille de la liste** : un fait hors bornes ne doit pas faire paniquer la machine (test
 `an_out_of_range_pick_is_wrapped_not_panicked_on`).
+
+---
+
+## 11. « Le bloc est déjà là » : deux faits que l'appelant seul peut voir (audit du 18/11/2026)
+
+**Voulu.** La règle de `AbstractBlueprintIterator.iterateWithCondition` (`:105-114`) : après le prédicat
+de l'étage, un deuxième test jette la position si le monde porte **déjà** l'état du blueprint et que la
+position ne porte aucune entité. Java appelle alors `triggerSuccess(..., false)`, et ce `false` est
+`placement` : `BuildingStructureHandler.triggerSuccess` n'ajoute de l'XP et n'appelle
+`reduceNeededResources` que si c'est vrai (`:240-249`), et `StructurePlacer` n'atteint jamais
+`hasRequiredItems` pour cette position (`:352`). Donc **rien n'est posé, rien n'est demandé, rien n'est
+consommé**.
+
+**Ce qui existe.** `order::decide` répond maintenant `Skip::AlreadyPlaced` (`SkipPosition`), mais
+seulement à partir de deux booléens que le module ne sait pas calculer :
+
+- `StepFacts::world_matches_blueprint` = `IPlacementHandler.doesWorldStateMatchBlueprintState(info
+  .getBlockInfo(), worldPos, handler)` (`:109`, `StructurePlacer.java:342`). Cette méthode est
+  **déléguée au handler de placement**, et il y en a un par famille de blocs (`PlacementHandlers.java:
+  275`, `:321`, `:396`, `:441`, plus les portes et la substitution par tag). Rien dans le SDK ne lit un
+  état de blueprint ni ne le compare à un état du monde.
+- `StepFacts::entities_here` = `info.getEntities().length != 0` pour **cette** position (`:109`). Le
+  parseur de blueprint est hors de ce dépôt (voir §7) : ni `crate::structures` ni `host/` n'exposent les
+  entités d'une position. À ne pas confondre avec `StepFacts::blueprint_has_entities`, qui est le test
+  global du `SPAWN` (`:432`), pas celui de l'itérateur.
+
+**Fait à la place.** Les deux faits sont des `bool` fournis par l'appelant, et le choix de la règle (quels
+étages prennent le test, lesquels non : `CLEAR_WATER` balaie une couche, `REMOVE_WATER`/`REMOVE`
+appellent `setRemoving()`) est dans `order::goes_through_the_iterator`.
+
+**Coût.** Un appelant qui laisse `world_matches_blueprint` à `false` repose des blocs déjà présents et
+consomme un matériau de trop par position — exactement ce que Java évite. Le module ne peut pas le
+détecter à sa place.
+
+## 12. La consommation d'un matériau n'est pas décidée ici
+
+**Voulu.** `materials::reduced(count)` dit ce que devient une entrée quand une pose réussit : `count - 1`,
+ou `None` à zéro (`BuildingResourcesModule.java:290-293`).
+
+**Ce qui manque.** Java ne consomme **pas** dans deux cas, et aucun n'est un fait que ce module peut
+observer :
+
+- la position a été jetée par l'itérateur parce que le monde correspond déjà (§11) : `triggerSuccess(...,
+  false)` ne décrémente rien (`BuildingStructureHandler.java:240-249`) ;
+- le monde portait **le même bloc** que le blueprint sans données de tile-entity (`sameBlockInWorld`,
+  `StructurePlacer.java:249-254`) : la pose a bien lieu (un état différent, une orientation, un
+  tile-entity), mais `hasRequiredItems` n'est jamais appelé (`:352`) et `consume` est sauté (`:394-397`).
+
+**Fait à la place.** Rien dans le code : c'est écrit dans la doc de `materials::reduced` et l'appelant
+décide d'appeler ou non. Un `bool` de plus dans la signature aurait déplacé le problème, pas résolu :
+`sameBlockInWorld` demande l'état du monde **et** la présence de données de tile-entity, deux choses que
+`host/` ne donne pas.

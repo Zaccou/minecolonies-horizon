@@ -47,6 +47,8 @@
 
 use crate::ai::{Action, Machine, Transition};
 
+use super::materials::NeedKey;
+
 /// Where this file's rules come from, as one string a log line can print.
 pub const SOURCE: &str = "EntityAIWorkDeliveryman.java:113-124,:145-207,:215-276,:291-314,:327-466,\
 :468-552,:586-661 · JobDeliveryman.java:507-518";
@@ -122,13 +124,32 @@ pub enum Task {
 }
 
 /// One request the courier could collect on the way (`:483-511`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Java keeps them as whole `IRequest` objects and compares their stacks with
+/// `ItemStackUtils.compareItemStacksIgnoreStackSize` (`:491-500`), so the **item**
+/// is part of what the loop counts. Without it, two requests for different items to
+/// the same hut would cover each other's amounts.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Carry {
+    /// The identity of the requested stack, the half `:496` compares: same
+    /// destination is not same item.
+    pub key: NeedKey,
     /// `task.getRequest().getStack().getCount()`: how many the request wants.
     pub wanted: u32,
     /// `InventoryUtils.getItemCountInItemHandler(inv, matches(stack))`: how many the
     /// courier already holds of it.
     pub carried: u32,
+}
+
+impl Carry {
+    /// One request, for an item with no tag.
+    pub fn item(description_id: impl Into<String>, wanted: u32, carried: u32) -> Carry {
+        Carry {
+            key: NeedKey::plain(description_id),
+            wanted,
+            carried,
+        }
+    }
 }
 
 /// Everything the courier's AI reads.
@@ -328,8 +349,8 @@ pub enum Prepare {
     /// One stack came out of the source (`:537-541`) → `PREPARE_DELIVERY`, because
     /// there may be more.
     StillGathering,
-    /// Several requests share this source and one is covered (`:543-547`) →
-    /// `DELIVERY`.
+    /// Several requests share this source and the one to collect is not the first, so
+    /// the earlier ones are already in the backpack (`:543-547`) → `DELIVERY`.
     EnoughParallel,
     /// Nothing came out and there is only one request (`:549-551`) →
     /// `START_WORKING`, request finished as failed.
@@ -337,15 +358,19 @@ pub enum Prepare {
 }
 
 /// `prepareDelivery` (`:468-552`).
+///
+/// The two numbers `next_pickup` answers are not interchangeable: `:513` tests
+/// `parallelDeliveryCount` — the **rank of the request that stopped the loop**, not
+/// the size of the list — and `:543` re-tests the same value against `1`.
 pub fn prepare(facts: &DeliveryFacts) -> Prepare {
     if facts.task != Task::Delivery {
         return Prepare::WrongTask; // `:476-481`
     }
     let max = max_parallel_deliveries(facts.secondary_level);
-    match next_pickup(&facts.tasks, max) {
-        Ok(_) => {}
+    let found = match next_pickup(&facts.tasks, max) {
+        Ok(index) => index,
         Err(no_collect) => return Prepare::Deliver(no_collect), // `:513-516`
-    }
+    };
     if facts.unreachable {
         return Prepare::Unreachable; // `:518-524`
     }
@@ -358,8 +383,12 @@ pub fn prepare(facts: &DeliveryFacts) -> Prepare {
     if facts.still_gathering {
         return Prepare::StillGathering; // `:537-541`
     }
-    if facts.tasks.len() > 1 {
-        return Prepare::EnoughParallel; // `:543-547`
+    // `:543-547` — `parallelDeliveryCount > 1`: the request to collect is not the
+    // first of the list, so an earlier one is already in the backpack and this trip
+    // delivers it. A courier whose *first* request is the missing one lands on
+    // `:549-551` instead, because nothing was collected at all.
+    if found > 0 {
+        return Prepare::EnoughParallel;
     }
     Prepare::NothingThere // `:549-551`
 }
@@ -367,20 +396,30 @@ pub fn prepare(facts: &DeliveryFacts) -> Prepare {
 /// The loop of `:483-511`, as an answer: which request can still be collected, and
 /// how many the courier has counted so far.
 ///
-/// Java walks the same-destination list, keeps a running total of what the earlier
-/// requests already account for, and stops at the first request the backpack cannot
-/// cover (`totalCount < hasCount + count`). `Err` means "go to `DELIVERY`".
+/// Java walks the same-destination list, keeps `alreadyInInv` — the whole requested
+/// stacks of the requests it has **already covered** — and, for each new request,
+/// sums only the entries whose item matches the one it is looking at (`:494-500`).
+/// That filter is the reason [`Carry::key`] exists: two requests to the same hut for
+/// two different items do not cover each other. The loop stops at the first request
+/// the backpack cannot cover (`totalCount < hasCount + count`) and hands it back with
+/// its parallel rank; `Err` means "go to `DELIVERY`".
 pub fn next_pickup(tasks: &[Carry], max_parallel: u32) -> Result<usize, NoCollect> {
-    let mut already = 0u32; // `hasCount`, summed over `alreadyInInv`
+    let mut covered: Vec<(&NeedKey, u32)> = Vec::new(); // `alreadyInInv`
     for (index, task) in tasks.iter().enumerate() {
-        let parallel = index as u32 + 1; // `parallelDeliveryCount++` (`:489`)
-        if task.carried < already.saturating_add(task.wanted) {
+        let parallel = index as u32 + 1; // `parallelDeliveryCount++` (`:490`)
+        // `:494-500` — `hasCount` sums the covered stacks that are the *same item*.
+        let has = covered
+            .iter()
+            .filter(|entry| entry.0 == &task.key)
+            .map(|entry| entry.1)
+            .fold(0u32, u32::saturating_add);
+        if task.carried < has.saturating_add(task.wanted) {
             if parallel > max_parallel {
                 return Err(NoCollect::OverParallel { parallel }); // `:513`
             }
             return Ok(index); // `nextPickUp = task; break`
         }
-        already = already.saturating_add(task.wanted); // `alreadyInInv.add(...)`
+        covered.push((&task.key, task.wanted)); // `alreadyInInv.add(...)`
     }
     Err(NoCollect::NothingToCollect) // `:513`
 }
@@ -729,39 +768,49 @@ mod tests {
     }
 
     /// `:483-511`: the first request the backpack cannot cover is the one to collect;
-    /// the ones before it are already accounted for.
+    /// the ones before it are already accounted for — **for the same item only**
+    /// (`:494-500`).
     #[test]
     fn the_next_pickup_is_the_first_uncovered_request() {
         let tasks = vec![
-            Carry {
-                wanted: 4,
-                carried: 0,
-            },
-            Carry {
-                wanted: 4,
-                carried: 0,
-            },
+            Carry::item("minecraft:oak_planks", 4, 0),
+            Carry::item("minecraft:oak_planks", 4, 0),
         ];
-        // Four carried cover the first request, not the second.
+        // Four carried cover the first request, not the second — same item.
         let covered = vec![
-            Carry {
-                wanted: 4,
-                carried: 4,
-            },
-            Carry {
-                wanted: 4,
-                carried: 0,
-            },
+            Carry::item("minecraft:oak_planks", 4, 4),
+            Carry::item("minecraft:oak_planks", 4, 0),
         ];
         assert_eq!(next_pickup(&tasks, 4), Ok(0));
         assert_eq!(next_pickup(&covered, 4), Ok(1));
         // Everything covered: nothing to collect.
-        let done = vec![Carry {
-            wanted: 4,
-            carried: 4,
-        }];
+        let done = vec![Carry::item("minecraft:oak_planks", 4, 4)];
         assert_eq!(next_pickup(&done, 4), Err(NoCollect::NothingToCollect));
         assert_eq!(next_pickup(&[], 4), Err(NoCollect::NothingToCollect));
+    }
+
+    /// `:494-500`: `hasCount` sums only the covered stacks whose **item** matches the
+    /// one being looked at. A request for stone never covers a request for planks, so
+    /// a courier that already holds enough stone still has to collect the planks.
+    #[test]
+    fn two_requests_to_the_same_hut_do_not_cover_each_other_when_the_items_differ() {
+        let tasks = vec![
+            Carry::item("minecraft:stone", 4, 4),      // covered, and put aside
+            Carry::item("minecraft:oak_planks", 4, 5), // five planks, wants four
+        ];
+        // Java: task 2 has `hasCount = 0` (the stone does not match), so
+        // `5 < 0 + 4` is false — everything is covered.
+        assert_eq!(
+            next_pickup(&tasks, 8),
+            Err(NoCollect::NothingToCollect),
+            "a stone stack must not count as a plank"
+        );
+        // The same two requests for the **same** item do cover each other.
+        let same_item = vec![
+            Carry::item("minecraft:oak_planks", 4, 4),
+            Carry::item("minecraft:oak_planks", 4, 0),
+        ];
+        assert_eq!(next_pickup(&same_item, 8), Ok(1));
     }
 
     /// `:513`: a courier at its parallel limit stops collecting, and says how far it
@@ -769,14 +818,8 @@ mod tests {
     #[test]
     fn the_parallel_limit_stops_the_collection() {
         let tasks = vec![
-            Carry {
-                wanted: 1,
-                carried: 1,
-            },
-            Carry {
-                wanted: 1,
-                carried: 0,
-            },
+            Carry::item("minecraft:stone", 1, 1),
+            Carry::item("minecraft:oak_planks", 1, 0),
         ];
         // The second request needs a pickup at index 1 → parallel count 2.
         assert_eq!(next_pickup(&tasks, 2), Ok(1));
@@ -791,10 +834,7 @@ mod tests {
     fn preparing_a_delivery_tests_the_task_then_the_source_then_the_space() {
         let delivery = DeliveryFacts {
             task: Task::Delivery,
-            tasks: vec![Carry {
-                wanted: 4,
-                carried: 0,
-            }],
+            tasks: vec![Carry::item("minecraft:oak_planks", 4, 0)],
             ..DeliveryFacts::default()
         };
         assert_eq!(prepare(&delivery), Prepare::NothingThere);
@@ -833,20 +873,14 @@ mod tests {
             }),
             Prepare::StillGathering
         );
-        // Two requests on the way, one covered, and a courier with room for more:
-        // `:543-547` goes and delivers the one it has.
+        // Two requests on the way for the same item, the first covered, and a courier
+        // with room for more: `:543-547` goes and delivers the one it has.
         assert_eq!(
             prepare(&DeliveryFacts {
                 secondary_level: 20, // `max_parallel_deliveries(20) == 5`
                 tasks: vec![
-                    Carry {
-                        wanted: 1,
-                        carried: 1
-                    },
-                    Carry {
-                        wanted: 1,
-                        carried: 0
-                    }
+                    Carry::item("minecraft:oak_planks", 1, 1),
+                    Carry::item("minecraft:oak_planks", 1, 0)
                 ],
                 ..delivery.clone()
             }),
@@ -857,26 +891,30 @@ mod tests {
             prepare(&DeliveryFacts {
                 secondary_level: 0, // `max_parallel_deliveries(0) == 1`
                 tasks: vec![
-                    Carry {
-                        wanted: 1,
-                        carried: 1
-                    },
-                    Carry {
-                        wanted: 1,
-                        carried: 0
-                    }
+                    Carry::item("minecraft:oak_planks", 1, 1),
+                    Carry::item("minecraft:oak_planks", 1, 0)
                 ],
                 ..delivery.clone()
             }),
             Prepare::Deliver(NoCollect::OverParallel { parallel: 2 })
         );
+        // The *first* request is the missing one: nothing was collected, so `:543`
+        // is false — `parallelDeliveryCount` is 1, whatever the list's length.
+        assert_eq!(
+            prepare(&DeliveryFacts {
+                secondary_level: 20,
+                tasks: vec![
+                    Carry::item("minecraft:oak_planks", 1, 0),
+                    Carry::item("minecraft:oak_planks", 1, 0)
+                ],
+                ..delivery.clone()
+            }),
+            Prepare::NothingThere
+        );
         // Nothing left to collect at all.
         assert_eq!(
             prepare(&DeliveryFacts {
-                tasks: vec![Carry {
-                    wanted: 1,
-                    carried: 1
-                }],
+                tasks: vec![Carry::item("minecraft:oak_planks", 1, 1)],
                 ..delivery
             }),
             Prepare::Deliver(NoCollect::NothingToCollect)

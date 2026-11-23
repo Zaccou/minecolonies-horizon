@@ -1,11 +1,19 @@
 //! `ClientEventHandler.java`: the client half, and the one rule the API cannot carry.
 //!
 //! Java reference: `ClientEventHandler.java`, 506 lines, 19 branches, all in
-//! [`super::table`]. Five of them are functions here — the duplicate-entity sweep, the dyed
-//! tooltip, the food tooltip, the recipe lines and the F3 line — because each is a
-//! decision over values. Five are `Missing`: the world overlay, its
+//! [`super::table`]. **Ten of the nineteen are decided here** — the tooltip's two stops,
+//! the dyed line, the research and building colours, the food sentences, the two lazy
+//! maps, the recipe filter and the browse click — because each is a decision over
+//! values. Four are one hook call each. Five are `Missing`: the world overlay, its
 //! nearby-colony cache, the citizen voice, the schematic tier and the client-side
 //! entity join, and `MANQUANT.md` names the primitive each one needs.
+//!
+//! **Three of those five still have their decision written below.** `stale_copies`
+//! (`:108-131`), `mutes_citizen_voice` (`:142-158`) and `debug_line` (`:442-475`) are
+//! functions the port cannot reach — the client entity join, the sound start and the
+//! F3 panel have no hook — but the *value* they compute is the part a reader can check,
+//! and a `Missing` row with a function behind it is cheaper to wire up the day the hook
+//! appears than one with a paragraph.
 //!
 //! **The tooltip is the reason this file exists.** `ClientEventHandler` adds seven
 //! different lines to one item's tooltip, in a fixed order, and three of them are
@@ -27,11 +35,21 @@
 pub const CITIZEN_SOUND_PREFIX: &str = "citizen.";
 /// The namespace those sounds live in (`Constants.MOD_ID`).
 pub const MOD_NAMESPACE: &str = "minecolonies";
-/// `TranslationConstants.HUT_NEEDS_RESEARCH_TOOLTIP_1` (`EventHandler.java`'s twin
-/// lives in `ClientEventHandler.java:434`).
-pub const HUT_NEEDS_RESEARCH_1: &str = "com.minecolonies.coremod.item.tooltip.hut.research1";
-/// Its second line (`:435`).
-pub const HUT_NEEDS_RESEARCH_2: &str = "com.minecolonies.coremod.item.tooltip.hut.research2";
+/// `TranslationConstants.HUT_NEEDS_RESEARCH_TOOLTIP_1`
+/// (`api/util/constant/TranslationConstants.java:378`), used at
+/// `ClientEventHandler.java:434`.
+pub const HUT_NEEDS_RESEARCH_1: &str = "com.minecolonies.coremod.research.item1";
+/// Its second line (`TranslationConstants.java:380`, used at `:435`).
+pub const HUT_NEEDS_RESEARCH_2: &str = "com.minecolonies.coremod.research.item2";
+/// `TranslationConstants.TIER_TOOLTIP` (`:420`), prefixed to the food tier
+/// (`ClientEventHandler.java:263`).
+pub const TIER_TOOLTIP: &str = "com.minecolonies.core.item.food.tooltip.tier.";
+/// The literal at `ClientEventHandler.java:238`.
+pub const WRONG_FOOD: &str = "com.minecolonies.coremod.item.tooltip.wrongfood";
+/// The literal at `ClientEventHandler.java:266`.
+pub const NO_MENU: &str = "com.minecolonies.coremod.item.tooltip.nomenu";
+/// The literal at `ClientEventHandler.java:271`.
+pub const NEED_BETTER_FOOD: &str = "com.minecolonies.coremod.item.tooltip.needbetterfood";
 /// `DebugTranslationConstants.DEBUG_NO_CLOSE_COLONY` (`:11`).
 pub const DEBUG_NO_CLOSE_COLONY: &str = "com.minecolonies.coremod.gui.debugscreen.noclosecolony";
 /// `DebugTranslationConstants.DEBUG_NEXT_COLONY` (`:13`).
@@ -41,6 +59,11 @@ pub const DEBUG_BLOCKS_FROM_CENTER: &str =
     "com.minecolonies.coremod.gui.debugscreen.blocksfromcenter";
 /// The sentence Java removes before inserting its own (`:190`).
 pub const VANILLA_DYED_LINE: &str = "item.dyed";
+/// The key of the line Java **inserts**, `Component.translatable("%s: %s", …)`
+/// (`:191`). It is not `item.dyed`: the format is the outer component's contents, so
+/// Java's own `removeIf` (`:190`) can never match what it just added — a second call
+/// adds a second line instead of replacing the first.
+pub const DYED_COLOUR_KEY: &str = "%s: %s";
 
 // ── the duplicate-entity sweep ───────────────────────────────────────────────
 
@@ -117,13 +140,18 @@ impl Line {
 /// `[name, <here>, …]`, so the colour sits right under the name whatever the item's
 /// own lines are. With a colour and no `item.dyed` line the insertion is still at 1 —
 /// the `removeIf` runs first and unconditionally inside the lambda.
+///
+/// The inserted line carries [`DYED_COLOUR_KEY`], not [`VANILLA_DYED_LINE`]: Java's
+/// `removeIf` looks for the vanilla key only, so a caller that ran this twice would get
+/// two colour lines (see the test). The audit corrected the key, which used to be
+/// `item.dyed` — a line the function would then have removed on its next pass.
 pub fn dyed_tooltip(lines: &mut Vec<Line>, colour_name: Option<&str>) -> bool {
     let Some(colour_name) = colour_name else {
         return false;
     };
     lines.retain(|line| line.key != Some(VANILLA_DYED_LINE));
     let line = Line::keyed(
-        VANILLA_DYED_LINE,
+        DYED_COLOUR_KEY,
         &format!("{VANILLA_DYED_LINE}: color.minecraft.{colour_name}"),
     );
     let at = if lines.is_empty() { 0 } else { 1.min(lines.len()) };
@@ -242,6 +270,67 @@ pub fn recipe_is_shown(show_tooltip: bool, crafter: &str) -> bool {
     show_tooltip && crafter.len() >= 2
 }
 
+// ── the tooltip's two stops ──────────────────────────────────────────────────
+
+/// Where the colony-dependent tooltip lines come from, and the two cases where there
+/// are none (`ClientEventHandler.java:174-207`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooltipScope {
+    /// `:174-177`: the recipe book asks before a player exists.
+    NoPlayer,
+    /// `:204-207`: neither the position's colony nor the player's own is there.
+    NoColony,
+    /// `:198-202`: the colony at the player's position, else the one he owns.
+    Colony(i32),
+}
+
+/// `ClientEventHandler.java:174-207`: the colony a tooltip may ask about.
+///
+/// The order is the Java's: no entity stops everything (`:174-177`, "the recipe book
+/// populates tooltips before a player exists"), then the colony at the event entity's
+/// block position (`:198`), then the one the player owns (`:201`), and a `null` from
+/// both stops every colony-dependent line (`:204-207`) — while the vanilla dye line
+/// above it has already been written.
+pub fn tooltip_scope(
+    player_present: bool,
+    at_position: Option<i32>,
+    owned: Option<i32>,
+) -> TooltipScope {
+    if !player_present {
+        return TooltipScope::NoPlayer;
+    }
+    match at_position.or(owned) {
+        Some(colony) => TooltipScope::Colony(colony),
+        None => TooltipScope::NoColony,
+    }
+}
+
+// ── the hut research lines ───────────────────────────────────────────────────
+
+/// `handleHutBlockResearchUnlocks` (`ClientEventHandler.java:421-437`): the two lines a
+/// hut block gets when the colony lacks the effect **and** the global tree has one.
+///
+/// `strength` is `getResearchEffects().getEffectStrength(effectId)` (`:428`) and
+/// `global` is `getResearchForEffect(effectId) != null` (`:432`). A strength above zero
+/// returns first (`:430`), so a colony that already has the research sees nothing; the
+/// two sentences both name the block, which the caller passes to the translation.
+pub fn hut_research_lines(strength: i32, global: bool) -> Option<[&'static str; 2]> {
+    if strength > 0 || !global {
+        return None;
+    }
+    Some([HUT_NEEDS_RESEARCH_1, HUT_NEEDS_RESEARCH_2])
+}
+
+/// `getFullBuildingName` (`ClientEventHandler.java:381-389`): the display name of the
+/// mod that owns the block's namespace, a space, then the block's own name.
+///
+/// Java resolves the display name through `ModList.get().getModContainerById(namespace)`
+/// and falls back to the namespace itself when the mod is unknown (`:384-386`) — the
+/// caller does that lookup, since the port has no mod list.
+pub fn full_building_name(mod_display_name: &str, block_name: &str) -> String {
+    format!("{mod_display_name} {block_name}")
+}
+
 // ── the F3 lines ─────────────────────────────────────────────────────────────
 
 /// The one line `onDebugOverlay` adds (`ClientEventHandler.java:442-475`).
@@ -353,18 +442,23 @@ mod tests {
         assert!(dyed_tooltip(&mut lines, Some("red")));
         assert_eq!(lines.len(), 3, "the vanilla line is removed, the new one added");
         assert_eq!(lines[0].text, "Netherite Helmet", "the name stays first");
-        assert_eq!(lines[1].key, Some(VANILLA_DYED_LINE));
+        assert_eq!(lines[1].key, Some(DYED_COLOUR_KEY));
         assert!(lines[1].text.contains("color.minecraft.red"));
         assert_eq!(lines[2].text, "When on head:");
     }
 
     #[test]
-    fn a_second_colour_line_does_not_accumulate() {
+    fn a_second_colour_line_is_a_second_line_because_java_cannot_match_its_own() {
+        // `:190` removes lines whose key is `item.dyed`; the line `:191` inserts has key
+        // `%s: %s`. So the second call finds nothing to remove and inserts another
+        // colour line at index 1. The port used to label its own line `item.dyed` and
+        // so made this call idempotent — a behaviour the Java does not have.
         let mut lines = vec![Line::plain("name")];
         assert!(dyed_tooltip(&mut lines, Some("red")));
         assert!(dyed_tooltip(&mut lines, Some("blue")));
-        assert_eq!(lines.len(), 2);
-        assert!(lines[1].text.contains("blue"));
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].text.contains("blue"), "the newest sits at index 1");
+        assert!(lines[2].text.contains("red"));
     }
 
     #[test]
@@ -439,6 +533,41 @@ mod tests {
         assert!(!recipe_is_shown(false, "sawmill"));
         assert!(!recipe_is_shown(true, "s"));
         assert!(!recipe_is_shown(true, ""));
+    }
+
+    #[test]
+    fn a_tooltip_without_a_player_stops_before_anything() {
+        // `:174-177`, and the Java returns before even the dye line is written.
+        assert_eq!(
+            tooltip_scope(false, Some(3), Some(4)),
+            TooltipScope::NoPlayer
+        );
+    }
+
+    #[test]
+    fn the_colony_under_the_player_wins_over_the_one_he_owns() {
+        assert_eq!(tooltip_scope(true, Some(3), Some(4)), TooltipScope::Colony(3));
+        assert_eq!(tooltip_scope(true, None, Some(4)), TooltipScope::Colony(4));
+        assert_eq!(tooltip_scope(true, None, None), TooltipScope::NoColony);
+    }
+
+    #[test]
+    fn a_hut_needs_two_lines_only_when_the_tree_has_the_research() {
+        assert_eq!(
+            hut_research_lines(0, true),
+            Some([HUT_NEEDS_RESEARCH_1, HUT_NEEDS_RESEARCH_2])
+        );
+        assert_eq!(hut_research_lines(1, true), None, "the colony has it (`:430`)");
+        assert_eq!(hut_research_lines(0, false), None, "no global research (`:432`)");
+    }
+
+    #[test]
+    fn a_building_name_is_the_mod_then_the_block() {
+        // `Component.literal(modName + " ").append(buildingName)` (`:388`).
+        assert_eq!(
+            full_building_name("MineColonies", "Builder's Hut"),
+            "MineColonies Builder's Hut"
+        );
     }
 
     #[test]

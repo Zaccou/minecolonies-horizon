@@ -2,21 +2,13 @@
   "type": "minecraft:crafting_shapeless",
   "category": "misc",
   "ingredients": [
-    {
-      "item": "minecolonies:corn"
-    },
-    {
-      "item": "minecolonies:corn"
-    },
-    {
-      "item": "minecolonies:corn"
-    },
-    {
-      "item": "minecolonies:corn"
-    }
+    "minecolonies:corn",
+    "minecolonies:corn",
+    "minecolonies:corn",
+    "minecolonies:corn"
   ],
   "result": {
     "count": 3,
-    "item": "minecolonies:cornmeal"
+    "id": "minecolonies:cornmeal"
   }
 }

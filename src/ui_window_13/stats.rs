@@ -16,7 +16,8 @@
 //!    calcules une fois dans l'initialiseur du fournisseur (`:108-136`) ;
 //!    `updateElement` ne recalcule que le **nombre** des ids deja gardes
 //!    (`:156-161`). Une statistique tombee a zero au filtre ne revient pas sans un
-//!    nouvel `updateStats()`, que seuls le bouton et la liste deroulante declenchent.
+//!    nouvel `updateStats()`, que **trois** sites declenchent : l'ouverture de la
+//!    fenetre (`:96`), la liste deroulante (`:213`) et le bouton des zeros (`:238`).
 //! 2. **« Hier » couvre deux jours** : `INTERVAL` donne `1` (`:63`) et la periode est
 //!    `getStatsInPeriod(id, day - 1, day)` (`:118`), bornes **incluses**
 //!    (`StatisticsManager.java:67-77`).
@@ -39,21 +40,24 @@ pub const JAVA: &str = "WindowStatsModule";
 pub const RESOURCE: &str = "minecolonies:gui/layouthuts/layoutstatsmodule.xml";
 
 /// Le titre, dans un `text` sans id (`layoutstatsmodule.xml:4-5`) : la classe mere
-/// cherche `desc` (`AbstractModuleWindow.java:63-69`), que ce XML ne declare qu'**a
-/// l'interieur** des lignes (`:18`).
+/// ecrit le titre dans le panneau `desc` (`AbstractModuleWindow.java:50`, `:58-64`),
+/// que ce XML ne declare qu'**a l'interieur** des lignes (`:18`) — le `text` du titre
+/// n'a pas d'id, donc rien ne l'ecrit.
 pub const TITLE_KEY: &str = "com.minecolonies.core.gui.modules.stats";
 
 /// Le texte de la liste vide (`layoutstatsmodule.xml:17`).
 pub const EMPTY_KEY: &str = "com.minecolonies.core.gui.modules.stats.empty";
 
-/// Le libelle du bouton des zeros (`layoutstatsmodule.xml:21`).
+/// Le libelle **a cote** du bouton des zeros (`layoutstatsmodule.xml:20-21`) : c'est un
+/// `text` sans id, pas un attribut du bouton (`:22-24` n'en porte aucun) — donc Java ne
+/// peut pas le reecrire, et le port le rattache au bouton qu'il accompagne.
 pub const HIDE_ZERO_LABEL_KEY: &str = "com.minecolonies.core.gui.modules.stats.hidezerolabel";
 
 /// La liste des statistiques (`layoutstatsmodule.xml:17`).
 pub const LIST: &str = "stats";
 
-/// La ligne d'une statistique (`layoutstatsmodule.xml:18`, ecrite a `:163`, `:172`,
-/// `:176`, `:181`).
+/// La ligne d'une statistique (`layoutstatsmodule.xml:18`) : le panneau est cherche a
+/// `:163` et ecrit a `:172`, `:176`, `:181`.
 pub const ROW_DESC: &str = "desc";
 
 /// La liste deroulante (`WindowConstants.java:447`, `layoutstatsmodule.xml:7`).
@@ -185,11 +189,14 @@ impl View {
         View::default()
     }
 
-    /// Les lignes affichees, avec leur nombre.
+    /// Les lignes affichees, avec leur nombre — **la photo** de `updateStats()`
+    /// (`:108-136`) : l'ensemble des ids est fige a cet instant.
     ///
-    /// `stats.ids()` trie la ou Java rend l'ordre de sa table de hachage
-    /// (`StatisticsManager.java:79-82`) : c'est la seule divergence, et un tri est une
-    /// reponse stable la ou Java n'en garantit aucune.
+    /// L'appelant s'en sert donc comme Java : une fois par `updateStats()`, c'est-a-dire
+    /// au retour de [`View::pick`] et a l'ouverture, jamais entre deux. Deux divergences
+    /// assumees : `stats.ids()` trie la ou Java rend l'ordre de sa `HashMap`
+    /// (`StatisticsManager.java:33`, `:79-82`), et ce calcul refait le filtre a chaque
+    /// appel la ou Java le fige dans l'initialiseur du fournisseur.
     pub fn visible<'a>(&self, stats: &'a Stats, today: i32) -> Vec<(&'a str, i32)> {
         stats
             .ids()
@@ -396,6 +403,29 @@ mod tests {
         assert_eq!(label("food';cake"), Err(Refusal::BrokenStatId), ":171 mauvais morceau");
         // Un id vide ne casse rien : la cle est le prefixe seul, comme en Java.
         assert_eq!(label(""), Ok(Label::Count(PARTIAL_STATS_MODIFIER_NAME.to_owned())));
+    }
+
+    #[test]
+    fn the_rows_are_a_photo_and_the_filter_is_not_the_count() {
+        // Le fournisseur fige ses ids une fois (:108-136) et ne relit que le nombre
+        // (:156-161) : ce test montre ce que coute un appel de trop.
+        let stats = stats();
+        let mut view = View::new();
+        assert_eq!(
+            view.visible(&stats, 10),
+            [("crops_harvested", 8), ("items_delivered", 2)],
+            "aujourd'hui = 10, « hier » couvre 9 et 10"
+        );
+        // Aujourd'hui = 12 : la periode est vide, donc le filtre recalcule jette les
+        // deux lignes. Java, lui, garde les deux ids figes et ecrit 0 sur chacune —
+        // c'est pourquoi la photo ne se refait qu'au retour de `pick` (:213, :238).
+        assert!(view.visible(&stats, 12).is_empty(), "le filtre est recalcule ici");
+        view.hide_zero = false;
+        assert_eq!(
+            view.visible(&stats, 12),
+            [("crops_harvested", 0), ("items_delivered", 0)],
+            "sans le filtre, les ids connus restent et le compte tombe a zero"
+        );
     }
 
     #[test]

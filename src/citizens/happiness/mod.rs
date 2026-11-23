@@ -5,7 +5,7 @@
 //! (all 312 lines), `api/util/constant/HappinessConstants.java` (the fifteen ids
 //! and the seven/fourteen-day thresholds), the three modifier classes under
 //! `api/entity/citizen/happiness/`, and `core/colony/managers/CitizenManager.java:
-//! 551-567` (the nightly pass over every citizen).
+//! 561-567` (the nightly pass over every citizen).
 //!
 //! | File | Question |
 //! | --- | --- |
@@ -46,7 +46,7 @@
 //!
 //! **The clock is nightfall, not dawn.** `dayEnd` reads like a daily tick, but
 //! `Colony.checkDayTime` calls `checkCitizensForHappiness` when the day **ends**
-//! (`Colony.java:643-651`), and only when the colony has close subscribers — a
+//! (`Colony.java:635-643`), and only when the colony has close subscribers — a
 //! colony nobody is standing in does not advance its happiness counters at all.
 //! [`Happiness::night_fall`] is that call; the hook that owns a clock will make
 //! it once per dusk.
@@ -166,7 +166,7 @@ impl Happiness {
     /// One night for every modifier (`processDailyHappiness`, `:116-134`),
     /// without the chat interactions.
     ///
-    /// Called at **dusk** by `Colony.checkDayTime` (`:643-651`). The predicates
+    /// Called at **dusk** by `Colony.checkDayTime` (`:635-643`). The predicates
     /// are evaluated before any counter moves, so an event modifier injected at
     /// noon gets its first night the same evening.
     pub fn night_fall(&mut self, facts: &Facts) {

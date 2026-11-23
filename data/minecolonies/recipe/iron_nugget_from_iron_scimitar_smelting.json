@@ -3,8 +3,6 @@
   "category": "misc",
   "cookingtime": 200,
   "experience": 0.1,
-  "ingredient": {
-    "item": "minecolonies:iron_scimitar"
-  },
+  "ingredient": "minecolonies:iron_scimitar",
   "result": "minecraft:iron_nugget"
 }

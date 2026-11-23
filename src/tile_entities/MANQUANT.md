@@ -7,38 +7,43 @@ vanilla qui n'est pas dans `minecolonies-src`.
 L'inventaire des types disponibles est `.horizon/sdk/api/crates/` ; les numéros de ligne des fiches
 `host/` cités ici sont ceux de cette copie du SDK.
 
+**Le routage du tick, qui manquait ici, est fait.** Le slot `src/loops/hut_tick.rs` ne compte plus :
+il remet à chaque block entity du port son type enregistré, sa position et son compound sauvé, et
+`src/tile_entities/tick.rs` choisit la règle (`rule_for`), la fait tourner, et réécrit le compound.
+Les trois surfaces qui manquent encore à ce routage — le hasard du niveau, l'état de bloc à
+resynchroniser, et la carte des claims — sont dans **`src/loops/MANQUANT.md`**, pas ici : elles
+manquent à la boucle, pas aux classes de ce module.
+
 ---
 
-## 1. Router le tick par block entity
+## 1. Le hasard du niveau, et l'état de bloc à resynchroniser
 
-**Manque :** le slot natif `block_entities.tick` (`src/loops/hut_tick.rs:15-24`) transmet un
-**compteur**, pas la block entity touchée. Il appelle `hut::note_mod_tick(self.seen)` avec le nombre de
-ticks vus depuis le chargement du monde.
+**Manque :** Java tire le pas de son tick de travail dans `world.random` (`TileEntityBarrel.java:69`)
+et remet le bloc sur un autre état en fin de fermentation (`updateBlock`, `:106`, `:288-291`).
 
-**Ce que je voulais faire :** que chaque règle de ce module (`Barrel::advance_sample`,
-`CompostedDirt::advance`, `Grave::on_colony_tick`, `BuildingEntity::steps`…) soit appelée pour **la**
-block entity que le jeu vient de ticker.
+**Où :** `src/tile_entities/tick.rs`, `barrel_tick` : le pas est un paramètre (`DEFAULT_DRAW`, la
+moyenne de Java), et l'issue ne porte que la **position** à resynchroniser
+(`Outcome::Wrote { resync_at }`), jamais la propriété à poser.
 
-**Ce que le code fait à la place :** chaque règle de tick est une fonction pure de son état et de ses
-entrées (`ticks`, `draw`, `above_is_air`, `tick`), prête à être appelée par le slot. La boucle reste
-unique, comme la consigne le demande : aucun fichier de `src/tile_entities/` n'ouvre de seconde boucle.
+**Ce que le code fait à la place :** même durée (deux jours de jeu), cadence régulière au lieu
+d'irrégulière ; la récolte du tonneau est juste et son apparence a un tick de retard.
 
-**Ce qu'il faudrait :** dans le slot, `tick.pos` (ou `tick.entity`) et la lecture du compound par
-`block_entity_data`, puis un `match` sur `tick.kind` / le type de la block entity. Le SDK donne les deux
-briques : `BlockEntitiesHost::block_entity(level, pos)`
-(`crates/horizon-mod-vocab/src/host/block_entities.rs:11`) et `block_entity_data(entity)` (`:58`). Le
-slot est hors de mon dossier (`src/loops/`), donc je ne l'ai pas modifié.
+**Ce qu'il faudrait :** les deux signatures sont écrites dans `src/loops/MANQUANT.md` (§1 et §3).
 
-## 2. Le hook `block_entity_tick` n'est pas souscrit par la hutte
+## 2. La carte des claims, pour qu'une hutte s'adopte une colonie
 
-**Manque :** `hut::Hut` n'implémente pas `block_entity_tick`, le hook qui donne à une Part son tick avec
-son compound (`mod_api_generated.rs:8624`). C'est pourtant la route naturelle, par entité, du point 1.
+**Manque :** `IColonyManager.getColonyByPosFromWorld(level, pos)`
+(`TileEntityColonyBuilding.java:460-466`), et l'index des colonies qui va avec — le port dit déjà
+qu'il n'en a pas (`src/wiring.rs:36-40`).
 
-**Ce que je voulais faire :** y appeler la règle du type de la block entity, avec `event.nbt` en entrée
-et en sortie.
+**Où :** `src/tile_entities/tick.rs`, `hut_tick` : la hutte décide ses travaux
+(`BuildingEntity::steps`) et rend `Outcome::NeedsWorld { kind, step }`.
 
-**Ce que le code fait :** les règles existent et sont testées ; la souscription est une méthode à
-ajouter dans `src/hut.rs`, que cet agent n'a pas le droit de toucher.
+**Ce que le code fait à la place :** rien n'est écrit, et le refus est nommé : le step dû, la classe
+et le fait manquant sont dans l'issue. Aucune valeur n'est inventée dans le compound.
+
+**Ce qu'il faudrait :** un service d'hôte (`host.colonies().claiming(level, pos)`), proposé dans
+`src/loops/MANQUANT.md` §2. `src/wiring.rs::anchor_at` en serait le premier client.
 
 ## 3. Les schémas : `StructurePacks` et `Blueprint`
 
@@ -144,8 +149,10 @@ voisin suivant, colonie visée), plus `IColonyManager.getColonyByDimension`.
 **Où :** `TileEntityColonySign.tick` (`:201-270`).
 
 **Ce que le code fait :** `ColonySign::refresh(at, &Neighbourhood)` prend ces faits en paramètre
-(`Neighbourhood`, `Node`, `Target`) et rend ce qui a changé (`Changed`). La règle de distance cumulée et
-la rotation sont testées.
+(`Neighbourhood`, `Node`) et rend ce qui a changé (`Changed`). La règle de distance cumulée et
+la rotation sont testées. `Node` distingue « pas de voisin » (`None`) de « voisin dans un chunk non
+chargé » (distance `None`, que Java ne recalcule pas, `TileEntityColonySign.java:206`) et de « voisin
+chargé » (distance `Some`).
 
 ## 13. Le plus proche joueur, pour l'enchanter
 

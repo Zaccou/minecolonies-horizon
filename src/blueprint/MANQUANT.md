@@ -106,19 +106,58 @@ refusé au placement, pas converti.
 ## 5. Tourner ou mirroir un blueprint — le placer est possible, pas le tourner
 
 **Voulu.** Une hut posée « facing: east » demande la structure tournée ; Java tourne le blueprint
-lui-même (`blueprints/v1/Blueprint.java:628-770`, `rotate`/`mirror` avec réécriture des propriétés
-`facing`, `axis`, `north/south/east/west`).
+lui-même (`blueprints/v1/Blueprint.java:628-770`).
+
+**Ce que fait Java, exactement** — les cinq règles qui décident d'un port, chacune à sa ligne,
+parce qu'un port qui en rate une seule produit une structure tournée du mauvais côté :
+
+1. **Le sens.** `RotationMirror` (`util/RotationMirror.java:14-21`) nomme `R90` →
+   `Rotation.CLOCKWISE_90` et `R270` → `Rotation.COUNTERCLOCKWISE_90` : `R90` est donc l'horaire de
+   **vanilla**, et le point est transformé par `StructureTemplate.transform`
+   (`RotationMirror.applyToPos`, `util/RotationMirror.java:152-155`). Le port de cette fonction dans
+   le moteur est `crates/horizon-world/src/worldgen/structure/template.rs:479-498` : pivot nul,
+   `CLOCKWISE_90` envoie `+x` sur `+z` (est → sud, horaire vu de dessus avec `+x` à l'est et `+z` au
+   sud), `COUNTERCLOCKWISE_90` envoie `+x` sur `-z`, `FRONT_BACK` fait `x = -x` (est ↔ ouest) et
+   `LEFT_RIGHT` fait `z = -z` (nord ↔ sud) — c'est la même convention que la doc du SDK
+   (`world/structure_template.rs:18-27`). **Un seul miroir est utilisé par le format** :
+   `RotationMirror` ne construit ses quatre états `MIR_*` qu'avec `Mirror.FRONT_BACK`
+   (`util/RotationMirror.java:18-21`), donc un port n'a besoin que de `x = -x`.
+2. **Autour de quel coin.** D'aucun que l'appelant choisisse : la rotation se fait **autour de
+   l'origine**, puis le coin minimum du volume tourné est recalculé
+   (`extremes = applyToPos(sizeX, sizeY, sizeZ)`, `:682-685`) et chaque cellule est décalée de
+   `(-minX, -minY, -minZ)` (`:701`). Le résultat retombe donc dans `[0, size)` sans pivot explicite.
+3. **Les tailles échangent** pour 90 et 270 (`:651-663`, appliqué `:760-762`), Y est inchangé.
+4. **La palette est tournée une fois, entrée par entrée** (`:669-680`), et dans cet ordre :
+   `state.mirror(mirror)` d'abord, puis `FacingFixer.fixMirroredFacing`
+   (`blueprints/FacingFixer.java:60-71`, qui ne rattrape que les terracottas émaillées), puis
+   `state.rotate(rotation)`. **Ce n'est pas une table `facing`/`axis`/`north`/`east`/`south`/`west`
+   écrite à la main** : c'est la réécriture de propriétés de vanilla, celle qui a besoin du registre
+   de blocs.
+5. **Ce qui bouge avec la géométrie** : les `STRUCTURE_VOID` disparaissent (`:697-700`, une cellule
+   vide ne survit pas à une rotation) ; les payloads de block entity voient leur `x`/`y`/`z` réécrits
+   (`:707-709`) ; l'ancre est transformée puis renormalisée comme le reste (`:758`) ; les entités sont
+   ré-instanciées pour être tournées (`:795-829`, et une entité qui ne se recharge pas est **perdue**,
+   `:824`) ; et les appels se composent (`rotationMirror.add(transformBy)`, `:767`, avec la table de
+   composition `util/RotationMirror.java:26-85`) — mirroir un blueprint déjà tourné n'est donc pas
+   « appliquer `FRONT_BACK` au résultat ».
 
 **Ce que le SDK offre.** `StructureRotation` / `StructureMirror`
 (`world/structure_template.rs:8-30`) n'existent que comme **arguments** de
 `Host::structure_template` (par id de template). Aucune fonction ne tourne un document en mémoire,
-et `StructureTemplateSnapshot` est le résultat déjà tourné d'un template du jeu.
+et `StructureTemplateSnapshot` est le résultat déjà tourné d'un template du jeu. Il manque aussi la
+brique du point 4 : réécrire les propriétés d'un état de bloc demande le registre
+(`BlockState::mirror`/`rotate` de vanilla), c'est-à-dire exactement ce que ce fichier constate absent
+au §3.
 
 **Fait à la place.** `convert` rend la structure **telle que scannée** et le dit dans la doc du
-module. `PaletteDialect` ne change que l'écriture de la palette, jamais la géométrie.
+module (`format.rs`, « What this module does not do »). `PaletteDialect` ne change que l'écriture de
+la palette, jamais la géométrie.
 
-**Coût.** Le port devra soit écrire les quatre orientations à la conversion (propriétés de blocs
-comprises — c'est un travail de table, pas d'API), soit attendre une API de rotation de document.
+**Coût.** Le port devra soit écrire les quatre orientations à la conversion — et ce n'est pas un
+travail de table : il faut `state.mirror`/`state.rotate` par état de bloc, donc une résolution de
+palette (l'API manquante du §3), plus la renormalisation du point 2, l'échange de tailles du point 3,
+la disparition des `STRUCTURE_VOID`, la réécriture des payloads et la transformation de l'ancre —
+soit attendre une API de rotation de document.
 
 ---
 

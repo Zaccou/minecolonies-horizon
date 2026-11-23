@@ -25,32 +25,34 @@
 //! **Three facts the brief does not have.**
 //!
 //! 1. **The texture index wraps, it is not clamped**: `(textureId % numTextures) + 1`
-//!    (`ISimpleModelType.java:89`), so a citizen with texture id 4 on a
+//!    (`ISimpleModelType.java:72`), so a citizen with texture id 4 on a
 //!    three-texture model wears texture 2.
 //! 2. **The halloween folder is decided once per session and never again.**
 //!    `cachedHalloweenStyle` is a `static` filled on the first texture request
-//!    (`:60-73`) — a client still running on November 3rd keeps the `nether`
-//!    skins. [`StyleCache`] freezes the same way, and says so.
-//! 3. **The ghost mode is dead code.** `EventHandler.java:773-777` computes the
+//!    (`:52-64`) — a client still running on November 3rd keeps the `nether`
+//!    skins. [`StyleCache`] freezes the same way, and says so. The window is
+//!    **and**-ed with the client config `holidayFeatures` (`:54`), which
+//!    [`halloween_style_enabled`] states instead of dropping.
+//! 3. **The ghost mode is dead code.** `EventHandler.java:770-777` computes the
 //!    halloween window and then assigns `RenderBipedCitizen.isItGhostTime = false`,
 //!    the value it already has; nothing in the tree assigns `true`. [`Ghost`]
 //!    reproduces that instead of inventing a fade.
 //!
 //! **What this file does not do**: no file is opened, no texture is read. The
 //! fallback that Java decides by asking the resource manager
-//! (`ISimpleModelType.java:92-96`) is returned as a *pair* — the port cannot know
+//! (`ISimpleModelType.java:76-81`) is returned as a *pair* — the port cannot know
 //! which one exists, so it hands both to the caller.
 
 use crate::jobs::Job;
 
-/// `ISimpleModelType.BASE_FOLDER` (`:26`): every citizen texture lives under it.
+/// `ISimpleModelType.BASE_FOLDER` (`:22`): every citizen texture lives under it.
 pub const BASE_FOLDER: &str = "textures/entity/citizen/";
 
-/// `ISimpleModelType.DEFAULT_FOLDER` (`:29`): the folder used when the styled one
-/// is missing (`:96`).
+/// `ISimpleModelType.DEFAULT_FOLDER` (`:27`): the folder used when the styled one
+/// is missing (`:81`).
 pub const DEFAULT_FOLDER: &str = "default";
 
-/// `cachedHalloweenStyle`'s value in the window (`:64`).
+/// `cachedHalloweenStyle`'s value inside the window (`:58`).
 pub const HALLOWEEN_STYLE: &str = "nether";
 
 /// `AbstractEntityCitizen`'s `DATA_TEXTURE_SUFFIX` default (`:307`), the `_b` of
@@ -73,8 +75,10 @@ pub struct ModelType {
     pub path: &'static str,
     /// `numTextures` (`SimpleModelType.java:22`); at least one for every row.
     pub textures: u8,
-    /// The male `ModelLayerLocation` id: `minecolonies:male_settler`, or vanilla's
-    /// `minecraft:player#main` for `custom`.
+    /// The male `ModelLayerLocation`'s **location** (`minecolonies:male_settler`;
+    /// its layer half is the same string, `ClientRegistryHandler.java:56-137`), or
+    /// vanilla's whole `minecraft:player#main` for `custom`, which is
+    /// `ModelLayers.PLAYER` (`:26`).
     pub male_layer: &'static str,
     /// The female one, `None` only for `custom` — Java passes `null`
     /// (`ModModelTypeInitializer.java:26`) and the renderer would then fall over:
@@ -108,8 +112,8 @@ impl ModelType {
     }
 
     /// The layer the renderer bakes for this citizen (`RenderBipedCitizen.java:40`
-    /// bakes the vanilla player layer as its *base*, then replaces the model with
-    /// the type's, `:88-92`).
+    /// bakes the vanilla player layer as its *base*, then `:82-83` swaps the model
+    /// for the type's male or female one).
     pub fn layer(&self, female: bool) -> Option<&'static str> {
         if female {
             self.female_layer
@@ -119,11 +123,11 @@ impl ModelType {
     }
 
     /// The texture this citizen wears, as `ISimpleModelType.getTexture` builds it
-    /// (`:60-96`).
+    /// (`:50-82`).
     ///
-    /// `min(style)` picks the folder, `suffix` is `DATA_TEXTURE_SUFFIX`. Both
-    /// paths are returned: Java asks the resource manager whether the styled one
-    /// exists and falls back to `default/` (`:92-96`), which a wasm mod cannot do.
+    /// `style` picks the folder, `suffix` is `DATA_TEXTURE_SUFFIX`. Both paths are
+    /// returned: Java asks the resource manager whether the styled one exists and
+    /// falls back to `default/` (`:76-81`), which a wasm mod cannot do.
     pub fn texture(
         &self,
         female: bool,
@@ -134,7 +138,7 @@ impl ModelType {
         if self.textures == 0 {
             return Err(Refusal::NoTextures { model: self.path });
         }
-        // `ISimpleModelType.java:89` — modulo, then +1: an id past the count wraps.
+        // `ISimpleModelType.java:72` — modulo, then +1: an id past the count wraps.
         let index = (texture_id % u32::from(self.textures)) + 1;
         let mut file = String::with_capacity(48);
         file.push_str(self.path);
@@ -159,7 +163,7 @@ impl ModelType {
     }
 }
 
-/// The styled texture name and the one Java falls back to (`:92-96`).
+/// The styled texture name and the one Java falls back to (`:76-81`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: two strings, both handed to the caller on purpose
 pub struct TexturePath {
@@ -173,7 +177,7 @@ pub struct TexturePath {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: three closed reasons
 pub enum Refusal {
-    /// `numTextures` is 0: Java divides by it and throws (`:89`).
+    /// `numTextures` is 0: Java takes it modulo at `:72` and throws.
     NoTextures { model: &'static str },
     /// A female citizen on `custom`, whose female model is `null`
     /// (`ModModelTypeInitializer.java:26`).
@@ -356,15 +360,26 @@ pub fn model_for(job: Job) -> Result<&'static ModelType, Refusal> {
     model_by_path(path).ok_or(Refusal::UnknownModel { path })
 }
 
-/// Whether a date falls in the halloween window `ISimpleModelType.java:60-68`
-/// tests: **October 29th or later**, or **November 1st-2nd**.
+/// Whether a date falls in the halloween window `ISimpleModelType.java:54-56`
+/// tests: **October 29th or later**, or **November 1st and 2nd**.
+///
+/// This is the date half only. Java also requires the client config
+/// `holidayFeatures` to be on (`:54`, default `true`,
+/// `ClientConfiguration.java:31`); [`halloween_style_enabled`] is the whole test.
 pub fn halloween_window(month: u8, day: u8) -> bool {
     (month == 10 && day >= 29) || (month == 11 && day <= 2)
 }
 
+/// The whole halloween test (`ISimpleModelType.java:54-56`): the date **and** the
+/// client config `holidayFeatures`, which the port must not drop — a player who
+/// turned holidays off sees the ordinary skins in October.
+pub fn halloween_style_enabled(holiday_features: bool, month: u8, day: u8) -> bool {
+    holiday_features && halloween_window(month, day)
+}
+
 /// The style folder a citizen's texture comes from, once the session's answer is
 /// known: `cachedHalloweenStyle` when it is not empty, the entity's own otherwise
-/// (`ISimpleModelType.java:79-84`).
+/// (`ISimpleModelType.java:66-70`).
 pub fn style_folder<'a>(entity_style: &'a str, cached: &'a str) -> &'a str {
     if cached.is_empty() {
         entity_style
@@ -373,8 +388,9 @@ pub fn style_folder<'a>(entity_style: &'a str, cached: &'a str) -> &'a str {
     }
 }
 
-/// `SimpleModelType.cachedHalloweenStyle`: a `static` that is written once and
-/// read for the rest of the session (`:60-73`).
+/// `SimpleModelType.cachedHalloweenStyle` (`SimpleModelType.java:14`): a `static`
+/// that is written once and read for the rest of the session
+/// (`ISimpleModelType.java:52-64`).
 ///
 /// **It is not a per-call answer.** Java computes it on the first texture request
 /// and never revisits it, so a client that joins on October 30th still dresses
@@ -391,13 +407,13 @@ impl StyleCache {
         StyleCache { frozen: None }
     }
 
-    /// The cached style, freezing it on the first call: `"nether"` inside
-    /// [`halloween_window`], `""` outside.
-    pub fn halloween(&mut self, month: u8, day: u8) -> &'static str {
+    /// The cached style, freezing it on the first call, with both halves of the
+    /// Java test: `holidayFeatures` (`:54`) and the date (`:55-56`).
+    pub fn holiday(&mut self, holiday_features: bool, month: u8, day: u8) -> &'static str {
         match self.frozen {
             Some(style) => style,
             None => {
-                let style = if halloween_window(month, day) {
+                let style = if halloween_style_enabled(holiday_features, month, day) {
                     HALLOWEEN_STYLE
                 } else {
                     ""
@@ -406,6 +422,12 @@ impl StyleCache {
                 style
             }
         }
+    }
+
+    /// [`StyleCache::holiday`] with `holidayFeatures` left at its default (`true`,
+    /// `ClientConfiguration.java:31`).
+    pub fn halloween(&mut self, month: u8, day: u8) -> &'static str {
+        self.holiday(true, month, day)
     }
 
     /// Whether a date has already been asked — the observable half of "frozen".
@@ -420,11 +442,11 @@ pub const GHOST_ALPHA: f32 = 0.3;
 
 /// The ghost mode as the tree actually implements it.
 ///
-/// `EventHandler.onWorldLoad` computes the window (October 31st, November 1st-2nd)
-/// and then **assigns `false`** to the flag it was meant to arm
-/// (`EventHandler.java:773-777`); the declaration is `false`
-/// (`RenderBipedCitizen.java:31`) and no other file in the tree writes `true`.
-/// So the 0.3 fade never happens, and [`Ghost::armed`] stays `false` forever.
+/// `EventHandler.onWorldLoad` computes the window (October 31st, November 1st-2nd,
+/// `:770-773`) and then **assigns `false`** to the flag it was meant to arm
+/// (`:776`); the declaration is `false` (`RenderBipedCitizen.java:31`) and no
+/// other file in the tree writes `true`. So the 0.3 fade never happens, and
+/// [`Ghost::armed`] stays `false` forever.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 // exhaustive: one boolean, and the tests read it
 pub struct Ghost {
@@ -434,6 +456,10 @@ pub struct Ghost {
 
 impl Ghost {
     /// What a world load does with the flag on that date.
+    ///
+    /// The window needs `holidayFeatures` too (`:770`), but the assignment is
+    /// `false` inside and outside it, so the two arguments cannot change the
+    /// answer — that is the dead code, not an oversight of this port.
     pub fn after_world_load(_month: u8, _day: u8) -> Ghost {
         Ghost { armed: false }
     }
@@ -447,12 +473,16 @@ impl Ghost {
 
 /// April 1st, the one date `CitizenModel.isItApril1st` is set on
 /// (`EventHandler.java:779-783`).
+///
+/// Gated by `holidayFeatures` as well (`:779`), and never assigned back to
+/// `false`: a client that loaded a world on April 1st keeps the mode for the rest
+/// of its session. The date test is here; the stickiness belongs to the caller.
 pub fn april_first(month: u8, day: u8) -> bool {
     month == 4 && day == 1
 }
 
 /// One named part of the humanoid model, in the order `CitizenModel.setupAnim`'s
-/// april switch hides them (`CitizenModel.java:57-73`).
+/// april switch hides them (`CitizenModel.java:56-82`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the seven parts the switch names
 pub enum Part {
@@ -499,7 +529,7 @@ impl Part {
 }
 
 /// The part the april switch hides for a citizen id, or `None` outside April 1st
-/// (`CitizenModel.java:56-73`).
+/// (`CitizenModel.java:56-82`).
 pub fn april_hidden_part(april: bool, civilian_id: u32) -> Option<Part> {
     if !april {
         return None;
@@ -739,6 +769,23 @@ mod tests {
         assert!(!halloween_window(11, 3));
         assert!(!halloween_window(9, 30));
         assert!(!halloween_window(12, 1));
+    }
+
+    #[test]
+    fn the_holiday_config_turns_the_whole_window_off() {
+        // `ISimpleModelType.java:54`: `holidayFeatures.get() && (date …)`. With the
+        // config off, October 31st is an ordinary day.
+        assert!(!halloween_style_enabled(false, 10, 31));
+        assert!(!halloween_style_enabled(false, 11, 1));
+        assert!(halloween_style_enabled(true, 10, 31));
+        assert!(!halloween_style_enabled(true, 6, 6));
+        // And the cache freezes that answer, like the static it copies.
+        let mut off = StyleCache::new();
+        assert_eq!(off.holiday(false, 10, 31), "");
+        assert_eq!(off.holiday(true, 10, 31), "", "the first answer sticks");
+        let mut on = StyleCache::new();
+        assert_eq!(on.holiday(true, 10, 30), HALLOWEEN_STYLE);
+        assert_eq!(on.holiday(false, 10, 30), HALLOWEEN_STYLE);
     }
 
     #[test]

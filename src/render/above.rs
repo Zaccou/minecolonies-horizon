@@ -1,7 +1,7 @@
 //! What draws above a citizen's head, where, and on what rule.
 //!
-//! Java reference: `RenderBipedCitizen.renderNameTag` (`:104-136`),
-//! `CitizenDataView.hasVisibleStatus`/`getStatusIcon` (`:484-565`),
+//! Java reference: `RenderBipedCitizen.renderNameTag` (`:100-133`),
+//! `CitizenDataView.hasVisibleStatus`/`getStatusIcon` (`:484-504`, `:538-564`),
 //! `api/entity/citizen/VisibleCitizenStatus.java` (the eight icons, already ported
 //! as [`crate::citizens::Status`]), and the two item decorators
 //! `ClipBoardDecorator.java` and `ColonyMapDecorator.java`.
@@ -12,21 +12,27 @@
 //! of the eight wins, *at what distance*, *where* the 10×10 quad lands, and what
 //! is drawn when the answer is an interaction rather than a status.
 //!
-//! **Three answers, and the third one is a fallback chain** (`CitizenDataView.java:538-563`):
+//! **Three answers, and the third one is a fallback chain** (`CitizenDataView.java:538-564`):
 //!
 //! 1. the status, when it is set and its `render` flag is true;
 //! 2. the top interaction's own icon, when it has one;
 //! 3. `textures/icons/blocking.png` while the citizen blocks something, else
 //!    `textures/icons/warning.png` while any interaction is visible at all.
 //!
+//! **The chain runs only with at least one interaction.** `getStatusIcon` returns
+//! `null` at `:545-548` when `sortedInteractions` is empty, *before* the blocking
+//! and warning tests — so a citizen with no interaction never shows either icon,
+//! whatever the two flags say. [`above`] takes those flags already computed and
+//! documents the precondition rather than re-deriving it.
+//!
 //! **Two numbers decide whether it is drawn**, and they are not the same number:
-//! the *visibility* comes from `hasVisibleStatus` (`:484-500`, a status or an
+//! the *visibility* comes from `hasVisibleStatus` (`:484-504`, a status or an
 //! interaction at or above `CHITCHAT`) and the *distance* from the renderer
-//! (`:112-114`, `distanceToSqr <= 4096`, i.e. 64 blocks). A citizen with a
+//! (`:112-113`, `distanceToSqr <= 4096`, i.e. 64 blocks). A citizen with a
 //! visible status 65 blocks away draws nothing.
 //!
 //! **The badge on an item is a different thing again**: it is GUI, not world, and
-//! it blinks — one toggle every 40 ticks (`ClipBoardDecorator.java:33-40`).
+//! it blinks — one toggle every 40 ticks (`ClipBoardDecorator.java:36-40`).
 
 use std::collections::BTreeSet;
 
@@ -37,16 +43,18 @@ use crate::citizens::Status;
 pub const ABOVE_NAMETAG: f32 = 0.3;
 
 /// Half the quad's width in the scaled frame: the vertices go from `-5` to `5`
-/// (`:126-129`).
+/// (`RenderBipedCitizen.java:125-128`).
 pub const HALF_WIDTH: f32 = 5.0;
 
-/// The quad's height in the same frame: `0` to `10` (`:127-128`).
+/// The quad's height in the same frame: `0` to `10` (`:126-127`).
 pub const HEIGHT: f32 = 10.0;
 
-/// The scale the quad is drawn at, `-0.025` on x and y, `+0.025` on z (`:124`).
+/// The scale the quad is drawn at, `-0.025` on x and y, `+0.025` on z (`:120`).
+/// The sign is not cosmetic: it is what turns the quad upright and faces it
+/// towards the viewer.
 pub const SCALE: f32 = 0.025;
 
-/// `:112` — `distanceToSqr(...) <= 4096.0D`, squared blocks, so 64 blocks.
+/// `:113` — `distanceToSqr(...) <= 4096.0D`, squared blocks, so 64 blocks.
 pub const MAX_DISTANCE_SQ: f64 = 4096.0;
 
 /// `CitizenDataView.BLOCKING_RESOURCE` (`:62`).
@@ -87,11 +95,13 @@ impl Above {
     }
 }
 
-/// `CitizenDataView.hasVisibleStatus` (`:484-500`): a status that renders, or any
+/// `CitizenDataView.hasVisibleStatus` (`:484-504`): a status that renders, or any
 /// interaction at or above `CHITCHAT`.
 ///
 /// `chitchat_or_higher` is the caller's answer for the interaction list; the
-/// priority scale itself belongs to `crate::citizens::priority`.
+/// priority scale itself belongs to `crate::citizens::priority`. **It must be
+/// `false` when the list is empty** — Java returns `false` there before looking
+/// at any priority (`:491-494`).
 pub fn visible(status: Option<Status>, chitchat_or_higher: bool) -> bool {
     match status {
         Some(status) if status.renders_over_head() => true,
@@ -99,10 +109,17 @@ pub fn visible(status: Option<Status>, chitchat_or_higher: bool) -> bool {
     }
 }
 
-/// `CitizenDataView.getStatusIcon` (`:538-563`), in its order.
+/// `CitizenDataView.getStatusIcon` (`:538-564`), in its order.
 ///
 /// `top_icon` is `sortedInteractions.get(0).getInteractionIcon()` — `None` when
 /// there is no interaction, or when the top one has no icon of its own.
+///
+/// **The three flags describe one non-empty interaction list**, which is why Java
+/// can ask them in this order: with `sortedInteractions` empty it answers `null`
+/// at `:545-548` before reading `blocking` or `chitchat_or_higher`. A caller that
+/// leaves the list empty must pass `blocking = false` and
+/// `chitchat_or_higher = false`; the two remaining answers (`Status`, `Nothing`)
+/// are the only ones Java can then produce.
 pub fn above(
     status: Option<Status>,
     blocking: bool,
@@ -126,7 +143,7 @@ pub fn above(
     Above::Nothing
 }
 
-/// The distance gate (`:112-114`), on a value already squared.
+/// The distance gate (`:112-113`), on a value already squared.
 pub fn within_icon_range(distance_sq: f64) -> bool {
     distance_sq <= MAX_DISTANCE_SQ
 }
@@ -137,13 +154,18 @@ pub fn within_icon_range_at(camera: [i32; 3], citizen: [i32; 3]) -> bool {
     within_icon_range(crate::base::dist_sqr(camera, citizen) as f64)
 }
 
-/// Where the icon's four corners land, in blocks, above the entity.
+/// Where the icon's four corners land, in the scaled frame, above the entity.
 ///
-/// The frame is the entity's own: Java translates to `(0, nameTagOffsetY + 0.3, 0)`
-/// then turns to face the camera and scales by `-0.025` (`:116-124`), so the four
-/// corners are `(-5, 0)`, `(-5, 10)`, `(5, 10)`, `(5, 0)` in that scaled frame —
-/// returned here in texels of that frame, the caller applying [`SCALE`] and the
-/// camera turn.
+/// **The order is `translate` → `mulPose(cameraOrientation)` → `scale`, and it is
+/// not commutative** (`RenderBipedCitizen.java:117-120`): the `(0, y, 0)`
+/// translation is made in the *entity's* frame, then the frame is turned to face
+/// the camera, then scaled by `(-0.025, -0.025, +0.025)`. Translating after the
+/// turn would slide the icon along the camera's up vector instead of lifting it
+/// above the head, and scaling before the turn would rotate the scale's own axes.
+///
+/// The four corners are `(-5, 0)`, `(-5, 10)`, `(5, 10)`, `(5, 0)` in that scaled
+/// frame (`:125-128`), returned here as texels of the frame — the caller applies
+/// [`SCALE`] and the camera turn, in that order, after [`icon_anchor_y`].
 pub fn icon_corners() -> [[f32; 2]; 4] {
     [
         [-HALF_WIDTH, 0.0],
@@ -161,13 +183,16 @@ pub fn icon_anchor_y(name_tag_offset_y: f32) -> f32 {
 
 /// The blink of the item badge: on for one 40-tick window out of two.
 ///
-/// `ClipBoardDecorator.java:31-40`: `render` starts `false`, and every
-/// `gametime % 40 == 0` flips it, so the badge shows for ticks 40-79, 120-159…
+/// `ClipBoardDecorator.java:36-40` (and `ColonyMapDecorator.java:29-33`): `render`
+/// starts `false`, and every `gametime % 40 == 0` flips it — guarded by
+/// `lastChange != gametime`, so the flip happens once per tick and not once per
+/// draw call. Tick 0 is the exception, because `lastChange` is initialised to 0:
+/// the first flip is at 40, so the badge shows for ticks 40-79, 120-159…
 pub fn badge_shown(game_time: u64) -> bool {
     (game_time / BLINK_PERIOD) % 2 == 1
 }
 
-/// `gametime % 40` (`:33`): the badge's blink period, in ticks.
+/// `gametime % 40` (`:36`): the badge's blink period, in ticks.
 pub const BLINK_PERIOD: u64 = 40;
 
 /// One of the two item badges.
@@ -176,20 +201,23 @@ pub const BLINK_PERIOD: u64 = 40;
 pub struct Badge {
     /// The number drawn, already counted.
     pub count: usize,
-    /// `0xFFFF4500`: the clipboard's literal (`:60`) and the map's
-    /// `0xFF4500 | (255 << 24)` (`:60`), the same colour written two ways.
+    /// `0xFFFF4500`: the clipboard writes the literal (`ClipBoardDecorator.java:81`),
+    /// the map writes `0xFF4500 | (255 << 24)` (`ColonyMapDecorator.java:65`) — the
+    /// same colour, two spellings.
     pub colour: u32,
-    /// `xOffset + 15` (`:61`).
+    /// `xOffset + 15` (`ClipBoardDecorator.java:79`, `ColonyMapDecorator.java:63`).
     pub x: f32,
-    /// `yOffset - 2` (`:62`).
+    /// `yOffset - 2` (`ClipBoardDecorator.java:80`, `ColonyMapDecorator.java:64`).
     pub y: f32,
-    /// The `z` translate before drawing: `200` for the clipboard (`:57`), `500`
-    /// for the map (`:58`), so the map's badge sits above the clipboard's.
+    /// The `z` translate before drawing: `200` for the clipboard
+    /// (`ClipBoardDecorator.java:76`), `500` for the map
+    /// (`ColonyMapDecorator.java:60`), so the map's badge sits above the
+    /// clipboard's.
     pub layer: f32,
 }
 
 /// The badge the clipboard shows: the player's own pending requests, minus the
-/// ones a job has taken over (`ClipBoardDecorator.java:41-66`).
+/// ones a job has taken over (`ClipBoardDecorator.java:57-72`).
 ///
 /// Java builds a set of the player resolver's and the retrying resolver's
 /// requests, then removes every request any citizen's job holds. The set matters:
@@ -208,7 +236,8 @@ pub fn clipboard_count(
     pending.len()
 }
 
-/// The clipboard's badge, `None` when there is nothing to show (`:64-72`).
+/// The clipboard's badge, `None` when there is nothing to show
+/// (`ClipBoardDecorator.java:72-84`).
 pub fn clipboard_badge(count: usize) -> Option<Badge> {
     if count == 0 {
         return None;
@@ -223,7 +252,7 @@ pub fn clipboard_badge(count: usize) -> Option<Badge> {
 }
 
 /// The colony map's badge: how many citizens have a blocking interaction
-/// (`ColonyMapDecorator.java:41-56`).
+/// (`ColonyMapDecorator.java:47-68`).
 pub fn map_badge(blocking_citizens: usize) -> Option<Badge> {
     if blocking_citizens == 0 {
         return None;
@@ -297,6 +326,27 @@ mod tests {
         assert!(visible(Some(Status::Sleep), false));
         assert!(visible(None, true));
         assert!(!visible(None, false));
+    }
+
+    #[test]
+    fn an_empty_interaction_list_can_only_answer_a_status_or_nothing() {
+        // `CitizenDataView.java:545-548`: with no interaction, `getStatusIcon`
+        // returns `null` before the blocking and warning tests. A caller honouring
+        // the precondition (`blocking = false`, `chitchat_or_higher = false`,
+        // `top_icon = None`) can therefore only reach these two answers.
+        for status in [None, Some(Status::Working), Some(Status::Sleep)] {
+            let answer = above(status, false, false, None);
+            assert!(
+                answer == Above::Nothing
+                    || answer == Above::Status(Status::Sleep)
+                    || answer == Above::Status(Status::Working),
+                "{answer:?} needs an interaction the list does not have"
+            );
+        }
+        // What the port does when the precondition is broken: it still draws a
+        // blocking icon, which Java would not. Named, not hidden.
+        assert_eq!(above(None, true, false, None), Above::Blocking);
+        assert!(!visible(None, false), "and pending stays impossible");
     }
 
     #[test]

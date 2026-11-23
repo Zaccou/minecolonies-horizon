@@ -93,8 +93,8 @@ fn the_craft_speed_skill_is_not_the_primary_for_two_of_three() {
     // `CraftingWorkerBuildingModule.getCraftSpeedSkill()` as `BuildingModules.java`
     // passes it — and `AbstractEntityAICrafting.java:735` reads it.
     for (trade, skill, java) in [
-        (Trade::Fletcher, Skill::Creativity, "BuildingModules.java:306"),
-        (Trade::Glassblower, Skill::Focus, "BuildingModules.java:320"),
+        (Trade::Fletcher, Skill::Creativity, "BuildingModules.java:308"),
+        (Trade::Glassblower, Skill::Focus, "BuildingModules.java:322"),
         (Trade::Mechanic, Skill::Knowledge, "BuildingModules.java:333"),
     ] {
         assert_eq!(trade.craft_speed_skill(), skill, "{trade}");
@@ -217,8 +217,9 @@ fn a_dump_allows_a_pickup_only_without_an_open_request() {
 
 #[test]
 fn a_pickup_hands_back_to_start_working() {
-    // `getStateAfterPickUp()` (`:436-439`) — `START_WORKING`, not the base class's
-    // `IDLE` (`AbstractEntityAIBasic.java:325`).
+    // `getStateAfterPickUp()` (`:435-439`) — `START_WORKING` at `:438`, which is also
+    // what the base class answers (`AbstractEntityAIBasic.java:323-326`): the override
+    // fixes the state for the descendants rather than changing it.
     for trade in Trade::ALL {
         assert_eq!(
             state_after_pickup(trade),
@@ -422,8 +423,15 @@ fn the_output_wins_over_the_unrelated_input_and_fuel_comes_after_both() {
     load_furnace_recipe(&mut scene, 3);
     let facts = facts_of(&mut scene);
     facts.fuel_list = vec![NeedKey::plain("minecraft:coal")];
+    // The fuel list is `[coal]`, and the recipe is sand → glass: neither the input nor
+    // the output is a declared fuel, so `getActivePossibleFuels()` (`:105`, `:180`) and
+    // `getAllowedFuel()` (`:455`) are **the same list** here. Both pairs of facts
+    // therefore carry the same answer — and `:477` reads the raw pair
+    // (`possibleFuels` comes from `:455`, not from `getActivePossibleFuels()`).
     facts.fuel_in_inventory = true;
     facts.fuel_in_building = 4;
+    facts.raw_fuel_in_inventory = true;
+    facts.raw_fuel_in_building = 4;
     // A cold furnace with a result and a foreign input: the result wins.
     facts.furnaces[0].result = Some(FurnaceStack::new(NeedKey::plain("minecraft:glass"), 1));
     facts.furnaces[0].smeltable = Some(FurnaceStack::new(NeedKey::plain("minecraft:cobblestone"), 1));
@@ -527,7 +535,63 @@ fn a_task_already_covered_by_the_furnaces_is_not_filled_again() {
 
     let decision = super::fill_up(&mut scene);
     assert_eq!(decision.refusal, Some(TradeRefusal::AlreadySmelting));
+    assert_eq!(
+        decision.next,
+        Some(TradeState::Base(CraftState::StartWorking)),
+        "`:350` — `return START_WORKING`, not `getState()`"
+    );
     assert_eq!(decision.action, None);
+}
+
+#[test]
+fn a_saturated_hut_leaves_fill_up_furnaces() {
+    // `:360-365` — `burningFurnaces > maxFurnaces` → `START_WORKING`. With two burning
+    // furnaces and a level-0 primary skill, `getMaxUsableFurnaces` (`:675`, `:687`) is 1.
+    let mut scene = Scene::new(Trade::Glassblower);
+    load_furnace_recipe(&mut scene, 8);
+    let facts = facts_of(&mut scene);
+    facts.furnaces = vec![
+        Furnace::empty(Pos::new(0, 64, 0)),
+        Furnace::empty(Pos::new(1, 64, 0)),
+    ];
+    for furnace in facts.furnaces.iter_mut() {
+        furnace.fuel = Some(FurnaceStack::new(NeedKey::plain("minecraft:coal"), 8));
+        furnace.lit = true;
+        furnace.smeltable = Some(FurnaceStack::new(NeedKey::plain("minecraft:sand"), 1));
+    }
+    facts.smeltable_in_inventory = 8;
+    scene.memory.furnace_pos = Some(Pos::new(0, 64, 0));
+
+    let decision = super::fill_up(&mut scene);
+    assert_eq!(decision.refusal, Some(TradeRefusal::AllFurnacesBusy));
+    assert_eq!(
+        decision.next,
+        Some(TradeState::Base(CraftState::StartWorking)),
+        "`:364` — the state must let `decide` run again"
+    );
+    assert_eq!(scene.memory.furnace_pos, None);
+}
+
+#[test]
+fn fuel_retrieval_without_a_chosen_furnace_goes_back_to_work() {
+    // `:193-196` — `if (furnacePos == null) { return START_WORKING; }`. Java does **not**
+    // return `getState()` here (it does at `:200`, `:304`, `:369`): the state has nothing
+    // to do, and its only transition is this rule.
+    let mut scene = glass_with_one_furnace();
+    load_furnace_recipe(&mut scene, 4);
+    let facts = facts_of(&mut scene);
+    facts.fuel_list = vec![NeedKey::plain("minecraft:coal")];
+    facts.fuel_in_inventory = true; // the hand is not the reason this fails
+    facts.fuel_in_building = 0;
+    scene.memory.furnace_pos = None;
+
+    let decision = super::add_fuel(&mut scene);
+    assert_eq!(decision.refusal, Some(TradeRefusal::NoFurnaceChosen));
+    assert_eq!(
+        decision.next,
+        Some(TradeState::Base(CraftState::StartWorking)),
+        "`:195`"
+    );
 }
 
 #[test]
@@ -621,7 +685,10 @@ fn a_foreign_result_becomes_a_secondary_output() {
     facts.furnaces[0].result = Some(FurnaceStack::new(NeedKey::plain("minecraft:brick"), 3));
 
     let decision = super::retrieve_product(&mut scene);
-    assert_eq!(scene.memory.secondary_outputs, 1, "`:271`");
+    assert_eq!(
+        scene.memory.secondary_outputs, 3,
+        "`:271` adds `stack.getCount()`, not one stack"
+    );
     assert_eq!(scene.base.craft_counter, 0, "no craft counter for a leftover");
     assert_eq!(decision.next, Some(TradeState::Base(CraftState::StartWorking)));
 }
@@ -638,7 +705,10 @@ fn a_leftover_input_is_taken_and_the_inventory_dumped() {
 
     let decision = super::retrieve_unrelated(&mut scene);
     assert_eq!(decision.next, Some(TradeState::Base(CraftState::InventoryFull)));
-    assert_eq!(scene.memory.secondary_outputs, 1, "`:314`");
+    assert_eq!(
+        scene.memory.secondary_outputs, 2,
+        "`:314` adds `stack.getCount()`, not one stack"
+    );
     match decision.action {
         Some(TradeAction::ExtractUnrelated { count, key, .. }) => {
             assert_eq!(count, 2);
@@ -653,6 +723,11 @@ fn a_leftover_input_is_taken_and_the_inventory_dumped() {
     facts.furnaces[0].smeltable = Some(FurnaceStack::new(NeedKey::plain("minecraft:sand"), 2));
     let decision = super::retrieve_unrelated(&mut scene);
     assert_eq!(decision.refusal, Some(TradeRefusal::SmeltableNotEmpty));
+    assert_eq!(
+        decision.next,
+        Some(TradeState::Base(CraftState::StartWorking)),
+        "`:298-299` — the three conditions of `:293-297` all end at `START_WORKING`"
+    );
     assert_eq!(scene.memory.furnace_pos, None, "`:298`");
 }
 
@@ -662,14 +737,23 @@ fn a_furnace_that_is_gone_is_refused_by_name() {
     let mut scene = glass_with_one_furnace();
     load_furnace_recipe(&mut scene, 4);
     scene.memory.furnace_pos = Some(Pos::new(9, 64, 9));
+    let gone = super::retrieve_product(&mut scene);
+    assert_eq!(gone.refusal, Some(TradeRefusal::FurnaceGone));
+    // `:238` — `return START_WORKING`. This target is the state's only transition, so a
+    // self-transition (the old answer) locked the citizen in
+    // `RETRIEVING_END_PRODUCT_FROM_FURNACE` for good.
     assert_eq!(
-        super::retrieve_product(&mut scene).refusal,
-        Some(TradeRefusal::FurnaceGone)
+        gone.next,
+        Some(TradeState::Base(CraftState::StartWorking)),
+        "`:238`"
     );
     scene.memory.furnace_pos = Some(Pos::new(9, 64, 9));
+    let gone = super::retrieve_unrelated(&mut scene);
+    assert_eq!(gone.refusal, Some(TradeRefusal::FurnaceGone));
     assert_eq!(
-        super::retrieve_unrelated(&mut scene).refusal,
-        Some(TradeRefusal::FurnaceGone)
+        gone.next,
+        Some(TradeState::Base(CraftState::StartWorking)),
+        "`:298-299`"
     );
     // With nothing chosen at all, both go back to work (`:229`, `:287`)
     // without inventing a refusal.
@@ -677,6 +761,28 @@ fn a_furnace_that_is_gone_is_refused_by_name() {
     assert_eq!(
         super::retrieve_product(&mut scene).next,
         Some(TradeState::Base(CraftState::StartWorking))
+    );
+}
+
+#[test]
+fn an_unloaded_furnace_is_gone_for_the_four_furnace_states() {
+    // `:234` / `:292` / `:206` / `:380` read `world.getBlockEntity(furnacePos)` and
+    // require an `instanceof FurnaceBlockEntity`: an unloaded chunk answers `null`, so
+    // the chosen position behaves like a position that is not a furnace any more.
+    let mut scene = glass_with_one_furnace();
+    load_furnace_recipe(&mut scene, 4);
+    scene.memory.furnace_pos = Some(Pos::new(1, 64, 1));
+    let facts = facts_of(&mut scene);
+    facts.at_furnace = true;
+    facts.furnaces[0].loaded = false;
+    facts.furnaces[0].result = Some(FurnaceStack::new(NeedKey::plain("minecraft:glass"), 2));
+
+    let gone = super::retrieve_product(&mut scene);
+    assert_eq!(gone.refusal, Some(TradeRefusal::FurnaceGone));
+    assert_eq!(gone.next, Some(TradeState::Base(CraftState::StartWorking)));
+    assert_eq!(
+        gone.action, None,
+        "a slot the world cannot deliver is not read"
     );
 }
 
@@ -794,17 +900,27 @@ fn the_acceleration_skips_an_unlit_furnace_and_a_skill_under_ten() {
 
     assert_eq!(
         super::accelerate_furnaces(facts_of(&mut scene), 9),
-        Vec::new(),
+        None,
         "under ten there is nothing to do"
     );
-    let actions = super::accelerate_furnaces(facts_of(&mut scene), 20);
-    assert_eq!(actions.len(), 1, "only the lit furnace");
+    // `:124-140` — one loop over every furnace: the action carries the whole list, so a
+    // second lit furnace is not dropped.
+    facts_of(&mut scene).furnaces[1].lit = true;
     assert_eq!(
-        actions[0],
-        TradeAction::Accelerate {
-            at: Pos::new(0, 64, 0),
-            ticks: 4
-        }
+        super::accelerate_furnaces(facts_of(&mut scene), 20),
+        Some(TradeAction::AccelerateFurnaces {
+            furnaces: vec![Pos::new(0, 64, 0), Pos::new(1, 64, 0)],
+            ticks: 4,
+        })
+    );
+    // An unloaded furnace is skipped (`:126`), even when it is lit.
+    facts_of(&mut scene).furnaces[1].loaded = false;
+    assert_eq!(
+        super::accelerate_furnaces(facts_of(&mut scene), 20),
+        Some(TradeAction::AccelerateFurnaces {
+            furnaces: vec![Pos::new(0, 64, 0)],
+            ticks: 4,
+        })
     );
 }
 
@@ -862,7 +978,7 @@ fn the_glassblower_machine_reaches_a_furnace_state_from_the_observation_only() {
 
     // Thirty points in `Creativity` — the glassblower's **primary**, and *not* the skill
     // its recipe speed reads (`getCraftSpeedSkill()` is `Focus`,
-    // `BuildingModules.java:320`): the recipe still wants thirty hits, the caller never
+    // `BuildingModules.java:322`): the recipe still wants thirty hits, the caller never
     // adds any, so the machine holds `CRAFT`.
     scene.skills = scene.skills.with(Skill::Creativity, 30);
     for _ in 0..(TICKS_SECOND * 2) {
@@ -895,5 +1011,75 @@ fn the_glassblower_machine_reaches_a_furnace_state_from_the_observation_only() {
         outcome.why(),
         Some("AbstractEntityAICrafting.java:169"),
         "it was reached through the CRAFT target, whose rule delegates to `:427-500`"
+    );
+}
+
+#[test]
+fn the_dump_target_waits_one_second_and_not_the_standard_delay() {
+    // `new AITarget(INVENTORY_FULL, this::dumpInventory, 20)`
+    // (`AbstractEntityAIBasic.java:226`) : le rythme du vidage est la constante de la
+    // cible, pas `STANDARD_DELAY` (`:100`, 5), que la valeur de retour de `afterDump`
+    // (`:1213-1222`) ne porte pas.
+    let ai = TradeAi::new(Trade::Fletcher);
+    let rate = ai
+        .machine()
+        .transitions()
+        .iter()
+        .find(|transition| transition.rule == "afterDump")
+        .map(|transition| transition.tick_rate);
+    assert_eq!(rate, Some(TICKS_SECOND), "`AbstractEntityAIBasic.java:226`");
+    assert_ne!(rate, Some(STANDARD_DELAY));
+}
+
+#[test]
+fn the_pickup_target_waits_one_second_and_not_the_standard_delay() {
+    // `new AITarget(GATHERING_REQUIRED_MATERIALS, this::getNeededItem, TICKS_SECOND)`
+    // (`AbstractEntityAIBasic.java:242`) : `getNeededItem` rend `getStateAfterPickUp()`
+    // (`:315`), donc la sortie vers `START_WORKING` est regardée toutes les vingt ticks.
+    let ai = TradeAi::new(Trade::Fletcher);
+    let rate = ai
+        .machine()
+        .transitions()
+        .iter()
+        .find(|transition| transition.rule == "getStateAfterPickUp")
+        .map(|transition| transition.tick_rate);
+    assert_eq!(rate, Some(TICKS_SECOND), "`AbstractEntityAIBasic.java:242`");
+    assert_ne!(rate, Some(STANDARD_DELAY));
+}
+
+#[test]
+fn the_spare_fuel_check_reads_the_raw_fuel_list() {
+    // `:455` — `final List<ItemStack> possibleFuels = getAllowedFuel();` puis `:477`
+    // interroge **cette** liste. Ce n'est pas `getActivePossibleFuels()` (`:105`,
+    // `:180`), qui retire l'entrée et la sortie de la recette (`:724-726`). Un joueur qui
+    // a déclaré le sable (l'entrée de sa recette de verre) comme carburant a donc une
+    // liste active **vide** et une liste brute non vide : Java voit quand même du
+    // carburant de réserve dans la hutte et envoie le citoyen en remettre.
+    let mut scene = glass_with_one_furnace();
+    load_furnace_recipe(&mut scene, 3);
+    let facts = facts_of(&mut scene);
+    facts.fuel_list = vec![NeedKey::plain("minecraft:sand")]; // l'entrée de la recette
+    facts.fuel_in_building = 0; // liste active : rien
+    facts.fuel_in_inventory = false;
+    facts.raw_fuel_in_building = 4; // liste brute : la hutte en a quatre
+    facts.raw_fuel_in_inventory = false;
+
+    let decision = super::execute_crafting_action(&mut scene);
+    assert_eq!(
+        decision.next,
+        Some(TradeState::AddFuelToFurnace),
+        "`:477-482` — `> 1` sur la liste brute"
+    );
+
+    // La même scène avec le compte de la liste **active** ne doit pas partir en
+    // `ADD_FUEL_TO_FURNACE` : c'est la liste brute que `:477` lit.
+    let facts = facts_of(&mut scene);
+    facts.fuel_in_building = 4;
+    facts.raw_fuel_in_building = 0;
+    let decision = super::execute_crafting_action(&mut scene);
+    assert_ne!(
+        decision.next,
+        Some(TradeState::AddFuelToFurnace),
+        "`:477` ne lit pas `getActivePossibleFuels()`"
     );
 }

@@ -25,27 +25,36 @@
 //!
 //! **`STUDY_DELAY` = 1200** (`:24`) is the pause after every pass, in game ticks:
 //! `setDelay(STUDY_DELAY)` (`:103`) and `waitingForSomething` subtracts the AI's tick
-//! rate each tick (`AbstractEntityAIBasic.java:511-513`) — so one pass per minute.
+//! rate each tick (`AbstractEntityAIBasic.java:497-517`) — so one pass per minute.
 //! The *same* constant is the walk budget (`:75`): `walkDelay` grows by `TICKS_SECOND`
 //! per attempt (`:77`), which is 60 seconds of walking, and then the researcher studies
 //! wherever it stands (`:80`).
 //!
-//! **Mana gates the research, not the work** (`:84`): with `currentMana == 0` the pass
-//! still pays `XP_PER_STUDYPOS` (`:100`), turns its page (`:102`) and sets its delay —
-//! it just advances nothing. And the only writer of the mana is
-//! `JobResearch.processOfflineTime` (`JobResearch.java:77-93`), which runs when the
-//! colony was **offline**. Nothing in the tree refills it while the colony is up: a
-//! university on a server that never goes down researches exactly `currentMana` passes
-//! and then stops for good. That is a balance bug in Java, not a port decision;
-//! `RAPPORT.md` §4 states it with the measurement rather than inventing a refill here.
+//! **Mana gates this pass, not the research.** With `currentMana == 0` the pass still
+//! pays `XP_PER_STUDYPOS` (`:100`), turns its page (`:102`) and sets its delay — it
+//! just advances nothing. But the university keeps researching without it:
+//! `BuildingUniversity.onColonyTick` (`:131-156`) walks the researches in progress
+//! itself, once per colony slow tick (`Colony.java:409`, every `MAX_TICKRATE` = 500
+//! ticks) and advances **as many as there are researchers assigned**
+//! (`:141-144`), with **no mana check at all**. So a colony that never goes offline
+//! still finishes its researches; the mana only buys the extra point this pass adds
+//! every sixty seconds. `RAPPORT_AUDIT.md` §2 corrects the earlier claim that a
+//! server which never restarts researches nothing.
+//!
+//! The only writer of the mana is `JobResearch.processOfflineTime`
+//! (`JobResearch.java:74-89`), reached from `BuildingUniversity.processOfflineTime`
+//! (`:181-194`), which itself only runs for a university of **level 3 or more**
+//! (`:48`, `:183`) and only when the colony was offline for **more than an hour**
+//! (`Colony.java:503`, `ColonyConstants.java:95`). [`offline_mana_applies`] restates
+//! those two gates; [`mana_after_offline`] is the arithmetic behind them.
 //!
 //! ## What this file does not do
 //!
 //! It does not advance a research. `Progress::advance` (this crate, `src/research/
-//! progress.rs:291-318`) is the one place that adds a progress point, and it takes an
-//! id — so the decision answers *which* id (through [`Effect::AdvanceResearch`]) and
-//! the caller calls it, with `concludes` saying whether this pass was the last one
-//! (`:88-94`, `building.onSuccess`).
+//! progress.rs:291-317`) is the one place that adds a progress point, and it takes an
+//! id — so the decision answers *which* id (through [`Effect::Studied`]'s `research`
+//! field) and the caller calls it, with `concludes` saying whether this pass was the
+//! last one (`:88-94`, `building.onSuccess`).
 
 use crate::ai::facts::WorldFacts;
 use crate::ai::state::{Machine, WorkerState};
@@ -64,7 +73,7 @@ pub const XP_PER_STUDYPOS: f64 = 2.0;
 
 /// `JobResearch.MANA_PER_SECOND` (`JobResearch.java:23`): `(4 * 60 * 60) / 100` — the
 /// seconds of research one Mana level is worth, so a level-99 researcher's tank is
-/// `144 * 99 = 14 256 s`, just under four hours (`:20-23` says so in the comment).
+/// `144 * 99 = 14 256 s`, just under four hours (`:21` says so in the comment).
 pub const MANA_PER_SECOND: i64 = (4 * 60 * 60) / 100;
 
 /// `TickRateConstants.MAX_TICKRATE` (`TickRateConstants.java:11`): the slow-world-tick
@@ -74,6 +83,16 @@ pub const MAX_TICKRATE: i64 = 500;
 /// `JobResearch.MAX_TICKRATE_PER_SECOND` (`JobResearch.java:28`):
 /// `MAX_TICKRATE / TICKS_SECOND` = 25. It is the unit `currentMana` is stored in.
 pub const MAX_TICKRATE_PER_SECOND: i64 = MAX_TICKRATE / TICKS_SECOND as i64;
+
+/// `BuildingUniversity.OFFLINE_PROCESSING_LEVEL_CAP` (`BuildingUniversity.java:48`):
+/// a university below level 3 hands its offline time to nobody
+/// (`if (getBuildingLevel() >= OFFLINE_PROCESSING_LEVEL_CAP && time > 0)`, `:183`).
+pub const OFFLINE_PROCESSING_LEVEL_CAP: i32 = 3;
+
+/// `ColonyConstants.ONE_HOUR_IN_MILLIS` (`ColonyConstants.java:95`): below this, the
+/// colony does not consider itself to have been offline at all
+/// (`if (pastTime > ONE_HOUR_IN_MILLIS)`, `Colony.java:503`).
+pub const ONE_HOUR_IN_MILLIS: i64 = 3_600_000;
 
 /// `EntityAIWorkResearcher.startWorkingAtOwnBuilding` (`:112-125`): get to the hut,
 /// pick a bookshelf, and go study at it.
@@ -142,8 +161,9 @@ pub fn study(facts: &WorldFacts, trade: &ResearcherFacts, memory: &mut EduMemory
     }
 
     // `:99-103` — the saturation, the experience, the sound and the delay. Only the two
-    // numbers are the decision's business; the sound and the saturation are effects the
-    // caller applies with the citizen in hand.
+    // numbers are the decision's business; the sound and the saturation have no variant
+    // of their own (see the table on `Effect`), so the caller puts them next to the
+    // `Studied` order it receives.
     memory.researcher.study_pos = None; // `:101`
     memory.base.delay = STUDY_DELAY as i32; // `setDelay(STUDY_DELAY);` (`:103`)
 
@@ -158,29 +178,48 @@ pub fn study(facts: &WorldFacts, trade: &ResearcherFacts, memory: &mut EduMemory
 }
 
 /// The cap `JobResearch.processOfflineTime` compares against
-/// (`JobResearch.java:83`): `MANA_PER_SECOND * level(Mana)` seconds.
+/// (`JobResearch.java:82`): `MANA_PER_SECOND * level(Mana)` seconds.
 pub fn mana_cap_seconds(mana_level: i32) -> i64 {
     MANA_PER_SECOND * i64::from(mana_level.max(0))
 }
 
-/// `JobResearch.processOfflineTime` (`JobResearch.java:77-93`), as a pure function.
+/// `BuildingUniversity.processOfflineTime`'s own prerequisite (`:181-194`): the
+/// university must be of level [`OFFLINE_PROCESSING_LEVEL_CAP`] or more (`:183`) and
+/// `Colony` must have judged the absence long enough (`pastTime > ONE_HOUR_IN_MILLIS`,
+/// `Colony.java:503`). Below either, `processOfflineTime` is never called, so no mana
+/// comes back at all.
+///
+/// **`offline_ms` is milliseconds here, and seconds in [`mana_after_offline`]** — the
+/// two are different values of the same absence: this one is `pastTime`, which `Colony`
+/// compares *before* dividing by 1000 (`Colony.java:502-503`), and the one
+/// `JobResearch` receives is `pastTime / 1000` (`:507`).
+pub fn offline_mana_applies(building_level: i32, offline_ms: i64) -> bool {
+    building_level >= OFFLINE_PROCESSING_LEVEL_CAP && offline_ms > ONE_HOUR_IN_MILLIS
+}
+
+/// `JobResearch.processOfflineTime` (`JobResearch.java:74-89`), as a pure function.
 ///
 /// Java, in its own order:
 ///
 /// ```text
-/// maxMana               = level(Mana)                                // :80
-/// speed                 = level(Knowledge)                           // :81
-/// currentMaxMana        = MANA_PER_SECOND * maxMana                  // :83
-/// newMana               = (time / 100) * speed                       // :84
-/// both                  = newMana + currentMana * 25                 // :86
-/// currentMana           = min(both, currentMaxMana) / 25             // :87-89
+/// maxMana               = level(Mana)                                // :79
+/// speed                 = level(Knowledge)                           // :80
+/// currentMaxMana        = MANA_PER_SECOND * maxMana                  // :82
+/// newMana               = (time / 100) * speed                       // :83
+/// both                  = newMana + currentMana * 25                 // :85
+/// currentMana           = min(both, currentMaxMana) / 25             // :86-88
 /// ```
 ///
-/// `time` is the offline time in **milliseconds** (`processOfflineTime(final long
-/// time)`), and the `/ 100` is Java's own unit choice for it. The comparison mixes
-/// seconds (`:83`) with the 25-tick unit (`:86`) — that is how Java wrote it, and the
-/// port copies the arithmetic instead of tidying it, because tidying it would change
-/// how much mana a returning player finds.
+/// **`offline_seconds` is in seconds, and that is Java's unit, not a choice of the
+/// port.** `Colony` measures the absence in milliseconds and divides by 1000 *before*
+/// handing it over — `building.processOfflineTime(pastTime / 1000)`
+/// (`Colony.java:507`) — so the `long time` `JobResearch` sees is seconds. Reading it
+/// as milliseconds inflates every refill by 1000 and makes the level cap look reached
+/// after a few minutes. The `/ 100` below is Java's own divisor on that value.
+///
+/// The comparison does mix seconds (`:82`) with the 25-second unit (`:85`), which is
+/// how Java wrote it; the port copies the arithmetic instead of tidying it, because
+/// tidying it would change how much mana a returning player finds.
 ///
 /// Negative levels clamp to `0` instead of producing a negative count: Java's
 /// `Math.min` would happily build a negative and then store `/ 25` of it, and a
@@ -189,14 +228,14 @@ pub fn mana_after_offline(
     current: u32,
     mana_level: i32,
     knowledge_level: i32,
-    offline_ms: i64,
+    offline_seconds: i64,
 ) -> u32 {
-    let max_mana_seconds = mana_cap_seconds(mana_level); // :83
-    let speed = i64::from(knowledge_level.max(0)); // :81
-    let new_mana = (offline_ms.max(0) / 100) * speed; // :84
-    let both = new_mana + i64::from(current) * MAX_TICKRATE_PER_SECOND; // :86
-    let result = both.min(max_mana_seconds); // :87
-    (result / MAX_TICKRATE_PER_SECOND).max(0) as u32 // :89
+    let max_mana_seconds = mana_cap_seconds(mana_level); // :82
+    let speed = i64::from(knowledge_level.max(0)); // :80
+    let new_mana = (offline_seconds.max(0) / 100) * speed; // :83
+    let both = new_mana + i64::from(current) * MAX_TICKRATE_PER_SECOND; // :85
+    let result = both.min(max_mana_seconds); // :86
+    (result / MAX_TICKRATE_PER_SECOND).max(0) as u32 // :88
 }
 
 edu_action!(start_working_action, Researcher, start_working);
@@ -387,7 +426,7 @@ mod tests {
 
     #[test]
     fn the_pass_before_the_last_one_does_not_conclude() {
-        // `LocalResearch.research` compares `>=` (`LocalResearch.java:56-75`).
+        // `LocalResearch.research` compares `>=` (`LocalResearch.java:55-73`).
         let facts = WorldFacts::new();
         let trade = ResearcherFacts {
             in_progress: vec![in_progress("harmony", 3, 10)],
@@ -425,7 +464,7 @@ mod tests {
 
     #[test]
     fn mana_comes_back_only_from_offline_time_and_caps_at_the_level() {
-        // `JobResearch.java:77-93`. Level 2 Mana is worth 288 seconds; the tank unit is
+        // `JobResearch.java:74-89`. Level 2 Mana is worth 288 seconds; the tank unit is
         // 25, so the cap is 288 / 25 = 11.
         assert_eq!(mana_cap_seconds(2), 288);
         assert_eq!(mana_cap_seconds(0), 0);
@@ -433,14 +472,33 @@ mod tests {
 
         // No offline time, no mana.
         assert_eq!(mana_after_offline(3, 2, 5, 0), 3);
-        // An hour offline at Knowledge 5: (3_600_000 / 100) * 5 = 180_000, far past the
-        // 288-second cap, so the cap wins.
-        assert_eq!(mana_after_offline(0, 2, 5, 3_600_000), 11);
-        // A tenth of a second is one tick of offline time: (100 / 100) * 5 = 5, plus the
-        // three units already there (75), under the cap → (75 + 5) / 25 = 3.
+        // One hour offline — 3 600 **seconds**, the unit `Colony.java:507` hands over
+        // after its `pastTime / 1000` — at Knowledge 5: (3600 / 100) * 5 = 180, under
+        // the 288-second cap, so the answer is 180 / 25 = 7. Read as milliseconds the
+        // same hour would give 180 000 and the cap, which is exactly the unit error this
+        // pins.
+        assert_eq!(mana_after_offline(0, 2, 5, 3_600), 7);
+        // Ten hours: (36 000 / 100) * 5 = 1 800, past the cap → 288 / 25 = 11.
+        assert_eq!(mana_after_offline(0, 2, 5, 36_000), 11);
+        // A hundred seconds at Knowledge 5 adds five to the 75 already held (three
+        // units): 80 / 25 = 3, the truncation eating the rest.
         assert_eq!(mana_after_offline(3, 99, 5, 100), 3);
         // Knowledge 0 never fills anything.
         assert_eq!(mana_after_offline(2, 99, 0, 10_000_000), 2);
+    }
+
+    #[test]
+    fn the_offline_refill_needs_a_level_three_university_and_a_full_hour() {
+        // `BuildingUniversity.java:183` and `Colony.java:503`.
+        assert!(!offline_mana_applies(2, 24 * ONE_HOUR_IN_MILLIS), "level 2");
+        assert!(
+            !offline_mana_applies(3, ONE_HOUR_IN_MILLIS),
+            "exactly one hour does not satisfy `>`"
+        );
+        assert!(offline_mana_applies(3, ONE_HOUR_IN_MILLIS + 1));
+        assert!(offline_mana_applies(5, 2 * ONE_HOUR_IN_MILLIS));
+        assert_eq!(OFFLINE_PROCESSING_LEVEL_CAP, 3);
+        assert_eq!(ONE_HOUR_IN_MILLIS, 3_600_000);
     }
 
     #[test]

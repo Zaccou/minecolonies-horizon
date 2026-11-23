@@ -4,13 +4,13 @@
 //! [`super::table`]. Seven of the eight are one delegation each
 //! (`IColonyManager.onServerTick`, `onClientTick`, `onWorldTick`, a reload listener
 //! list, three lifecycle callbacks); the eighth, `loadMissingColonies`, is the only
-//! one that touches the save directory, and it is the only `Missing` row.
+//! `Superseded` row — the port keeps no per-colony file to restore.
 //!
-//! **The order is the content.** `:45-57` registers nine reload listeners, and
-//! `src/data_listeners` ports them **in the same order** because a listener may read
-//! what the one before it wrote (`src/data_listeners/timeline.rs` says which reads
-//! which). [`RELOAD_ORDER`] is that list, as Java writes it, so the two can be
-//! compared without reading either.
+//! **The order is the content.** `:45-57` registers nine reload listeners, in the order
+//! [`RELOAD_ORDER`] keeps. `src/data_listeners` ports the same nine as a table sorted by
+//! class name (`LISTENERS`), so the *registration* order lives here and not there: each
+//! of the nine owns a different store, and a reader who wants to know which one runs
+//! first reads [`RELOAD_ORDER`].
 //!
 //! **Two lifecycle facts the port must not lose.** `onServerAboutToStart` resets the
 //! recipe manager **before** any world exists (`:65-69`), so a world loaded from a
@@ -31,7 +31,7 @@ pub const RELOAD_ORDER: &[&str] = &[
     "RecruitmentItemsListener",
 ];
 
-/// The four moments of a server's life the Java answers, in the order Forge fires
+/// The three moments of a server's life the Java answers, in the order Forge fires
 /// them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {

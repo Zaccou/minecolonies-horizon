@@ -212,3 +212,5 @@ mod tests {
         assert!(matches!(wrapped, Refusal::Model(ModelRefusal::WrongItem)));
     }
 }
+
+pub mod factories;

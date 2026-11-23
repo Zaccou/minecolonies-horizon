@@ -67,10 +67,12 @@ building.getModule(FURNACE).removeFromFurnaces(pos);
 **Ce qui manque** : c'est une écriture sur les données d'un bâtiment, pas une décision.
 Le port n'écrit pas dans la colonie depuis une règle.
 
-**Ce que le port fait** : `execute_crafting_action` répond
-`TradeRefusal::StaleFurnace` et pose la position dans
-`TradeMemory::dropped_from_module`. Un test vérifie les deux
-(`a_stale_block_leaves_the_module`).
+**Ce que le port fait** : `execute_crafting_action` et `checkForLeftOvers` posent la
+position dans `TradeMemory::dropped_from_module` et **continuent**, comme Java qui
+rend `null` après la suppression (`:595-599` puis `:477`) ; un test le vérifie
+(`a_stale_block_leaves_the_module_without_stopping_the_pass`). Il n'y a donc plus de
+refus `StaleFurnace` : Java ne s'arrête pas là, et un refus qui n'arrête rien n'aurait
+pas de sens.
 
 ---
 
@@ -173,10 +175,80 @@ règles de `AbstractEntityAIRequestSmelter` et le partager par un type de faits 
 l'héritage. C'est un arbitrage d'orchestrateur : il voit les deux fichiers compilés, moi
 je n'en vois qu'un.
 
-## 9. Les métiers de fonte hors tranche
+## 9. Le filet de `afterDump` : une requête restée `IN_PROGRESS`
+
+**Java** : `AbstractEntityAICrafting.java:681-695`
+
+```java
+if (job.getMaxCraftingCount() == 0 && job.getProgress() == 0 && job.getCraftCounter() == 0 && currentRequest != null)
+{
+    if (currentRequest.getState() == RequestState.IN_PROGRESS)
+    {
+        …incrementBy(ITEMS_CRAFTED, currentRequest.getRequest().getCount(), day);
+        job.finishRequest(true);
+        …addExperience(currentRequest.getRequest().getCount() / 2.0);
+    }
+    currentRequest = null;
+    resetValues();
+}
+```
+
+**Ce que je voulais faire** : clore une requête qu'aucun coup n'a menée à son terme
+(celle qui a été mise en place puis abandonnée par un `START_WORKING`), au moment du
+vidage d'inventaire.
+
+**Ce qui manque** : la condition teste `currentRequest.getState()`, et le port ne
+porte pas cet état. `CraftFacts` (dans `ai_build/crafter.rs`, pas mon dossier) a
+`request_cancelled` pour `CANCELLED`/`FAILED` mais rien pour `IN_PROGRESS` ; sans ce
+fait, la règle ne peut pas distinguer « à clore » de « déjà clos ». Le port a donc
+`TradeMemory::request_open` (une existence) et pas son état.
+
+**Ce que le port fait** : rien, et c'est dit. `after_dump` ne traite que les sorties
+secondaires (`:697-718`). Ajouter la règle demande un `request_in_progress: bool` dans
+`TradeMemory` (un fait d'hôte) — c'est faisable d'ici, mais le test qui l'affirmerait
+serait un test sur un fait que personne ne remplit, donc il ne prouverait rien de plus
+que la lecture de Java ci-dessus.
+
+---
+
+## 10. Les métiers de fonte hors tranche
 
 `EntityAIWorkSifter` a son propre état (`CRUSH` chez moi, `SIFT` chez lui) et son propre
 quota ; `EntityAIWorkSmelter`, lui, utilise `AbstractEntityAIUsesFurnace` (une autre
 classe de four, `:331`, `:481`), pas `AbstractEntityAIRequestSmelter`. Aucun des deux
 n'est dans cette tranche, et aucun code de ce module ne prétend le contraire.
+
+---
+
+## 11. Trois appels d'hôte que les règles ne font pas (relevés à l'audit du 18/11)
+
+Ces trois-là étaient **absents du code sans être déclarés** : c'est exactement ce que ce
+fichier existe pour empêcher. Ils ne changent aucun état de l'IA, donc les règles restent
+justes — mais un hôte qui lit ce module doit savoir qu'il doit les faire.
+
+**a. Les statistiques de bâtiment.** `StatsUtil.trackStatByName(...)`
+(`AbstractEntityAICrafting.java:141-149` pour l'atelier, `AbstractEntityAIRequestSmelter.java:
+756-759` pour la fonte) enregistre chaque production sous un nom, et le cuisinier est le
+seul à changer ce nom (`EntityAIWorkChef.java:36-49` : `ITEMS_BAKED_DETAIL` pour la fonte,
+`FOOD_COOKED_DETAIL` pour l'atelier). **Ce qui manque** : aucune API de statistiques dans le
+port. **Ce que le port fait** : rien ; ni `TradeMemory` ni `TradeJob` ne portent le nom de
+la statistique. C'est le seul écart de cette tranche qui change un chiffre que le joueur lit
+dans une interface (l'onglet statistiques du bâtiment), donc il est nommé ici plutôt que
+passé sous silence.
+
+**b. Le statut visible du citoyen.** `worker.getCitizenData().setVisibleStatus(WORKING)`
+(`AbstractEntityAICrafting.java:277`, `EntityAIWorkCrusher.java:65`) et `CRUSHING`
+(`EntityAIWorkCrusher.java:108`, l'icône `:38-39`). **Ce qui manque** : c'est un champ du
+citoyen, pas une décision. **Ce que le port fait** : rien — purement visuel, et le port
+n'a pas de citoyen.
+
+**c. `worker.setCanPickUpLoot(true)`** (`AbstractEntityAICrafting.java:171`,
+`EntityAIWorkCrusher.java:53`). Un drapeau posé dans le constructeur pour que le citoyen
+ramasse au sol. **Ce que le port fait** : rien ; c'est une propriété du citoyen, pas une
+règle de la table.
+
+**Ce que l'audit n'a pas trouvé d'autre.** `module.improveRecipe`
+(`AbstractEntityAICrafting.java:612-616`, l'effet de la compétence d'amélioration de
+recette) est aussi absent et n'était pas listé : il est laissé à l'appelant comme les
+transferts, puisque `Recipe` n'a pas de jeton de module. Voir `RAPPORT_AUDIT.md` § 6 (E2).
 

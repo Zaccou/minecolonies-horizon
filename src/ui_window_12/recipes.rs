@@ -2,9 +2,9 @@
 //! quatre boutons par ligne et un cinquième sous la liste.
 //!
 //! Java reference : `core/client/gui/modules/building/WindowListRecipes.java` (la fenêtre,
-//! `:79-292`) et `core/colony/buildings/moduleviews/CraftingModuleView.java` (la donnée et
-//! les quatre mutations, `:131-352`), sur `gui/layouthuts/layoutlistrecipes.xml`
-//! (`:7-36`).
+//! `:79-292`) et `core/colony/buildings/moduleviews/CraftingModuleView.java` (la donnée,
+//! les trois mutations `:217-292` et les deux compteurs `:252-260`), sur
+//! `gui/layouthuts/layoutlistrecipes.xml` (`:7-36`).
 //!
 //! **Ce que cette fenêtre demande** : les recettes enseignées au module, celles qui sont
 //! désactivées, le nombre d'actives et son plafond, les types de recette que le module
@@ -14,12 +14,12 @@
 //!
 //! # Vingt-huit clés de module, une seule fenêtre
 //!
-//! `CraftingModuleView::getWindow` (`:185-190`) est le `getWindow()` de **28** modules —
+//! `CraftingModuleView::getWindow` (`:186-190`) est le `getWindow()` de **28** modules —
 //! `farmer_work`, `baker_craft`, `baker_smelt`, `smelter_orebreak`, … ([`MODULE_KEYS`],
-//! comptées dans `core/colony/buildings/`). Il n'existe **aucune** clé `crafting` : le
-//! module est nommé `<hut>_<ce qu'il fait>`, et `src/ui::MODULE_SCREENS` n'en porte aucune
-//! des 28. [`MODULE`] est donc l'une des 28 — `Source::Module` ne prend qu'une clé — et
-//! c'est `MANQUANT.md` §1 qui dit la variante qui manque.
+//! les 28 `ModuleProducer` de `BuildingModules.java:126-625`). Il n'existe **aucune** clé
+//! `crafting` : le module est nommé `<hut>_<ce qu'il fait>`, et `src/ui::MODULE_SCREENS`
+//! n'en porte aucune des 28. [`MODULE`] est donc l'une des 28 — `Source::Module` ne prend
+//! qu'une clé — et c'est `MANQUANT.md` §1 qui dit la variante qui manque.
 //!
 //! # Trois comportements que la donnée doit garder
 //!
@@ -29,7 +29,7 @@
 //!    recette à sorties alternatives **clignote donc entre elles**, et c'est le seul
 //!    endroit où le temps entre dans ces quatre écrans.
 //! 2. **Shift ne « décale » pas d'une ligne : il envoie en tête ou en queue.**
-//!    `switchOrder(i, j, fullMove)` (`CraftingModuleView.java:220-240`) fait `add(0,
+//!    `switchOrder(i, j, fullMove)` (`CraftingModuleView.java:231-250`) fait `add(0,
 //!    remove(i))` quand `i > j` et `add(remove(i))` sinon : vers le haut la recette passe
 //!    **première**, vers le bas **dernière**. C'est le serveur qui élargit ensuite au bloc
 //!    de recettes identiques (`ChangeRecipePriorityMessage.java:93-103`, et le commentaire
@@ -38,8 +38,18 @@
 //!    intermédiaire écrit son nom dans le panneau mais le `setVisible(true)` est
 //!    **commenté** (`:218`) : une recette à fournaise affiche donc un texte que personne ne
 //!    voit. [`Marker`] garde les deux cas séparés au lieu de corriger Java.
+//!
+//! # Deux listes de sortie, pas une
+//!
+//! `getOutputDisplayStacks()` appartient au **type** de recette, et les deux types ne
+//! répondent pas la même chose : `ClassicRecipe` donne la sortie principale puis les
+//! sorties **secondaires** (`ClassicRecipe.java:30-41`), `MultiOutputRecipe` la principale
+//! puis les **alternatives** et jamais les secondaires (`MultiOutputRecipe.java:29-40`).
+//! Le type est celui que `CrafterRecipe::storage_type` calcule déjà — un fichier sans
+//! `alternate-output` est `classic` —, donc [`output_stacks`] le lit au lieu de choisir une
+//! des deux règles pour les deux.
 
-use crate::crafting::CrafterRecipe;
+use crate::crafting::{CountedItem, CrafterRecipe, StorageType};
 use crate::inventory::ItemName;
 use crate::jobs::ToolKind;
 use crate::ui::action::Effect;
@@ -49,12 +59,14 @@ use super::refusal::{Kind, Refusal};
 use super::Button;
 
 /// Les 28 clés de module dont la vue est `CraftingModuleView`
-/// (`core/colony/buildings/**`, un `ModuleProducer` `…CraftingModuleView::new` chacun).
+/// (`core/colony/buildings/modules/BuildingModules.java:126-625`, un
+/// `ModuleProducer` `…CraftingModuleView::new` chacun).
 ///
 /// Elles ne se déduisent pas : le suffixe change — `_work`, `_craft`, `_smelt`,
 /// `_smelting`, `_brew`, `_orebreak` — et `forester_craft` porte le nom de l'arbre, pas du
-/// métier. Trois bâtiments en ont deux (`baker_craft` + `baker_smelt`), un en a trois
-/// (`smelter_smelting`, `smelter_orebreak`).
+/// métier. **Six** bâtiments en ont deux (alchimiste, boulanger, cuisinier, teinturier,
+/// souffleur de verre, fonderie) et **aucun n'en a trois** : les 28 clés tombent sur 22
+/// bâtiments, dont 16 n'en ont qu'un.
 pub const MODULE_KEYS: &[&str] = &[
     "farmer_work",
     "plantation_craft",
@@ -188,7 +200,7 @@ const A_CRAFTING: Button = Button::on_window(
     CRAFTING,
     CRAFTING_KEY,
     // `openCraftingGUI` ouvre le menu de l'entité de la hutte
-    // (`CraftingModuleView.java:252-257`) : c'est le conteneur que ce port déclare déjà
+    // (`CraftingModuleView.java:262-267`) : c'est le conteneur que ce port déclare déjà
     // (`src/hut.rs`, `hut::container`), pas un écran de ce module.
     Effect::Container,
     &[Kind::RecipeAlterationForbidden],
@@ -256,16 +268,15 @@ impl Row {
     /// Une recette lue dans le format `crafterrecipes/` du port
     /// ([`CrafterRecipe`]), ce qui est la seule des deux moitiés que le port modélise.
     ///
-    /// La sortie principale vient de `result`/`count` et les **alternatives** suivent :
-    /// ce sont elles que `getOutputDisplayStacks` fait clignoter pour un type
-    /// `multi-output`, et `additional-output` n'y est pas — c'est un bonus qui sort *avec*
-    /// le résultat, pas une variante. `None` pour une recette sans résultat (une table de
-    /// butin, `CustomRecipe.java:278-285`).
+    /// Les sorties affichées sont celles de [`output_stacks`] — donc celles du **type** de
+    /// la recette, et pas une liste choisie ici. `None` quand cette liste est vide : Java
+    /// lèverait alors `ArithmeticException` sur `% 0` (`WindowListRecipes.java:180`) pour
+    /// une recette sans sortie du tout (une table de butin, `CustomRecipe.java:278-285`),
+    /// et le port préfère ne pas dessiner de ligne.
     pub fn from_crafter(recipe: &CrafterRecipe, builtin: bool) -> Option<Row> {
-        let primary = recipe.result.as_ref()?;
-        let mut outputs = vec![(primary.name().clone(), recipe.count)];
-        for alternate in &recipe.alternate_output {
-            outputs.push((alternate.item.name().clone(), alternate.count));
+        let outputs = output_stacks(recipe);
+        if outputs.is_empty() {
+            return None;
         }
         Some(Row {
             outputs,
@@ -281,14 +292,18 @@ impl Row {
         })
     }
 
-    /// Quelle entrée va dans quel emplacement, `None` pour un emplacement vide.
+    /// Quelle entrée va dans quel emplacement de la grille 3×3.
     ///
     /// Java a **trois** branches (`:235-267`) et elles ne sont pas trois cas d'un même
-    /// dessin : moins de quatre entrées remplit 1, 2, 3 ; **quatre** entrées se posent en
-    /// croix sur 1, 2, 4, 5 (`:249-260`, la forme d'une grille 2×2 centrée) ; cinq et plus
-    /// remplissent 1 à 9 dans l'ordre. Une recette de quatre objets occupe donc quatre
-    /// emplacements **disjoints** et laisse 3 et 6 à 9 vides.
-    pub fn slots(&self) -> [Option<usize>; SLOT_COUNT] {
+    /// dessin : moins de quatre entrées vide les neuf panneaux puis remplit 1, 2, 3 ;
+    /// **quatre** entrées se posent en croix sur 1, 2, 4, 5 (`:249-260`, la forme d'une
+    /// grille 2×2 centrée) ; cinq et plus remplissent 1 à 9 dans l'ordre.
+    ///
+    /// La branche des quatre est **incomplète dans Java** : sa boucle de nettoyage va de
+    /// `i = 6` à `8` (`:256-259`), donc elle vide `res7`, `res8` et `res9` mais **jamais
+    /// `res6`**, qui garde l'icône de la ligne précédente. [`Cell::Unwritten`] dit ce trou
+    /// au lieu de le dessiner comme un emplacement vide.
+    pub fn slots(&self) -> [Cell; SLOT_COUNT] {
         slots_of(self.inputs.len())
     }
 
@@ -317,6 +332,64 @@ impl Row {
     pub fn remove_needs_control(&self, control_down: bool) -> bool {
         self.builtin && !control_down
     }
+}
+
+/// Les sorties que l'icône de ligne fait clignoter, dans l'ordre où Java les empile.
+///
+/// Les deux types de recette ne répondent pas la même chose à `getOutputDisplayStacks` :
+///
+/// - `ClassicRecipe` (`ClassicRecipe.java:30-41`) ajoute la sortie principale **si elle
+///   existe ou s'il n'y a aucune secondaire** (`:34`), puis toutes les secondaires
+///   (`:38`) — donc une recette classique qui a un `additional-output` clignote entre le
+///   résultat et lui ;
+/// - `MultiOutputRecipe` (`MultiOutputRecipe.java:29-40`) ajoute la principale si elle
+///   existe puis les **alternatives**, et ne regarde jamais les secondaires.
+///
+/// Le type est celui que `CrafterRecipe::storage_type` calcule (`RecipeStorage.java:336-338`).
+/// Les secondaires sont celles que le **stockage** garde : voir [`duplicates_an_input`].
+pub fn output_stacks(recipe: &CrafterRecipe) -> Vec<(ItemName, u32)> {
+    let primary = || recipe.result.as_ref().map(|item| (item.name().clone(), recipe.count));
+    let secondaries: Vec<(ItemName, u32)> = recipe
+        .additional_output
+        .iter()
+        .filter(|output| !duplicates_an_input(recipe, output))
+        .map(counted)
+        .collect();
+    let mut stacks = Vec::new();
+    match recipe.storage_type() {
+        // `ClassicRecipe.java:34` : `!isEmpty(primary) || secondary.isEmpty()`.
+        StorageType::Classic => {
+            if primary().is_some() || secondaries.is_empty() {
+                stacks.extend(primary());
+            }
+            stacks.extend(secondaries);
+        }
+        // `MultiOutputRecipe.java:33-37` : la principale, puis les alternatives.
+        StorageType::MultiOutput => {
+            stacks.extend(primary());
+            stacks.extend(recipe.alternate_output.iter().map(counted));
+        }
+    }
+    stacks
+}
+
+/// Vrai quand cette sortie du fichier est en fait une entrée que le joueur récupère.
+///
+/// `RecipeStorage.processInputsAndTools` (`api/crafting/RecipeStorage.java:381-390`) retire
+/// de la liste des secondaires toute pile qui correspond à une **entrée** et la range dans
+/// les `tools` : c'est la pile rendue au joueur, pas une sortie à afficher. La comparaison
+/// de Java ignore le compte et le NBT (`compareItemStacksIgnoreStackSize(input, result,
+/// false, true)`), et `ItemId::name` ne compare donc que l'objet.
+fn duplicates_an_input(recipe: &CrafterRecipe, output: &CountedItem) -> bool {
+    recipe
+        .inputs
+        .iter()
+        .any(|input| input.item.name() == output.item.name())
+}
+
+/// Un `additional-output` ou un `alternate-output` tel que la ligne le dessine.
+fn counted(output: &CountedItem) -> (ItemName, u32) {
+    (output.item.name().clone(), output.count)
 }
 
 /// Ce que le panneau `intermediate` contient — et la raison pour laquelle c'est un type.
@@ -354,19 +427,42 @@ impl Marker {
     }
 }
 
+/// Ce qu'une ligne écrit dans un emplacement d'entrée.
+///
+/// Trois états et non deux, parce que Java distingue « vide ce panneau » de « n'y touche
+/// pas » — et le second est un vrai cas de ses trois branches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: l'entrée, le panneau vidé, le panneau que Java laisse tel quel
+pub enum Cell {
+    /// L'icône de cette entrée, base zéro (`:241`, `:251-255`, `:265`).
+    Item(usize),
+    /// `ItemStack.EMPTY` : le panneau est **vidé** (`:245`, `:253`, `:258`).
+    Empty,
+    /// Java n'écrit rien : le panneau garde l'icône de la ligne précédente, réutilisée par
+    /// `ScrollingList`. C'est `res6` dans la branche des quatre entrées (`:256-259`).
+    Unwritten,
+}
+
 /// L'emplacement de chaque entrée, pour `inputs` entrées (`:235-267`).
-pub fn slots_of(inputs: usize) -> [Option<usize>; SLOT_COUNT] {
-    let mut slots = [None; SLOT_COUNT];
+pub fn slots_of(inputs: usize) -> [Cell; SLOT_COUNT] {
+    let mut slots = [Cell::Empty; SLOT_COUNT];
     if inputs == 4 {
-        // `:249-260` : 0→1, 1→2, 2→4, 3→5.
-        slots[0] = Some(0);
-        slots[1] = Some(1);
-        slots[3] = Some(2);
-        slots[4] = Some(3);
+        // `:251-255` : entrée 0 → `res1`, 1 → `res2`, `res3` vidé, 2 → `res4`, 3 → `res5`.
+        slots[0] = Cell::Item(0);
+        slots[1] = Cell::Item(1);
+        slots[3] = Cell::Item(2);
+        slots[4] = Cell::Item(3);
+        // `:256` : `for (int i = 6; i < 9; i++)` — `res7`, `res8`, `res9`, et `res6` sauté.
+        slots[6] = Cell::Empty;
+        slots[7] = Cell::Empty;
+        slots[8] = Cell::Empty;
+        slots[5] = Cell::Unwritten;
     } else {
+        // `:237-247` (moins de quatre) et `:263-266` (cinq et plus) : `res1` à `res9` sont
+        // tous écrits, l'entrée ou `ItemStack.EMPTY`.
         for (slot, entry) in slots.iter_mut().enumerate() {
             if slot < inputs.min(SLOT_COUNT) {
-                *entry = Some(slot);
+                *entry = Cell::Item(slot);
             }
         }
     }
@@ -429,11 +525,11 @@ impl Status {
 
 /// L'état du module : les recettes, les deux compteurs et le droit d'enseigner.
 ///
-/// Les quatre mutations sont celles de `CraftingModuleView` : `toggle` (`:334-352`),
-/// `removeRecipe` (`:217-225`), `switchOrder` (`:220-240`) et les compteurs (`:242-250`).
-/// Aucun message n'est envoyé d'ici : `src/network/building_modules.rs` porte les trois
-/// classes (`ToggleRecipe`, `AddRemoveRecipe`, `ChangeRecipePriority`), et c'est à
-/// l'appelant de les remplir.
+/// Les trois mutations et les deux compteurs sont ceux de `CraftingModuleView` : `toggle`
+/// (`:273-292`), `removeRecipe` (`:217-224`), `switchOrder` (`:231-250`), `activeRecipes`
+/// et `maxRecipes` (`:252-260`). Aucun message n'est envoyé d'ici :
+/// `src/network/building_modules.rs` porte les trois classes (`ToggleRecipe`,
+/// `AddRemoveRecipe`, `ChangeRecipePriority`), et c'est à l'appelant de les remplir.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Basket {
     rows: Vec<Row>,
@@ -493,7 +589,7 @@ impl Basket {
     }
 
     /// `moduleView.toggle(row)` (`:100-105`) : bascule le drapeau, et n'ajuste le compte
-    /// **que** pour une recette qui n'est pas intégrée (`CraftingModuleView.java:334-352`).
+    /// **que** pour une recette qui n'est pas intégrée (`CraftingModuleView.java:273-292`).
     ///
     /// Rend l'état `disabled` après le clic, qui est aussi ce que le libellé du bouton
     /// doit lire. Java ne borne pas `activeRecipes` : un module dont le compte a dérivé
@@ -538,7 +634,7 @@ impl Basket {
     /// `Ok` quand il l'est, [`Refusal::RecipeAlterationForbidden`] quand il est éteint
     /// (`off()`, `:204`), [`Refusal::BuiltinRecipeNeedsControl`] quand il est grisé pour
     /// une recette intégrée sans Ctrl (`:190-195`). L'ordre est celui de Java : le droit
-    /// d'enseigner d'abord.
+    /// d'enseigner d'abord (la branche `if` de `:185`), le Ctrl ensuite (`:188`).
     pub fn remove_visible(&self, index: usize, control_down: bool) -> Result<(), Refusal> {
         let row = self.row(index)?;
         if !self.alteration {
@@ -553,10 +649,11 @@ impl Basket {
     /// `moduleView.removeRecipe(row)` (`:137-143`) : retire la ligne et rend ce que
     /// `AddRemoveRecipeMessage` doit transporter (`:140-142`).
     ///
-    /// Le gestionnaire de Java ne teste **que** Ctrl (`:188`), le droit d'enseigner étant
-    /// déjà lu par le rendu qui éteint le bouton (`:204`). Le port refuse les deux, comme
-    /// il le fait pour la réparation de la mine : un clic peut arriver sur un bouton que le
-    /// rendu précédent n'avait pas encore éteint.
+    /// Le **rendu** de Java n'éteint le bouton que pour un manque de droit (`:204`) ou une
+    /// recette intégrée sans Ctrl (`:188-195`) ; le gestionnaire `removeClicked` ne teste
+    /// rien d'autre que ce que le clic a laissé passer (`:137-143`). Le port refuse les
+    /// deux, comme il le fait pour la réparation de la mine : un clic peut arriver sur un
+    /// bouton que le rendu précédent n'avait pas encore éteint.
     pub fn remove(&mut self, index: usize, control_down: bool) -> Result<Row, Refusal> {
         self.remove_visible(index, control_down)?;
         let doomed = self.rows.remove(index);
@@ -568,7 +665,7 @@ impl Basket {
         Ok(doomed)
     }
 
-    /// `moduleView.switchOrder(row, target, shift)` (`:111-131`, `CraftingModuleView.java:220-240`).
+    /// `moduleView.switchOrder(row, target, shift)` (`:111-131`, `CraftingModuleView.java:231-250`).
     ///
     /// Rend le nouvel index de la ligne. `full_move` (Shift) envoie la recette **en tête**
     /// (vers le haut) ou **en queue** (vers le bas) ; sans Shift, elle échange avec sa
@@ -669,17 +766,36 @@ mod tests {
 
     #[test]
     fn four_inputs_are_laid_out_in_a_cross_and_the_rest_in_a_row() {
-        assert_eq!(slots_of(0), [None; SLOT_COUNT]);
-        assert_eq!(slots_of(1)[0], Some(0));
-        assert_eq!(slots_of(2)[1], Some(1));
-        assert_eq!(slots_of(2)[2], None);
-        // The 2x2 case: 1, 2, 4, 5 — WindowListRecipes.java:249-260.
+        assert!(slots_of(0).iter().all(|cell| *cell == Cell::Empty));
+        assert_eq!(slots_of(1)[0], Cell::Item(0));
+        assert_eq!(slots_of(1)[1], Cell::Empty);
+        assert_eq!(slots_of(2)[1], Cell::Item(1));
+        assert_eq!(slots_of(2)[2], Cell::Empty);
+        // The 2x2 case: res1, res2, res4, res5 — WindowListRecipes.java:251-255.
         let cross = slots_of(4);
-        assert_eq!(cross, [Some(0), Some(1), None, Some(2), Some(3), None, None, None, None]);
+        assert_eq!(cross[0], Cell::Item(0));
+        assert_eq!(cross[1], Cell::Item(1));
+        assert_eq!(cross[2], Cell::Empty, "res3 is cleared by :253");
+        assert_eq!(cross[3], Cell::Item(2));
+        assert_eq!(cross[4], Cell::Item(3));
+        // res6 is the one pane Java never writes: :256 starts the loop at i = 6, so it
+        // clears res7, res8 and res9 and leaves res6 holding the previous row's icon.
+        assert_eq!(cross[5], Cell::Unwritten);
+        assert_eq!(cross[6], Cell::Empty);
+        assert_eq!(cross[7], Cell::Empty);
+        assert_eq!(cross[8], Cell::Empty);
         // Five or more fills 1..9 in order, and nine is the ceiling.
-        assert_eq!(slots_of(5)[4], Some(4));
-        assert_eq!(slots_of(12)[8], Some(8));
-        assert_eq!(slots_of(12).iter().filter(|slot| slot.is_none()).count(), 0);
+        assert_eq!(slots_of(5)[4], Cell::Item(4));
+        assert_eq!(slots_of(12)[8], Cell::Item(8));
+        assert!(slots_of(12).iter().all(|cell| *cell != Cell::Empty));
+        assert!(
+            slots_of(12).iter().all(|cell| *cell != Cell::Unwritten),
+            "the two other branches write all nine panes (:237-247, :263-266)"
+        );
+        // Three inputs stay in the first branch and are therefore followed by emptied
+        // panes, not untouched ones.
+        assert_eq!(slots_of(3)[2], Cell::Item(2));
+        assert_eq!(slots_of(3)[3], Cell::Empty);
         assert_eq!(row(4, 1).slots(), cross);
     }
 
@@ -731,6 +847,81 @@ mod tests {
         assert_eq!(row.tool, ToolKind::Pickaxe);
         assert!(!row.builtin);
         assert!(!row.disabled);
+    }
+
+    #[test]
+    fn a_classic_recipe_shows_its_secondary_outputs_and_a_multi_output_its_alternates() {
+        // ClassicRecipe.java:30-41 — the primary output, then every secondary output.
+        let classic_json = mod_api::serde_json::from_str(
+            r#"{"type":"recipe","crafter":"smelter_orebreak",
+                "result":"minecraft:iron_ingot","count":2,
+                "additional-output":[{"item":"minecraft:stone","count":1}]}"#,
+        )
+        .expect("json");
+        let classic = CrafterRecipe::parse(&classic_json).expect("a valid crafter recipe");
+        assert_eq!(classic.storage_type(), StorageType::Classic);
+        let row = Row::from_crafter(&classic, false).expect("a display stack");
+        assert_eq!(
+            row.outputs,
+            vec![(item("minecraft:iron_ingot"), 2), (item("minecraft:stone"), 1)],
+            "the secondary output is drawn and cycles too (WindowListRecipes.java:180)"
+        );
+        // MultiOutputRecipe.java:29-40 — the primary, then the alternates, and never the
+        // secondary outputs; `StorageType::shows_secondary` is the same rule.
+        let multi_json = mod_api::serde_json::from_str(
+            r#"{"type":"recipe","crafter":"farmer_work",
+                "result":"minecraft:wheat",
+                "additional-output":[{"item":"minecraft:stone","count":1}],
+                "alternate-output":[{"item":"minecraft:carrot","count":3}]}"#,
+        )
+        .expect("json");
+        let multi = CrafterRecipe::parse(&multi_json).expect("a valid crafter recipe");
+        assert_eq!(multi.storage_type(), StorageType::MultiOutput);
+        assert!(!multi.storage_type().shows_secondary());
+        let row = Row::from_crafter(&multi, false).expect("a display stack");
+        assert_eq!(
+            row.outputs,
+            vec![(item("minecraft:wheat"), 1), (item("minecraft:carrot"), 3)]
+        );
+        // Two stacks is what makes the icon flash between them (:180).
+        assert_eq!(row.output_at(0).map(|output| output.1), Some(1));
+        assert_eq!(row.output_at(30).map(|output| output.1), Some(3));
+        // An `additional-output` that duplicates an input is not a display stack: the
+        // storage moves it to the tools (RecipeStorage.java:381-390), so only the result
+        // is left to draw.
+        let bucket_json = mod_api::serde_json::from_str(
+            r#"{"type":"recipe","crafter":"chef_craft",
+                "inputs":[{"item":"minecraft:bucket","count":1}],
+                "result":"minecraft:milk_bucket",
+                "additional-output":[{"item":"minecraft:bucket","count":1}]}"#,
+        )
+        .expect("json");
+        let bucket = CrafterRecipe::parse(&bucket_json).expect("a valid crafter recipe");
+        let row = Row::from_crafter(&bucket, false).expect("one display stack");
+        assert_eq!(row.outputs, vec![(item("minecraft:milk_bucket"), 1)]);
+    }
+
+    #[test]
+    fn a_recipe_with_no_output_at_all_has_no_line_and_one_with_a_secondary_output_still_has() {
+        // ClassicRecipe.java:34 — an empty primary is skipped only when there is nothing
+        // else to show, so a loot-table recipe with one secondary output keeps a line.
+        let secondary_only = mod_api::serde_json::from_str(
+            r#"{"type":"recipe","crafter":"farmer_work","loot-table":"minecraft:empty",
+                "additional-output":[{"item":"minecraft:stone","count":2}]}"#,
+        )
+        .expect("json");
+        let parsed = CrafterRecipe::parse(&secondary_only).expect("a valid crafter recipe");
+        let row = Row::from_crafter(&parsed, false).expect("the secondary output is shown");
+        assert_eq!(row.outputs, vec![(item("minecraft:stone"), 2)]);
+        // With no output at all Java reaches `displayStacks.get(x % 0)` (:180) and throws
+        // ArithmeticException; the port draws no line instead.
+        let empty = mod_api::serde_json::from_str(
+            r#"{"type":"recipe","crafter":"farmer_work","loot-table":"minecraft:empty"}"#,
+        )
+        .expect("json");
+        let parsed = CrafterRecipe::parse(&empty).expect("a valid crafter recipe");
+        assert_eq!(parsed.storage_type(), StorageType::Classic);
+        assert!(Row::from_crafter(&parsed, false).is_none());
     }
 
     #[test]

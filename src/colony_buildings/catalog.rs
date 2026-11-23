@@ -12,7 +12,7 @@
 //! in use, and one key nobody uses (`druid_tower_work`, see
 //! [`ModuleKey`](super::key::ModuleKey)). A test holds all four numbers.
 //!
-//! **The top level is per kind, and five are not 5.** `getMaxBuildingLevel` answers
+//! **The top level is per kind, and six are not 5.** `getMaxBuildingLevel` answers
 //! `CONST_DEFAULT_MAX_BUILDING_LEVEL = 5`
 //! (`api/util/constant/BuildingConstants.java:11`, read at
 //! `AbstractBuilding.java:1154-1157`) unless the kind overrides it:
@@ -23,7 +23,15 @@
 //! | postbox | **1** | `workerbuildings/PostBox.java:63-66` |
 //! | simple quarry, medium quarry | **1** | `ModBuildingsInitializer.java:631`, `:638` |
 //! | tavern | **3** | `:521` — `new DefaultBuildingInstance(..., "tavern", 3)` |
+//! | gatehouse | **3** | `workerbuildings/BuildingGateHouse.java:34` (`MAX_LEVEL`), returned at `:55-58` |
 //! | the other 48 | 5 | their own `MAX_BUILDING_LEVEL` / `MAX_LEVEL` constant, all 5 |
+//!
+//! The gatehouse row was **5 here and is 3 in Java**: an audit found it, and
+//! `crate::building::behaviour::max_level` already answered 3 for the same kind
+//! (`behaviour/mod.rs:95-97`). The table stays the data this module reads —
+//! [`spec_of`] is a `const` table and `behaviour::max_level` is not `const fn` —
+//! but a test now holds the two in agreement for all 54 kinds, so they cannot
+//! drift apart again.
 //!
 //! A stash at level 0 is not a mistake: it is a hole in the ground that stores
 //! what a builder digs up, and Java refuses it any upgrade because its maximum is
@@ -119,8 +127,10 @@ huts! {
     Fletcher: 5, Some("blockhutfletcher") => [FletcherWork, FletcherCraft, FletcherDoCraft, CraftSettings, CraftTaskView, StatsModule];
     // :414-423
     Florist: 5, Some("blockhutflorist") => [FloristWork, FloristItems, MinStock, StatsModule];
-    // :676-689
-    GateHouse: 5, None => [KnightGateWork, RangerGateWork, GuardEntityList, GateGuardSettings, MinStock, Bed, StatsModule, ColonyConnections];
+    // :676-689 — and `BuildingGateHouse.java:34` caps it at `MAX_LEVEL = 3`
+    // (`:55-58`), so a gatehouse never reaches 4: its own claim-radius switch has
+    // no case above 3 because no save can ask it one
+    GateHouse: 3, None => [KnightGateWork, RangerGateWork, GuardEntityList, GateGuardSettings, MinStock, Bed, StatsModule, ColonyConnections];
     // :475-489
     Glassblower: 5, Some("blockhutglassblower") => [GlassblowerWork, GlassblowerCraft, GlassblowerDoCraft, GlassblowerSmelting, CraftSettings, Furnace, ItemListFuel, CraftTaskView, StatsModule];
     // :603-612
@@ -266,17 +276,39 @@ mod tests {
         assert_eq!(
             odd,
             vec![
+                ("gatehouse", 3),
                 ("mediumquarry", 1),
                 ("postbox", 1),
                 ("simplequarry", 1),
                 ("stash", 0),
                 ("tavern", 3),
             ],
-            "five kinds, listed with the line that states each"
+            "six kinds, listed with the line that states each"
         );
         for hut in HUTS {
             assert!(hut.max_level <= 5, "{} goes above the top", hut.kind);
             assert!(hut.max_level >= 0);
+        }
+    }
+
+    #[test]
+    fn the_ceiling_of_a_kind_is_the_one_the_level_rules_already_state() {
+        // The same answer Java gives through `getMaxBuildingLevel`, already
+        // ported once in `crate::building::behaviour` (`behaviour/mod.rs:95-97`,
+        // quoted from `BuildingGateHouse.java:34`, `Stash.java:54-56`,
+        // `PostBox.java:63-66` and the two `DefaultBuildingInstance` arguments at
+        // `ModBuildingsInitializer.java:521`, `:631`, `:638`). This table is a
+        // `const` and that function is not, so both exist; the test is what stops
+        // the gatehouse from going back to 5 in one of them.
+        for hut in HUTS {
+            assert_eq!(
+                hut.max_level,
+                crate::building::behaviour::max_level(hut.kind),
+                "{} states {} here and {} in the level rules",
+                hut.kind,
+                hut.max_level,
+                crate::building::behaviour::max_level(hut.kind)
+            );
         }
     }
 

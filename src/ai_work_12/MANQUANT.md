@@ -115,7 +115,10 @@ testable du tout.
 
 | Geste Java | Ce que le SDK offre | Ce que le module rend |
 | --- | --- | --- |
-| `citizen.heal(10)` (`EntityAIWorkHealer.java:335`), `player.heal(...)` (`:463`), `citizen.heal(...)` (`:499`), `:335` | `living_heal(living, amount) -> bool` (`living.rs:452`), `living_health` (`:102`) | `Effect::Treated`, `Effect::HealedPlayer`, `Effect::HealedRemote` |
+| `citizen.heal(10)` (`EntityAIWorkHealer.java:335`) | `living_heal(living, amount) -> bool` (`living.rs:452`), `living_health` (`:102`) | `Effect::HealedTen` |
+| `player.heal(...)` (`:463`), `citizen.heal(...)` (`:499`) | idem | `Effect::HealedPlayer`, `Effect::HealedRemote` |
+| `EnchantmentHelper.enchantItem(random, stack, 1 ou 2, false)` (`EntityAIWorkEnchanter.java:414-423`) : jusqu'à `secondaire / 5` essais sur l'inventaire du citoyen drainé | rien : les enchantements ne sont pas exposés (ni `ItemStack`, ni table) | `Effect::Drained { book_spent: true }` seulement, **sans** l'enchantement ; `RAPPORT_AUDIT.md` §4.2 |
+| `worker.setSprinting(...)` (`EntityAIWorkUndertaker.java:186`, `:243`), `unequip()` (`:187`, `:258`, `:319`, `:483`), `equipShovel()` (`:290`, `:477`) | rien : ce sont des gestes d'animation et de main | rien : ni décision ni fait, et l'effet visuel n'entre pas dans un tick testable |
 | `walkToBuilding`, `walkToSafePos`, `walkToUnSafePos`, `walkWithProxy(pos, 3)` (`:192`, `:329`, `:470`) | `mob_move_to` / `mob_move_to_path` (`mobs.rs:293`, `:319`) : le chemin est celui du jeu, pas le graphe de nœuds de MineColonies | des **faits** (`at_grave`, `at_burial`, `at_target`, `at_hospital`) |
 | `InventoryUtils.transferAllItemHandler` (`:219`), `transferXOfFirstSlot...` (`:369-373`) | les opérations d'inventaire de `host/items.rs` | `Effect::EmptiedGrave`, `Effect::GiveCure` |
 | `worker.getInventoryCitizen().extractItem(bookSlot, 1, false)` (`:425`) | idem | `Effect::Drained { book_spent: true }` |
@@ -151,6 +154,14 @@ l'appelant**, chacun nommant l'appel qu'il remplace :
 
 **Coût.** Une partie de la décision est déléguée. C'est aussi ce qui la rend **rejouable** :
 sans ça, aucun test de `gatherAndDrain`, `decide` ni `tryResurrect` ne pourrait exister.
+
+**Deux tirages sont moins fidèles qu'un fait unique.** `healer::decide` lit **un** `cure_roll`
+pour tous les patients `REQUESTED` d'un tick, alors que Java appelle `testRandomCureChance()`
+**par patient** (`EntityAIWorkHealer.java:143`) ; un appelant qui veut la distribution exacte
+doit faire un tick par patient, ou fournir un tirage par patient (le champ est un `i32`, pas
+un vecteur). De même `EnchanterFacts::loot_obtained` (`:271-272`) résume le butin d'une
+recette à « il y en a » : la liste d'objets elle-même n'est pas un fait, et
+`enchant_mana_cost` (`:274-279`) la remplace pour la seule valeur que la décision paie.
 
 ---
 

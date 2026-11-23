@@ -63,7 +63,7 @@ pub fn phase_of(state: AgriState, answers: GoalAnswers) -> Phase {
             }
         }
         // `FISHERMAN_WALKING_TO_WATER` (`EntityAIWorkFisherman.java:174`) : ici le
-        // déplacement **est** un état, `walkToWater` (`:312-317`) ne faisant que le
+        // déplacement **est** un état, `walkToWater` (`:315-318`) ne faisant que le
         // retenir.
         AgriState::Gather(GatherState::FishermanWalkingToWater) => Phase::Travel,
         // Le vidage part, la prise de compost revient : deux transferts avec les coffres
@@ -77,8 +77,8 @@ pub fn phase_of(state: AgriState, answers: GoalAnswers) -> Phase {
         AgriState::Gather(GatherState::Base(WorkerState::NeedsItem))
         | AgriState::Gather(GatherState::Base(WorkerState::Paused)) => Phase::Wait,
         // `LUMBERJACK_NO_TREES_FOUND` attend le prochain passage
-        // (`EntityAIWorkLumberjack.java:864-874`) ; les deux cueillettes ramassent au
-        // sol, c'est un transfert vers l'inventaire.
+        // (`EntityAIWorkLumberjack.java:199` puis `:866-871`) ; les deux cueillettes
+        // ramassent au sol, c'est un transfert vers l'inventaire.
         AgriState::Gather(GatherState::LumberjackNoTreesFound) => Phase::Wait,
         AgriState::Gather(GatherState::LumberjackGathering | GatherState::LumberjackGathering2) => {
             Phase::Deliver
@@ -108,9 +108,10 @@ pub fn phase_of(state: AgriState, answers: GoalAnswers) -> Phase {
 
 /// Où vit le seuil de vidage de chaque métier, avec la ligne qui le décide.
 ///
-/// Java référence : `AbstractEntityAIBasic.getActionsDoneUntilDumping` (`:424-428`)
-/// répond trente-deux pour tout le monde, et chaque métier surcharge — le fermier à
-/// soixante-quatre (`EntityAIWorkFarmer.java:198-201`), le pêcheur à dix
+/// Java référence : `AbstractEntityAIBasic.getActionsDoneUntilDumping` (`:425-428`)
+/// répond `ACTIONS_UNTIL_DUMP` — trente-deux, `CitizenConstants.java:166` — pour tout le
+/// monde, et chaque métier surcharge : le fermier à soixante-quatre
+/// (`EntityAIWorkFarmer.java:198-201`), le pêcheur à dix
 /// (`EntityAIWorkFisherman.java:225-229`), le fleuriste à `10 × niveau`
 /// (`EntityAIWorkFlorist.java:324-327`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,8 +209,8 @@ pub fn inventory_needs_dump(scene: &FloristScene, state: AgriState) -> bool {
 ///
 /// Java référence : le troisième argument de chaque `AITarget` — `registerTargets`
 /// (`EntityAIWorkFarmer.java:136-142`, `EntityAIWorkFisherman.java:168-176`,
-/// `EntityAIWorkFlorist.java:128-134`) et les deux cibles de base du vidage
-/// (`AbstractEntityAIBasic.java:225-226`).
+/// `EntityAIWorkFlorist.java:128-134`) et les cibles de base que les trois franchissent
+/// (`AbstractEntityAIBasic.java:225-226`, `:232`, `:238`, `:242`, `:251-255`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Duration {
     /// L'état dont la liste porte la cible, `None` pour un événement global.
@@ -225,12 +226,32 @@ pub struct Duration {
 /// Les durées d'un métier, dans l'ordre où Java les enregistre.
 ///
 /// Les nombres ne sont pas réécrits : ceux du fermier et du pêcheur viennent des
-/// constantes de `crate::ai_gather` (`TICKS_SECOND`, `farmer::FIELD_DELAY`), ceux du
-/// fleuriste des constantes de [`super::florist`] citées à leur ligne.
+/// constantes de `crate::ai_gather` (`TICKS_SECOND`, `STANDARD_DELAY`,
+/// `farmer::FIELD_DELAY`), ceux du fleuriste des constantes de [`super::florist`] citées
+/// à leur ligne.
 pub fn durations(trade: AgriTrade) -> Vec<Duration> {
     match trade {
-        // `EntityAIWorkFarmer.java:136-142`, la table du constructeur.
+        // `EntityAIWorkFarmer.java:136-142`, la table du constructeur, plus les deux
+        // cibles que le fermier hérite et surcharge : `IDLE → START_WORKING` à
+        // `TICKS_SECOND` (`AbstractEntityAICrafting.java:164`, la condition
+        // `hasWorkToDo()` répondant `true` pour un fermier,
+        // `EntityAIWorkFarmer.java:191-195`) et `START_WORKING → decide` à
+        // `STANDARD_DELAY` (`AbstractEntityAICrafting.java:166`), par laquelle il quitte
+        // `START_WORKING` depuis que `decide()` est surchargée
+        // (`EntityAIWorkFarmer.java:180-189`).
         AgriTrade::Farmer => vec![
+            Duration {
+                state: Some(AgriState::Gather(GatherState::Base(WorkerState::Idle))),
+                rule: "idleToStartWorking",
+                java: "AbstractEntityAICrafting.java:164",
+                ticks: crate::ai_gather::TICKS_SECOND,
+            },
+            Duration {
+                state: Some(AgriState::Gather(GatherState::Base(WorkerState::StartWorking))),
+                rule: "decide",
+                java: "AbstractEntityAICrafting.java:166",
+                ticks: crate::ai_gather::STANDARD_DELAY,
+            },
             Duration {
                 state: Some(AgriState::Gather(GatherState::Base(WorkerState::Preparing))),
                 rule: "prepareForFarming",
@@ -258,6 +279,12 @@ pub fn durations(trade: AgriTrade) -> Vec<Duration> {
         ],
         // `EntityAIWorkFisherman.java:168-176`, la table du constructeur.
         AgriTrade::Fisherman => vec![
+            Duration {
+                state: Some(AgriState::Gather(GatherState::Base(WorkerState::Idle))),
+                rule: "idleToStartWorking",
+                java: "EntityAIWorkFisherman.java:169",
+                ticks: 1,
+            },
             Duration {
                 state: Some(AgriState::Gather(GatherState::Base(WorkerState::StartWorking))),
                 rule: "startWorkingAtOwnBuilding",
@@ -295,9 +322,9 @@ pub fn durations(trade: AgriTrade) -> Vec<Duration> {
                 ticks: crate::ai_gather::TICKS_SECOND,
             },
         ],
-        // `EntityAIWorkFlorist.java:128-134`, la table du constructeur, plus les deux
-        // cibles de base que ce métier franchit (`AbstractEntityAIBasic.java:225-226`)
-        // et les deux états de transfert.
+        // `EntityAIWorkFlorist.java:128-134`, la table du constructeur, plus les sept
+        // cibles de base que ce métier franchit (`AbstractEntityAIBasic.java:225`, `:226`,
+        // `:232`, `:238`, `:242`, `:251`, `:255`) — dans l'ordre où Java les enregistre.
         AgriTrade::Florist => vec![
             Duration {
                 state: Some(AgriState::Gather(GatherState::Base(WorkerState::Idle))),
@@ -340,6 +367,38 @@ pub fn durations(trade: AgriTrade) -> Vec<Duration> {
                 rule: "dumpInventory",
                 java: "AbstractEntityAIBasic.java:226",
                 ticks: florist::DUMP_DELAY,
+            },
+            Duration {
+                state: None,
+                rule: "checkIfNeedsItem",
+                java: "AbstractEntityAIBasic.java:232",
+                ticks: florist::NEEDS_ITEM_DELAY,
+            },
+            Duration {
+                state: Some(AgriState::Gather(GatherState::Base(WorkerState::NeedsItem))),
+                rule: "waitForRequests",
+                java: "AbstractEntityAIBasic.java:238",
+                ticks: crate::ai_gather::WAIT_FOR_REQUESTS_DELAY,
+            },
+            Duration {
+                state: Some(AgriState::Gather(GatherState::Base(
+                    WorkerState::GatheringRequiredMaterials,
+                ))),
+                rule: "getNeededItem",
+                java: "AbstractEntityAIBasic.java:242",
+                ticks: florist::GET_NEEDED_ITEM_DELAY,
+            },
+            Duration {
+                state: Some(AgriState::Gather(GatherState::Base(WorkerState::Paused))),
+                rule: "pausedToIdle",
+                java: "AbstractEntityAIBasic.java:251",
+                ticks: florist::PAUSE_CHECK_DELAY,
+            },
+            Duration {
+                state: Some(AgriState::Gather(GatherState::Base(WorkerState::Paused))),
+                rule: "bePaused",
+                java: "AbstractEntityAIBasic.java:255",
+                ticks: florist::BE_PAUSED_DELAY,
             },
         ],
     }

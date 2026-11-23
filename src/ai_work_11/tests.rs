@@ -398,8 +398,10 @@ fn the_cook_reaches_both_of_its_own_states_and_the_two_furnace_retrievals() {
     let extracted = run(&mut ai, &mut scene, 1);
     assert_eq!(extracted.last.goal().java_name(), "START_WORKING");
     assert_eq!(
-        scene.facts.inventory.actions_done, 1,
-        "`:411` `incrementActionsDoneAndDecSaturation`"
+        scene.facts.inventory.actions_done, 2,
+        "`:411` `incrementActionsDoneAndDecSaturation` — **et** `EntityAIWorkCook.java:120` \
+         dans la surcharge `extractFromFurnace` : deux actions pour un produit sorti. \
+         L'ancienne attente (1) était fausse, pas la règle."
     );
     assert_eq!(scene.memory.base.walk_to, None, "`:408` a oublié la cible");
 
@@ -590,7 +592,7 @@ fn a_scene_always_starts_with_no_refusal_and_no_effect() {
         cook: memory,
         ..TradeMemory::default()
     };
-    scene.refuse(Refusal::NoFoodInMenu);
+    scene.refuse(Refusal::Walking);
     scene.effect = Some(Effect::ServePlayer {
         player: 1,
         items: 1,

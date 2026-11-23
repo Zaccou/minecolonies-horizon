@@ -9,17 +9,19 @@
 //!
 //! Java reference: `core/util/ChunkDataHelper.java` — `claimColonyChunks` (`:135-139`,
 //! the founding box and its `range * 2` removal), `claimBuildingChunks` (`:152-162`),
-//! `staticClaimInRange` (`:321-348`), `buildingClaimInRange` (`:241-255`) — read through
-//! `Colony.java:1298-1308`, which is what makes a claim mean something to a block write.
+//! `staticClaimInRange` (`:321-348`), `buildingClaimInRange` (`:218-269`, the walk is
+//! `:241-262`) — read through `Colony.java:1297-1308`, which is what makes a claim mean
+//! something to a block write.
 //!
-//! **Four marks, and the port adds no rule of its own.** The radii are not arguments:
-//! they are the colony's own table ([`crate::manager::Proximity`], `claim_radius` and
-//! `release_radius`), so a caller cannot mark a box the rest of the port does not agree
-//! is the colony's. The reach of a building claim is `Proximity::may_claim` (`:248-255`),
-//! where Java's `maxColonySize` ceiling already lives.
+//! **Four marks, and no radius is ever an argument.** The radii are the colony's own table
+//! ([`crate::manager::Proximity`], `claim_radius` and `release_radius`), so a caller cannot
+//! mark a box the rest of the port does not agree is the colony's. The reach of a building
+//! claim is `Proximity::may_claim` (`:248-255`), where Java's `maxColonySize` ceiling
+//! already lives; the two places where the port answers differently from Java are named at
+//! [`Marks::plan`], and `MANQUANT.md` §8 carries what they cost.
 //!
 //! **A building mark does not need the ground claimed first.** `addBuildingClaim` gives
-//! an ownerless chunk to the building's colony (`IColonyTagCapability.java:197-205`), so
+//! an ownerless chunk to the building's colony (`IColonyTagCapability.java:196-204`), so
 //! a hut placed in land its colony never claimed simply takes that chunk. What bounds it
 //! is the ceiling, not an order. The only order the port keeps is the batch's own: marks
 //! are applied in the order they were given, because a claim then a release is not the
@@ -46,8 +48,14 @@ pub enum Mark {
     /// The same box given up: Java's removal branch walks **twice** the radius (`:138`,
     /// `add ? range : range * 2`).
     UnclaimGround { center: [i32; 3] },
-    /// One building's claim on the chunk its plot covers (`:152-162`), refused past
-    /// `maxColonySize` (`:248-255`).
+    /// One building's claim on a chunk of its plot, refused past `maxColonySize`
+    /// (`:248-255`).
+    ///
+    /// **Java claims a box, the port claims one chunk.** `claimBuildingChunks` walks
+    /// `(2 * range + 1)²` chunks around the building (`:152-162` → `:241-262`) and the
+    /// corners box on top of them (`:158-161`, `:279-310`); the port claims the single
+    /// chunk the building's own position is in, which is what
+    /// [`crate::manager::Manager::claim_building`] takes. `MANQUANT.md` §8 carries the gap.
     ClaimBuilding { at: [i32; 3] },
     /// That claim removed, with the owner falling to a colony whose building still stands
     /// there (`IColonyTagCapability.java:220-283`).
@@ -90,7 +98,20 @@ impl Marks {
     ///    `Manager::claim_ground`'s own `UnknownColony` (`:283-285`), asked here so it is
     ///    asked *once* for the whole batch;
     /// 2. a building **claim** is within `Proximity::may_claim` of the colony's centre
-    ///    (`ChunkDataHelper.java:248-255`). A removal has no ceiling in Java.
+    ///    (`ChunkDataHelper.java:248-255`).
+    ///
+    /// **The ceiling is asked of a claim only, and Java asks it of both.** The
+    /// `maxColonySize` test of `buildingClaimInRange` carries no `add` condition
+    /// (`:248-255`), so a *removal* is skipped for a far chunk exactly as a claim is — and
+    /// a skipped removal leaves the claim behind, which is why the port lets one through:
+    /// a chunk the ceiling now forbids must still be releasable when a server owner lowers
+    /// `maxColonySize`. A removal is therefore never refused here, and that is a divergence,
+    /// not a reading of Java.
+    ///
+    /// **And a claim past the ceiling is refused, where Java skips it.** Java logs at debug
+    /// and `continue`s to the next chunk (`:250-254`), leaving the rest of the box claimed;
+    /// the port refuses the batch so a caller learns before anything is written
+    /// (`MANQUANT.md` §8).
     ///
     /// Nothing is written here: [`Marks::apply`] is the only writer, and it only exists on
     /// a value this function built.
@@ -456,5 +477,63 @@ mod tests {
         assert_eq!(effects[0], Effect::GroundReleased { chunks: Vec::new() });
         assert_eq!(effects[1], Effect::GroundClaimed { chunks: 81 });
         assert_eq!(manager.claims().len(), 81);
+    }
+
+    /// **Une divergence, nommée.** Java passe le plafond `maxColonySize` aussi sur un
+    /// retrait : `buildingClaimInRange` ne conditionne pas son test à `add`
+    /// (`ChunkDataHelper.java:248-255`), donc un chunk trop loin est sauté et sa claim
+    /// reste dans le monde. Le port retire quand même — un plafond que le serveur abaisse
+    /// après coup doit pouvoir se défaire — et c'est écrit ici pour qu'on ne le prenne pas
+    /// pour une lecture du Java.
+    #[test]
+    fn a_building_removal_past_the_ceiling_is_still_applied() {
+        let mut manager = manager();
+        // Chunk 21,0: 21² = 441 > 20² = 400, so `Marks::plan` would refuse a claim here.
+        let too_far = [21 * 16 + 1, 70, 1];
+        let chunk = crate::founding::Rules::chunk(too_far);
+        manager
+            .claim_building(OVERWORLD, too_far, 7)
+            .expect("the colony exists");
+        assert_eq!(manager.claims().owner(OVERWORLD, chunk), Some(7));
+
+        let marks = Marks::plan(
+            &manager,
+            &colony(),
+            &Proximity::DEFAULT,
+            vec![Mark::UnclaimBuilding { at: too_far }],
+        )
+        .expect("a removal is never refused by the ceiling");
+        let effects = marks.apply(&mut manager).expect("the colony exists");
+        assert_eq!(effects.len(), 1);
+        match &effects[0] {
+            Effect::BuildingReleased { outcome, .. } => assert_eq!(*outcome, RemoveOutcome::OwnerCleared),
+            other => panic!("expected a removal, got {other:?}"),
+        }
+        assert_eq!(manager.claims().owner(OVERWORLD, chunk), None, "the chunk is free");
+    }
+
+    #[test]
+    fn a_ground_mark_outside_the_batch_has_no_chunks_to_show() {
+        let manager = manager();
+        let marks = Marks::plan(
+            &manager,
+            &colony(),
+            &Proximity::DEFAULT,
+            vec![Mark::ClaimGround { center: [8, 70, 8] }],
+        )
+        .expect("the colony exists");
+        assert_eq!(marks.ground_chunks(1), None, "there is no second mark");
+    }
+
+    #[test]
+    fn an_empty_batch_plans_to_nothing_and_applies_nothing() {
+        let mut manager = manager();
+        let marks = Marks::plan(&manager, &colony(), &Proximity::DEFAULT, Vec::new())
+            .expect("the colony exists");
+        assert!(marks.is_empty());
+        assert_eq!(marks.len(), 0);
+        assert!(marks.marks().is_empty());
+        assert_eq!(marks.apply(&mut manager).expect("the colony exists"), Vec::new());
+        assert_eq!(manager.claims().len(), 0, "and the book is untouched");
     }
 }

@@ -12,6 +12,7 @@ un appel de l'API de mod : chacune est un champ de `facts.rs`, rempli par l'appe
 | Ce que Java fait | Ligne | Ce que le port fait |
 | --- | --- | --- |
 | `WorldUtil.getEntitiesWithinBuilding(world, Animal.class, building, predicate)` | `AbstractEntityAIHerder.java:598` | `PenFacts::animals` |
+| `worker.level().getEntitiesOfClass(AbstractHorse.class, searchBox, predicate)` | `EntityAIWorkStablemaster.java:746-747` | `PenFacts::nearby_horses` |
 | `WorldUtil.getEntitiesWithinBuilding(world, ItemEntity.class, …)` | `:613` | `PenFacts::ground_items` |
 | `sheep.isSheared()`, `sheep.getColor()` | `EntityAIWorkShepherd.java:101`, `:145` | `PenAnimal::sheared`, `::dye` |
 | `cav.hasCavalryRider()`, `hasReservation()`, `isInStable()` | `EntityAIWorkStablemaster.java:352`, `:571`, `:752` | `PenAnimal::has_cavalry_rider`, `::has_reservation`, `::in_stable` |
@@ -157,9 +158,15 @@ savoir pour ne pas « corriger » en silence.
    port nomme `TradeRefusal::NoStall` et rend `DECIDE`.
 4. **`findNearbyUnstabledHorses` filtre la mauvaise variable** (`:753`) : le terme
    `!(horseToRetrieve instanceof CavalryHorseEntity cav && cav.hasReservation())` teste le
-   champ, pas `horse`, la bête du flux. Le filtre de réservation ne mord donc jamais sur un
-   candidat. Porté tel quel, et verrouillé par un test
-   (`a_reserved_mount_outside_the_stable_is_still_rounded_up`).
+   champ, pas `horse`, la bête du flux. Ce n'est donc **pas** un filtre par candidat mais
+   une **porte constante** sur toute la requête : quand la bête déjà suivie est une monture
+   de cavalerie réservée, le prédicat est faux pour *toutes* les candidates et la liste
+   revient vide — y compris pour la bête suivie elle-même. C'est ce que Java fait, et
+   `stablemaster::find_nearby_unstabled_horses` le reproduit (garde en tête de fonction,
+   verrouillée par deux tests : `a_reserved_mount_outside_the_stable_is_still_rounded_up`,
+   où `horseToRetrieve` est nul et la bête réservée **est** rendue, et
+   `a_reserved_mount_being_tracked_empties_the_roundup_query`, où la bête suivie est
+   réservée et la liste revient vide).
 5. **`walkToBuilding()` de `readyMount` n'est pas vérifié** (`:442`) et la prise se fait
    dans l'inventaire **de la hutte** (`:444`) : l'objet est retiré même si le citoyen est
    encore à vingt blocs. Porté tel quel.
@@ -181,3 +188,19 @@ savoir pour ne pas « corriger » en silence.
    `ai_work_09/MANQUANT.md`, non repris ici.
 10. **`findNearbyUnstabledHorses` annonce 20 blocs dans sa javadoc** (`:726`) et en utilise
     **30** (`:737`). Le port suit le code.
+11. **`EntityAIWorkStablemaster.tick()` (`:120-136`) n'est pas porté**, et ce n'est pas un
+    oubli de lecture : c'est une surcharge de `tick()` qui, hors de `HERDER_GATHER_MOUNTS`,
+    rend la laisse d'une bête encore suivie (`dropLeash(true, false)`) pour qu'elle ne
+    soit pas traînée au lit du citoyen. Elle ne rend aucun état et n'entre donc dans
+    aucune table ; le port n'a pas de `tick()` par métier, et la porter aurait demandé un
+    point d'accroche que `HerdAi` n'a pas. Effet mesurable côté appelant : sans elle, un
+    `horseToRetrieve` qui survit à une sortie de `HERDER_GATHER_MOUNTS` garde sa laisse.
+    `PenAnimal::leash_holder` fournit les deux faits qu'il faut (`:129-131`) si on veut
+    l'ajouter à `HerdAi::tick` après le tick de la machine.
+12. **`chanceToButcher` vaut zéro pour ce métier** (`:220-225`), et ce n'est pas un détail :
+    la valeur rend le `else if` de `:234` toujours faux, donc `HERDER_BUTCHER` est
+    **inatteignable** pour le palefrenier, quel que soit le troupeau. La table de base
+    (`ai_work_09`) calcule la chance du parent (`:673-696`), qui vaut `8.0` pour quatre
+    adultes dans une écurie de niveau 1 : un appelant qui lui fait confiance enverrait les
+    montures à l'abattoir. `stablemaster::decide_what_to_do` refuse donc une réponse
+    `Butcher` (`TradeRefusal::ButcheringNeverWanted`) au lieu de la suivre.

@@ -14,12 +14,12 @@
 //! | `createViewFrom(view, pos, buffer)` | `:77-95` | [`view_kind`] — **no alias** |
 //!
 //! **The record itself is not re-read here.** `crate::building::Building::from_compound`
-//! already owns the compound and its tolerance (`src/building/instance.rs:373-421`),
+//! already owns the compound and its tolerance (`src/building/instance.rs:450`),
 //! and `crate::persistence::workshop::read` owns the list that keeps the entries
-//! that survive (`src/persistence/workshop.rs:56-124`). This file answers the one
+//! that survive (`src/persistence/workshop.rs:61-109`). This file answers the one
 //! question neither of them asks — which *kind* — and does it **before** handing
 //! the compound over, so a save with an unknown type costs its own entry and not
-//! the colony (`:35-39`, `RegisteredStructureManager.java:172-176`).
+//! the colony (`:35-39`, `RegisteredStructureManager.java:165-175`).
 //!
 //! **`home` is an alias, and it is matched on the path alone.** Nothing is
 //! registered as `home`: `ModBuildings.HOME_ID` is **`"residence"`**
@@ -36,11 +36,15 @@
 //! Java's, and a port that "tidied" it would make a client show a residence for a
 //! building the server does not have.
 //!
-//! **One divergence, inherited and named.** `Kind::from_path` accepts a bare
-//! `residence` (`src/building/kind.rs:130-139`), where Java's `new ResourceLocation("residence")`
-//! becomes `minecraft:residence` and misses the registry. The tolerance is
-//! deliberate in `kind.rs` — a hand-written `/data merge` may drop the namespace —
-//! and this file keeps it rather than holding two answers about one key.
+//! **A tolerance in `Kind::from_path` that this file never reaches.** That
+//! function accepts a bare `residence` (`src/building/kind.rs:134-140`), where
+//! Java's `new ResourceLocation("residence")` becomes `minecraft:residence` and
+//! misses the registry. Neither lookup here can exercise it: both pass an
+//! `Identifier`'s `to_string()`, and this engine's identifier always carries a
+//! namespace — a bare name parses as `minecraft:` (`.horizon/sdk/api/crates/horizon-core/src/identifier.rs:59-67`).
+//! So `minecolonies:residence` is the only spelling that resolves, which is Java's
+//! answer, and a file holding a bare `residence` is refused as
+//! `minecraft:residence`, which is also Java's answer. The test below holds it.
 //!
 //! **What is not here**: `openBuildingBrowser` (`:98-101`) opens a client window,
 //! and the view half of `createViewFrom` reads the rest of a `FriendlyByteBuf`
@@ -51,7 +55,7 @@ use mod_api::{Compound, Identifier, Tag};
 
 /// The key a record's building kind is stored under:
 /// `NbtTagConstants.TAG_BUILDING_TYPE` (`api/util/constant/NbtTagConstants.java:140`),
-/// written by `AbstractSchematicProvider.java:171` and read at `:30`.
+/// written by `AbstractBuilding.java:379` and read at `BuildingDataManager.java:30`.
 pub const KEY_TYPE: &str = "type";
 
 /// Why a building could not be produced, named.
@@ -63,13 +67,19 @@ pub enum Refusal {
     /// manager and into the caller (`:30`).
     TypeMissing,
     /// The `type` string is not a resource location (Java throws
-    /// `InvalidIdentifierException` at `:30;32`).
+    /// `InvalidIdentifierException` at `:30`).
     TypeInvalid { found: String },
     /// A well-formed id no building entry holds (`:64-72`), and not the `home`
     /// alias.
     UnknownType { id: String },
-    /// The kind resolved and the record still would not read: the case where
-    /// Java's `deserializeNBT` threw and it dropped the whole building (`:40-51`).
+    /// The kind resolved and the record still would not read — the shape of Java's
+    /// `:40-49`, where `deserializeNBT` throwing dropped the whole building.
+    ///
+    /// **Unreachable today**, and named rather than hidden:
+    /// `crate::building::Building::from_compound` (`src/building/instance.rs:450`)
+    /// refuses nothing once the `type` resolves — it clamps what is out of range and
+    /// drops what it cannot use instead of throwing. The variant stays so the
+    /// refusal has a name on the day that reader grows a failure.
     Unreadable { id: String },
 }
 
@@ -93,10 +103,15 @@ pub fn kind_for(id: &Identifier) -> Option<Kind> {
 /// One building out of its compound: Java's `createFrom(colony, compound)`
 /// (`:28-52`), with the record read by `crate::building::Building`.
 ///
-/// Java's order, kept: the type and the position are **both** read before the
-/// lookup (`:30-31`), so a corrupt position does not hide a bad type and a bad
-/// type does not cost the position's read. The refusal then stops everything —
-/// no building is produced, which is Java's `return null` at `:35-39`.
+/// **What this keeps of Java's order, and what it cannot.** Java reads the type
+/// and then the position **before** the lookup (`:30-31`); here the position is
+/// read by `crate::building::Building` *after* it, because that reader owns the
+/// compound. Nothing observable changes:
+/// `BlockPosUtil.read` (`api/util/BlockPosUtil.java:190-197`) cannot fail — an
+/// absent or malformed `location` is `(0, 0, 0)`, because `getCompound` answers an
+/// empty compound and `getInt` answers 0 — so no position error exists that a bad
+/// type could hide. The refusal then stops everything — no building is produced,
+/// which is Java's `return null` at `:35-39`.
 ///
 /// The `home` rewrite is the only write this function makes, and it is made on a
 /// **copy** of the compound: the caller's save is not touched.
@@ -279,6 +294,26 @@ mod tests {
             from_tile(&id("minecolonies:unicorn"), [0, 0, 0]),
             Err(Refusal::UnknownType {
                 id: "minecolonies:unicorn".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_bare_residence_is_minecraft_residence_and_a_miss_like_java() {
+        // `new ResourceLocation("residence")` is `minecraft:residence`
+        // (`BuildingDataManager.java:30`): not in the registry (`:63-64`) and not the
+        // `home` path (`:66`), so `:70-71` returns null. This engine's parser adds the
+        // same namespace, so the answer is the same — and `Kind::from_path`'s
+        // bare-name tolerance is unreachable from here, because both lookups pass an
+        // `Identifier::to_string()`.
+        let bare = Identifier::parse("residence").expect("a bare name parses");
+        assert_eq!(bare.to_string(), "minecraft:residence");
+        assert_eq!(kind_for(&bare), None);
+        assert_eq!(kind_for(&id("minecraft:residence")), None);
+        assert_eq!(
+            from_record(&Compound::from([("type".into(), Tag::String("residence".into()))])),
+            Err(Refusal::UnknownType {
+                id: "minecraft:residence".to_owned()
             })
         );
     }

@@ -24,8 +24,8 @@
 //! `crate::ai_work_04::states::Refusal` (24 raisons du four) et
 //! `crate::ai_build::delivery::Refusal` (2 portes du livreur). Les variantes
 //! [`Refusal::Herd`], [`Refusal::Furnace`] et [`Refusal::Courier`] les enveloppent au
-//! lieu de les retaper ; les quatorze variantes propres à ce fichier sont celles du
-//! cuisinier et les erreurs d'appelant.
+//! lieu de les retaper ; les dix-sept variantes propres à ce fichier sont les quatorze
+//! branches du cuisinier et les trois erreurs d'appelant.
 
 use core::fmt;
 
@@ -129,9 +129,12 @@ impl TradeState {
     /// `AbstractEntityAIBasic.inventoryNeedsDump` lit (`:411`).
     ///
     /// Les deux états du cuisinier sont `true` (`:344`, `:348`). Pour les états
-    /// enveloppés, la réponse suit la déclaration Java de chaque constante, et les cinq
-    /// qui valent `false` sont `DELIVERY` (`:262`), `DUMPING` (`:272`),
-    /// `HERDER_BREED` (`:357`), `HERDER_BUTCHER` (`:362`) et `INVENTORY_FULL` (`:23`).
+    /// enveloppés, la réponse suit la déclaration Java de chaque constante, et les
+    /// **six** qui valent `false` — dans les quatre tables de ces trois métiers — sont
+    /// `INVENTORY_FULL` (`:23`), `DELIVERY` (`:262`), `DUMPING` (`:272`),
+    /// `HERDER_BREED` (`:357`), `HERDER_BUTCHER` (`:362`) et `HERDER_FEED` (`:372`).
+    /// `HERDER_FEED` est le piège : ses trois voisins d'élevage ne sont pas tous verts,
+    /// seul `HERDER_PICKUP` (`:367`) l'est.
     pub fn okay_to_eat(self) -> bool {
         match self {
             TradeState::Herd(state) => state.okay_to_eat(),
@@ -199,7 +202,9 @@ impl fmt::Display for TradeState {
 /// l'éleveur sont décidés par `AbstractEntityAIHerder`, les 24 du four par
 /// `AbstractEntityAIUsesFurnace`, les 2 portes du livreur par
 /// `checkIfExecute`. Chacun a son propriétaire et ses tests ; ce fichier ne nomme que
-/// ce que le cuisinier ajoute, et [`Refusal::NoFactsForTrade`].
+/// ce que le cuisinier ajoute, et les trois erreurs d'appelant
+/// ([`Refusal::NoFactsForTrade`], [`Refusal::NoTargetObservation`],
+/// [`Refusal::TargetIsNotTheHead`]).
 /// **Pas de `Hash`, et c'est mesuré** : `crate::ai_build::delivery::Refusal` n'en dérive
 /// pas (deux variantes seulement), et un `Hash` sur un type qui enveloppe un type sans
 /// `Hash` ne compile pas. Rien ici ne range un refus dans une table de hachage : c'est une
@@ -222,11 +227,11 @@ pub enum Refusal {
     /// `furnaceModule.getFurnaces().isEmpty()` (`AbstractEntityAIUsesFurnace.java:
     /// 201-208`) : la hutte n'a aucun four enregistré.
     NoFurnace,
-    /// `menuModule.getMenu().isEmpty()` (`EntityAIWorkCook.java:153-156`) : le menu du
-    /// restaurant est vide, la requête de nourriture part et l'interaction
-    /// `FURNACE_USER_NO_FOOD` est levée.
-    NoFoodInMenu,
-    /// `citizenToServe.isEmpty()` (`EntityAIWorkCook.java:165-168`).
+    /// `citizenToServe.isEmpty()` (`EntityAIWorkCook.java:165-168`) : la file est vide et
+    /// il repart travailler.
+    ///
+    /// Le message `FURNACE_USER_NO_FOOD` du menu vide (`:153-156`) n'est **pas** ici :
+    /// cette branche ne s'arrête pas (voir [`super::cook::Start::complain_no_food`]).
     CitizenQueueEmpty,
     /// `!building.isInBuilding(citizenToServe.peek().blockPosition())`
     /// (`EntityAIWorkCook.java:172-177`) : le citoyen a quitté la hutte, il est sorti de
@@ -265,6 +270,14 @@ pub enum Refusal {
     /// La file a un identifiant en tête mais l'appelant n'a pas fourni l'observation de
     /// ce citoyen (`citizen_target`) : une erreur d'appelant, pas une branche Java.
     NoTargetObservation,
+    /// L'observation fournie n'est pas celle de la **tête** de la file.
+    ///
+    /// Java n'a pas ce cas : `citizenToServe.peek()` (`:172`, `:179`) et
+    /// `playerToServe.peek()` (`:263`, `:270`) rendent la tête par construction, et le
+    /// `poll()` de `:184` / `:275` la sort juste après. Le port reçoit l'observation en
+    /// fait et l'identifiant en mémoire : si les deux ne coïncident pas, il servirait
+    /// quelqu'un que Java n'aurait pas regardé. Erreur d'appelant, nommée.
+    TargetIsNotTheHead,
 }
 
 impl Refusal {
@@ -277,7 +290,6 @@ impl Refusal {
             Refusal::Courier(_) => "EntityAIWorkDeliveryman.java:638-661",
             Refusal::Walking => "AbstractEntityAIUsesFurnace.java:184-187",
             Refusal::NoFurnace => "AbstractEntityAIUsesFurnace.java:201-208",
-            Refusal::NoFoodInMenu => "EntityAIWorkCook.java:153-156",
             Refusal::CitizenQueueEmpty => "EntityAIWorkCook.java:165-168",
             Refusal::CitizenLeftBuilding => "EntityAIWorkCook.java:172-177",
             Refusal::PlayerQueueEmpty => "EntityAIWorkCook.java:257-260",
@@ -291,6 +303,7 @@ impl Refusal {
             Refusal::NothingTransferred => "EntityAIWorkCook.java:292-296",
             Refusal::PoorRestaurant => "EntityAIWorkCook.java:231-234",
             Refusal::NoTargetObservation => "port: src/ai_work_11/facts.rs, pas une branche Java",
+            Refusal::TargetIsNotTheHead => "port: src/ai_work_11, pas une branche Java",
         }
     }
 
@@ -310,7 +323,6 @@ impl Refusal {
             },
             Refusal::Walking => "ai_work_11.refusal.walking",
             Refusal::NoFurnace => "ai_work_11.refusal.no_furnace",
-            Refusal::NoFoodInMenu => "ai_work_11.refusal.no_food_in_menu",
             Refusal::CitizenQueueEmpty => "ai_work_11.refusal.citizen_queue_empty",
             Refusal::CitizenLeftBuilding => "ai_work_11.refusal.citizen_left_building",
             Refusal::PlayerQueueEmpty => "ai_work_11.refusal.player_queue_empty",
@@ -324,6 +336,7 @@ impl Refusal {
             Refusal::NothingTransferred => "ai_work_11.refusal.nothing_transferred",
             Refusal::PoorRestaurant => "ai_work_11.refusal.poor_restaurant",
             Refusal::NoTargetObservation => "ai_work_11.refusal.no_target_observation",
+            Refusal::TargetIsNotTheHead => "ai_work_11.refusal.target_is_not_the_head",
         }
     }
 }
@@ -407,11 +420,12 @@ mod tests {
         // Les deux états du cuisinier sont `true` (`:344`, `:348`).
         assert!(TradeState::Cook(CookState::ServeFoodToCitizen).okay_to_eat());
         assert!(TradeState::Cook(CookState::ServeFoodToPlayer).okay_to_eat());
-        // Les cinq `false` : `:262`, `:272`, `:357`, `:362`, `:23`.
+        // Les cinq `false` : `:262`, `:272`, `:357`, `:362`, `:372`, `:23`.
         assert!(!TradeState::Courier(DeliveryState::Delivery).okay_to_eat());
         assert!(!TradeState::Courier(DeliveryState::Dumping).okay_to_eat());
         assert!(!TradeState::Herd(HerdState::HerderBreed).okay_to_eat());
         assert!(!TradeState::Herd(HerdState::HerderButcher).okay_to_eat());
+        assert!(!TradeState::Herd(HerdState::HerderFeed).okay_to_eat());
         assert!(!TradeState::Furnace(SmeltState::InventoryFull).okay_to_eat());
         // Et les `true` qui les entourent.
         assert!(TradeState::Courier(DeliveryState::Pickup).okay_to_eat());
@@ -458,7 +472,6 @@ mod tests {
         let refusals = [
             Refusal::Walking,
             Refusal::NoFurnace,
-            Refusal::NoFoodInMenu,
             Refusal::CitizenQueueEmpty,
             Refusal::CitizenLeftBuilding,
             Refusal::PlayerQueueEmpty,
@@ -479,7 +492,7 @@ mod tests {
             );
             assert!(refusal.key().starts_with("ai_work_11.refusal."));
         }
-        // Les deux refus sans ligne Java le disent, et ils sont nommés pour ça.
+        // Les trois refus sans ligne Java le disent, et ils sont nommés pour ça.
         assert_eq!(
             Refusal::NoFactsForTrade.java(),
             "port: src/ai_work_11, pas une branche Java"
@@ -487,6 +500,9 @@ mod tests {
         assert!(Refusal::NoTargetObservation
             .java()
             .starts_with("port: src/ai_work_11/facts.rs"));
+        assert!(Refusal::TargetIsNotTheHead
+            .java()
+            .starts_with("port: src/ai_work_11"));
     }
 
     #[test]

@@ -27,6 +27,9 @@
 //! So `BadWeather` is a status and the state is `IDLE` (`CitizenAI.java:232-241`),
 //! `InventoryFull` is `AIWorkerState.INVENTORY_FULL`, and `Following` is
 //! `EntityAICitizenChild.State.FOLLOWING`. `state`'s note says where each lives.
+//! `Flee` is the one state no decision produces: damage pushes it
+//! (`EntityCitizen.java:1462`), and `performMoveAway` skips that push for a guard
+//! and for an environmental hit (`:1440-1465`).
 //!
 //! **This is the structure, not the AI.** Java's worker AI is 29 780 lines under
 //! `core/entity/ai/workers/` and runs from a per-entity tick; that hook is a global
@@ -38,8 +41,9 @@
 //! **Pure data, pure rules**: no host call, no clock, no thread, no file — the same
 //! choice `crate::colony`, `crate::inventory` and `crate::jobs` made, and what lets
 //! every rule be tested on the host target with no game, no wasm and no prepared
-//! resources. The only thing asked of a caller is the tick and the weather, which
-//! arrive as values ([`World`], [`Advance`]).
+//! resources. The only things asked of a caller are the tick, the weather, whether
+//! the colony is active and what hit the citizen — values ([`World`], [`Advance`],
+//! [`Threat`]).
 //!
 //! **What is not here, and what each gap costs.**
 //!
@@ -66,7 +70,9 @@ pub use needs::{
     SEEK_DOCTOR_HEALTH, TICKS_PER_DAY, World, consumption_factor, should_go_sleep,
 };
 pub use priority::{Rung, Situation};
-pub use state::{Branch, CitizenState, Decision, IllegalTransition, Machine, Status};
+pub use state::{
+    Branch, CitizenState, Decision, IllegalTransition, Machine, NoFlee, Status, Threat,
+};
 
 /// One pass of `CitizenAI`: decide from the situation, apply it to the machine.
 ///
@@ -104,6 +110,7 @@ mod tests {
     fn every_refusal_this_module_raises_is_namespaced_and_distinct() {
         let names = [
             IllegalTransition::NAME,
+            NoFlee::NAME,
             Refusal::HutFull {
                 hut: crate::building::Kind::Farmer,
                 level: 1,

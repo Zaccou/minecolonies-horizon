@@ -1,14 +1,32 @@
 //! What each block of the mod draws, and with which quarter turns.
 //!
 //! Java reference: `assets/minecolonies/blockstates/*.json` (95 files, the data
-//! itself) and the nine `createBlockStateDefinition` bodies that decide which
-//! properties those files may name - `AbstractColonyBlock.java:279-282` for the
-//! 55 huts and the two colony blocks, `BlockBarrel.java:63`,
+//! itself) and the thirteen `createBlockStateDefinition` bodies that decide which
+//! properties those files may name - `AbstractColonyBlock.java:279-282` for the 55
+//! hut-like blocks, `BlockBarrel.java:63`,
 //! `BlockMinecoloniesGrave.java:193`, `BlockMinecoloniesNamedGrave.java:77`,
 //! `BlockMinecoloniesRack.java:250`, `BlockConstructionTape.java:248-251`,
 //! `BlockDecorationController.java:204-206`, `BlockPlantationField.java:227-229`,
 //! `BlockColonySign.java:141`, `MinecoloniesFarmland.java:220-222`,
-//! `MinecoloniesCropBlock.java:194-198`.
+//! `MinecoloniesCropBlock.java:194-198`, `BlockColonyFlagBanner.java:80`,
+//! `BlockColonyFlagWallBanner.java:103` and `BlockScarecrow.java:254-257`. The two
+//! gates inherit `DoorBlock`'s body, and `blockwaypoint`/`composted_dirt` declare
+//! no property at all.
+//!
+//! **The scarecrow is the block whose row was twice wrong, in the same direction.**
+//! `BlockScarecrow` takes its registry name from
+//! `AbstractBlockMinecoloniesDefault.REGISTRY_NAME`
+//! (`api/blocks/huts/AbstractBlockMinecoloniesDefault.java:44`), which is
+//! `blockhutfield` - so `blockhutfield.json` is the scarecrow's blockstate. That
+//! block declares `HALF`, `FACING` and `LANTERN`
+//! (`core/blocks/BlockScarecrow.java:256`), 2 x 4 x 2 = 16 states, but the file
+//! writes four `facing=` keys and nothing else. Because a key that omits a
+//! property matches **every** value of it, those four keys cover all 16 states -
+//! and the model therefore depends neither on the half (so the top half of the
+//! scarecrow draws the bottom half's model) nor on the lantern (so a lit lantern
+//! is invisible). The earlier row declared `facing` alone, so `state_count()` said
+//! 4 and `covered` said 4: the two agreed on a domain that does not exist, which
+//! is why the arithmetic hid the mistake ([`Family::wildcards`] is what shows it).
 //!
 //! **The rule this file ports is one sentence**: a blockstate is a `variants` map
 //! or a `multipart` list, a variant key names *some* properties and the ones it
@@ -20,7 +38,7 @@
 //! | --- | --- |
 //! | blockstate files | **95**, of which 87 `variants`, 1 `multipart`, 7 not blockstates at all |
 //! | files whose block is registered | 86 |
-//! | families that leave a property out of every key | **10** ([`Family::wildcards`]) |
+//! | families that leave a property out of every key | **11** ([`Family::wildcards`]) |
 //! | families that pick a model at random | 2 - the rack (weights 40/30/30) and the citizen hut (5 × 20) |
 //! | distinct `facing` conventions | **4**, all one cardinal index plus an offset of 0, 3, 1 or 2 |
 //! | families with no `facing` | 23 - crops, banners, signs, waypoint, composted dirt |
@@ -33,8 +51,10 @@
 //!    at 90° and `blocktavern`-style blocks (`barrel_block`, `blockpostbox`,
 //!    `blockstash`, `blockhutgraveyard`, `blockhuttavern`) at 180°. [`Conv`]
 //!    carries them as `A`, `B`, `C`, `D` = offset `0`, `3`, `1`, `2`
-//!    ([`Conv::offset`]), so a caller that assumes "north is 0" draws 78 of the
-//!    87 variant files wrong. The split is not by family: it is per file.
+//!    ([`Conv::offset`]), so a caller that assumes "north is 0" turns **42** of the
+//!    87 variant files wrong - the 32 `B`, 1 `C`, 5 `D`, 2 folded, 1 per-variant and
+//!    1 vertical files; the 22 `A` files and the 23 with no `facing` come out
+//!    right by accident. The split is not by family: it is per file.
 //! 2. **A gate has two turns for four facings.** `gate_wood` and `gate_iron` fold
 //!    north/south onto 0° and east/west onto 90° ([`Conv::Folded`]): the model is
 //!    symmetric under a half turn, so the data says so instead of repeating a
@@ -63,7 +83,8 @@ pub const NAMESPACE: &str = "minecolonies";
 /// `HorizontalDirectionalBlock.FACING` (`AbstractColonyBlock.java:65`).
 pub const FACING4: &[&str] = &["north", "east", "south", "west"];
 /// `Direction.values()` for `DirectionalBlock.FACING` - six values, not four
-/// (`BlockDecorationController.java:71` uses the directional base class).
+/// (`BlockDecorationController.java:51` extends `AbstractBlockMinecoloniesDirectional`,
+/// which is a `DirectionalBlock`, `api/blocks/AbstractBlockMinecoloniesDirectional.java:10`).
 pub const DIR6: &[&str] = &["down", "up", "north", "south", "west", "east"];
 /// `BooleanProperty.getPossibleValues`, always `[true, false]`.
 pub const BOOL2: &[&str] = &["true", "false"];
@@ -81,7 +102,8 @@ pub const HINGE2: &[&str] = &["left", "right"];
 pub const HALF2: &[&str] = &["upper", "lower"];
 /// `GraveType` (`api/blocks/types/GraveType.java:11-12`), serialized by `name`.
 pub const GRAVE2: &[&str] = &["blockgravedefault", "blockgravedecayed"];
-/// `RackType` (`api/blocks/types/RackType.java:11-15`), in declaration order.
+/// `RackType` (`api/blocks/types/RackType.java:12-16`), in declaration order: the
+/// value the state stores is the first column, not the `unlocalizedName`.
 pub const RACK5: &[&str] = &[
     "blockrackemptysingle",
     "blockrackfullsingle",
@@ -89,7 +111,8 @@ pub const RACK5: &[&str] = &[
     "blockrackfull",
     "blockrackair",
 ];
-/// `BarrelType` (`api/blocks/types/BarrelType.java:11-18`).
+/// `BarrelType` (`api/blocks/types/BarrelType.java:9-16`, the serialized name in
+/// the second column).
 pub const BARREL8: &[&str] = &[
     "0perc", "20perc", "40perc", "60perc", "80perc", "100perc", "working", "done",
 ];
@@ -297,7 +320,9 @@ impl Family {
     /// why an open gate draws the closed model), the farmlands ignore
     /// `waterlogged`, the decoration controller ignores `waterlogged`, the sign
     /// ignores its `facing`, the plantation field ignores `mirror`, the tape
-    /// ignores `corner` and `waterlogged`, the two banners ignore everything.
+    /// ignores `corner` and `waterlogged`, the two banners ignore everything. An
+    /// eleventh is the scarecrow (`blockhutfield`), which ignores `half` and
+    /// `lantern` - the properties its file was never written for.
     pub fn wildcards(&self) -> Vec<&'static str> {
         self.props
             .iter()
@@ -306,8 +331,10 @@ impl Family {
             .collect()
     }
 
-    /// States no selector names. Zero for all 95 files, which is the point of
-    /// measuring it.
+    /// States no selector names: 0 for the 88 blockstate files, 1 for each of the 7
+    /// item models (one state, no selector, because they are not blockstates at
+    /// all). A property a file never mentions is not a hole: the key that omits it
+    /// matches every value of it, which is [`Family::wildcards`] and not this.
     pub fn uncovered(&self) -> u32 {
         self.state_count().saturating_sub(u32::from(self.covered))
     }
@@ -444,28 +471,67 @@ mod tests {
     fn no_state_of_any_block_is_left_without_a_model() {
         // Measured twice: `generer_table.py` enumerates the states against the
         // JSON, `covered` is its count, `state_count` recomputes the domain
-        // product from the Java properties. They agree for all 95 files.
+        // product from the Java properties. They agree for all 88 blockstate files,
+        // including the scarecrow, whose four `facing` keys cover its 16 states
+        // because they wildcard `half` and `lantern`
+        // (`core/blocks/BlockScarecrow.java:256`).
         let mut checked = 0;
         for row in FAMILIES {
             if row.kind == Kind::ItemModel {
                 continue;
             }
             assert_eq!(row.covered, row.state_count() as u16, "{}", row.block);
+            assert_eq!(row.uncovered(), 0, "{}", row.block);
             assert!(row.selectors > 0, "{} names no selector", row.block);
             assert!(!row.models.is_empty(), "{} names no model", row.block);
             checked += 1;
         }
         assert_eq!(checked, 88);
+        // The seven item models are the other shape: one state, no selector.
+        for row in FAMILIES.iter().filter(|row| row.kind == Kind::ItemModel) {
+            assert_eq!(row.state_count(), 1, "{}", row.block);
+            assert_eq!(row.uncovered(), 1, "{}", row.block);
+        }
     }
 
     #[test]
-    fn ten_files_leave_a_property_out_of_their_keys() {
+    fn the_scarecrow_declares_sixteen_states_and_names_them_all() {
+        // `blockhutfield` is the scarecrow: `BlockScarecrow` inherits its registry
+        // name from `AbstractBlockMinecoloniesDefault.REGISTRY_NAME`
+        // (`api/blocks/huts/AbstractBlockMinecoloniesDefault.java:44`), so
+        // `blockhutfield.json` is its blockstate.
+        // `core/blocks/BlockScarecrow.java:256`: builder.add(HALF, FACING, LANTERN)
+        //   HALF    = BlockStateProperties.DOUBLE_BLOCK_HALF  (`:54`)  -> 2
+        //   FACING  = HorizontalDirectionalBlock.FACING       (`AbstractBlockMinecoloniesDefault.java:16`) -> 4
+        //   LANTERN = BooleanProperty.create("lantern")       (`:56`)  -> 2
+        // so the block has 16 states and the file's four `facing=` keys cover all
+        // of them, because a key that omits `half` and `lantern` matches every
+        // value of both.
+        let scarecrow = family("blockhutfield").expect("a row");
+        assert_eq!(
+            scarecrow.props.iter().map(|prop| prop.name).collect::<Vec<_>>(),
+            vec!["half", "facing", "lantern"]
+        );
+        assert_eq!(scarecrow.named.to_vec(), vec!["facing"]);
+        assert_eq!(scarecrow.selectors, 4);
+        assert_eq!(scarecrow.state_count(), 16);
+        assert_eq!(scarecrow.covered, 16);
+        assert_eq!(scarecrow.uncovered(), 0);
+        assert_eq!(scarecrow.source, "BlockScarecrow.java:256");
+        // And the cost of that wildcard: the model cannot depend on the half or the
+        // lantern, so the top half draws the bottom half's model and a lit lantern
+        // changes nothing visually.
+        assert_eq!(scarecrow.wildcards(), vec!["half", "lantern"]);
+    }
+
+    #[test]
+    fn eleven_files_leave_a_property_out_of_their_keys() {
         let wild: Vec<(&str, Vec<&str>)> = FAMILIES
             .iter()
             .filter(|row| !row.wildcards().is_empty())
             .map(|row| (row.block, row.wildcards()))
             .collect();
-        assert_eq!(wild.len(), 10);
+        assert_eq!(wild.len(), 11);
         let gates = wild
             .iter()
             .find(|(b, _)| *b == "gate_wood")
@@ -494,9 +560,11 @@ mod tests {
         // variant files is in exactly one class.
         assert_eq!(22 + 32 + 1 + 5 + 2 + 1 + 1, 64);
         assert_eq!(64 + 23, 87);
-        // The 23: the 16 crops, the two banners, the sign, the waypoint, the
-        // composted dirt, the two farmlands and the rack-like `variant` blocks
-        // that carry no `facing`... measured, not guessed: count them.
+        // The 23: the 16 crop-shaped files (15 registered crops and the orphan
+        // `cotton`), the two banners, the sign, the waypoint, the composted dirt and
+        // the two farmlands. Nothing else is `Conv::None` among the variant files -
+        // the boxes with a `variant` property (barrel, graves, rack) all carry
+        // `facing` too, and the tape (the only multipart) is not counted here.
         let none: Vec<&str> = FAMILIES
             .iter()
             .filter(|row| row.conv == Conv::None && row.kind == Kind::Variants)
@@ -506,6 +574,21 @@ mod tests {
         assert!(none.contains(&"colony_banner"));
         assert!(none.contains(&"cotton"));
         assert!(none.contains(&"blockwaypoint"));
+        assert!(!none.contains(&"barrel_block"), "the barrel names a facing");
+        assert!(!none.contains(&"blockminecoloniesrack"), "so does the rack");
+        // The number the module doc quotes: the files a "north is 0" caller turns
+        // wrong. It is the six classes that are not `A` or "no facing", measured
+        // here from the same counts (32 + 1 + 5 + 2 + 1 + 1).
+        assert_eq!(
+            count(Conv::B)
+                + count(Conv::C)
+                + count(Conv::D)
+                + count(Conv::Folded)
+                + count(Conv::PerVariant)
+                + count(Conv::Vertical),
+            42
+        );
+        assert_eq!(87 - 22 - 23, 42, "87 files, 22 `A`, 23 without a facing");
     }
 
     #[test]
@@ -607,6 +690,34 @@ mod tests {
             .map(|row| row.block)
             .collect();
         assert_eq!(crops.len(), 17, "16 crops and the barrel");
+    }
+
+    #[test]
+    fn the_air_rack_is_the_one_that_turns_backwards() {
+        // `blockminecoloniesrack.json`, four of its twenty keys, verbatim: the
+        // `blockrackempty` model turns east to 0° and west to 180° (the full one
+        // does the same, four more keys), and the invisible `blockrackair` model
+        // turns those two the other way - which is why the family is
+        // `Conv::PerVariant` and not one of the four offsets.
+        let rack = r#"{"variants":{
+          "facing=east,variant=blockrackempty":{"model":"minecolonies:block/blockrackempty","y":0},
+          "facing=west,variant=blockrackempty":{"model":"minecolonies:block/blockrackempty","y":180},
+          "facing=east,variant=blockrackair":{"model":"minecolonies:block/blockairrack","y":180},
+          "facing=west,variant=blockrackair":{"model":"minecolonies:block/blockairrack","y":0}
+        }}"#;
+        let definition = crate::client_model::blockstate::Definition::parse(rack).expect("valid");
+        let turn = |variant: &str, facing: &str| {
+            let state = vec![
+                ("facing".to_owned(), facing.to_owned()),
+                ("variant".to_owned(), variant.to_owned()),
+            ];
+            definition.resolve(&state).expect("a model").parts[0].turns[1]
+        };
+        assert_eq!(turn("blockrackempty", "east"), 0);
+        assert_eq!(turn("blockrackempty", "west"), 2, "180 degrees");
+        assert_eq!(turn("blockrackair", "east"), 2, "the odd one out");
+        assert_eq!(turn("blockrackair", "west"), 0);
+        assert_eq!(family("blockminecoloniesrack").expect("a row").conv, Conv::PerVariant);
     }
 
     #[test]
@@ -802,10 +913,19 @@ mod tests {
             family("blockhutbuilder").map(|row| row.id()),
             Some("minecolonies:blockhutbuilder".to_owned())
         );
-        // The row for `blockhutfield` is the default hut block, not a hut class.
+        // `blockhutfield` is the **scarecrow**: it takes that registry name from
+        // `api/blocks/huts/AbstractBlockMinecoloniesDefault.java:44`
+        // (`REGISTRY_NAME = "blockhutfield"`), so `blockhutfield.json` is its
+        // blockstate. But its *properties* - what this row's `props` records - come
+        // from its own body, `core/blocks/BlockScarecrow.java:256`
+        // (`builder.add(HALF, FACING, LANTERN)`); neither parent declares a state
+        // definition (`grep createBlockStateDefinition` finds none in
+        // `AbstractBlockMinecoloniesDefault`), so :44 carries no state at all.
+        // `Family::source` is "the state definition, or the registration", and this
+        // block has one: it is :256.
         assert_eq!(
             family("blockhutfield").map(|row| row.source),
-            Some("AbstractBlockMinecoloniesDefault.java:44")
+            Some("BlockScarecrow.java:256")
         );
     }
 }

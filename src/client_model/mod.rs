@@ -20,22 +20,24 @@
 //!
 //! **Measured, not remembered.** 95 blockstate files - 87 `variants`, 1
 //! `multipart`, 7 that are item models in the wrong folder - and 86 of them read
-//! by a registered block. Every family names at least one model for every state
-//! its block declares (`variants::Family::uncovered` is 0 for all 95), 10 leave a
-//! property out of their keys, 2 pick a model at random, and the same
-//! `facing=north` means four different quarter turns depending on the file.
+//! by a registered block. Every block names a model for every state it declares
+//! (the seven files that are not blockstates have one state and no selector, so
+//! `variants::Family::uncovered` is 1 there and 0 for the 88). 11 leave a property
+//! out of their keys - the scarecrow's `half` and `lantern` among them - 2 pick a
+//! model at random, and the same `facing=north` means four different quarter turns
+//! depending on the file.
 //!
 //! # Two premises of the brief that are false
 //!
 //! 1. **`core/client/model/` holds no block and no item model.** Its 95 files and
-//!    9 168 lines are the 91 entity models - 82 citizens (`CitizenModel`
+//!    9 168 lines are the 94 entity models - 82 citizens (`CitizenModel`
 //!    subclasses), the mercenary, the scarecrow, the spear, and the 9 raiders -
 //!    plus `package-info.java`. The block and item appearance of MineColonies is
 //!    **pure data**, `assets/minecolonies/blockstates/` (95 files) and
 //!    `models/{block,item}/` (216 + 170 files), already ported as JSON by the
 //!    content ports (`port-domum`, `data/`). What was missing was the *rule* that
 //!    turns a state into a model, and that is what this module is. The skeletal
-//!    animation of those 91 models is the renderer's business
+//!    animation of those 94 models is the renderer's business
 //!    (`crate::render::models` holds the model *types* and their textures).
 //! 2. **No block has a wool, wood or terracotta variant property.** The colour
 //!    variation the brief describes is a **texture replacement**: `blockhutcitizen`
@@ -45,14 +47,14 @@
 //!    and the rack, all of which select a *model*, not a colour.
 //!
 //! In passing: the mod's only `ModelData` is `TileEntityRack.getModelData`
-//! (`core/tileentities/TileEntityRack.java:766-774`, a Forge client hook that
+//! (`core/tileentities/TileEntityRack.java:766-776`, a Forge client hook that
 //! gives the rack a chest-like texture), and it has no equivalent here -
 //! `MANQUANT.md` §1.
 //!
 //! **What this module never does**: it does not read `assets/`, does not call a
 //! host method and does not draw. A test greps these five files for the
 //! filesystem, the network and any host call, and fails if one appears - which is
-//! what lets the 81 tests of these five files run with no game, no wasm and
+//! what lets the 87 tests of these five files run with no game, no wasm and
 //! no prepared resources.
 
 pub mod blockstate;

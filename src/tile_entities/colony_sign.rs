@@ -1,12 +1,14 @@
 //! Le panneau de colonie : il pointe vers une colonie et compte les blocs qui
 //! l'en séparent, le long d'une chaîne de panneaux.
 //!
-//! Référence Java : `core/tileentities/TileEntityColonySign.java` (400 lignes).
+//! Référence Java : `core/tileentities/TileEntityColonySign.java` (397 lignes).
 //!
-//! **Onze clés sauvées** (`:132-148`), dont six caches : le nom de la colonie,
-//! celui de la colonie visée, la distance aux deux, l'identifiant du panneau
-//! au-dessus, et les deux voisins dans la chaîne (`prevpos`, `nextpos`). Rien
-//! n'est calculé à la lecture : tout est recalculé au tick, puis sauvé.
+//! **Onze clés sauvées, dont dix toujours** (`:132-148`) : `pos` n'est écrite
+//! que si une ancre existe (`:136-139`). Six d'entre elles sont des caches : le
+//! nom de la colonie, celui de la colonie visée, la distance aux deux,
+//! l'identifiant du panneau au-dessus, et les deux voisins dans la chaîne
+//! (`prevpos`, `nextpos`). Rien n'est calculé à la lecture : tout est recalculé
+//! au tick, puis sauvé.
 //!
 //! **Un tick par seconde, décalé par panneau.** La condition de Java est
 //! `(getGameTime() + tickOffset) % TICKS_PER_SECOND * 60 == 0` (`:177`) : `%`
@@ -60,7 +62,7 @@ pub fn due(game_time: u64, tick_offset: u8) -> bool {
 }
 
 /// La distance que Java écrit, tronquée : `(int) BlockPosUtil.dist(a, b)`
-/// (`api/util/BlockPosUtil.java:563-569`, racine de la somme des carrés).
+/// (`api/util/BlockPosUtil.java:563-571`, racine de la somme des carrés).
 pub fn distance(from: Pos, to: Pos) -> i32 {
     let dx = f64::from(from[0] - to[0]);
     let dy = f64::from(from[1] - to[1]);
@@ -98,28 +100,29 @@ pub struct Neighbourhood {
 }
 
 /// Le nœud de connexion d'un panneau (`:201-270`).
+///
+/// **`None` n'est pas la même chose que zéro.** Java distingue « pas de voisin »
+/// (`BlockPos.ZERO`), « voisin dans un chunk non chargé » (il ne touche alors
+/// pas à la distance, `:206`, `:242`) et « voisin chargé » : c'est pourquoi la
+/// distance d'un voisin est un `Option`, et pas un entier qui vaudrait zéro.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-// exhaustif : les cinq faits que le nœud porte
+// exhaustif : les faits que le nœud porte
 pub struct Node {
-    /// Le voisin vers la colonie (`:206`).
+    /// Le voisin vers la colonie (`:206`), `None` pour `BlockPos.ZERO`.
     pub previous: Option<Pos>,
-    /// La distance déjà comptée par ce voisin, `0` si ce n'est pas un panneau
-    /// (`:211-216`).
-    pub previous_distance: i32,
+    /// La distance déjà comptée par ce voisin. `None` quand le bloc n'est pas
+    /// chargé — Java saute alors la mise à jour —, `Some(0)` quand il est chargé
+    /// sans être un panneau (`:211-216`).
+    pub previous_distance: Option<i32>,
     /// Le voisin vers la colonie visée (`:231`).
     pub next: Option<Pos>,
-    /// La distance déjà comptée par ce voisin vers la cible (`:247-251`).
-    pub next_target_distance: i32,
-    /// La colonie visée, si le panneau en vise une (`:237-238`).
-    pub target: Option<Target>,
-}
-
-/// La colonie visée par un panneau.
-#[derive(Clone, Debug, PartialEq, Eq)]
-// exhaustif : l'identifiant et le nom de la cible
-pub struct Target {
-    pub colony: i32,
-    pub name: String,
+    /// Même règle pour la cible (`:245-251`).
+    pub next_target_distance: Option<i32>,
+    /// La colonie visée (`:237`), `None` pour `-1`.
+    pub target: Option<i32>,
+    /// Son nom, `None` quand la colonie visée n'est pas chargée (`:260-265`) :
+    /// Java ne touche pas au cache dans ce cas.
+    pub target_name: Option<String>,
 }
 
 /// Ce qu'un tick a changé, dans l'ordre de Java : chaque `true` est un
@@ -228,18 +231,16 @@ impl ColonySign {
         }
     }
 
-    /// `saveAdditional` (`:131-149`) : onze clés, les deux voisins toujours
-    /// écrits (zéro zéro zéro quand il n'y en a pas).
+    /// `saveAdditional` (`:131-149`) : les clés que Java écrit toujours, plus
+    /// `pos` **seulement quand une ancre existe** (`:136-139`) — une ancre
+    /// absente ne devient donc pas trois zéros sur le disque. Les deux voisins,
+    /// eux, sont écrits sans condition (`:146-147`).
     pub fn merge(&self) -> Compound {
-        Compound::from([
+        let mut data = Compound::from([
             (KEY_COLONY.into(), Tag::Int(self.colony.unwrap_or(NO_COLONY))),
             (
                 KEY_NAME.into(),
                 Tag::String(self.colony_name.as_str().into()),
-            ),
-            (
-                KEY_ANCHOR.into(),
-                crate::hut::position(self.anchor.unwrap_or([0, 0, 0])),
             ),
             (KEY_ROTATION.into(), nbt::float_tag(self.rotation)),
             (
@@ -264,7 +265,11 @@ impl ColonySign {
                 KEY_NEXT.into(),
                 crate::hut::position(self.next.unwrap_or([0, 0, 0])),
             ),
-        ])
+        ]);
+        if let Some(anchor) = self.anchor {
+            data.insert(KEY_ANCHOR.into(), crate::hut::position(anchor));
+        }
+        data
     }
 
     pub fn colony(&self) -> Option<i32> {
@@ -325,13 +330,16 @@ impl ColonySign {
     /// Le corps du tick (`:175-272`), avec les lectures du monde fournies.
     ///
     /// Java recalcule la rotation **à chaque tick de travail** dès qu'un nœud
-    /// existe (`:206`), sans comparer : elle n'est donc pas dans [`Changed`],
-    /// qui ne porte que les écritures que Java marque (`setChanged`).
+    /// existe (`:204`), sans comparer : elle n'est donc pas dans [`Changed`],
+    /// qui ne porte que les écritures que Java marque (`setChanged`). Le
+    /// `calculateRotation(node.getPreviousNode())` de Java reçoit `BlockPos.ZERO`
+    /// quand le nœud n'a pas de voisin : l'angle pointe alors vers l'origine du
+    /// monde, et c'est reproduit tel quel.
     ///
     /// Deux finesses de Java sont reproduites : le cache du panneau au-dessus
     /// est mis à `-1` **sans** marquer le bloc quand il n'y a pas de panneau
-    /// (`:188-191`), et le voisin précédent n'est écrit que s'il change et
-    /// qu'il n'est pas l'origine (`:224-229`).
+    /// (`:188-191`), et le voisin précédent n'est écrit que s'il change
+    /// (`:224-229`).
     pub fn refresh(&mut self, at: Pos, world: &Neighbourhood) -> Changed {
         let mut changed = Changed::default();
 
@@ -355,32 +363,45 @@ impl ColonySign {
         let Some(node) = &world.node else {
             return changed;
         };
-        if let Some(previous) = node.previous {
-            self.rotation = rotation_towards(at, previous);
-            let chained = chained(previous, at, node.previous_distance);
+        // `:204` : `calculateRotation` est appelé dès qu'un nœud existe, même
+        // sans voisin — le nœud rend alors `BlockPos.ZERO`.
+        self.rotation = rotation_towards(at, node.previous.unwrap_or([0, 0, 0]));
+        // `:206-222` : la distance n'est mise à jour que si le voisin existe **et**
+        // que son chunk est chargé (son bloc est alors lu, `:209-216`).
+        if let (Some(previous), Some(parent_distance)) = (node.previous, node.previous_distance) {
+            let chained = chained(previous, at, parent_distance);
             if chained != self.distance {
                 self.distance = chained;
                 changed.distance = true;
             }
+        }
+        if let Some(previous) = node.previous {
             if self.previous != Some(previous) {
                 self.previous = Some(previous);
                 changed.previous = true;
             }
         }
+        // `:230-235` : le voisin suivant est écrit sans condition de charge.
         if self.next != node.next {
             self.next = node.next;
             changed.next = true;
         }
-        self.target = node.target.as_ref().map(|target| target.colony);
-        if let (Some(next), Some(target)) = (node.next, &node.target) {
-            let chained = chained(next, at, node.next_target_distance);
-            if chained != self.target_distance {
-                self.target_distance = chained;
-                changed.target_distance = true;
+        // `:237-266` : l'identifiant de la cible est écrit **toujours**, mais la
+        // distance et le nom ne le sont que si le panneau vise une colonie.
+        self.target = node.target;
+        if node.target.is_some() {
+            if let (Some(next), Some(target_distance)) = (node.next, node.next_target_distance) {
+                let chained = chained(next, at, target_distance);
+                if chained != self.target_distance {
+                    self.target_distance = chained;
+                    changed.target_distance = true;
+                }
             }
-            if self.target_name != target.name {
-                self.target_name = target.name.clone();
-                changed.target_name = true;
+            if let Some(name) = &node.target_name {
+                if self.target_name != *name {
+                    self.target_name = name.clone();
+                    changed.target_name = true;
+                }
             }
         }
         changed
@@ -399,7 +420,13 @@ mod tests {
         assert_eq!(sign.anchor(), None);
         assert_eq!(sign.colony_name(), "");
         assert_eq!(sign.rotation(), 0.0);
-        assert_eq!(sign.merge().len(), 11, "les onze clés de `saveAdditional`");
+        // Dix clés : `pos` n'est écrite que si une ancre existe (`:136-139`).
+        assert_eq!(sign.merge().len(), 10, "les clés inconditionnelles de `saveAdditional`");
+        assert!(!sign.merge().contains_key(&KEY_ANCHOR.into()));
+        // Une fois l'ancre posée, `pos` apparaît.
+        let mut placed = ColonySign::new(0);
+        placed.place(1, "A", [0, 64, 0], Some([2, 64, 2]), [0, 64, 0]);
+        assert_eq!(placed.merge().len(), 11, "l'ancre entre dans le compound");
     }
 
     #[test]
@@ -489,13 +516,11 @@ mod tests {
             colony_name: Some("Auberge".to_owned()),
             node: Some(Node {
                 previous: Some([3, 64, 4]),
-                previous_distance: 20,
+                previous_distance: Some(20),
                 next: Some([10, 64, 0]),
-                next_target_distance: 30,
-                target: Some(Target {
-                    colony: 9,
-                    name: "Moulin".to_owned(),
-                }),
+                next_target_distance: Some(30),
+                target: Some(9),
+                target_name: Some("Moulin".to_owned()),
             }),
         };
         let changed = sign.refresh([0, 64, 0], &world);
@@ -510,6 +535,60 @@ mod tests {
     }
 
     #[test]
+    fn un_voisin_non_charge_ne_touche_pas_a_la_distance_mais_bouge_la_rotation() {
+        // `:206-222` : la distance n'est recalculée que si le chunk du voisin est
+        // chargé ; la rotation, elle, est recalculée dès qu'un nœud existe
+        // (`:204`), et le voisin non chargé est quand même mémorisé (`:224-229`).
+        let mut sign = ColonySign::new(0);
+        sign.distance = 77;
+        sign.target_distance = 88;
+        let world = Neighbourhood {
+            above: None,
+            colony_name: Some("Auberge".to_owned()),
+            node: Some(Node {
+                previous: Some([3, 64, 4]),
+                previous_distance: None,
+                next: Some([4, 64, 0]),
+                next_target_distance: None,
+                target: Some(9),
+                target_name: None,
+            }),
+        };
+        let changed = sign.refresh([0, 64, 0], &world);
+        assert!(!changed.distance, "chunk non chargé : distance intacte");
+        assert!(!changed.target_distance);
+        assert!(!changed.target_name, "colonie visée non chargée : nom intact");
+        assert_eq!(sign.distance(), 77);
+        assert_eq!(sign.target_distance(), 88);
+        assert!(changed.previous && changed.next, "les deux voisins sont notés");
+        assert_eq!(sign.target_colony(), Some(9), "l'identifiant, lui, est écrit");
+        // dx = 3, dz = 4 → atan2(-4, 3) = -53,13°, donc 306,87° après le tour.
+        assert!(
+            (sign.rotation() - 306.87).abs() < 0.1,
+            "l'angle vers le voisin : {}",
+            sign.rotation()
+        );
+    }
+
+    #[test]
+    fn sans_voisin_la_rotation_pointe_vers_l_origine_comme_en_java() {
+        // `:204` appelle `calculateRotation(node.getPreviousNode())` sans condition :
+        // un nœud sans voisin rend `BlockPos.ZERO`, et l'angle vise l'origine du
+        // monde. Ce n'est pas une valeur « laissée telle quelle », c'est une
+        // écriture.
+        let mut sign = ColonySign::new(0);
+        sign.rotation = 123.0;
+        let world = Neighbourhood {
+            above: None,
+            colony_name: Some("Auberge".to_owned()),
+            node: Some(Node::default()),
+        };
+        sign.refresh([10, 64, 20], &world);
+        // dx = -10, dz = -20 → atan2(20, -10) = 116,565°.
+        assert!((sign.rotation() - 116.565).abs() < 0.1, "angle {}", sign.rotation());
+    }
+
+    #[test]
     fn un_panneau_sans_colonie_chargee_ne_touche_a_rien() {
         let mut sign = ColonySign::new(0);
         sign.place(3, "Auberge", [0, 64, 0], None, [0, 64, 0]);
@@ -518,7 +597,7 @@ mod tests {
             colony_name: None,
             node: Some(Node {
                 previous: Some([1, 64, 1]),
-                previous_distance: 99,
+                previous_distance: Some(99),
                 ..Node::default()
             }),
         };
@@ -534,13 +613,11 @@ mod tests {
         sign.place(3, "Auberge", [100, 64, 100], Some([90, 64, 90]), [90, 64, 100]);
         let node = Node {
             previous: Some([1, 2, 3]),
-            previous_distance: 4,
+            previous_distance: Some(4),
             next: Some([7, 8, 9]),
-            next_target_distance: 1,
-            target: Some(Target {
-                colony: 9,
-                name: "Moulin".to_owned(),
-            }),
+            next_target_distance: Some(1),
+            target: Some(9),
+            target_name: Some("Moulin".to_owned()),
         };
         sign.refresh([90, 64, 100], &Neighbourhood {
             above: Some(4),

@@ -1,17 +1,29 @@
 //! Why a research cannot start, or cannot be undone — named.
 //!
-//! Java reference: `core/research/GlobalResearch.java:156-260` (`canResearch`,
-//! `canDisplay`, `hasEnoughResources`) and
-//! `core/research/LocalResearchTree.java:147-320` (`attemptBeginResearch`,
-//! `attemptResetResearch`).
+//! Java reference: `core/research/GlobalResearch.java:156-218` (`canResearch`,
+//! `canDisplay`, `hasEnoughResources`), `core/research/LocalResearchTree.java:147-222`
+//! (`attemptBeginResearch`) and `:225-311` (`attemptResetResearch` and the
+//! `removeResearch` it calls).
 //!
-//! **Java splits the gate in two, and so does this file.** `canResearch` is what
-//! the window asks before drawing a button (`WindowResearchTree.java:440-460`):
-//! not already known, deep enough a university, parent finished, the parent's
-//! exclusive child not taken, the branch's depth-6 slot free. `attemptBeginResearch`
-//! is what the server asks on the click: same presence check, then the cost,
-//! then the requirements. [`may_begin`] runs the five tree rules and [`pay`]
-//! the cost; [`Refusal`] has one variant per way either can say no.
+//! **Java splits the gate in two, and so does this file.** `canResearch` is the
+//! **server's** gate: the click on a button arrives as a `TryResearchMessage`,
+//! which asks `canResearch` and then `attemptBeginResearch`
+//! (`TryResearchMessage.java:91-94`) — not already known, deep enough a
+//! university, parent finished, the parent's exclusive child not taken, the
+//! branch's depth-6 slot free. `attemptBeginResearch` is what the server asks
+//! next: same presence check, then the cost, then the requirements.
+//! [`may_begin`] runs the five tree rules and [`pay`] the cost; [`Refusal`] has
+//! one variant per way either can say no.
+//!
+//! **The window has its own, looser copy, and this file keeps the server's.**
+//! `WindowResearchTree` never calls `canResearch`: it draws the button from
+//! `getResearchButtonState` (`:376-400`), whose university rule differs twice —
+//! it exempts an `UNLOCKABLES` branch and it lets a maximum-level university
+//! reach past its level only while `hasMax` is false (`:397-400`). Two rules for
+//! one question is a client that offers a button the server refuses, which is
+//! exactly what `TryResearchMessage` ends up doing; a port with one side cannot
+//! afford both, so [`may_begin`] answers with `GlobalResearch.canResearch`
+//! (`:156-166`). The module says so rather than reproducing the divergence.
 //!
 //! **The university level is not a level.** `canResearch` replaces the building's
 //! level by `Integer.MAX_VALUE` when it is **at its maximum**
@@ -23,15 +35,15 @@
 //! **The depth-6 slot is taken by *starting*, not by finishing.**
 //! `LocalResearchTree.addResearch` adds the branch to
 //! `maxLevelResearchCompleted` as soon as a depth-6 record is added, whatever its
-//! state (`:113-116`), and takes it back out on a reset (`:299-305`). So the
-//! second depth-6 research of a branch is refused while the first is still
-//! running; [`super::progress::Progress::branch_ceiling`] keeps that meaning and
-//! the name Java uses is the name it does not mean.
+//! state (`:112-115`), and takes it back out on a reset (`removeResearch`,
+//! `:307-310`). So the second depth-6 research of a branch is refused while the
+//! first is still running; [`super::progress::Progress::branch_ceiling`] keeps
+//! that meaning and the name Java uses is the name it does not mean.
 //!
 //! **What is not here.** The `hide` rule of the window
 //! (`WindowResearchTree.java:285`: a `hidden` research is drawn only when its
 //! requirements are met) is a display decision, [`visible`] answers it, and
-//! nothing else uses it. The reset *cost* (`GlobalResearchTree.java:302-344`, a
+//! nothing else uses it. The reset *cost* (`GlobalResearchTree.java:295-343`, a
 //! server config list) is not modelled: [`may_undo`] refuses what the tree
 //! refuses and charges nothing, and the module documentation says so rather than
 //! pricing the undo at zero.
@@ -52,20 +64,22 @@ use crate::inventory::{Inventory, ItemName};
 // exhaustive: this port's own refusal set, closed on purpose
 pub enum Refusal {
     /// A record already exists for this research, whatever its state
-    /// (`GlobalResearch.java:160`, `LocalResearchTree.java:200-205`:
-    /// "alreadystarted").
+    /// (`GlobalResearch.java:160`; `LocalResearchTree.java:202-219`, where the
+    /// answer is "alreadystarted" at `:217`).
     AlreadyStarted { id: &'static str },
-    /// The id is not in the tree. Java would dereference `null`
-    /// (`GlobalResearchTree.java:126-135`); the port names it.
+    /// The id is not in the tree. Java dereferences `null`
+    /// (`GlobalResearchTree.java:61`) or, on the server path, reaches
+    /// `getResearch(branch, id).getChildren()` on it (`LocalResearchTree.java:240`);
+    /// the port names it.
     UnknownResearch { id: String },
     /// The university is not deep enough for this research's level
-    /// (`GlobalResearch.java:167-172`, "researchLevel" in the GUI headers).
+    /// (`GlobalResearch.java:168-172`, "researchLevel" in the GUI headers).
     LevelTooLow { depth: u8, university: i32 },
     /// The parent exists in the tree but is not finished
     /// (`:163-164`).
     ParentUnfinished { parent: &'static str },
     /// The parent allows one researched child and another one is already
-    /// recorded (`:164-165`, `:325-341`).
+    /// recorded (`:164-165`, `:313-325`).
     SiblingChosen {
         parent: &'static str,
         chosen: String,
@@ -75,33 +89,40 @@ pub enum Refusal {
     /// `api/research/util/ResearchConstants.java:74`).
     BranchCeiling { branch: Branch },
     /// The cost is not in the university and the player together
-    /// (`GlobalResearch.java:183-230`, "costnotavailable").
+    /// (`GlobalResearch.java:183-218`, which answers a boolean; the message
+    /// "costnotavailable" is `LocalResearchTree.java:167-171`).
     CostMissing {
         need: u32,
         missing: u32,
         what: String,
     },
-    /// A `requirements` entry is not met (`LocalResearchTree.java:174-186`,
-    /// "requirementnotmet").
+    /// A `requirements` entry is not met (`LocalResearchTree.java:173-184`,
+    /// "requirementnotmet" at `:179`).
     RequirementUnmet { what: String },
     /// A tag cost names a tag this port does not carry
-    /// (`ForgeRegistries.ITEMS.tags()`, `TagItemCost.java:58-61`).
+    /// (`ForgeRegistries.ITEMS.tags()`, `TagItemCost.java:59-62`, read back at
+    /// `:72-75`).
     TagUnknown { tag: String },
-    /// An item id the engine cannot parse. Java's registry returns `null` and
-    /// the research costs nothing (`SimpleItemCost.java:56-59`); the port refuses.
+    /// An item id the engine cannot parse. Java resolves the id at
+    /// `SimpleItemCost.java:60` and keeps whatever the registry answered — which
+    /// for an unknown id is `null`, and `getItems()` is `List.of(item)` (`:73`),
+    /// so the failure is a crash rather than a free research. The port refuses
+    /// instead of reproducing either.
     ItemUnparsable { item: String },
     /// [`Progress::advance`] was handed an id that is not running.
     NotRunning { id: String },
     /// [`Progress::undo`] was handed a research that is not finished.
     NotFinished { id: String },
-    /// `no-reset` (`ResearchListener.java:136`): the undo button does not exist
-    /// (`WindowResearchTree.java:228-234`).
+    /// `no-reset` (`ResearchListener.java:136`, read at `:284`): the undo button
+    /// does not exist (`WindowResearchTree.java:229-234`).
     Immutable { id: &'static str },
     /// `autostart`: undoing it would restart it on the next reload, so Java
-    /// suppresses the button too (`:230-234`).
+    /// suppresses the button too (`WindowResearchTree.java:231-234`).
     AutoStarts { id: &'static str },
-    /// A child is recorded, so the parent must be undone last
-    /// (`WindowResearchTree.java:235-243`: "haschilds").
+    /// A child is recorded, so the parent must be undone last. Two sites say it:
+    /// the window does not draw the button (`WindowResearchTree.java:236-242`)
+    /// and the server refuses the request and prints "haschilds"
+    /// (`LocalResearchTree.java:240-248`).
     ChildInTheWay { child: &'static str },
 }
 
@@ -156,7 +177,10 @@ impl std::fmt::Display for Refusal {
                 format!("{parent} allows one child and {chosen} took it")
             }
             Refusal::BranchCeiling { branch } => {
-                format!("{} already has a finished depth-6 research", branch.path())
+                format!(
+                    "{} already has a depth-6 research recorded",
+                    branch.path()
+                )
             }
             Refusal::CostMissing {
                 need,
@@ -196,6 +220,11 @@ pub fn can_display(research: &Research, university_level: i32) -> bool {
 /// Is it drawn at all? A `hidden` research is drawn only when its requirements
 /// are already met (`WindowResearchTree.java:285`) — the four `unlockable` rows
 /// say so, and a hidden research a player cannot see is not a refusal.
+///
+/// `finished` answers "is this research known and completed": pass
+/// `|id| tree.get(id).is_none() || progress.is_finished(id)`, the reading
+/// [`requirements_met`] uses, so the drawn set and the refundable set do not
+/// disagree on a research the tree lost.
 pub fn visible(research: &Research, standing: &Buildings, finished: &dyn Fn(&str) -> bool) -> bool {
     !research.flags.hidden()
         || research
@@ -247,10 +276,22 @@ pub fn may_begin(
 }
 
 /// Every `requirements` entry, with the research it may name read out of the
-/// same progress (`LocalResearchTree.java:174-186`).
-pub fn requirements_met(research: &Research, standing: &Buildings, progress: &Progress) -> Result<(), Refusal> {
+/// same progress (`LocalResearchTree.java:173-184`).
+///
+/// A requirement that names a research the tree does not hold counts as
+/// **met**: `hasCompletedResearch` answers true for it, with the comment "if a
+/// research requirement doesn't exist, we'll act as though it was completed"
+/// (`LocalResearchTree.java:76-84`), so a data pack that removes a research does
+/// not wall off everything downstream of it.
+pub fn requirements_met(
+    tree: &Tree,
+    research: &Research,
+    standing: &Buildings,
+    progress: &Progress,
+) -> Result<(), Refusal> {
+    let finished = |id: &str| tree.get(id).is_none() || progress.is_finished(id);
     for requirement in &research.requirements {
-        if !requirement.met_with(standing, &|id| progress.is_finished(id)) {
+        if !requirement.met_with(standing, &finished) {
             return Err(Refusal::RequirementUnmet {
                 what: requirement.what(),
             });
@@ -260,7 +301,7 @@ pub fn requirements_met(research: &Research, standing: &Buildings, progress: &Pr
 }
 
 /// Can the university and the player pay for it, in that order
-/// (`GlobalResearch.java:183-230`)?
+/// (`GlobalResearch.java:183-218`)?
 pub fn affordable(
     research: &Research,
     university: &Inventory<'_>,
@@ -273,12 +314,12 @@ pub fn affordable(
 }
 
 /// Takes the cost out of the university first, then the player —
-/// `InventoryUtils.reduceBuildingThenPlayerInventory`
-/// (`LocalResearchTree.java:196-202`).
+/// `InventoryUtils.reduceBuildingThenPlayerInventory`, called in
+/// `attemptBeginResearch`'s take loop (`LocalResearchTree.java:187-195`).
 ///
 /// Returns what was actually taken, one `(item, count)` pair per item touched,
 /// so a caller can put it back. A shortfall cannot be reached here:
-/// [`affordable`] is the check and Java calls it first (`:170-177`); if a caller
+/// [`affordable`] is the check and Java calls it first (`:167-172`); if a caller
 /// skips that, the loop simply takes what is there and the record says less.
 pub fn pay(
     research: &Research,
@@ -295,7 +336,7 @@ pub fn pay(
             let name = ItemName::new(member).ok_or_else(|| Refusal::ItemUnparsable {
                 item: member.to_string(),
             })?;
-            // L'universite d'abord, puis le joueur (`LocalResearchTree.java:196-202`). Deux blocs
+            // L'universite d'abord, puis le joueur (`LocalResearchTree.java:187-195`). Deux blocs
             // successifs plutot qu'un tableau de deux `&mut` : le tableau unifierait leurs durees de vie.
             if left > 0 {
                 if let Ok(stack) = university.extract(&name, left) {
@@ -328,14 +369,17 @@ pub fn may_start(
 ) -> Result<(), Refusal> {
     may_begin(tree, research, university_level, progress)?;
     affordable(research, university, player)?;
-    requirements_met(research, standing, progress)
+    requirements_met(tree, research, standing, progress)
 }
 
 /// Why a finished research cannot be undone, or `Ok(())` when it can
-/// (`WindowResearchTree.java:228-243`, `LocalResearchTree.java:225-320`).
+/// (`WindowResearchTree.java:227-245`, `LocalResearchTree.java:238-288`).
 pub fn may_undo(tree: &Tree, research: &Research, progress: &Progress) -> Result<(), Refusal> {
-    // `no-reset` is the first thing Java checks (`:231`), and `autostart` the
-    // second: undoing one would restart it on the next reload.
+    // `no-reset` is the first thing the window checks (`:231`), and `autostart`
+    // the same line: undoing one would restart it on the next reload. Neither is
+    // a server rule — `attemptResetResearch` never looks at them
+    // (`LocalResearchTree.java:238-288`) — so this is the window's rule, kept
+    // here because a wasm mod has no second place to put it.
     if research.flags.immutable() {
         return Err(Refusal::Immutable { id: research.id });
     }
@@ -358,8 +402,12 @@ pub fn tag_of(cost: &Cost) -> Option<&'static str> {
     }
 }
 
-/// The highest depth a university of that level can reach, which is the number
-/// the GUI prints in its level headers (`WindowResearchTree.java:330-350`).
+/// The highest depth a university of that level can reach, which is the rule
+/// `canDisplay` applies — **not** the number the GUI prints. The headers of
+/// `WindowResearchTree` label every column with
+/// `min(depth, buildingMaxLevel)` (`:344-346`), so the depth-6 column reads "5"
+/// even at a maximum-level university; the column is still open, because
+/// `canResearch` substitutes `Integer.MAX_VALUE` (`GlobalResearch.java:158`).
 pub fn reachable_depth(level: i32, max: i32) -> u8 {
     let level = university_level(level, max);
     if level >= i32::from(MAX_DEPTH) {
@@ -793,6 +841,57 @@ mod tests {
                 research: "civilian/keen"
             }),
             None
+        );
+    }
+
+    /// `hasCompletedResearch` answers **true** for a research the tree does not
+    /// hold — "if a research requirement doesn't exist, we'll act as though it
+    /// was completed" (`LocalResearchTree.java:76-84`). No shipped row declares a
+    /// `minecolonies:research` requirement, so this rule only shows up in a data
+    /// pack, and getting it backwards would wall off a whole subtree.
+    #[test]
+    fn a_requirement_on_a_research_the_tree_lost_counts_as_met() {
+        let tree = tree();
+        let mut research = row("civilian/keen");
+        research.requirements = vec![Requirement::Research {
+            research: "civilian/gone",
+        }];
+        let progress = Progress::new();
+        let mut standing = Buildings::new();
+        standing.add("residence", 3);
+        assert_eq!(
+            requirements_met(&tree, &research, &standing, &progress),
+            Ok(()),
+            "an id the tree does not know is not a refusal"
+        );
+        // A research the tree *does* know and the colony has not finished is one.
+        research.requirements = vec![Requirement::Research {
+            research: "civilian/keen",
+        }];
+        assert_eq!(
+            requirements_met(&tree, &research, &standing, &progress),
+            Err(Refusal::RequirementUnmet {
+                what: "research minecolonies:civilian/keen".to_string()
+            })
+        );
+    }
+
+    /// The refusal used to say "finished", which is the one thing the rule is
+    /// not about: the branch closes when a depth-6 record is **added**
+    /// (`LocalResearchTree.java:112-115`).
+    #[test]
+    fn the_branch_ceiling_says_recorded_not_finished() {
+        let text = Refusal::BranchCeiling {
+            branch: Branch::Civilian,
+        }
+        .to_string();
+        assert_eq!(
+            text,
+            "minecolonies:research/branch-ceiling: civilian already has a depth-6 research recorded"
+        );
+        assert!(
+            !text.contains("finished"),
+            "a running depth-6 research closes the branch too"
         );
     }
 }

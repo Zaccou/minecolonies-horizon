@@ -17,7 +17,8 @@
 use mod_api::{Compound, Tag};
 
 /// A position, laid out as `BlockPosUtil` lays one out: three ints under `x`,
-/// `y`, `z` (`api/util/BlockPosUtil.java:190-197`, written at `:219-226`).
+/// `y`, `z` (`api/util/BlockPosUtil.java:190-197` reads it that way, `:88-94`
+/// writes it).
 pub fn position(at: [i32; 3]) -> Tag {
     Tag::compound([
         ("x", Tag::Int(at[0])),

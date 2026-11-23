@@ -191,6 +191,14 @@ pub fn prepare_start<W: StartWorld + ?Sized>(view: &W, start: &Start) -> Result<
     //    wall at body height: one block up (`:130-149`). Java refines this with
     //    the entity's fractional position inside the shape; a block-resolution
     //    world has no fraction, so a solid cell means "inside" (`MANQUANT.md` §4).
+    //
+    //    **A divergence kept, deliberately.** Java reads `bs` — the block it
+    //    fetched at `:93`, *before* rule 2 may have moved `pos` — so when the
+    //    bounding-box scan fires, the lift is decided by the block type of the
+    //    old column and the collision shape of the new one (`:131-133`). The
+    //    port re-reads the chosen column, which is the only reading that means
+    //    anything: the stale one prices a body standing on a door leaf with the
+    //    shape of whatever it left.
     if view.blocks_motion(at) && !view.standable_inside(at) && view.shape_top(at) > 0.0 {
         at = up(at);
     }

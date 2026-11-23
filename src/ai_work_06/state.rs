@@ -86,7 +86,7 @@ impl EduState {
     }
 
     /// `AIWorkerState.isOkayToEat` — the flag `AbstractAISkeleton.canBeInterrupted()`
-    /// returns (`AbstractAISkeleton.java:126-131`), which `inventoryNeedsDump` reads
+    /// returns (`AbstractAISkeleton.java:126-129`), which `inventoryNeedsDump` reads
     /// (`AbstractEntityAIBasic.java:411`).
     ///
     /// Both education states may be interrupted: `STUDY(true)` (`:439`) and
@@ -136,11 +136,13 @@ impl fmt::Display for EduState {
 /// a state sequence needs to know *which* branch held, so every variant carries the
 /// line that decides it.
 ///
-/// **A refusal is not a failure.** Three of these — [`EduRefusal::NoResearchInProgress`],
-/// [`EduRefusal::WalkAbandoned`], [`EduRefusal::NoPaper`] — are recorded on a pass
-/// that still *acts*: Java studies where it stands, pays the experience and sets the
-/// delay. They are named so the player sees the effect that is missing, not to stop
-/// the tick.
+/// **A refusal is not a failure.** Six of these are recorded on a pass that still
+/// *acts* ([`EduRefusal::still_acts`]): [`EduRefusal::NoResearchInProgress`],
+/// [`EduRefusal::NoMana`] and [`EduRefusal::WalkAbandoned`] on a study pass that studies
+/// anyway (`EntityAIWorkResearcher.java:80`, `:99-103`), and [`EduRefusal::PaperMissing`],
+/// [`EduRefusal::NoPaper`] and [`EduRefusal::PupilHasPaper`] on a lesson that is given
+/// without handing a sheet over (`EntityAIWorkTeacher.java:93-96`, `:151-171`). They are
+/// named so the player sees the effect that is missing, not to stop the tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 // exhaustive: one variant per branch of the five AI methods that can stop or degrade
 pub enum EduRefusal {
@@ -149,21 +151,36 @@ pub enum EduRefusal {
     NoFactsForTrade,
     /// `walkToBuilding()` answered false (`EntityAIWorkResearcher.java:114-117`,
     /// `EntityAIWorkTeacher.java:231-234`): the citizen is still walking to its hut.
+    /// The test is Java's `BlockPosUtil.dist(...) <= BUILDING_REACH_DIST` = 4
+    /// (`EntityNavigationUtils.java:20`, `:123`), **not** the 7 of `walkToWorkPos`.
     NotAtBuilding,
     /// `walkToWorkPos(studyPos)` answered false, and `walkDelay` is still under
     /// `STUDY_DELAY` (`EntityAIWorkResearcher.java:75-79`): one more second of walking.
     NotAtBookshelf,
-    /// The walk budget ran out — `walkDelay` reached `STUDY_DELAY` (`:80`) — and Java
-    /// studies **from where it stands** instead. The pass happens; the bookshelf was
-    /// never reached.
+    /// The walk budget ran out — `walkDelay` stopped growing at `STUDY_DELAY`
+    /// (`EntityAIWorkResearcher.java:75-79`), and `:80` resets it — so Java studies
+    /// **from where it stands** instead. The pass happens; the bookshelf was never
+    /// reached.
     WalkAbandoned,
     /// `getResearchInProgress()` is empty (`:84`): the university has nobody running a
     /// research, so the pass pays experience and advances nothing.
     NoResearchInProgress,
     /// `job.getCurrentMana() <= 0` (`:84`): the researcher's stored mana is spent, and
-    /// the pass advances nothing. Mana is **not** refilled by working —
-    /// `JobResearch.processOfflineTime` (`JobResearch.java:77-93`) is the only writer,
-    /// so a colony that never goes offline never researches. See `RAPPORT.md` §4.
+    /// **this pass** advances nothing — the pass itself is not skipped, it still pays
+    /// experience and sets its delay (`:99-103`).
+    ///
+    /// Mana is **not** refilled by working: `JobResearch.processOfflineTime`
+    /// (`JobResearch.java:74-89`) is its only writer, and it is reached only from
+    /// `BuildingUniversity.processOfflineTime` (`:181-194`) — a level-3 university
+    /// (`:48`, `:183`) after more than an hour offline (`Colony.java:503`). A colony
+    /// that never goes down therefore never refills the tank.
+    ///
+    /// **But research does not stop when the tank is dry.**
+    /// `BuildingUniversity.onColonyTick` (`:131-156`) walks the researches in progress
+    /// itself, once per 500-tick colony slow tick (`Colony.java:409`), advancing one
+    /// point per assigned researcher (`:141-144`) and never looking at the mana. This
+    /// refusal names the missing *extra* point of the study pass, not the end of the
+    /// research tree. See `RAPPORT_AUDIT.md` §2.
     NoMana,
     /// `walkToWorkPos(pupilToTeach.blockPosition())` answered false
     /// (`EntityAIWorkTeacher.java:125-128`): still walking to the pupil.
@@ -198,7 +215,13 @@ pub enum EduRefusal {
     NoPupil,
     /// `inventoryNeedsDump` said yes (`AbstractEntityAIBasic.java:409-416`): the
     /// teacher's threshold is [`super::teacher::ACTIONS_UNTIL_DUMPING`] = 50, the
-    /// researcher's is the base class's 32 (`:425-428`).
+    /// researcher's is the base class's getter (`:425-428`) answering
+    /// `CitizenConstants.ACTIONS_UNTIL_DUMP` = 32 (`CitizenConstants.java:166`).
+    ///
+    /// **No decision in this module produces it**: the dump is triggered by the base
+    /// table's own `AIEventTarget` (`:225`), and [`super::dump_due`] is what an
+    /// education caller asks *before* ticking that table. The variant is named so the
+    /// player-facing reason exists, not because a trade branch reaches it.
     InventoryDumpDue,
 }
 
@@ -207,7 +230,7 @@ impl EduRefusal {
     pub fn java(self) -> &'static str {
         match self {
             EduRefusal::NoFactsForTrade => "port: src/ai_work_06, not a Java branch",
-            EduRefusal::NotAtBuilding => "EntityAIWorkResearcher.java:114-117",
+            EduRefusal::NotAtBuilding => "EntityAIWorkResearcher.java:114-117 / EntityAIWorkTeacher.java:231-234",
             EduRefusal::NotAtBookshelf => "EntityAIWorkResearcher.java:75-79",
             EduRefusal::WalkAbandoned => "EntityAIWorkResearcher.java:80",
             EduRefusal::NoResearchInProgress => "EntityAIWorkResearcher.java:84",

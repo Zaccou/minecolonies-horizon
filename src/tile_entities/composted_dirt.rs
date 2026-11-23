@@ -1,6 +1,6 @@
 //! La terre compostée : elle fait pousser une fleur au-dessus d'elle, un temps.
 //!
-//! Référence Java : `core/tileentities/TileEntityCompostedDirt.java` (173 lignes).
+//! Référence Java : `core/tileentities/TileEntityCompostedDirt.java` (170 lignes).
 //!
 //! **Un compteur qui tourne même à l'arrêt.** `tick()` incrémente `ticker` à
 //! chaque passage (`:75`), mais ne travaille que si la terre est compostée **et**
@@ -35,7 +35,7 @@ pub const DEFAULT_PERCENTAGE: f64 = 1.0;
 
 /// Ce qu'un tick a fait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustif : les quatre sorties de `tick` et `updateTick`
+// exhaustif : les sorties de `tick`, de `updateTick` et de leur enchaînement
 pub enum Growth {
     /// Pas un tick de travail : le compteur avance, rien d'autre.
     Idle,
@@ -44,8 +44,12 @@ pub enum Growth {
     Nothing,
     /// Une fleur a poussé au-dessus (`:99-119`).
     Grew,
-    /// La terre s'arrête : plus de fleur (`:85-89`) ou limite atteinte
-    /// (`:122-126`).
+    /// La même pousse, **et** la terre s'arrête au même tick (`:122-126`) : les
+    /// deux `if` de Java sont indépendants, donc la dernière pousse d'un compost
+    /// a bien lieu — un seul `Stopped` la perdrait.
+    GrewAndStopped,
+    /// La terre s'arrête sans rien faire pousser : plus de fleur (`:85-89`) ou
+    /// limite atteinte (`:122-126`).
     Stopped,
 }
 
@@ -96,16 +100,16 @@ impl CompostedDirt {
     /// `compost(percentage, flower)` (`:144-160`). Rend `true` quand le réglage
     /// a été pris — le pourcentage est dans 0..=100 **et** la fleur est un nom
     /// d'objet valide —, et composte dans tous les cas, comme Java.
+    ///
+    /// Dans la branche du pourcentage valide, la fleur est affectée **sans
+    /// condition** (`:151`, le `try`/`catch` de Java ne peut rien attraper) :
+    /// une fleur absente **efface** la précédente, et la terre s'arrête à son
+    /// prochain tick de travail (`:85-89`), faute de fleur.
     pub fn compost(&mut self, percentage: f64, flower: Option<ItemName>) -> bool {
         let accepted = (0.0..=100.0).contains(&percentage) && flower.is_some();
         if (0.0..=100.0).contains(&percentage) {
             self.percentage = percentage;
-            // Java enveloppe son affectation dans un try/catch qui imprime la
-            // pile (`:149-155`) : le port refuse une fleur absente au lieu de
-            // l'avaler, et `accepted` le dit.
-            if flower.is_some() {
-                self.flower = flower;
-            }
+            self.flower = flower;
         }
         self.composted = true;
         accepted
@@ -139,10 +143,17 @@ impl CompostedDirt {
         if draw * 100.0 <= self.percentage && above_is_air {
             outcome = Growth::Grew;
         }
+        // Les deux `if` de Java sont indépendants (`:99`, `:122`) : une pousse et
+        // l'extinction peuvent tomber sur le même tick, et c'est alors la pousse
+        // qui compte pour l'appelant comme pour Java.
         if self.ticker >= TICKER_LIMIT_TICKS {
             self.ticker = 0;
             self.composted = false;
-            outcome = Growth::Stopped;
+            outcome = if outcome == Growth::Grew {
+                Growth::GrewAndStopped
+            } else {
+                Growth::Stopped
+            };
         }
         self.ticker = self.ticker.saturating_add(1);
         outcome
@@ -205,6 +216,27 @@ mod tests {
     }
 
     #[test]
+    fn une_fleur_absente_dans_la_bonne_fourchette_efface_l_ancienne() {
+        // `:146-156` : dans la branche du pourcentage valide, Java affecte
+        // `this.flower = flower` **sans condition** (`:151`). Repasser `None`
+        // n'est donc pas « ne rien changer », c'est retirer la fleur — et la
+        // terre s'arrête au tick de travail suivant (`:85-89`).
+        let mut dirt = CompostedDirt::new();
+        assert!(dirt.compost(50.0, Some(flower())));
+        assert_eq!(dirt.flower(), Some(&flower()));
+        assert!(!dirt.compost(50.0, None), "le réglage est incomplet");
+        assert_eq!(dirt.flower(), None, "la fleur précédente est effacée");
+        assert_eq!(dirt.advance(true, 0.0), Growth::Stopped);
+        assert!(!dirt.is_composted());
+        // Hors fourchette, au contraire, Java ne touche à aucune des deux
+        // valeurs : l'ancienne fleur survit.
+        let mut kept = CompostedDirt::new();
+        kept.compost(50.0, Some(flower()));
+        kept.compost(150.0, None);
+        assert_eq!(kept.flower(), Some(&flower()));
+    }
+
+    #[test]
     fn le_travail_se_fait_un_tick_sur_vingt_et_le_compteur_avance_toujours() {
         let mut dirt = CompostedDirt::new();
         // À l'arrêt, chaque passage avance le compteur sans rien faire.
@@ -256,7 +288,12 @@ mod tests {
         dirt.compost(100.0, Some(flower()));
         let mut stopped_at = None;
         for tick in 0..TICKER_LIMIT_TICKS + 40 {
-            if dirt.advance(true, 0.0) == Growth::Stopped {
+            // Le dernier tick de travail fait **les deux** : Java pousse la fleur
+            // (`:99-119`) puis éteint la terre (`:122-126`), deux `if` séparés.
+            if matches!(
+                dirt.advance(true, 0.0),
+                Growth::Stopped | Growth::GrewAndStopped
+            ) {
                 stopped_at = Some(tick as usize);
                 break;
             }
@@ -268,6 +305,23 @@ mod tests {
         );
         assert!(!dirt.is_composted());
         assert_eq!(dirt.ticker(), 1, "le compteur repart de zéro puis avance d'un cran");
+    }
+
+    #[test]
+    fn la_derniere_pousse_et_l_extinction_tombent_sur_le_meme_tick() {
+        // `:99` et `:122` sont deux `if` indépendants : au tick 6 000, la fleur
+        // pousse **et** la terre s'éteint. Un port qui ne rendrait que `Stopped`
+        // ferait perdre cette pousse à l'appelant.
+        let mut dirt = CompostedDirt::new();
+        dirt.compost(100.0, Some(flower()));
+        dirt.ticker = TICKER_LIMIT_TICKS;
+        assert_eq!(dirt.advance(true, 0.0), Growth::GrewAndStopped);
+        assert!(!dirt.is_composted());
+        // Sans place au-dessus, il n'y a rien à pousser : c'est `Stopped` seul.
+        let mut blocked = CompostedDirt::new();
+        blocked.compost(100.0, Some(flower()));
+        blocked.ticker = TICKER_LIMIT_TICKS;
+        assert_eq!(blocked.advance(false, 0.0), Growth::Stopped);
     }
 
     #[test]

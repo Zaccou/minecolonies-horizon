@@ -9,20 +9,18 @@
           "children": [
             {
               "type": "minecraft:item",
-              "conditions": [
-                {
-                  "block": "minecolonies:mint",
-                  "condition": "minecraft:block_state_property",
-                  "properties": {
-                    "age": "6"
-                  }
+              "condition": {
+                "type": "minecraft:block_state_property",
+                "block": "minecolonies:mint",
+                "properties": {
+                  "age": "6"
                 }
-              ],
-              "functions": [
+              },
+              "modifier": [
                 {
+                  "type": "minecraft:apply_bonus",
                   "enchantment": "minecraft:fortune",
                   "formula": "minecraft:binomial_with_bonus_count",
-                  "function": "minecraft:apply_bonus",
                   "parameters": {
                     "extra": 3,
                     "probability": 0.5714286

@@ -1,8 +1,8 @@
 //! Le forgeron — le métier qui n'ajoute **rien**.
 //!
-//! Référence Java : `EntityAIWorkBlacksmith.java:1-33`. Mesuré sur l'arbre : 33 lignes,
-//! dont un constructeur qui appelle `super(blacksmith)` (`:105-108`) et un
-//! `getExpectedBuildingClass()` qui rend `BuildingBlacksmith.class` (`:110-114`).
+//! Référence Java : `EntityAIWorkBlacksmith.java:1-33`. Le fichier fait **33 lignes** :
+//! un constructeur qui appelle `super(blacksmith)` (`:22-25`, le `super` en `:24`) et un
+//! `getExpectedBuildingClass()` qui rend `BuildingBlacksmith.class` (`:27-31`).
 //! Aucune cible, aucun état, aucun refus, aucune constante. Sa table est donc
 //! **exactement** celle de `AbstractEntityAICrafting.java:160-169` : les sept cibles
 //! communes et les deux sorties que la classe de base ajoute.
@@ -26,7 +26,7 @@ use super::state::{register_shared, Scene, WorkState};
 
 /// La classe Java, pour une ligne de log ou un nom de message.
 pub const CLASS: &str = "EntityAIWorkBlacksmith";
-/// `getExpectedBuildingClass()` (`EntityAIWorkBlacksmith.java:110-114`).
+/// `getExpectedBuildingClass()` (`EntityAIWorkBlacksmith.java:27-31`).
 pub const BUILDING: &str = "BuildingBlacksmith";
 
 /// `isAfterDumpPickupAllowed()` (`AbstractEntityAICrafting.java:741-744`) : le

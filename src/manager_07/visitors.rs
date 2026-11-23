@@ -257,7 +257,8 @@ pub struct TickPlan {
     /// chunk (`:931-933`). The caller discards the entity.
     pub detach: Vec<u64>,
     /// Records that need an entity spawned, detached ones and never-spawned ones
-    /// together (`:935`).
+    /// together (the `spawnOrCreateCivilian(..., true)` call that ends
+    /// `updateEntityIfNecessary`, `CitizenData.java:972`).
     pub respawn: Vec<i32>,
 }
 

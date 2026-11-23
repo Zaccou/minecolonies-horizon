@@ -1,0 +1,13 @@
+{
+  "template": "minecraft:bread",
+  "components": {
+    "minecraft:food": {
+      "nutrition": 5,
+      "saturation": 20.0,
+      "can_always_eat": true
+    },
+    "minecraft:consumable": {
+      "consume_seconds": 3.2
+    }
+  }
+}

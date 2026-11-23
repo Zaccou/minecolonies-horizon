@@ -9,8 +9,9 @@
 //! of the mod with a wool, wood or terracotta *variant property*: the grey
 //! material variation lives in the **texture map**, as a child model that
 //! re-points two keys at another colour. `blockhutcitizen_1` is the model of this
-//! in one file: it inherits all 33 elements and 16 textures of
-//! `blockhutcitizen` and replaces exactly two of them -
+//! in one file: it inherits all 33 elements and all **14** textures of
+//! `blockhutcitizen` (measured: `models/block/blockhutcitizen.json` has 33
+//! elements and 14 texture keys) and replaces exactly two of them -
 //! `"7": "block/red_terracotta"` and `"14": "block/red_wool"`
 //! (`models/block/blockhutcitizen_1.json:1-7`). The four coloured citizen huts
 //! are one model with two keys swapped, and [`Textures::overridden`] is the method
@@ -232,7 +233,7 @@ impl Material {
     }
 
     /// The `(colour, vanilla texture)` pairs the mod's models actually borrow,
-    /// measured over the 216 block models. The plain terracotta is colour `None`.
+    /// measured over the 216 block models. The plain terracotta is colour `""`.
     pub fn shades(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Material::Wool => &[
@@ -329,10 +330,12 @@ pub enum Refusal {
     MissingTexture { key: String },
     /// `#a` pointing at `#b` and back.
     TextureCycle { key: String },
-    /// A colour vanilla has and this mod never borrows: `block/black_wool`.
+    /// A colour vanilla has and this mod never borrows: `block/black_wool`. The
+    /// field carries the texture leaf the name ends with - `black_wool`, not
+    /// `black` - because that is what the caller has to fix in the model.
     UnusedShade {
         material: &'static str,
-        colour: String,
+        texture: String,
     },
     /// Not a shade of a borrowed material at all: `block/stone`.
     NotAMaterial { texture: String },
@@ -355,7 +358,7 @@ impl std::fmt::Display for Refusal {
         match self {
             Refusal::MissingTexture { key } => write!(f, "{}: {key}", self.name()),
             Refusal::TextureCycle { key } => write!(f, "{}: {key}", self.name()),
-            Refusal::UnusedShade { colour, .. } => write!(f, "{}: {colour}", self.name()),
+            Refusal::UnusedShade { texture, .. } => write!(f, "{}: {texture}", self.name()),
             Refusal::NotAMaterial { texture } => write!(f, "{}: {texture}", self.name()),
         }
     }
@@ -410,7 +413,7 @@ pub fn shade(texture: &str) -> Result<Shade, Refusal> {
         if leaf == suffix || VANILLA_COLOURS.contains(&colour) {
             return Err(Refusal::UnusedShade {
                 material: suffix,
-                colour: leaf.to_owned(),
+                texture: leaf.to_owned(),
             });
         }
     }
@@ -430,7 +433,7 @@ mod tests {
         }
     }
 
-    /// `models/block/blockhutcitizen.json`, its 16 keys.
+    /// `models/block/blockhutcitizen.json`, its 14 texture keys, verbatim.
     const CITIZEN: &str = r#"{
       "0": "block/oak_planks", "3": "block/terracotta", "4": "block/lime_terracotta",
       "5": "block/red_terracotta", "6": "block/green_terracotta",

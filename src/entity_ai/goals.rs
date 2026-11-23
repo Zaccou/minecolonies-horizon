@@ -1527,17 +1527,22 @@ pub const TOGGLE_RULES: &[GoalRule] = &[
     },
 ];
 
-/// `EntityAIFloat`'s two branches (`minimal/EntityAIFloat.java`).
+/// `EntityAIFloat`'s two branches (`minimal/EntityAIFloat.java`, 78 lines).
+///
+/// A 78-line override of `FloatGoal.tick()` and nothing else: there is no state
+/// machine, no `canUse`, and no second branch beyond the `else` that drops the
+/// water path. The line numbers below were once those of a larger file
+/// (`:83-105`, `:106-116`) and are now the real ones.
 pub const FLOAT_RULES: &[GoalRule] = &[
     GoalRule {
         rule: "escape_water",
         when: "the eyes are in a swimmable fluid, the block above is not air, and no water path is running",
-        java: "EntityAIFloat.java:83-105",
+        java: "EntityAIFloat.java:42-64",
     },
     GoalRule {
         rule: "stop_escape",
         when: "the eyes are out of the fluid: drop the water path at once",
-        java: "EntityAIFloat.java:106-116",
+        java: "EntityAIFloat.java:65-75",
     },
 ];
 

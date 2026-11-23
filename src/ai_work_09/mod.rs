@@ -38,7 +38,7 @@
 //! ## Ce qui est réutilisé, et ce qui n'est pas réécrit
 //!
 //! - **Le moteur** : `crate::ai::state::Machine`, ses trois passes, son compte à
-//!   rebours et sa règle de piège (`BasicStateMachine.java:220-228`). Ce module ajoute
+//!   rebours et sa règle de piège (`BasicStateMachine.java:224-228`). Ce module ajoute
 //!   une table, pas une deuxième boucle de tick.
 //! - **Les faits de base** : `crate::ai::facts::WorldFacts` — le citoyen, son
 //!   inventaire, sa hutte et ses blocs. [`WorkScene`] enveloppe cette *même* valeur.
@@ -125,6 +125,11 @@ pub const TICKS_SECOND: u32 = 20;
 /// `crate::ai` l'a déjà fixé : la cadence de `prepare`
 /// (`EntityAIWorkPlanter.java:79`) et de `decide` (`EntityAIWorkPlanter.java:416-425`).
 pub const STANDARD_DELAY: u32 = crate::ai::worker::STANDARD_DELAY;
+
+/// La cadence de la cible `NEEDS_ITEM` : `new AITarget(NEEDS_ITEM,
+/// this::waitForRequests, 40)` (`AbstractEntityAIBasic.java:238`). Ce n'est pas
+/// `STANDARD_DELAY` — la cible de base attend deux fois plus longtemps.
+pub const WAIT_FOR_REQUESTS_DELAY: u32 = 40;
 
 /// Les trois métiers dont ce module porte le but d'IA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -242,26 +247,31 @@ impl fmt::Display for WorkTrade {
 fn register_handover(machine: &mut Machine<WorkState, WorkScene>) {
     use WorkerState::*;
     // `dumpInventory` finit en `IDLE` (ou `PAUSED`) — `afterDump`
-    // (`AbstractEntityAIBasic.java:1213-1222`). Le planteur et le cow-boy y arrivent
-    // vraiment : `EntityAIWorkPlanter.java:187` n'est pas le seul, la traite rend
+    // (`AbstractEntityAIBasic.java:1213-1222`) — et la cible qui l'appelle tourne tous
+    // les 20 ticks (`new AITarget(INVENTORY_FULL, this::dumpInventory, 20)`,
+    // `:226`). Le planteur et le cow-boy y arrivent vraiment :
+    // `EntityAIWorkPlanter.java:190-194` n'est pas le seul, la traite rend
     // `INVENTORY_FULL` (`EntityAIWorkCowboy.java:187`, `:245`).
     machine.add(Transition::goto(
         WorkState::Base(InventoryFull),
         WorkState::Base(Idle),
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:226",
+        TICKS_SECOND,
     ));
     // `waitForRequests` rend `IDLE` une fois la requête servie
-    // (`AbstractEntityAIBasic.java:238`, `:605-640`).
+    // (`AbstractEntityAIBasic.java:605-640`), et sa cible a une cadence de **40**
+    // (`new AITarget(NEEDS_ITEM, this::waitForRequests, 40)`, `:238`) — pas la cadence
+    // standard des cinq.
     machine.add(Transition::goto(
         WorkState::Base(NeedsItem),
         WorkState::Base(Idle),
         "waitForRequests",
         "AbstractEntityAIBasic.java:238",
-        STANDARD_DELAY,
+        WAIT_FOR_REQUESTS_DELAY,
     ));
-    // `PAUSED` → `IDLE` quand le joueur relance (`AbstractEntityAIBasic.java:251`).
+    // `PAUSED` → `IDLE` quand le joueur relance (`AbstractEntityAIBasic.java:251`,
+    // `TICKS_SECOND`).
     machine.add(Transition::goto(
         WorkState::Base(Paused),
         WorkState::Base(Idle),
@@ -270,14 +280,14 @@ fn register_handover(machine: &mut Machine<WorkState, WorkScene>) {
         TICKS_SECOND,
     ));
     // `GATHERING_REQUIRED_MATERIALS` → `IDLE` une fois la pile dans l'inventaire
-    // (`AbstractEntityAIBasic.java:242`, `:323-326`). Le planteur y passe par
-    // `returnToBuilding` (`EntityAIWorkPlanter.java:272`).
+    // (`AbstractEntityAIBasic.java:242`, `:323-326`), à `TICKS_SECOND` comme sa cible.
+    // Le planteur y passe par `returnToBuilding` (`EntityAIWorkPlanter.java:272`).
     machine.add(Transition::goto(
         WorkState::Base(GatheringRequiredMaterials),
         WorkState::Base(Idle),
         "getNeededItem",
         "AbstractEntityAIBasic.java:242",
-        STANDARD_DELAY,
+        TICKS_SECOND,
     ));
 }
 
@@ -364,7 +374,7 @@ impl WorkOutcome {
         matches!(self.fired, Some(fired) if fired.from != fired.to)
     }
 
-    /// La machine est-elle tombée dans un piège (`BasicStateMachine.java:220-228`) ?
+    /// La machine est-elle tombée dans un piège (`BasicStateMachine.java:224-228`) ?
     pub fn faulted(&self) -> bool {
         matches!(self.fired, Some(fired) if fired.reset)
     }
@@ -426,7 +436,7 @@ impl WorkAi {
     }
 
     /// Le dernier piège, si un tick en a déclenché un (`BasicStateMachine.java:
-    /// 220-228`).
+    /// 224-228`).
     pub fn missing(&self) -> Option<MissingTransition<WorkState>> {
         self.machine.missing()
     }
@@ -569,3 +579,5 @@ macro_rules! herd_action {
 }
 
 pub(crate) use herd_action;
+
+pub mod plantation_specific;

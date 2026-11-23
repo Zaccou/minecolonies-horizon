@@ -11,8 +11,8 @@ use crate::ai_build::crafter::{CraftFacts, CraftState, Input};
 use crate::ai_work_01::facts::{
     Above, AlchemistFacts, BakerFacts, Furnace, NeedKey, Soil, Stack, TradeFacts,
 };
-use crate::ai_work_01::state::{craft_state, Scene};
-use crate::ai_work_01::{Trade, WorkAi, WorkState, FUEL_SLOT};
+use crate::ai_work_01::state::{Scene, craft_state};
+use crate::ai_work_01::{FUEL_SLOT, Trade, WorkAi, WorkState};
 
 /// Les buts successifs d'une scène, doublons consécutifs retirés : la suite qu'un
 /// journal d'états de Java montrerait.
@@ -47,7 +47,7 @@ fn busy() -> CraftFacts {
 fn the_alchemist_walks_idle_to_the_wart_field() {
     let mut ai = WorkAi::new(Trade::Alchemist);
     let facts = AlchemistFacts {
-        nether_wart_roll: 0,   // `:314` : `<= 1`, donc la verrue
+        nether_wart_roll: 0, // `:314` : `<= 1`, donc la verrue
         mistletoe_roll: 5,
         soil: vec![Soil {
             at: crate::ai::Pos::new(4, 60, 4),
@@ -124,7 +124,10 @@ fn the_baker_walks_idle_to_the_furnaces() {
         ]
     );
     assert!(states.contains(&WorkState::FillUpFurnaces));
-    assert_eq!(scene.memory.furnace_pos, Some(crate::ai::Pos::new(2, 64, 2)));
+    assert_eq!(
+        scene.memory.furnace_pos,
+        Some(crate::ai::Pos::new(2, 64, 2))
+    );
 }
 
 /// `EntityAIWorkAlchemist.java:395-435` puis `:733-794` : un alambic fini se vide, la
@@ -160,7 +163,14 @@ fn the_alchemist_empties_a_finished_stand_then_dumps() {
         ]
     );
     assert!(states.contains(&craft_state(CraftState::InventoryFull)));
-    assert!(scene.base.craft_counter >= 1, "`:776` compte les pas servis");
+    // `:776-777` comptent les pas servis, puis `:785` appelle `resetValues()` avant de
+    // rendre `INVENTORY_FULL` : `:670-676` remet `craftCounter` à zéro. Le compteur ne
+    // survit donc **pas** à la fin de la demande, et cette scène le prouve — l'ancienne
+    // attente (`craft_counter >= 1`) était fausse au regard de `:785`.
+    assert_eq!(
+        scene.base.craft_counter, 0,
+        "`resetValues()` en `:785` : la mesure qui compte est la trace, pas le compteur"
+    );
 }
 
 /// `EntityAIWorkBlacksmith.java:1-33` : le forgeron n'a que la table commune. Sans
@@ -179,6 +189,34 @@ fn the_blacksmith_stays_on_the_shared_path() {
         );
     }
     assert_eq!(ai.state(), craft_state(CraftState::Idle));
+}
+
+/// `AbstractEntityAIBasic.java:226` et `:242` : les deux retours de la classe de base
+/// se relisent toutes les **20** ticks, pas toutes les 5.
+///
+/// La cadence d'une transition est celle de la **cible** qui exécute l'action, pas celle
+/// de la valeur qu'elle rend : `dumpInventory` et `getNeededItem` sont des
+/// `new AITarget(..., 20)` et `new AITarget(..., TICKS_SECOND)`, alors que
+/// `afterDump()` (`:1213-1222`) et `getStateAfterPickUp()` (`AIC:436-439`) ne portent
+/// aucun nombre. Le port lisait `STANDARD_DELAY` (5) aux deux endroits.
+#[test]
+fn the_two_base_handovers_tick_every_twenty_ticks() {
+    for trade in Trade::ALL {
+        let ai = WorkAi::new(trade);
+        let rates: Vec<(&str, u32)> = ai
+            .machine()
+            .transitions()
+            .iter()
+            .filter(|transition| matches!(transition.rule, "afterDump" | "getStateAfterPickUp"))
+            .map(|transition| (transition.rule, transition.tick_rate))
+            .collect();
+        assert_eq!(
+            rates,
+            vec![("afterDump", 20), ("getStateAfterPickUp", 20)],
+            "{}",
+            trade
+        );
+    }
 }
 
 /// Les trois métiers répondent à la même question « qui es-tu » avec leur hutte, et

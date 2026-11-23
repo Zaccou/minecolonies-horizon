@@ -117,7 +117,7 @@ secondaire la moitié et ses deux voisines un vingtième. La courbe de niveau, e
 
 ## 4. Ce qui est écarté, et pourquoi
 
-- **`Placeholder`** — aucune règle. Java ne lui donne pas d'IA (`JobPlaceholder.java:31-34`
+- **`Placeholder`** — aucune règle. Java ne lui donne pas d'IA (`JobPlaceholder.java:29-32`
   renvoie `null`), pas de clé de traduction, pas de hutte. `rules_for` répond `None` et un test
   le tient.
 - **Les constantes mortes**, listées pour qu'on ne les cherche pas : `MIN_DISTANCE_TO_WAREHOUSE`

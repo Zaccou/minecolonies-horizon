@@ -29,8 +29,8 @@ use super::state::PupilRefusal;
 /// Un siège de l'école, tel que Java le garde : une position et le fait qu'elle soit
 /// encore un tapis.
 ///
-/// Référence Java : `BuildingSchool.carpet` (`:53-55`), rempli à l'enregistrement du
-/// bloc (`:84-91`), et re-testé au tirage (`:143-145`) — un tapis cassé depuis est
+/// Référence Java : `BuildingSchool.carpet` (`:47-48`), rempli à l'enregistrement du
+/// bloc (`:78-81`), et re-testé au tirage (`:138-143`) — un tapis cassé depuis est
 /// retiré de la liste, ce que le port rend comme une demande
 /// ([`super::pupil::SeatChoice::forgot`]) plutôt que comme une écriture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -51,7 +51,7 @@ impl Seat {
         }
     }
 
-    /// Un tapis qui n'est plus un tapis : Java le retire de l'école (`:145`).
+    /// Un tapis qui n'est plus un tapis : Java le retire de l'école (`:142`).
     pub const fn stale(pos: Pos) -> Seat {
         Seat {
             pos,
@@ -66,8 +66,9 @@ pub struct PupilFacts {
     /// `walkToBuilding()` (`EntityAIWorkPupil.java:218`) : le citoyen est arrivé à
     /// son école. C'est `EntityNavigationUtils.walkToBuilding` (`:115-124`) qui
     /// répond, et sa doc dit « True when arrived » : le `true` est l'arrivée, pas la
-    /// marche en cours — la doc de `AbstractEntityAIBasic.walkToWorkPos` (`:797`,
-    /// « true while walking ») est périmée sur ce point.
+    /// marche en cours — la doc de `AbstractEntityAIBasic.walkToWorkPos` (`:798`,
+    /// « true while walking ») est périmée sur ce point, son corps (`:807`) rendant
+    /// le même `walkToPosInBuilding` que `walkToBuilding`.
     pub at_building: bool,
     /// `walkToWorkPos(studyPos)` (`:134`) : le citoyen est à portée de son siège
     /// (`WOKR_IN_BUILDING_DIST = 7`, `EntityNavigationUtils.java:25`).
@@ -78,12 +79,23 @@ pub struct PupilFacts {
     /// c'est-à-dire les positions marquées `sit` dans le schéma de l'école
     /// (`SchematicTagConstants.java:11`). Priorité absolue sur les tapis.
     pub sitting_tag: Vec<Pos>,
-    /// Les tapis enregistrés (`:53-55`, `:84-91`), dans l'ordre d'enregistrement.
+    /// Les tapis enregistrés (`:47-48`, remplis à `:78-81`), dans l'ordre
+    /// d'enregistrement.
     pub carpets: Vec<Seat>,
     /// `!world.getEntitiesOfClass(EntityCitizen.class, new AABB(pos, pos)).isEmpty()`
     /// (`EntityAIWorkPupil.java:139-141`). La boîte de Java est **dégénérée** —
-    /// `AABB(x, y, z, x, y, z)`, un point — donc elle ne contient qu'un citoyen dont
-    /// la boîte englobante touche ce point : en pratique celui qui est assis là.
+    /// `AABB(x, y, z, x, y, z)`, le **coin** du bloc et non son centre — donc elle ne
+    /// touche que la boîte d'un citoyen qui couvre ce point exact.
+    ///
+    /// **Ce n'est pas « le siège est occupé ».** Un citoyen assis par
+    /// `SittingEntity.sitDown` est posé au **centre** du bloc,
+    /// `pos.getX() + 0.5 … pos.getZ() + 0.5` (`SittingEntity.java:246`) : sa boîte
+    /// (`±0.3`) va de `x + 0.2` à `x + 0.8` et ne contient pas `x`. L'écolier assis
+    /// sur son propre siège ne se voit donc pas lui-même, et un autre écolier assis
+    /// sur le même tapis ne serait pas vu non plus : le test ne se déclenche que pour
+    /// un citoyen dont la boîte englobante couvre le coin du bloc. C'est le
+    /// comportement de Java, copié tel quel ; le fait est nommé pour que l'appelant
+    /// pose *cette* question-là, pas la question intuitive.
     pub other_citizen_at_seat: bool,
     /// `InventoryUtils.findFirstSlotInItemHandlerWith(inv, PAPER) != -1` (`:153`).
     /// Le prédicat est `stack.getItem() == Items.PAPER` (`:47`).
@@ -198,9 +210,10 @@ impl Default for PupilMemory {
 
 /// La scène d'un tick : le monde, les faits du métier, la mémoire, et le dernier refus.
 ///
-/// Même découpage que `crate::ai_gather::GatherScene` (`facts`, `job`, `memory`,
-/// `refusal`) : le monde est [`WorldFacts`], ce que le module `ai` sait déjà lire —
-/// la position de la hutte, celle du citoyen, son inventaire, son métier.
+/// Même découpage que `crate::ai_gather::GatherScene`, à deux détails de nom près : son
+/// champ `facts` porte le monde et le sien s'appelle `world`, parce que ce module a ses
+/// propres faits à côté ; et `PupilScene` ajoute `asks`, les demandes du tick, là où
+/// `GatherScene` n'en a pas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PupilScene {
     /// Le citoyen, son inventaire et sa hutte (`crate::ai::facts`).

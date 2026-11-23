@@ -1,10 +1,10 @@
 //! Le contrôleur de décoration : le schéma décoratif d'un bloc, ses coins, son
 //! orientation.
 //!
-//! Référence Java : `core/tileentities/TileEntityDecorationController.java` (277
+//! Référence Java : `core/tileentities/TileEntityDecorationController.java` (276
 //! lignes). Il implémente les deux interfaces que Structurize définit — le codec
-//! de schéma (`IBlueprintDataProviderBE`, `:32-33`) et la rotation
-//! (`IRotatableBlockEntity`, `:246-253`) — et ne fait rien d'autre : **aucun
+//! de schéma (`IBlueprintDataProviderBE`, `:28`) et la rotation
+//! (`IRotatableBlockEntity`, `:244-253`) — et ne fait rien d'autre : **aucun
 //! tick, aucun inventaire, aucun accès**. C'est un porte-données.
 //!
 //! **La rotation est calculée une fois puis gardée.** `cachedRotation` vaut
@@ -145,10 +145,10 @@ impl DecorationController {
     }
 
     /// Les coins en coordonnées **du monde**, ou la position du bloc deux fois
-    /// quand ils ne sont pas connus (`:122-131` : deux zéros veulent dire « pas
-    /// encore posé »).
+    /// quand ils ne sont pas connus (`:122-131` : `corner1 == BlockPos.ZERO ||
+    /// corner2 == BlockPos.ZERO`, donc **un seul** coin à l'origine suffit).
     pub fn corners_world(&self, at: Pos) -> [Pos; 2] {
-        if self.corners == [[0, 0, 0], [0, 0, 0]] {
+        if self.corners[0] == [0, 0, 0] || self.corners[1] == [0, 0, 0] {
             return [at, at];
         }
         [
@@ -244,6 +244,14 @@ mod tests {
             placed.corners_world([10, 64, 10]),
             [[9, 64, 9], [13, 66, 13]]
         );
+        // `:125` : `corner1 == ZERO || corner2 == ZERO` — **un seul** coin à
+        // l'origine suffit à faire retomber la paire sur la position du bloc.
+        let mut half = DecorationController::from_compound(&controller_with_schema());
+        half.corners[0] = [0, 0, 0];
+        assert_eq!(half.corners_world([10, 64, 10]), [[10, 64, 10], [10, 64, 10]]);
+        let mut other = DecorationController::from_compound(&controller_with_schema());
+        other.corners[1] = [0, 0, 0];
+        assert_eq!(other.corners_world([1, 2, 3]), [[1, 2, 3], [1, 2, 3]]);
     }
 
     #[test]

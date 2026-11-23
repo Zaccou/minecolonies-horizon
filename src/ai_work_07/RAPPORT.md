@@ -1,5 +1,15 @@
 # RAPPORT — `src/ai_work_07` : trois buts d'IA (mineur du Nether, apiculteur, composteur)
 
+> **Relecture de fidélité du 18/11/2026 — lire `RAPPORT_RELECTURE.md` d'abord.**
+> Ce rapport-ci décrit le portage initial. Une relecture ligne à ligne contre le Java a
+> depuis corrigé **dix règles** (dont `at_hut` à **4** blocs et non 7,
+> `EntityNavigationUtils.java:20`, et la ligne `IDLE → START_WORKING` qui n'a pas le même
+> taux selon le métier, `AbstractEntityAICrafting.java:164` = 20) et **neuf citations**
+> fausses. Les chiffres de tests ci-dessous (**69**) sont ceux du portage initial : le
+> module en compte **72** depuis la relecture, et **aucun test n'a été relancé** (la
+> consigne de la relecture interdisait de compiler). `RAPPORT_RELECTURE.md` fait foi pour
+> tout ce qui concerne la fidélité.
+
 ## 0. Résumé
 
 | Métier | Classe Java | États propres | Cibles | Fichier | Tests |
@@ -77,7 +87,7 @@ sortie est un refus nommé, avec sa ligne :
 | ---: | --- | --- | --- |
 | 1 | `isTravelling(...)` (`:186`) | `NETHER_AWAY` | `Travelling` |
 | 2 | `job.isInNether()` (`:186`) | `NETHER_AWAY` | `InNether` |
-| 3 | `super.decide()` a mieux à faire (`:203`) | reste | `CraftingHalfOwnsIt` |
+| 3 | `super.decide()` a mieux à faire (`:203`) | rendu tel quel (2 états sur 3) | `CraftingHalfOwnsIt` pour `QUERY_ITEMS`/`GET_RECIPE` |
 | 4 | nourriture (`:212-216`) | `GATHERING_REQUIRED_MATERIALS` | — |
 | 5 | entrées de la recette (`:232-236`) | `IDLE` + délai 60 | `MissingInputs` |
 | 6 | pas de portail (`:239-244`) | `IDLE` + délai 120 | `NoPortal` |
@@ -217,6 +227,10 @@ Fichiers lus pour ce lot : `EntityAIWorkNether`, `EntityAIWorkBeekeeper`,
 ---
 
 ## 7. État de la vérification
+
+> **Périmé depuis la relecture du 18/11/2026** : les 69 tests ci-dessous sont ceux du
+> portage initial. Le module en compte 72 et **aucun n'a été relancé** (la consigne de
+> relecture interdisait de compiler). Voir `RAPPORT_RELECTURE.md` §5.
 
 ```
 ssh deb '/home/zaccou/bin/port-check ai_work_07'

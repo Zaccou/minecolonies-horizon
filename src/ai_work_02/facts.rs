@@ -231,6 +231,11 @@ impl Furnace {
 
     /// `getFurnaceToRetrieveOutputFrom` (`:556-572`) : le four s'est arrêté ou n'a
     /// plus rien à fondre, et son slot de sortie n'est pas vide.
+    ///
+    /// Java a deux `return pos` dans ce bloc : celui de `:564` quand la sortie est
+    /// pleine à `getMaxStackSize()`, et celui de `:570` quand elle contient au moins
+    /// un item. Les deux rendent la même position, donc [`Slot::max_stack`] ne décide
+    /// de rien ici — c'est pourquoi aucune règle ne le lit.
     pub fn result_ready(&self) -> bool {
         let stopped = !self.lit || !self.smeltable.as_ref().is_some_and(|slot| !slot.is_empty());
         stopped && self.result.as_ref().is_some_and(|slot| !slot.is_empty())
@@ -254,6 +259,19 @@ impl Furnace {
             Some(key) => !slot.is(key),
         }
     }
+}
+
+/// Ce que le sélecteur d'intrus de Java trouve dans le module (`:581-602`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: les trois sorties du sélecteur d'intrus
+pub enum Unrelated {
+    /// Un four fond autre chose que l'entrée de la recette en cours (`:588-592`).
+    Found(Pos),
+    /// Un bloc du module n'est plus un four : Java le retire et `return null`
+    /// (`:595-599`).
+    Stale(Pos),
+    /// Aucun intrus.
+    None,
 }
 
 /// La recette en cours — `currentRecipeStorage`.
@@ -349,6 +367,11 @@ pub struct SmelterFacts {
     /// compétence de vitesse de la recette.
     pub skills: Skills,
     /// `worker.getItemInHand(MAIN_HAND).isEmpty()` (`:384`).
+    ///
+    /// **Aucune règle ne le lit.** Java ne s'en sert que pour l'affichage : il pose
+    /// l'entrée de la recette dans la main du citoyen (`:384-387`) avant
+    /// `hitBlockWithToolInHand`. C'est un effet visuel, sans effet d'état, comme les
+    /// particules de `:174-179`.
     pub empty_main_hand: bool,
 }
 
@@ -363,15 +386,6 @@ impl SmelterFacts {
         self.furnaces.iter().all(|furnace| furnace.loaded)
     }
 
-    /// Le premier four qui n'est plus un four, pour le retirer du module
-    /// (`:595-599`).
-    pub fn stale(&self) -> Option<Pos> {
-        self.furnaces
-            .iter()
-            .find(|furnace| !furnace.is_furnace)
-            .map(|furnace| furnace.at)
-    }
-
     /// Le premier four dont la sortie est prête (`:551-575`).
     pub fn output_ready(&self) -> Option<Pos> {
         self.furnaces
@@ -380,12 +394,36 @@ impl SmelterFacts {
             .map(|furnace| furnace.at)
     }
 
-    /// Le premier four qui fond un intrus (`:581-602`).
-    pub fn unrelated_input(&self, input: Option<&NeedKey>) -> Option<Pos> {
-        self.furnaces
-            .iter()
-            .find(|furnace| furnace.is_furnace && furnace.holds_unrelated_input(input))
-            .map(|furnace| furnace.at)
+    /// Le premier four qui fond un intrus (`:581-602`), avec l'arrêt sur un bloc qui
+    /// n'est plus un four.
+    ///
+    /// Java :
+    ///
+    /// ```text
+    /// for (pos : module.getFurnaces()) {
+    ///     entity = world.getBlockEntity(pos);
+    ///     if (entity instanceof FurnaceBlockEntity f) {
+    ///         if (!f.smeltable.isEmpty() && (recipe == null || !compare(...))) return pos;
+    ///     } else {
+    ///         building.getModule(FURNACE).removeFromFurnaces(pos);
+    ///         return null;                       // ← la boucle s'arrête là
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// `:595-599` n'est donc pas seulement une suppression : c'est aussi une **sortie
+    /// de boucle**. Un bloc mort en tête du module cache les intrus des fours qui le
+    /// suivent, et Java rend `null` — donc « pas d'intrus » — pour ce passage.
+    pub fn scan_unrelated_input(&self, input: Option<&NeedKey>) -> Unrelated {
+        for furnace in &self.furnaces {
+            if !furnace.is_furnace {
+                return Unrelated::Stale(furnace.at); // `:595-599`
+            }
+            if furnace.holds_unrelated_input(input) {
+                return Unrelated::Found(furnace.at); // `:588-592`
+            }
+        }
+        Unrelated::None
     }
 
     /// Le premier four sans carburant (`:531-542`).
@@ -423,10 +461,12 @@ impl SmelterFacts {
     /// `getMaxUsableFurnaces` (`:673-688`) : `primarySkill / 10 + 1`, plafonné par le
     /// nombre de fours qui ont du carburant.
     ///
-    /// Un niveau négatif ne peut pas produire un plafond négatif : Java divise en
-    /// `int` et obtient `0` pour les niveaux `-9..0`, un nombre négatif en dessous.
-    /// Le port garde le plancher de Java (`max(0)`) et n'invente pas de four
-    /// utilisable quand la compétence est cassée.
+    /// Java **n'a pas** de plancher zéro : `-25 / 10 + 1` vaut `-1`, et `Math.min`
+    /// garde ce `-1`. Le port ramène le terme à `0` avant le `min`, ce qui ne change
+    /// aucun résultat observable : les deux lectures négatives ne servent qu'à
+    /// `burning >= max` (`AbstractEntityAIRequestSmelter.java:487`, vrai dans les deux
+    /// cas) et à `max - burning` (`:392`, `>= 1` faux dans les deux cas). La
+    /// compétence d'un citoyen va de 0 à son plafond, donc le cas n'arrive pas en jeu.
     pub fn max_usable_furnaces(&self) -> u32 {
         let from_skill = (self.skills.primary / 10 + 1).max(0) as u32;
         let fuelled = self
@@ -439,6 +479,10 @@ impl SmelterFacts {
 
     /// `accelerateFurnaces` (`:120-122`) : `(secondarySkill / 10) * 2` ticks de
     /// cuisson par four, par passage.
+    ///
+    /// Même remarque que ci-dessus : Java garde un compte négatif pour un niveau
+    /// inférieur à `-9`, mais la boucle `for (int i = 0; i < accelerationTicks; i++)`
+    /// (`:131`) ne tourne alors pas — le port dit `0` au lieu de dire `-2`.
     pub fn acceleration_ticks(&self) -> u32 {
         (self.skills.secondary / 10).max(0) as u32 * 2
     }
@@ -493,11 +537,16 @@ impl SmelterFacts {
     }
 
     /// `getExtendedCount(stack)` (`:144-172`) : ce que les fours contiennent déjà de
-    /// ce stack, entrées et sorties confondues.
+    /// ce stack, **un slot par four**.
     ///
     /// Java ne compte que si `currentRecipeStorage.getIntermediate() ==
     /// Blocks.FURNACE` (`:147`) ; le port prend le drapeau de la recette en argument,
     /// `None` valant « pas de recette », donc zéro.
+    ///
+    /// Le `else if` de `:157-164` compte : sur un même four, si le slot d'entrée
+    /// correspond, le slot de sortie n'est **pas** ajouté. Les deux additions
+    /// donneraient le même total ici (une entrée et sa sortie ne sont jamais le même
+    /// item), mais la lecture littérale de Java est celle-ci.
     pub fn extended_count(&self, recipe: Option<&Recipe>, key: &NeedKey) -> u32 {
         let Some(recipe) = recipe else {
             return 0;
@@ -509,17 +558,14 @@ impl SmelterFacts {
             .iter()
             .filter(|furnace| furnace.is_furnace)
             .map(|furnace| {
-                let from_smeltable = furnace
-                    .smeltable
-                    .as_ref()
-                    .filter(|slot| slot.is(key))
-                    .map_or(0, |slot| slot.count);
-                let from_result = furnace
-                    .result
-                    .as_ref()
-                    .filter(|slot| slot.is(key))
-                    .map_or(0, |slot| slot.count);
-                from_smeltable + from_result
+                let smeltable = furnace.smeltable.as_ref().filter(|slot| slot.is(key));
+                let result = furnace.result.as_ref().filter(|slot| slot.is(key));
+                // `:157-164` — `if (compare(stack, outputSlot)) … else if (compare(stack, resultSlot)) …`
+                match (smeltable, result) {
+                    (Some(slot), _) => slot.count,
+                    (None, Some(slot)) => slot.count,
+                    (None, None) => 0,
+                }
             })
             .sum()
     }
@@ -941,7 +987,8 @@ mod tests {
     }
 
     /// Les quatre sélecteurs rendent le **premier** four du module qui répond, et un
-    /// bloc qui n'est plus un four est écarté de tous.
+    /// bloc qui n'est plus un four est écarté de tous sauf de l'intrus, qui s'arrête
+    /// dessus (`:595-599`).
     #[test]
     fn the_selectors_stop_at_the_first_furnace_that_answers() {
         let facts = SmelterFacts {
@@ -952,7 +999,11 @@ mod tests {
             ],
             ..SmelterFacts::default()
         };
-        assert_eq!(facts.stale(), Some(Pos::new(0, 0, 0)), ":595-599");
+        assert_eq!(
+            facts.scan_unrelated_input(None),
+            Unrelated::Stale(Pos::new(0, 0, 0)),
+            ":595-599"
+        );
         assert_eq!(facts.output_ready(), Some(Pos::new(1, 0, 0)), ":553");
         assert_eq!(facts.at(Pos::new(0, 0, 0)), None, "un vestige n'est pas un four");
         assert_eq!(facts.at(Pos::new(2, 0, 0)).map(|f| f.at), Some(Pos::new(2, 0, 0)));

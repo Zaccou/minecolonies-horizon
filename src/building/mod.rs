@@ -51,7 +51,7 @@ pub use kind::Kind;
 pub use requirements::{Footprint, ParentRule, Requirements, Rules, Site, Standing};
 
 /// The lowest **built** level. A hut placed and not yet built is level 0, as in
-/// Java (`core/colony/buildings/AbstractSchematicProvider.java:64`), and this is
+/// Java (`core/colony/buildings/AbstractSchematicProvider.java:52`), and this is
 /// what a finished build starts at.
 pub const LEVEL_MIN: i32 = 1;
 
@@ -151,8 +151,12 @@ pub enum Refusal {
     Occupied { worker: i32 },
     /// Nobody works here.
     Vacant,
-    /// The building is at [`MAX_BUILDING_LEVEL`] and cannot grow: Java's
-    /// `WARNING_NO_UPGRADE` branch (`AbstractBuilding.java:811-814`).
+    /// The building is at the top of its **kind's** range and cannot grow:
+    /// `getBuildingLevel() < getMaxBuildingLevel()` is false, which is Java's
+    /// `WARNING_NO_UPGRADE` branch (`AbstractBuilding.java:807`, `:811-814`).
+    /// Usually [`MAX_BUILDING_LEVEL`], but a gatehouse and a tavern stop at three,
+    /// a postbox and the two quarries at one, a stash at zero
+    /// (`behaviour::max_level`).
     AlreadyMaxLevel { level: i32 },
     /// The building has caught its parent, which is not at the top of its own
     /// range yet, so the parent has to grow first

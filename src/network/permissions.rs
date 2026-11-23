@@ -13,6 +13,14 @@
 //! (`:99-105`), because the pane is rendered by `Permissions.serializeViewNetworkData`
 //! — a 1 091-line class this port has not ported.
 //!
+//! **The order is not the abstract base's.** `AbstractColonyServerMessage` writes the
+//! **dimension first** and the colony second (`AbstractColonyServerMessage.java:85-86`);
+//! these nine do not extend it (`:42`, `:111`, `:198`, `:272`, `:338`, `:419`, `:495`,
+//! `:576`, `:642`) and write the **colony first**, the dimension **last** — or, for
+//! `View`, between the colony and the buffer (`:103`). The port follows each class's
+//! own order, which is why this file does not call `common::envelope`: see
+//! [`colony_first`] and [`dimension_last`].
+//!
 //! **A rank is an id, an action is a name.** Java writes `rank.getId()`
 //! (`:174`) and reads it back through the colony's rank table (`:190`), so the port
 //! keeps [`Rank`] and its id; an id the port does not know is
@@ -30,8 +38,8 @@
 //! `RAPPORT.md` §"ce que je n'ai pas copié" records.
 
 use super::common::{
-    boolean, bytes, envelope, envelope_of, int, int_of, rank_of, text, text_of, uuid, uuid_of,
-    Message, Refusal,
+    boolean, bytes, envelope_of, int, int_of, rank_of, text, text_of, uuid, uuid_of, Message,
+    Refusal, KEY_COLONY, KEY_DIMENSION,
 };
 use crate::base::Dimension;
 use crate::colony::{Action, Rank};
@@ -49,6 +57,27 @@ pub const KEY_RANK_NAME: &str = "rankName";
 pub const KEY_PLAYER: &str = "playerID";
 pub const KEY_RANK_ID: &str = "rankId";
 pub const KEY_RANK_TYPE: &str = "rankType";
+
+/// The colony id, which **every one of the nine writes first**
+/// (`PermissionsMessage.java:102`, `:172`, `:233`, `:311`, `:376`, `:457`, `:530`,
+/// `:615`, `:683`).
+///
+/// These classes do not extend `AbstractColonyServerMessage`
+/// (`PermissionsMessage.java:42`, `:111`, `:198`, …), which is why the order is not
+/// the base's: the base writes the **dimension first** and the colony second
+/// (`AbstractColonyServerMessage.java:85-86`), while `PermissionsMessage` writes the
+/// colony first and the dimension **last**. `common::envelope` is therefore not the
+/// right writer here, even though the two fields are the same.
+fn colony_first(data: &mut Compound, colony_id: i32) {
+    data.insert(KEY_COLONY.into(), int(colony_id));
+}
+
+/// The dimension, which these nine write last (`:104`, `:176`, `:235`, `:313`,
+/// `:379`, `:460`, `:532`, `:617`, `:686`) — except `View`, where it sits between
+/// the colony and the buffer (`:103`).
+fn dimension_last(data: &mut Compound, dimension: &Dimension) {
+    data.insert(KEY_DIMENSION.into(), text(dimension.as_str()));
+}
 
 /// Java's `Action` names, with the port's variant and the bit it occupies
 /// (`api/colony/permissions/Action.java:9-43`). Twenty-seven rows; `bit` is
@@ -145,7 +174,8 @@ impl Message for PermissionsView {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
         // `:101-104` — colony, dimension, then the buffer, in that order.
-        envelope(&mut data, &self.dimension, self.colony_id);
+        colony_first(&mut data, self.colony_id);
+        dimension_last(&mut data, &self.dimension);
         data.insert(KEY_DATA.into(), bytes(&self.data));
         data
     }
@@ -174,10 +204,12 @@ pub struct Permission {
 impl Message for Permission {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
-        envelope(&mut data, &self.dimension, self.colony_id);
+        // `:172-176` — colony, the flag, the rank, the action's name, the dimension.
+        colony_first(&mut data, self.colony_id);
         data.insert(KEY_ENABLE.into(), boolean(self.enable));
         data.insert(KEY_RANK.into(), int(self.rank.id()));
         data.insert(KEY_ACTION.into(), text(action_name(self.action)));
+        dimension_last(&mut data, &self.dimension);
         data
     }
 
@@ -205,8 +237,10 @@ pub struct AddPlayer {
 impl Message for AddPlayer {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
-        envelope(&mut data, &self.dimension, self.colony_id);
+        // `:233-235` — colony, name, dimension.
+        colony_first(&mut data, self.colony_id);
         data.insert(KEY_PLAYER_NAME.into(), text(&self.player_name));
+        dimension_last(&mut data, &self.dimension);
         data
     }
 
@@ -227,8 +261,10 @@ pub struct AddRank {
 impl Message for AddRank {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
-        envelope(&mut data, &self.dimension, self.colony_id);
+        // `:311-313` — colony, rank name, dimension.
+        colony_first(&mut data, self.colony_id);
         data.insert(KEY_RANK_NAME.into(), text(&self.rank_name));
+        dimension_last(&mut data, &self.dimension);
         data
     }
 
@@ -254,9 +290,11 @@ pub struct AddPlayerOrFakePlayer {
 impl Message for AddPlayerOrFakePlayer {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
-        envelope(&mut data, &self.dimension, self.colony_id);
+        // `:376-379` — colony, the name, the UUID, then the dimension.
+        colony_first(&mut data, self.colony_id);
         data.insert(KEY_PLAYER_NAME.into(), text(&self.player_name));
         data.insert("id".into(), uuid(self.id));
+        dimension_last(&mut data, &self.dimension);
         data
     }
 
@@ -283,8 +321,10 @@ pub struct ChangePlayerRank {
 impl Message for ChangePlayerRank {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
-        envelope(&mut data, &self.dimension, self.colony_id);
+        // `:457-460` — colony, player, dimension, **then** the rank id.
+        colony_first(&mut data, self.colony_id);
         data.insert(KEY_PLAYER.into(), uuid(self.player_id));
+        dimension_last(&mut data, &self.dimension);
         data.insert(KEY_RANK.into(), int(self.rank.id()));
         data
     }
@@ -311,8 +351,10 @@ pub struct RemovePlayer {
 impl Message for RemovePlayer {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
-        envelope(&mut data, &self.dimension, self.colony_id);
+        // `:530-532` — colony, player, dimension.
+        colony_first(&mut data, self.colony_id);
         data.insert(KEY_PLAYER.into(), uuid(self.player_id));
+        dimension_last(&mut data, &self.dimension);
         data
     }
 
@@ -338,8 +380,10 @@ pub struct RemoveRank {
 impl Message for RemoveRank {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
-        envelope(&mut data, &self.dimension, self.colony_id);
+        // `:615-617` — colony, the rank's id, dimension.
+        colony_first(&mut data, self.colony_id);
         data.insert(KEY_RANK_ID.into(), int(self.rank_id));
+        dimension_last(&mut data, &self.dimension);
         data
     }
 
@@ -404,8 +448,10 @@ pub struct EditRankType {
 impl Message for EditRankType {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
-        envelope(&mut data, &self.dimension, self.colony_id);
+        // `:683-686` — colony, rank id, dimension, then the rank type.
+        colony_first(&mut data, self.colony_id);
         data.insert(KEY_RANK_ID.into(), int(self.rank_id));
+        dimension_last(&mut data, &self.dimension);
         data.insert(KEY_RANK_TYPE.into(), text(self.rank_type.name()));
         data
     }

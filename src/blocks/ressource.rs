@@ -296,6 +296,50 @@ pub fn scarecrow_extra_drops(
     &[]
 }
 
+/// Whether a half of a scarecrow can stay (`BlockScarecrow.canSurvive`,
+/// `:135-148`): the **lower** one needs a face that holds it up under it
+/// (`blockstate.isFaceSturdy(worldIn, below, UP)`), the **upper** one needs the
+/// same block under it — and nothing else.
+pub fn scarecrow_can_survive(
+    lower_half: bool,
+    below_holds_up: bool,
+    below_is_scarecrow: bool,
+) -> bool {
+    if lower_half {
+        below_holds_up
+    } else {
+        below_is_scarecrow
+    }
+}
+
+/// Whether a crop can stay (`MinecoloniesCropBlock.canSurvive`, `:189-193`):
+/// **light, soil, biome**.
+///
+/// Java's expression holds four conjuncts and one of them is not a rule:
+/// `super.canSurvive` is `BlockBehaviour`'s, which answers `true` for a plain
+/// block. What is left is `getRawBrightness(pos, 0) >= 8` **or**
+/// `canSeeSky(pos)`; the block below being *this crop's* `preferredFarmland` (the
+/// [`Block::sown_on`] of the row, which is `floodedfarmland` for rice alone); and
+/// the biome, which most crops leave `null` (`ModBlocksInitializer.java:132-147`).
+pub fn crop_can_survive(
+    brightness: i32,
+    sees_sky: bool,
+    below_is_its_soil: bool,
+    biome_matches: bool,
+) -> bool {
+    (brightness >= 8 || sees_sky) && below_is_its_soil && biome_matches
+}
+
+/// Whether a farmland can stay (`MinecoloniesFarmland.canSurvive`, `:91-101`):
+/// **the block above must not be solid** — that is the whole test, and `level ==
+/// null` answers `true` for the solid-check callers (`:94-98`).
+///
+/// The refusal has a visible consequence: `getStateForPlacement` (`:103-107`)
+/// gives **`minecraft:dirt`** instead of the farmland when this answers `false`.
+pub fn farmland_can_survive(above_is_solid: bool) -> bool {
+    !above_is_solid
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,8 +513,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fifteen_crops_are_the_fifteen_java_registers() {
-        let mut names: Vec<&str> = crops().map(|crop| crop.name).collect();
+    fn the_fifteen_crops_are_the_fifteen_java_registers() {        let mut names: Vec<&str> = crops().map(|crop| crop.name).collect();
         names.sort_unstable();
         assert_eq!(
             names,
@@ -499,5 +542,56 @@ mod tests {
         sources.sort_unstable();
         sources.dedup();
         assert_eq!(sources.len(), count);
+    }
+
+    #[test]
+    fn a_crop_wants_light_its_own_soil_and_its_biome() {
+        // `MinecoloniesCropBlock.canSurvive`, `:189-193`.
+        assert!(crop_can_survive(9, false, true, true));
+        assert!(
+            !crop_can_survive(7, false, true, true),
+            "a dark crop goes, unless the sky is open above it"
+        );
+        assert!(crop_can_survive(7, true, true, true), "seen by the sky");
+        assert!(
+            !crop_can_survive(15, true, false, true),
+            "the soil has to be the crop's own preferred farmland"
+        );
+        assert!(
+            !crop_can_survive(15, true, true, false),
+            "a crop with a preferred biome refuses the others"
+        );
+        // Rice is the one whose soil is the flooded farmland
+        // (`ModBlocksInitializer.java:141`), which is what `sown_on` carries.
+        assert_eq!(named("rice").sown_on, Some("floodedfarmland"));
+    }
+
+    #[test]
+    fn a_scarecrow_needs_a_face_below_on_its_lower_half_and_itself_on_the_upper() {
+        // `BlockScarecrow.canSurvive`, `:135-148`.
+        assert!(scarecrow_can_survive(true, true, false), "lower on stone");
+        assert!(!scarecrow_can_survive(true, false, false), "lower on nothing");
+        assert!(
+            !scarecrow_can_survive(true, false, true),
+            "the lower half does not accept another scarecrow for a floor"
+        );
+        assert!(scarecrow_can_survive(false, false, true), "upper on its lower");
+        assert!(
+            !scarecrow_can_survive(false, true, false),
+            "the upper half wants the scarecrow, not a sturdy block"
+        );
+    }
+
+    #[test]
+    fn a_farmland_wants_a_clear_block_above_or_it_is_placed_as_dirt() {
+        // `MinecoloniesFarmland.canSurvive`, `:91-101`, and the placement that
+        // answers `Blocks.DIRT` when it fails, `:103-107`.
+        assert!(farmland_can_survive(false));
+        assert!(!farmland_can_survive(true), "a solid block above kills it");
+        // Both farmlands are the same rule and differ only in the waterlogged
+        // default (`ModBlocksInitializer.java:127-128`).
+        for name in ["farmland", "floodedfarmland"] {
+            assert_eq!(named(name).states[0].name, "moisture");
+        }
     }
 }

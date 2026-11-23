@@ -114,8 +114,12 @@ impl Facts for NoFacts {
 // exhaustive: this port's own refusal set, closed on purpose
 pub enum Refusal {
     /// The file is not a JSON object. Java throws `IllegalStateException` from
-    /// `getAsJsonObject` and the listener skips that one file
-    /// (`CrafterRecipeListener.java:48`, `:65-68`).
+    /// `getAsJsonObject` (`CrafterRecipeListener.java:48`) — and **the listener
+    /// does not skip that file**: the surrounding catch takes
+    /// `JsonParseException` only (`:65-68`), which `IllegalStateException` is not,
+    /// so the throw escapes `apply` and aborts the *whole* crafter-recipe load,
+    /// exactly as an id-less `remove` does. This port refuses the one file by name
+    /// and keeps the other 162.
     NotAnObject,
     /// No `type` field. Java reads it with the default `""`
     /// (`CrafterRecipeListener.java:50`) and every case misses, so the file is
@@ -144,8 +148,11 @@ pub enum Refusal {
     /// stack, which is never what a data file means.
     CountNotPositive { field: &'static str },
     /// `composting` with a strength of zero or less. Java does not refuse it — it
-    /// divides by it (`CompostRecipe.java:129`) and throws
-    /// `ArithmeticException` on the first barrel tick.
+    /// divides by it, at **both** sites: `MAX_ITEMS / strength` for the JEI
+    /// ingredient count (`CompostRecipe.java:127-130`) and
+    /// `itemsToRemove /= factor` when a barrel is filled
+    /// (`TileEntityBarrel.java:174`). Either one throws `ArithmeticException`, the
+    /// second on the first right-click on the barrel.
     StrengthNotPositive { strength: i64 },
     /// An ingredient object whose `type` is not one this port reads. Java throws
     /// `JsonSyntaxException` from `CraftingHelper.getIngredient`

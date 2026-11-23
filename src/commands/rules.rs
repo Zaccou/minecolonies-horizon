@@ -16,12 +16,15 @@
 //!
 //! **The fleet** is the port's `IColonyManager`: the colonies a command can
 //! reach, plus the one place the world's answers cannot come from — where a
-//! position is, and what a player is called. No claim geometry exists in this
-//! port yet, so [`Fleet::with_here`] records the single
+//! position is, and what a player is called. A real manager now exists
+//! (`crate::manager::index::Manager`, with `crate::manager::claims::ClaimBook`),
+//! but this module is a pure-data layer and its input is a [`Fleet`] the caller
+//! builds: no host call, no world. So [`Fleet::with_here`] records the one
 //! position→colony answer the caller has, and a position it was not told about
-//! is *unknown* rather than guessed.
+//! is *unknown* rather than guessed. `MANQUANT.md` §5 says what the wiring must
+//! do to close the gap.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::colony::permissions::uuid;
 use crate::colony::{Action, Colony, Rank, Refusal as PermissionRefusal};
@@ -60,8 +63,9 @@ impl Actor {
         }
     }
 
-    /// The server console: no player, permission level 4
-    /// (`crates/horizon-mod-vocab/src/command/mod.rs:40-44`).
+    /// The server console or RCON: no player, permission level 4 — which is what
+    /// Java's `hasPermission(OP_PERM_LEVEL)` answers for it
+    /// (`crates/horizon-mod-vocab/src/command/mod.rs:18-22`).
     pub fn console() -> Actor {
         Actor {
             player: None,
@@ -99,9 +103,10 @@ impl Gate {
 }
 
 /// The five switches, with Java's defaults — which are **not** all on:
-/// `canplayerusecolonytpcommand` and `canplayerusedeletecolonycommand` are
-/// `false` (`ServerConfiguration.java:152`, `:158`), so a stock server leaves
-/// those two to operators.
+/// `canplayerusecolonytpcommand`, `canplayerusehometpcommand` and
+/// `canplayerusedeletecolonycommand` are `false`
+/// (`ServerConfiguration.java:152`, `:154`, `:159`), so a stock server leaves
+/// those three to operators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: five booleans, matching the config fields
 pub struct Config {
@@ -160,8 +165,17 @@ pub enum Requirement {
     /// The colony's own bit for an action (`Permissions.hasPermission`,
     /// `Permissions.java:639-650`).
     Action(Action),
-    /// Handing out a rank: the `EDIT_PERMISSIONS` bit, and never ownership
-    /// (`PermissionsMessage.java:485`).
+    /// Handing out a rank **through the town hall's GUI**: the
+    /// `EDIT_PERMISSIONS` bit, and never ownership
+    /// (`PermissionsMessage.ChangePlayerRank`, `:485-488`).
+    ///
+    /// **No subcommand of this tree asks it.** `addOfficer` is an
+    /// `IMCColonyOfficerCommand` and reaches the write directly
+    /// (`CommandAddOfficer.java:47` for the rank, `:54` for
+    /// `addPlayer(profile, OFFICER_RANK_ID)`), so Java's command lets an
+    /// **officer** hand out the officer rank; the GUI message is a different path
+    /// with a stricter rule. The variant stays for the caller that wires the GUI,
+    /// and [`crate::commands::SPECS`] does not use it.
     Invite,
     /// Taking a player out: the three clauses of `RemovePlayer`
     /// (`PermissionsMessage.java:562-566`).
@@ -181,6 +195,18 @@ pub(crate) fn gate(actor: Actor, gate: Gate, config: Config) -> Result<(), Refus
     }
 }
 
+/// The source clause alone (`IMCCommand.java:87-90`): a player, or a source that
+/// holds permission level 4. Java reads it **before** anything else, which is why
+/// it also holds for the one subcommand that names no colony — `list`
+/// (`CommandListColonies.java:142` runs the same `checkPreConditionAndExecute`).
+pub fn authorize_source(actor: Actor) -> Result<(), Refusal> {
+    if actor.player.is_some() || actor.op {
+        Ok(())
+    } else {
+        Err(Refusal::NotAPlayer)
+    }
+}
+
 /// The rank clause. `target` is the player a grant or an expulsion names, and
 /// is unused by the other three.
 pub fn authorize(
@@ -190,12 +216,9 @@ pub fn authorize(
     target: Option<u128>,
 ) -> Result<(), Refusal> {
     let Some(player) = actor.player else {
-        // No rank to read: Java lets a non-player through only at level 4.
-        return if actor.op {
-            Ok(())
-        } else {
-            Err(Refusal::NotAPlayer)
-        };
+        // No rank to read: Java lets a non-player through only at level 4
+        // (`IMCCommand.java:87-90`), which [`authorize_source`] has already said.
+        return authorize_source(actor);
     };
     // `hasPermission(OP_PERM_LEVEL)` is checked first and short-circuits the
     // rank (`IMCColonyOfficerCommand.java:22-27`).
@@ -219,7 +242,7 @@ pub fn authorize(
         Requirement::Expel => {
             // `may_expel` takes the target, so an unresolved one is the
             // `NotAMember` case it answers for an unknown uuid
-            // (`permissions.rs:311-315`).
+            // (`permissions.rs:322-327`).
             let target = target
                 .ok_or(PermissionRefusal::NotAMember)
                 .map_err(Refusal::Denied)?;
@@ -237,16 +260,39 @@ pub enum Effect {
     /// Nothing outside the colony record changed.
     None,
     /// Move the player who ran it (`TeleportHelper.colonyTeleport`,
-    /// `core/util/TeleportHelper.java:140-195`).
+    /// `core/util/TeleportHelper.java:140-178`).
+    ///
+    /// **Three obligations Java puts on this one call**, all of them before the
+    /// player reads anything:
+    ///
+    /// 1. `at` is a *request*, not a landing. Java looks for a two-block-high
+    ///    pocket around it (`:157-161`) and, when there is none, **returns
+    ///    without a word** (`:163-166`) — so the success line of `reply` must not
+    ///    be sent in that case. A line the host sends itself is a lie.
+    /// 2. The player is teleported to **`dimension`**, not to the one they stand
+    ///    in (`:155`).
+    /// 3. Only a player can be moved: `CommandTeleport.java:43` and
+    ///    `CommandHomeTeleport.java:33` cast the source to `ServerPlayer`, which
+    ///    is why `run` refuses a console on those two subcommands before this
+    ///    effect is ever produced.
     Teleport {
         colony: i32,
-        /// `colony.getDimension()` (`Colony.java:917`).
+        /// `colony.getDimension()`, as Java saves it
+        /// (`dimensionId.location().toString()`, `Colony.java:917`;
+        /// the getter is `:1022`).
         dimension: String,
         at: [i32; 3],
     },
     /// Remove the colony and, when `buildings`, its huts
     /// (`IColonyManager.deleteColonyByDimension`,
     /// `CommandDeleteColony.java:172-175`).
+    ///
+    /// **The backup comes first.** Java writes one unconditionally before the
+    /// deletion (`BackUpHelper.backupColonyData()`, `:172`) and then answers with
+    /// a sentence that **says so** — "Created backup and deleted colony %s."
+    /// (`manual_en_us.json:420`). A host that skips the backup does not merely
+    /// miss a nicety: it sends a line that is false, and the only copy of the
+    /// colony is gone. `MANQUANT.md` §4 says what the port does not have.
     Delete { colony: i32, buildings: bool },
 }
 
@@ -264,6 +310,13 @@ pub fn apply(colony: &mut Colony, command: &ColonyCommand, target: Option<u128>)
             at: teleport_target(colony),
         },
         ColonyCommand::Add { .. } => {
+            // `CommandAddOfficer.java:54`: `addPlayer(profile, OFFICER_RANK_ID)`.
+            // `Permissions.addPlayer` removes the old entry and puts the new one
+            // with **no guard on ownership** (`Permissions.java:854-868`), so
+            // `addOfficer <owner>` demotes the owner — Java's own sharp edge, kept
+            // here rather than softened: a colony named by an owner who is no
+            // longer `Owner` has no owner to find, which is what Java's
+            // `getOwnerName()` would print too.
             if let Some(target) = target {
                 colony.members.set(target, Rank::Officer);
             }
@@ -271,7 +324,10 @@ pub fn apply(colony: &mut Colony, command: &ColonyCommand, target: Option<u128>)
         }
         ColonyCommand::Remove { .. } => {
             // Already authorized; the owner case is refused by `remove` itself
-            // (`Permissions.java:876-885`) and never reaches here.
+            // (`Permissions.java:876-885`) and never reaches here. A member
+            // leaving on his own is the third clause of `RemovePlayer`
+            // (`:566`), which `may_expel` answers before it reads any bit
+            // (`permissions.rs:330-332`).
             if let Some(target) = target {
                 let _ = colony.members.remove(target);
             }
@@ -296,7 +352,7 @@ pub fn apply(colony: &mut Colony, command: &ColonyCommand, target: Option<u128>)
     }
 }
 
-/// The colonies a command can reach, and the two answers only the world has.
+/// The colonies a command can reach, and the three answers only the world has.
 #[derive(Clone, Debug, Default)]
 // exhaustive: this port's own view of `IColonyManager`
 pub struct Fleet {
@@ -305,8 +361,15 @@ pub struct Fleet {
     /// (`ColonyIdArgument.java:242-244`); the port has no cache, so the caller
     /// fills this from the host and a missing name stays missing.
     names: BTreeMap<u128, String>,
-    /// One answer to "which colony is at this position": the claim map is a
-    /// later module and the port must not guess it.
+    /// Who the server has **connected** (`PlayerList.getPlayer(UUID)`,
+    /// `CommandAddOfficer.java:48`). `None` is "the caller did not say", which is
+    /// not the same answer as "nobody is online": see [`Fleet::with_online`].
+    online: Option<BTreeSet<u128>>,
+    /// One answer to "which colony is at this position". A claim book exists
+    /// (`crate::manager::claims::ClaimBook`, `Manager::owner_at`), but this module
+    /// is a pure-data layer and does not read it: the caller records the one
+    /// position it asked about, and a position it did not record is *unknown*
+    /// rather than guessed (`MANQUANT.md` §5).
     here: Option<([i32; 3], i32)>,
 }
 
@@ -316,6 +379,7 @@ impl Fleet {
         Fleet {
             colonies,
             names: BTreeMap::new(),
+            online: None,
             here: None,
         }
     }
@@ -326,8 +390,29 @@ impl Fleet {
         self
     }
 
+    /// Records who the server has **connected**, as `PlayerList.getPlayer(UUID)`
+    /// answers it (`CommandAddOfficer.java:48`).
+    ///
+    /// Declaring the roster at all is a choice: until [`Fleet::with_online`] is
+    /// called, [`Fleet::is_online`] answers `None` and Java's "must be connected"
+    /// rule cannot fire — the port then behaves as it did before, and
+    /// `MANQUANT.md` §3 says why. An **empty** roster is a real answer (a server
+    /// with nobody on it) and refuses every grant, which is Java's behaviour.
+    pub fn with_online(mut self, players: impl IntoIterator<Item = u128>) -> Fleet {
+        self.online = Some(players.into_iter().collect());
+        self
+    }
+
+    /// Whether the next world read would find this player connected: `Some(true)`
+    /// or `Some(false)` when the roster was declared, `None` when it was not.
+    pub fn is_online(&self, player: u128) -> Option<bool> {
+        self.online
+            .as_ref()
+            .map(|players| players.contains(&player))
+    }
+
     /// Records that `at` is inside the colony `colony` (`getIColony(level, pos)`,
-    /// `ColonyIdArgument.java:140-150`).
+    /// `ColonyIdArgument.java:139`).
     pub fn with_here(mut self, at: [i32; 3], colony: i32) -> Fleet {
         self.here = Some((at, colony));
         self
@@ -364,9 +449,13 @@ impl Fleet {
         self.names.get(&player).map(String::as_str)
     }
 
-    /// The uuid a typed name names, case-insensitively — `GameProfileCache`
-    /// keys names in lower case, which is why `ada` and `Ada` are one player
-    /// (`CommandAddOfficer.java:41-51`).
+    /// The uuid a typed name names, case-insensitively — the lookup Java's
+    /// `GameProfileArgument` performs against the server's profile cache
+    /// (`CommandAddOfficer.java:41`), whose keys are names in lower case.
+    ///
+    /// **A name found here is not a player Java will accept**: `addOfficer` also
+    /// requires the target to be *connected* (`:48`), which is
+    /// [`Fleet::is_online`]'s question, not this one.
     pub fn player(&self, name: &str) -> Option<u128> {
         self.names
             .iter()
@@ -448,10 +537,15 @@ pub fn owner(colony: &Colony) -> Option<u128> {
 
 /// The town hall's position, when the record holds one.
 ///
-/// Two spellings meet here: the colony record's tests key a building by its
-/// **block** id (`minecolonies:blockhutbuilder`), while
-/// `NbtTagConstants.java:140` stores the building's **type** path
-/// (`minecolonies:townhall`). Both are read.
+/// Two spellings meet here, and only one of them is what Java saves: a building's
+/// `type` is its **building type** registry name (`AbstractBuilding.java:379`
+/// writes `getBuildingType().getRegistryName().toString()`), and the town hall's
+/// id is `"townhall"` (`ModBuildings.java:37`) — so the saved value is
+/// `minecolonies:townhall`. The other spelling, `minecolonies:blockhuttownhall`,
+/// is the **block** the hut is made of, which is what this port's own fixtures use
+/// (`colony` tests, `wiring` fixtures); it is read here so a teleport still lands
+/// on either, but a fixture that says `blockhut…` is not what Java would have
+/// written. `MANQUANT.md` §5 names the modules that own those fixtures.
 pub fn town_hall(colony: &Colony) -> Option<[i32; 3]> {
     colony
         .buildings
@@ -461,7 +555,7 @@ pub fn town_hall(colony: &Colony) -> Option<[i32; 3]> {
 }
 
 /// Where a teleport lands: the town hall, else the colony's centre
-/// (`TeleportHelper.colonyTeleport`, `core/util/TeleportHelper.java:140-160`).
+/// (`TeleportHelper.colonyTeleport`, `core/util/TeleportHelper.java:142-153`).
 pub fn teleport_target(colony: &Colony) -> [i32; 3] {
     town_hall(colony).unwrap_or(colony.center)
 }
@@ -498,7 +592,13 @@ mod tests {
         colony
     }
 
-    fn fleet() -> Fleet {
+    /// One colony, one known name, one known position.
+    ///
+    /// **Not `fleet`**, for the same reason as `mod.rs`'s `bridgewater`: a test
+    /// that binds this fixture to a local called `fleet` shadows the function for
+    /// the rest of its body, and a second call is `E0618`. The same trap applies
+    /// to `colony()` below — its callers bind it once and never ask twice.
+    fn rules_fleet() -> Fleet {
         Fleet::new(vec![colony()])
             .with_name(OWNER, "Ada")
             .with_name(FRIEND, "Cy")
@@ -506,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn javas_defaults_leave_colony_teleport_and_delete_to_operators() {
+    fn javas_defaults_leave_colony_and_home_teleport_and_delete_to_operators() {
         let config = Config::default();
         assert_eq!(
             (
@@ -517,7 +617,7 @@ mod tests {
                 config.delete_colony
             ),
             (true, false, false, true, false),
-            "ServerConfiguration.java:152-159"
+            "`ServerConfiguration.java:152` (colonyTP), `:154` (homeTP), `:155` (showInfo), `:158` (addOfficer), `:159` (deleteColony)"
         );
         assert!(!config.allows(Gate::DeleteColony));
         assert!(config.allows(Gate::Open), "a command with no switch is on");
@@ -649,8 +749,40 @@ mod tests {
     }
 
     #[test]
+    fn a_source_is_a_player_or_level_four_and_nothing_else() {
+        assert_eq!(authorize_source(Actor::player(STRANGER)), Ok(()));
+        assert_eq!(authorize_source(Actor::operator(STRANGER)), Ok(()));
+        assert_eq!(authorize_source(Actor::console()), Ok(()));
+        assert_eq!(
+            authorize_source(Actor {
+                player: None,
+                op: false,
+            }),
+            Err(Refusal::NotAPlayer),
+            "`IMCCommand.java:87-90`, the clause `list` would otherwise never meet"
+        );
+    }
+
+    /// `CommandAddOfficer.java:48` asks `PlayerList.getPlayer(UUID)`: the roster is
+    /// a third answer, and an undeclared one is *unknown*, not empty.
+    #[test]
+    fn the_online_roster_is_unknown_until_the_caller_declares_it() {
+        let undeclared = rules_fleet();
+        assert_eq!(undeclared.is_online(OWNER), None);
+        let declared = rules_fleet().with_online([OWNER]);
+        assert_eq!(declared.is_online(OWNER), Some(true));
+        assert_eq!(declared.is_online(FRIEND), Some(false));
+        let empty = rules_fleet().with_online(Vec::<u128>::new());
+        assert_eq!(
+            empty.is_online(OWNER),
+            Some(false),
+            "a server with nobody on refuses every grant, as Java does"
+        );
+    }
+
+    #[test]
     fn the_fleet_resolves_the_five_references_and_names_what_it_cannot() {
-        let fleet = fleet();
+        let fleet = rules_fleet();
         let ada = Actor::player(OWNER);
         assert_eq!(fleet.resolve(&ColonyRef::Here { at: None }, ada), Ok(7));
         assert_eq!(
@@ -716,6 +848,23 @@ mod tests {
             .buildings
             .push(Building::new("minecolonies:townhall", [8, 72, 8], 2));
         assert_eq!(teleport_target(&colony), [8, 72, 8]);
+    }
+
+    /// `Permissions.addPlayer(GameProfile, Rank)` removes the entry and puts the
+    /// new rank back with **no ownership guard** (`Permissions.java:854-868`), so
+    /// `addOfficer <owner>` demotes the owner — and the colony then has no `Owner`
+    /// rank left, which is what `getOwnerEntry()`/`owner()` would find too.
+    #[test]
+    fn add_demotes_the_owner_because_java_has_no_guard_there() {
+        let mut colony = colony();
+        assert_eq!(owner(&colony), Some(OWNER));
+        let added = ColonyCommand::Add {
+            colony: ColonyRef::Id(7),
+            player: "Ada".to_owned(),
+        };
+        apply(&mut colony, &added, Some(OWNER));
+        assert_eq!(colony.members.rank_of(OWNER), Rank::Officer);
+        assert_eq!(owner(&colony), None);
     }
 
     #[test]

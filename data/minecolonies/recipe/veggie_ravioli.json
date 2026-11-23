@@ -2,18 +2,12 @@
   "type": "minecraft:crafting_shapeless",
   "category": "misc",
   "ingredients": [
-    {
-      "item": "minecolonies:durum"
-    },
-    {
-      "item": "minecolonies:durum"
-    },
-    {
-      "item": "minecraft:beetroot"
-    }
+    "minecolonies:durum",
+    "minecolonies:durum",
+    "minecraft:beetroot"
   ],
   "result": {
     "count": 2,
-    "item": "minecolonies:veggie_ravioli"
+    "id": "minecolonies:veggie_ravioli"
   }
 }

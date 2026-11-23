@@ -13,10 +13,11 @@
 //! sorts at 1000, `base-time` at 1.0, type `DEFAULT`, not hidden — only ever
 //! apply to a branch a data pack adds.
 //!
-//! **The time formula is Java's, and it is quadratic per depth.**
-//! `getBaseTime(depth)` is `(int)(BASE_RESEARCH_TIME * baseTime * 2^(depth-1))`
-//! (`:83-86`), so 72 study actions at depth 1, 144 at depth 2, and 2 304 at depth
-//! 6. [`Branch::ticks`] is that number: **study actions**, not ticks — one
+//! **The time formula is Java's, and it doubles per depth.** `getBaseTime(depth)`
+//! is `(int)(BASE_RESEARCH_TIME * baseTime * 2^(depth-1))` (`:83-86`), so 72
+//! study actions at depth 1, 144 at depth 2, and 2 304 at depth 6 — exponential,
+//! not quadratic: depth 3 costs four times depth 1, not nine. [`Branch::ticks`]
+//! is that number: **study actions**, not ticks — one
 //! action is one pass through `EntityAIWorkResearcher.study`
 //! (`core/entity/ai/workers/education/EntityAIWorkResearcher.java:84-99`, one per
 //! 1 200 ticks and one point of mana).
@@ -59,8 +60,11 @@ pub struct BranchInfo {
     pub sort: u16,
     /// `branch-type`; only `unlockable` is anything but `DEFAULT`.
     pub kind: BranchKind,
-    /// `hidden`: the branch is not listed until one of its researches is
-    /// visible. Only `unlockable` sets it.
+    /// `hidden`: the branch is not listed in the university hut's window unless
+    /// one of its researches is requirement-free or already visible
+    /// (`UniversityModuleWindow.java:57`). Only `unlockable` sets it. The port
+    /// carries the flag; no rule in this module reads it, because the only
+    /// consumer in Java is that hut window.
     pub hidden: bool,
 }
 
@@ -75,7 +79,16 @@ pub struct BranchInfo {
 pub enum BranchKind {
     /// `"default"` — tree view, depth enforced, one depth-6 research.
     Default,
-    /// `"unlockables"` — same tree, but no university-level gate on autostart.
+    /// `"unlockables"` — same tree, but the autostart path skips the
+    /// university-level check (`ResearchManager.java:155-173`).
+    ///
+    /// **This module carries the tag and applies no rule of its own.** The rule
+    /// lives where the autostart loop lives, `crate::manager_06::autostart`:
+    /// step 2 there returns `Outcome::TooDeep` only for a branch that is **not**
+    /// `Unlockables` (`autostart.rs:356-369`). `GlobalResearch.canResearch` — the
+    /// gate [`super::gate::may_begin`] ports — has no such exemption
+    /// (`:156-166`), which is why clicking a deep unlockable by hand is still
+    /// refused; the shipped four are depth 1 to 4, so nothing turns on it.
     Unlockables,
 }
 
@@ -124,6 +137,40 @@ pub const BRANCHES: &[BranchInfo] = &[
     },
 ];
 
+/// How many study actions a branch with that `base-time` needs at that depth:
+/// `(int)(BASE_RESEARCH_TIME * baseTime * Math.pow(2, depth - 1))`
+/// (`GlobalResearchBranch.java:83-86`). The `(int)` truncation is Java's and is
+/// kept: `base-time: 0.6` at depth 1 is 43, not 43.2.
+fn study_actions(base_time: f64, depth: u8) -> u32 {
+    let factor = 2f64.powi(i32::from(depth) - 1);
+    let value = f64::from(BASE_RESEARCH_TIME) * base_time * factor;
+    if value <= 0.0 {
+        // Java casts -0.5 or 0.0 to 0; `as` would saturate a negative to 0
+        // as well, so this is only here to keep the intent readable.
+        return 0;
+    }
+    value as u32
+}
+
+/// The actions a branch **named by a saved record** needs, at the depth that
+/// record carries.
+///
+/// A colony's record stores its own branch and depth (`LocalResearch.java:19`,
+/// `:34`), and `LocalResearch.research` compares its progress with
+/// `getBranchData(this.branch).getBaseTime(this.depth)` — the two **stored**
+/// fields (`:58-62`), not the tree's current reading. So a data pack that moves
+/// a research to another depth does not shorten a run already in progress.
+///
+/// A branch this port does not declare keeps Java's answer:
+/// `GlobalResearchTree.getBranchData` returns a synthetic branch with
+/// `base-time: 1.0` for an id it does not hold (`:156-166`,
+/// `GlobalResearchBranch.java:119`), which is why an unknown path is 1.0 here
+/// and not the unlockable branch's 0.0.
+pub fn ticks_of(path: &str, depth: u8) -> u32 {
+    let base_time = Branch::from_path(path).map_or(1.0, |branch| branch.info().base_time);
+    study_actions(base_time, depth)
+}
+
 impl Branch {
     /// The branch id's path, as `minecolonies:civilian` spells it.
     pub fn path(self) -> &'static str {
@@ -136,9 +183,9 @@ impl Branch {
     }
 
     /// The one-letter tag [`super::tree::TABLE`] uses. Not Java's: Java always
-    /// writes the full `namespace:path` (`GlobalResearchFactory.java:66-68`), and
-    /// the short tag is only the table's own encoding, read back by
-    /// [`Self::from_tag`].
+    /// writes the full `namespace:path` (`GlobalResearchFactory.java:72-73`,
+    /// `LocalResearchFactory.java:50-51`), and the short tag is only the table's
+    /// own encoding, read back by [`Self::from_tag`].
     pub fn tag(self) -> char {
         match self {
             Branch::Civilian => 'c',
@@ -190,14 +237,7 @@ impl Branch {
     /// `1..=MAX_DEPTH`. A hypothetical depth 0 halves, exactly as `Math.pow(2,
     /// -1)` would.
     pub fn ticks(self, depth: u8) -> u32 {
-        let factor = 2f64.powi(i32::from(depth) - 1);
-        let value = f64::from(BASE_RESEARCH_TIME) * self.info().base_time * factor;
-        if value <= 0.0 {
-            // Java casts -0.5 or 0.0 to 0; `as` would saturate a negative to 0
-            // as well, so this is only here to keep the intent readable.
-            return 0;
-        }
-        value as u32
+        study_actions(self.info().base_time, depth)
     }
 
     /// The GUI's estimate of that time in hours: `ticks * 25 / 60 / 60`
@@ -326,5 +366,26 @@ mod tests {
         assert_eq!(Branch::from_tag("z"), None);
         assert_eq!(Branch::from_path("CIVILIAN"), None);
         assert_eq!(Branch::from_path("unlockables"), None);
+    }
+
+    /// A record keeps its branch and depth, and the time it still owes is read
+    /// from those two stored fields — `LocalResearch.research` compares
+    /// `progress` with `getBranchData(this.branch).getBaseTime(this.depth)`
+    /// (`LocalResearch.java:58-62`, fields at `:19` and `:34`).
+    #[test]
+    fn the_time_of_a_record_comes_from_its_own_depth_and_branch() {
+        assert_eq!(ticks_of("civilian", 1), 72);
+        assert_eq!(ticks_of("civilian", 2), 144, "the depth the record carries");
+        assert_eq!(ticks_of("combat", 3), Branch::Combat.ticks(3));
+        assert_eq!(ticks_of("unlockable", 4), 0, "base-time 0.0 is instant");
+        // A branch the tree does not declare: `getBranchData` answers a
+        // synthetic branch with `base-time: 1.0`
+        // (`GlobalResearchTree.java:156-166`, `GlobalResearchBranch.java:119`).
+        assert_eq!(ticks_of("dwarven", 2), 144);
+        assert_ne!(
+            ticks_of("dwarven", 4),
+            ticks_of("unlockable", 4),
+            "an unknown branch must not inherit the unlockable branch's zero"
+        );
     }
 }

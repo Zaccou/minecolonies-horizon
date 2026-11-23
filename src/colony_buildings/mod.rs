@@ -26,21 +26,27 @@
 //! **The premise this port had to correct.** The brief asks for "module → level
 //! of unlocking". Java has no such thing: a hut's entry registers **every** one
 //! of its modules when the building is produced, with no level test at all
-//! (`api/colony/buildings/registry/BuildingEntry.java:148-160`, the loop over
-//! `buildingModuleProducers`), so a level-0 hut already has its crafting module,
-//! its settings page and its statistics panel. What the level changes is *how
-//! much* each module holds — 0 seats, 0 recipes, 0 stock — and, for a handful of
-//! capabilities, whether the feature is switched on at all:
+//! (`api/colony/buildings/registry/BuildingEntry.java:139-145`, the loop over
+//! `buildingModuleProducers` in `produceBuilding`), so a level-0 hut already has
+//! its crafting module, its settings page and its statistics panel. What the level
+//! changes is *how much* each module holds — 0 seats, 0 recipes, 0 stock — and,
+//! for a handful of capabilities, whether the feature is switched on at all:
 //!
 //! | What is really gated | At | Where Java says it |
 //! | --- | --- | --- |
 //! | the warehouse sorts its racks | level 3 | `workerbuildings/BuildingWareHouse.java:194-197` |
 //! | the baker's crafting types | level 3 | `workerbuildings/BuildingBaker.java:161-165` |
-//! | the florist's flower filter, 2nd flower | level 4 | `moduleviews/FloristFlowerListModuleView.java:56-58` |
-//! | the florist's flower filter, 6th flower | level 5 | `:62-66` |
 //! | a marksman or a huscarl may be hired | research | `BuildingModules.java:558-563`, `:575-578` |
 //! | the nether worker's expedition log is readable | research | `modules/ExpeditionLogModule.java:46-52` |
-//! | **any module exists at all** | nothing | `BuildingEntry.java:148-160` |
+//! | **any module exists at all** | nothing | `BuildingEntry.java:139-145` |
+//!
+//! **The florist is not in that table, and it used to be.** Its flower filter is
+//! a *list* whose size grows with the level — nothing at levels 0 and 1, one
+//! flower at 2 and 3, five at 4, no bound at 5
+//! (`moduleviews/FloristFlowerListModuleView.java:46-69`) — so no single `Level`
+//! gate can state it: level 4 is where the *fifth* flower becomes possible, not
+//! where the list starts. The whole rule lives in
+//! [`rules::Hut::may_filter_flower`], and the module itself is `Gate::Always`.
 //!
 //! So the gate column has four values, and only one of them is a level:
 //! [`Gate::Always`], [`Gate::OnceBuilt`] (capacity 0 until the first build),
@@ -74,17 +80,18 @@ use crate::building::Kind;
 
 pub mod capacity;
 pub mod catalog;
+pub mod expedition_log;
 pub mod key;
 pub mod refusal;
 pub mod rules;
 
-pub use capacity::{CAPACITIES, Capacity, capacity_on};
+pub use capacity::{CAPACITIES, Capacity, capacity_on, expected_stock};
 pub use catalog::{HUTS, HutSpec, accepts, modules_of, spec_of};
 pub use key::{MODULE_KEY_COUNT, ModuleKey};
 pub use refusal::Refusal;
 pub use rules::{
     Hut, SORT_FROM_LEVEL, StaffPool, barracks_claim_radius, claim_radius, default_claim_radius,
-    staff_pool,
+    level_equivalent, staff_pool,
 };
 
 /// The five building levels, re-exported from `crate::building` so a caller
@@ -92,8 +99,9 @@ pub use rules::{
 /// `Constants.MAX_BUILDING_LEVEL` (`api/util/constant/Constants.java:20`).
 pub use crate::building::MAX_BUILDING_LEVEL;
 
-/// The level a placed and not yet built hut stands at
-/// (`core/colony/buildings/AbstractSchematicProvider.java:64`).
+/// The level a placed and not yet built hut stands at: the field starts at 0
+/// (`core/colony/buildings/AbstractSchematicProvider.java:52`) and only
+/// `setBuildingLevel` moves it (`:480-490`).
 pub use crate::building::LEVEL_MIN;
 
 /// The lowest **built** level, which is 1: a hut at 0 is a construction site and
@@ -117,7 +125,7 @@ pub use rules::SORT_FROM_LEVEL as WAREHOUSE_SORT_LEVEL;
 pub enum Gate {
     /// Present and usable whatever the level, including 0: a statistics panel,
     /// a settings page, an item list head. Java registers it and nothing tests
-    /// the level (`BuildingEntry.java:148-160`).
+    /// the level (`BuildingEntry.java:139-145`).
     Always,
     /// Present from level 0, but it holds nothing until the hut is built: the
     /// count is a formula of the level, and every one of them answers 0 there
@@ -129,9 +137,11 @@ pub enum Gate {
     /// `MARKSMAN` / `HUSCARL` (`BuildingModules.java:558-563`, `:575-578`).
     Research(&'static str),
     /// Present, but the feature it carries switches on at this level: the
-    /// warehouse's sorting (`BuildingWareHouse.java:194-197`), the baker's
-    /// crafting types (`BuildingBaker.java:161-165`), the florist's filter
-    /// (`FloristFlowerListModuleView.java:56-66`).
+    /// warehouse's sorting (`BuildingWareHouse.java:194-197`) and the baker's
+    /// crafting types (`BuildingBaker.java:161-165`). **The florist's filter is
+    /// not one of them**: its limit climbs with the level instead of switching
+    /// on, so it is `Gate::Always` and [`rules::Hut::may_filter_flower`] carries
+    /// the whole staircase (`FloristFlowerListModuleView.java:46-69`).
     Level(i32),
 }
 
@@ -154,7 +164,7 @@ impl Gate {
 
     /// Whether the gate decides whether the module is **registered**. Always
     /// false, and deliberately a question: it is the one the brief asked, and the
-    /// answer is the finding (`BuildingEntry.java:148-160`).
+    /// answer is the finding (`BuildingEntry.java:139-145`).
     pub fn decides_presence(self) -> bool {
         false
     }
@@ -166,6 +176,14 @@ impl Gate {
 /// is a formula of the level holds nothing before the hut is built
 /// ([`Gate::OnceBuilt`]), and that count comes from [`capacity_on`] — the same key
 /// is `2 × level` on a warehouse and uncounted elsewhere.
+///
+/// **The florist's flower list has no gate here, on purpose.** Its limit is not
+/// one level but a staircase — nothing at 0 and 1, one at 2 and 3, five at 4,
+/// unbounded at 5 (`moduleviews/FloristFlowerListModuleView.java:46-69`) — and the
+/// module is registered and usable from the moment the hut exists. A `Level(4)`
+/// arm used to sit on it, which said a florist at level 2 could not filter a
+/// single flower; Java lets it filter one. [`rules::Hut::may_filter_flower`] is
+/// the one place that rule lives.
 pub fn gate(kind: Kind, key: ModuleKey) -> Gate {
     match key {
         // BuildingModules.java:558-563 — `new GuardBuildingModule(..., MARKSMAN)`
@@ -179,9 +197,6 @@ pub fn gate(kind: Kind, key: ModuleKey) -> Gate {
         ModuleKey::BakerCraft | ModuleKey::BakerSmelt => Gate::Level(3),
         // BuildingWareHouse.java:194-197, BuildingConstants.java:108
         ModuleKey::WarehouseOptions => Gate::Level(SORT_FROM_LEVEL),
-        // FloristFlowerListModuleView.java:56-66 — level 4 for the second flower,
-        // level 5 for the sixth
-        ModuleKey::FloristItems => Gate::Level(4),
         // Everything whose count is a formula of the level: nothing before the build.
         _ if capacity_on(kind, key).is_level_based() => Gate::OnceBuilt,
         _ => Gate::Always,
@@ -213,7 +228,7 @@ mod tests {
     #[test]
     fn no_gate_decides_whether_a_module_exists() {
         // The finding, as a test: a module is registered by the entry, whatever
-        // the level (`BuildingEntry.java:148-160`), so no gate answers "absent".
+        // the level (`BuildingEntry.java:139-145`), so no gate answers "absent".
         for (kind, key) in rows() {
             assert!(
                 !gate(kind, key).decides_presence(),
@@ -223,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn the_four_level_gates_are_the_four_java_states_and_no_others() {
+    fn the_three_level_gates_are_the_three_java_states_and_no_others() {
         let levelled: Vec<(&str, i32)> = rows()
             .filter_map(|(kind, key)| match gate(kind, key) {
                 Gate::Level(level) => Some((key.key(), level)),
@@ -235,11 +250,14 @@ mod tests {
             vec![
                 ("baker_craft", 3),
                 ("baker_smelt", 3),
-                ("florist_items", 4),
                 ("warehouse_options", 3),
             ],
-            "four keys, two levels, each with the line that states it"
+            "three keys, all at level 3, each with the line that states it — the \
+             florist's staircase is not a gate (FloristFlowerListModuleView.java:46-69)"
         );
+        // The florist's list is registered and usable at every level; only what it
+        // may hold changes, and that is `may_filter_flower`'s business.
+        assert_eq!(gate(Kind::Florist, ModuleKey::FloristItems), Gate::Always);
     }
 
     #[test]
@@ -273,14 +291,17 @@ mod tests {
         // The converse is *not* claimed: a module may be gated and hold nothing
         // countable, which is exactly the warehouse's sorting.
         //
-        // The 88 rows are, by where the count comes from:
+        // The 87 rows are, by where the count comes from:
         //   31 recipe lists   — the 33 crafting keys minus the baker's two, which
         //                       are level-gated at 3 (`BuildingBaker.java:161-165`)
-        //   31 stock modules  — 30 `min_stock` + the postbox's own key
+        //   33 stock and menus — 30 `min_stock`, the postbox's own key, and the two
+        //                       menus, which take `5 × level` dishes
+        //                       (`RestaurantMenuModule.java:98`)
         //    7 furnaces       — `FurnaceUserModule.java:95`
-        //    3 per-level module rows — living, home, the farmer's fields
-        //    1 menu, 1 half-level, 1 tavern's beds, 1 tavern's visitors
-        //   12 worker rows    — the 13 per-level and 3 twice-level rows of
+        //    6 per-level module rows — living, home, the farmer's fields, the
+        //                       plantation's half-level fields, the tavern's beds
+        //                       and its visitors
+        //   10 worker rows    — the 9 `PerLevel` and 3 `TwiceLevel` rows of
         //                       `crate::jobs::employment`, minus the four guard
         //                       modules a research gates
         let mut gated = 0;
@@ -296,7 +317,10 @@ mod tests {
                 gated += 1;
             }
         }
-        assert_eq!(gated, 88, "88 rows hold a level formula and nothing more");
+        // 87, not 88-90: the guard tower's knight and the gatehouse's knights are
+        // one or two heads at any level (`BuildingModules.java:570`, `:580-585`),
+        // not per level, and the florist's list holds no formula of its own.
+        assert_eq!(gated, 87, "87 rows hold a level formula and nothing more");
     }
 
     #[test]

@@ -32,7 +32,7 @@
 use crate::ai::state::WorkerState;
 
 use super::facts::{arrived, HerdAct, HerdScene, WALK_TO_ANIMAL_RANGE};
-use super::state::{Hand, HerdState, TradeRefusal};
+use super::state::{HerdState, TradeRefusal};
 use super::Decision;
 
 /// `RENDER_META_CARROT` (`EntityAIWorkRabbitHerder.java:25`).
@@ -116,19 +116,23 @@ pub fn decide_what_to_do(scene: &mut HerdScene, _from: HerdState) -> Decision {
 /// Elle ne rend pas d'état : Java est `void`, et `:379` lit ensuite `!toKill.isAlive()`.
 /// Elle rend donc l'effet, ou le refus qui explique pourquoi il n'y en a pas.
 pub fn butcher_animal(scene: &mut HerdScene, animal: u32) -> Result<HerdAct, TradeRefusal> {
+    // `:57` — `animal != null`.
     let Some(target) = scene.pen.by_id(animal) else {
         return Err(TradeRefusal::AnimalGone);
     };
     let Some(facts) = scene.rabbit() else {
         return Err(TradeRefusal::WrongTradeFacts);
     };
-    // `:57` — `animal != null && !walkingToAnimal(animal) &&
-    // !ItemStackUtils.isEmpty(worker.getMainHandItem())`.
-    if !facts.main_hand_filled {
-        return Err(TradeRefusal::NoWeaponInHand);
-    }
+    // `:57` — `&& !walkingToAnimal(animal)` : ce test vient **avant** celui de la main,
+    // et il a un effet de bord (il arme la marche). Un lapinier sans outil qui n'est pas
+    // encore à la bête refuse donc sur la marche, comme Java, et non sur l'outil.
     if !arrived(&scene.facts, target.at, WALK_TO_ANIMAL_RANGE) {
         return Err(TradeRefusal::NotAtAnimal);
+    }
+    // `:57` — `&& !ItemStackUtils.isEmpty(worker.getMainHandItem())` : main vide, pas de
+    // coup à mains nues.
+    if !facts.main_hand_filled {
+        return Err(TradeRefusal::NoWeaponInHand);
     }
     // `:61` — `nextInt(1 + (ONE_HUNDRED_PERCENT - primary) / 5) <= 1`.
     if !hit_lands(facts.primary_skill, scene.draws.hit) {
@@ -137,8 +141,10 @@ pub fn butcher_animal(scene: &mut HerdScene, animal: u32) -> Result<HerdAct, Tra
         return Err(TradeRefusal::HitMissed);
     }
     // `:59-66` — `worker.swing(MAIN_HAND)`, `animal.hurt(ds, damage)`,
-    // `CitizenItemUtils.damageItemInHand(worker, MAIN_HAND, 1)`.
-    scene.memory.hand = Hand::Axe;
+    // `CitizenItemUtils.damageItemInHand(worker, MAIN_HAND, 1)`. **Aucune de ces trois
+    // lignes ne change l'objet tenu** : la hache est en main depuis
+    // `AbstractEntityAIHerder.java:344`, que le coup passe ou non, et `swing` n'est
+    // qu'une animation. La main n'est donc pas écrite ici.
     let act = HerdAct::Butchered { id: animal };
     scene.memory.act = Some(act);
     Ok(act)

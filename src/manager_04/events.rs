@@ -41,8 +41,13 @@
 //!    the key `""` (the default of `getSummaryTranslationKey`, `IColonyEventDescription.java:88-92`)
 //!    and the client would show an empty translation. No registered type can reach it;
 //!    a hand-edited save can, and the port says so instead of writing a blank.
-//! 3. **A list item that is not a compound is skipped by name.** Java casts and throws
-//!    (`:88`), which costs the colony's whole load.
+//! 3. **A list item that is not a compound is skipped by name, where Java says nothing.**
+//!    The read goes through `getList(TAG_EVENT_DESC_LIST, Tag.TAG_COMPOUND)` (`:85`),
+//!    which answers an **empty** list when the list holds another element type — so Java
+//!    loses every record of such a list in silence and never reaches the cast at `:88`.
+//!    An NBT list read from disk is homogeneous (`ListTag` carries one element type), so
+//!    the only way to hold a mixed one is to build it in memory; the port names each item
+//!    instead of printing nothing. Same records kept on both sides, one more diagnostic.
 //!
 //! **Pure data, pure rules**: no host call, no clock, no file. The day is a number the
 //! caller owns, the message of `computeNews` is a list of keys — sending it needs a
@@ -335,8 +340,9 @@ impl News {
     }
 }
 
-/// Why a record of a save did not become a description — three answers, each one a
-/// line Java writes to its log before moving on.
+/// Why a record of a save did not become a description — three answers, two of which are
+/// lines Java writes to its log before moving on. The third is the port's own, because
+/// Java's `getList(key, TAG_COMPOUND)` never shows it the item at all (`:85`).
 ///
 /// This is a [`Skip`](Skipped), not a refusal: Java's load of the events never fails,
 /// it loses records (`EventDescriptionManager.java:92-96`). A refusal here would cost
@@ -349,7 +355,9 @@ pub enum Skipped {
     NoName { index: usize },
     /// A path the registry does not hold (`:91-96`).
     UnknownType { path: String, index: usize },
-    /// A list item that is not a compound: Java's cast throws (`:88`).
+    /// A list item that is not a compound. Java's `getList(…, Tag.TAG_COMPOUND)` filters
+    /// the whole list away before the cast at `:88` and logs nothing; the port keeps the
+    /// data and names the item.
     NotACompound { index: usize },
 }
 

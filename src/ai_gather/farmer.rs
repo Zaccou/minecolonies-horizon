@@ -255,14 +255,19 @@ pub fn find_hoeable_surface(facts: &FarmerFacts, field: &FieldFacts, pos: Pos) -
 }
 
 /// `findPlantableSurface` (`:723-738`).
+///
+/// The scarecrow test is on `position`, not on `position.above()` (`:730`): Java asks
+/// whether the **ground** cell is a `BlockScarecrow`, while `findHoeableSurface` asks
+/// whether the block above it is (`:381`). The two differ by one block and both are kept.
 pub fn find_plantable_surface(facts: &FarmerFacts, field: &FieldFacts, pos: Pos) -> Option<Pos> {
     let ground = surface_pos(&facts.blocks, pos, 0)?; // :725-726
     let above = Pos::new(ground.x, ground.y + 1, ground.z);
     let above_block = facts.blocks.at(above);
+    let ground_block = facts.blocks.at(ground);
     if !field.part_of_field // :727
         || matches!(above_block, GatherBlock::Crop { .. }) // `CropBlock`/`StemBlock` `:728-729`
-        || above_block == GatherBlock::Scarecrow // :730
-        || !is_right_farmland_for_crop(facts.blocks.at(ground)) // :731
+        || ground_block == GatherBlock::Scarecrow // :730
+        || !is_right_farmland_for_crop(ground_block) // :731
     {
         return None;
     }
@@ -312,6 +317,13 @@ pub fn decide(facts: &WorldFacts, trade: &FarmerFacts, memory: &mut GatherMemory
 }
 
 /// `prepareForFarming` (`:209-289`).
+///
+/// **The compost branch does not return.** With no compost anywhere Java only creates the
+/// request (`:227-236`) and falls through to the field: hoeing needs none, and a ripe crop
+/// is cut without it. The only branch of the pair that returns is "some in the hut, none
+/// carried", which sends the farmer to `GATHERING_REQUIRED_MATERIALS` (`:237-241`). The
+/// port keeps that shape and records [`GatherRefusal::NoCompost`] as the *reason* of the
+/// decision it ends on, so a log still says why a request went out.
 pub fn prepare_for_farming(
     facts: &WorldFacts,
     trade: &FarmerFacts,
@@ -322,13 +334,23 @@ pub fn prepare_for_farming(
     if trade.building_level < 1 {
         return Decision::refuse(GatherRefusal::NoField);
     }
-    // :224-241 — compost: none anywhere means a request, none *carried* means a walk.
-    if trade.compost_in_building + trade.compost_in_inventory == 0 {
-        return Decision::refuse(GatherRefusal::NoCompost); // :227-236
-    }
+    // :237-241 — compost in the hut but not carried: fetch it, `GATHERING_REQUIRED_MATERIALS`.
     if trade.compost_in_inventory == 0 && trade.compost_in_building > 0 {
-        return Decision::go(GatherState::Base(WorkerState::GatheringRequiredMaterials)); // :239-240
+        return Decision::go(GatherState::Base(WorkerState::GatheringRequiredMaterials));
     }
+    // :227-236 — none anywhere: request it and carry on with the field.
+    let missing_compost = trade.compost_in_building + trade.compost_in_inventory == 0;
+    let decision = prepare_field(trade, memory);
+    if missing_compost {
+        decision.because(GatherRefusal::NoCompost)
+    } else {
+        decision
+    }
+}
+
+/// The half of `prepareForFarming` that runs once the compost question is settled:
+/// `:243-289`.
+fn prepare_field(trade: &FarmerFacts, memory: &mut GatherMemory) -> Decision {
     // :243-251 — a hut with no field at all.
     let Some(field) = trade.field.as_ref() else {
         return Decision::go_after(GatherState::Base(WorkerState::Idle), GatherRefusal::NoField);
@@ -415,6 +437,21 @@ where
     }
 }
 
+/// What the middle step of [`work_at_field`] answered, which is not a `bool`: Java's three
+/// branches of the `switch` do not answer alike (`:536-563`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: Java's three answers from the switch in `workAtField`
+enum Step {
+    /// The step is done: `setPrevPos`, `setDelay(getLevelDelay())`, next cell
+    /// (`:564-568`).
+    Advance,
+    /// `return getState()`: the hoe or the harvest could not finish (`:542`, `:556`).
+    Stay,
+    /// `return PREPARING`: the planting did not happen, or the state is not one of the
+    /// three (`:549`, `:561`).
+    Preparing,
+}
+
 /// `workAtField` (`:517-589`), the body of all three field states — `state` is
 /// `getState()`, which Java switches on at `:536`.
 pub fn work_at_field(
@@ -434,23 +471,44 @@ pub fn work_at_field(
         if !trade.at_cell {
             return Decision::refuse(GatherRefusal::NotAtField);
         }
-        // :536-563 — the state decides the middle step.
+        // :536-563 — the state decides the middle step, and the three branches do not
+        // answer alike: a hoe or a harvest that could not finish keeps the state
+        // (`:540-543`, `:554-557`), a plant that could not finish is `PREPARING`
+        // (`:547-550`), and an unknown state is `PREPARING` too (`:559-562`).
         let step = match state {
-            GatherState::FarmerHoe => hoe_if_able(trade, field, position, &mut memory.farmer),
-            GatherState::FarmerPlant => {
-                match find_plantable_surface(trade, field, position) {
-                    // `:547-550` — nothing to plant there: back to `PREPARING`.
-                    None => return Decision::go(GatherState::Base(WorkerState::Preparing)),
-                    Some(ground) => plant_crop(trade, ground, &mut memory.farmer),
+            GatherState::FarmerHoe => {
+                if hoe_if_able(trade, field, position, &mut memory.farmer) {
+                    Step::Advance
+                } else {
+                    Step::Stay
                 }
             }
-            GatherState::FarmerHarvest => harvest_if_able(trade, position, &mut memory.farmer),
-            // :559-562 — any other state is a caller mistake Java answers with
-            // `PREPARING`.
-            _ => return Decision::go(GatherState::Base(WorkerState::Preparing)),
+            GatherState::FarmerPlant => {
+                // `tryToPlant` (`:702-706`) is `position == null || plantCrop(...)`: a cell
+                // with nothing plantable on it counts as done and the farmer moves on.
+                let planted = match find_plantable_surface(trade, field, position) {
+                    None => true,
+                    Some(ground) => plant_crop(trade, ground, &mut memory.farmer),
+                };
+                if planted {
+                    Step::Advance
+                } else {
+                    Step::Preparing
+                }
+            }
+            GatherState::FarmerHarvest => {
+                if harvest_if_able(trade, position, &mut memory.farmer) {
+                    Step::Advance
+                } else {
+                    Step::Stay
+                }
+            }
+            _ => Step::Preparing,
         };
-        if !step {
-            return Decision::stay();
+        match step {
+            Step::Stay => return Decision::stay(),
+            Step::Preparing => return Decision::go(GatherState::Base(WorkerState::Preparing)),
+            Step::Advance => {}
         }
         // :564-565 — `setDelay(getLevelDelay())`.
         memory.base.delay = level_delay(trade.primary_skill) as i32;
@@ -788,20 +846,30 @@ mod tests {
     }
 
     #[test]
-    fn a_field_with_no_compost_asks_for_it_before_anything_else() {
-        // `prepareForFarming` (`:224-241`).
+    fn a_field_with_no_compost_asks_for_it_and_goes_on_hoeing() {
+        // `prepareForFarming` (`:227-236`): with no compost anywhere Java creates the
+        // request and **falls through** to the field — hoeing needs none, and a ripe crop
+        // is cut without it. `:237-241` is the only branch of the pair that returns.
         let mut facts = farmer(field(FieldStage::Empty));
         facts.compost_in_building = 0;
         facts.compost_in_inventory = 0;
+        facts.blocks.set(Pos::new(1, 64, 1), GatherBlock::Dirt);
         let mut memory = GatherMemory::default();
+        let decision = prepare_for_farming(&WorldFacts::new(), &facts, &mut memory);
         assert_eq!(
-            prepare_for_farming(&WorldFacts::new(), &facts, &mut memory).refusal,
-            Some(GatherRefusal::NoCompost)
+            decision.next,
+            Some(GatherState::FarmerHoe),
+            "the field is worked anyway"
+        );
+        assert_eq!(
+            decision.refusal,
+            Some(GatherRefusal::NoCompost),
+            "and the request that went out is the reason"
         );
         // Compost in the hut but not carried: go and fetch it.
         facts.compost_in_building = 3;
         assert_eq!(
-            prepare_for_farming(&WorldFacts::new(), &facts, &mut memory).next,
+            prepare_for_farming(&WorldFacts::new(), &facts, &mut GatherMemory::default()).next,
             Some(GatherState::Base(WorkerState::GatheringRequiredMaterials))
         );
     }

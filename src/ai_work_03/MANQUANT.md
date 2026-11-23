@@ -46,8 +46,10 @@ Le plus proche dans le SDK est `levels::level_block_tick(level, pos) -> bool`
 (`host/levels.rs:999`). **Il n'est pas démontré que ce soit le tick du block entity et non
 celui du bloc** — la différence compte, un four allumé avance sa cuisson par son block
 entity. À mesurer avant de s'en servir ; en attendant,
-[`crate::ai_work_03::smelter::accelerate_furnaces`] rend la liste des
-`(position, ticks)` et l'appelant décide quoi en faire.
+[`crate::ai_work_03::smelter::accelerate_furnaces`] rend **une** action qui porte la liste
+des fours visés et le nombre de ticks (`TradeAction::AccelerateFurnaces`), parce que Java
+n'appelle qu'une fois pour toute la hutte (`:124-140`) ; l'appelant décide quoi en faire
+et refait le test `isLit` à chaque tick, comme la boucle interne de `:131-137`.
 
 ## 4. Transférer un item dans un four
 
@@ -72,12 +74,21 @@ constaté pour le bâtisseur. Les actions
 
 ## 6. Parler au joueur
 
-`:444` et `:460` déclenchent une `StandardInteraction` (`BAKER_HAS_NO_FURNACES_MESSAGE`,
-`FURNACE_USER_NO_FUEL`) en `ChatPriority.BLOCKING`. Aucune zone du SDK ne parle au
-citoyen. Le port substitue des refus nommés
+**Trois** interactions de `AbstractEntityAIRequestSmelter` échappent au port :
+
+- `:444` — `BAKER_HAS_NO_FURNACES_MESSAGE` en `ChatPriority.BLOCKING` ;
+- `:460` — `FURNACE_USER_NO_FUEL` en `BLOCKING` ;
+- `:717` — la même `FURNACE_USER_NO_FUEL`, mais en `IMPORTANT`, et **depuis
+  `getActivePossibleFuels`** (`:713-720`), donc à chaque passe de carburant
+  (`:73`) tant que la liste `ITEMLIST_FUEL` est vide — pas seulement quand la recette
+  arrive au four.
+
+Aucune zone du SDK ne parle au citoyen. Le port substitue des refus nommés
 ([`TradeRefusal::NoFurnaces`](src/ai_work_03/state.rs),
 [`TradeRefusal::NoFuelAllowed`](src/ai_work_03/state.rs)) qui portent la même
-information dans une forme qu'un menu ou un log peut lire.
+information dans une forme qu'un menu ou un log peut lire. Le troisième n'a **pas** de
+refus à lui : `checkFurnaceFuel` continue et crée sa requête avec la liste vide
+(`a_fuel_request_can_be_asked_with_an_empty_list`), comme Java le fait.
 
 ## 7. Marcher
 
@@ -89,10 +100,31 @@ demande.
 ## 8. Ce qui n'est **pas** un manque, et qu'il ne faut pas rajouter
 
 - **Le calcul des coups** : `crate::ai_build::work_time::craft_hits` existe, avec sa
-  division entière et son zéro à partir du niveau 36. Ce module l'appelle.
+  division entière et son zéro dès le niveau **20** en compétence de fabrication
+  (`10 / (20 / 2 + 1) = 10 / 11 = 0`, `AbstractEntityAICrafting.java:737`). Ce module
+  l'appelle.
 - **La table de recettes** : `crate::crafting` porte le format `crafterrecipes/`.
 - **Les deux compétences du module** (`primary`, `secondary`) : `crate::jobs::employment`
   les a déjà, et [`Trade::primary_skill`](src/ai_work_03/facts.rs) les relit au lieu de
   les recopier.
 - **Le crafter lui-même** : `crate::ai_build::crafter` porte les six cibles de
   `AbstractEntityAICrafting`. Ce module ne les réimplémente pas ; il les appelle.
+
+## 9. Deux manques que l'audit du 18/11/2026 a mesurés, et qui ne sont pas des API absentes
+
+Ils ne bloquent rien côté SDK : c'est du code à écrire ici, quand quelqu'un en aura le
+droit. Le détail et les lignes sont dans `RAPPORT_AUDIT.md` § 5.
+
+1. **`Memory::delay` n'a pas de consommateur.** `setDelay` est bien appelé aux deux endroits
+   de Java (`:446` = `STANDARD_DELAY`, `:489` = `TICKS_SECOND`), mais rien ne lit le champ :
+   Java ne fait **aucun** travail d'IA tant que `delay > 0`
+   (`AbstractEntityAIBasic.java:497-517`, `delay -= getTickRate()`). Le consommateur
+   naturel est `TradeAi::tick` : décrémenter avant de tiquer la machine et rendre un
+   `TradeOutcome` inchangé. `Machine::set_current_delay` (`TickRateStateMachine
+   .setCurrentDelay`) existe déjà mais c'est **l'autre** mécanisme : Java pose ici son
+   propre champ, pas le compte à rebours d'une transition.
+2. **`Memory::secondary_outputs` n'est jamais livré.** Java envoie chaque entrée en
+   `Delivery` au meilleur entrepôt à la fin du vidage
+   (`AbstractEntityAICrafting.java:697-718`). Le port n'a qu'un total d'items, sans clé par
+   item ; une action `DeliverSecondary { key, count }` et une clé par item
+   (`ItemStorage`) seraient nécessaires — c'est `crate::requests` qui décide de la forme.

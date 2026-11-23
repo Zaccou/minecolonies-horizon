@@ -91,12 +91,14 @@ pub struct CircleParticleEffect {
 
 impl Message for CircleParticleEffect {
     fn to_compound(&self) -> Compound {
+        // `CircleParticleEffectMessage.java:82-86`: three doubles, the stage, and the
+        // particle's registry name **last**.
         Compound::from([
-            ("type".into(), text(&self.kind)),
             ("posX".into(), double(self.pos_x)),
             ("posY".into(), double(self.pos_y)),
             ("posZ".into(), double(self.pos_z)),
             ("stage".into(), int(self.stage)),
+            ("type".into(), text(&self.kind)),
         ])
     }
 
@@ -240,8 +242,9 @@ pub struct StreamParticleEffect {
 
 impl Message for StreamParticleEffect {
     fn to_compound(&self) -> Compound {
+        // `StreamParticleEffectMessage.java:109-119`: three doubles for the start,
+        // three for the end, the two stages, and the particle's name **last**.
         Compound::from([
-            ("type".into(), text(&self.kind)),
             ("sPosX".into(), double(self.start_x)),
             ("sPosY".into(), double(self.start_y)),
             ("sPosZ".into(), double(self.start_z)),
@@ -250,6 +253,7 @@ impl Message for StreamParticleEffect {
             ("ePosZ".into(), double(self.end_z)),
             ("stage".into(), int(self.stage)),
             ("maxStage".into(), int(self.max_stage)),
+            ("type".into(), text(&self.kind)),
         ])
     }
 

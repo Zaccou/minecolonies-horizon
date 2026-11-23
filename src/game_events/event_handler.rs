@@ -19,14 +19,16 @@
 //!
 //! 1. **The chunk-claim branch tests a sentinel nothing writes.**
 //!    `EventHandler.java:387` guards on `getOwningColony() != -1`, but
-//!    `ChunkCapData` starts its field at `0` (`ChunkCapData.java:35`) and
+//!    `ChunkCapData` starts its field at `0` (`ChunkCapData.java:39`) and
 //!    `IColonyTagCapability` at `NO_COLONY_ID`, also `0`
-//!    (`IColonyTagCapability.java:120`, `ColonyManagerConstants.java:56`). `-1`
-//!    appears in that one comparison and nowhere else in the tree, so the visit
-//!    branch runs for unclaimed chunks too and the lookup that follows it answers
-//!    `null`. And the two guards do **not** share a sentinel: the second (`:399`) is
-//!    `!= 0`, so a `-1` that nothing writes would silence the visit branch and still
-//!    start the building loop — [`claim_effects`] keeps all three cases.
+//!    (`IColonyTagCapability.java:120`, `ColonyManagerConstants.java:56`), and every
+//!    writer of an owning colony passes a colony id (`setOwningColony(` is called from
+//!    `IColonyTagCapability.java:198`, `:265`, `ChunkLoadStorage.java:246`,
+//!    `ChunkDataHelper.java:394` and, on the client, `ChunkClientDataHelper.java:71`).
+//!    So the visit branch runs for unclaimed chunks too and the lookup that follows it
+//!    answers `null`. And the two guards do **not** share a sentinel: the second
+//!    (`:399`) is `!= 0`, so a `-1` that nothing writes would silence the visit branch
+//!    and still start the building loop — [`claim_effects`] keeps all three cases.
 //! 2. **Creative bypasses two different rungs.** `EventHandler.java:741` returns
 //!    `player.isCreative()` *after* telling the player the hut is outside a colony,
 //!    so the message is sent and the placement is allowed; `:751` lets creative skip
@@ -340,6 +342,52 @@ impl Verdict {
     }
 }
 
+// ── a hut in the player's hand ───────────────────────────────────────────────
+
+/// What a right-click with a hut block in hand does once the placement ladder let it
+/// through (`EventHandler.java:636-661`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldHut {
+    /// `:642-646`: no `ACCESS_HUTS` — cancel, and tell the player nothing.
+    NoAccess,
+    /// `:648-657`: cancel, and on the server send `OpenSuggestionWindowMessage`; the
+    /// hut is **not** placed until the tool window is answered.
+    Suggest {
+        /// `!stack.isEmpty() && !world.isClientSide` (`:651`): only a server sends.
+        send: bool,
+    },
+    /// `:648`: creative **and** sneaking — the event is left alone, so the block is
+    /// placed directly.
+    Place,
+}
+
+/// `EventHandler.java:636-661`, in the Java's order.
+///
+/// Two tests are the caller's, because they choose the branch: the held item must be a
+/// hut `BlockItem` that is **not** an `IRSComponentBlock` (`:639` — `BlockStash` and
+/// `BlockPostBox` are the two, `BlockStash.java:33`, `BlockPostBox.java:20`), and the
+/// placement ladder must not have cancelled the event already (`:636`). What is decided
+/// here is the order of the three that follow: `ACCESS_HUTS` first (`:642`), then the
+/// creative-and-sneaking escape (`:648`), and the suggestion window only on a server
+/// with a non-empty stack (`:651`).
+pub fn held_hut_click(
+    has_access: bool,
+    creative: bool,
+    sneaking: bool,
+    stack_empty: bool,
+    client: bool,
+) -> HeldHut {
+    if !has_access {
+        return HeldHut::NoAccess;
+    }
+    if creative && sneaking {
+        return HeldHut::Place;
+    }
+    HeldHut::Suggest {
+        send: !stack_empty && !client,
+    }
+}
+
 // ── a citizen's bed ──────────────────────────────────────────────────────────
 
 /// Which half of the bed the player clicked (`EventHandler.java:618`).
@@ -437,8 +485,8 @@ pub struct ClaimEffects {
 /// | [`CHUNK_CAP_NO_COLONY`] (`-1`) | false | **true** | the visit branch is skipped and the **building loop still runs**, with colony id `-1`, which no manager holds |
 ///
 /// The third row is why the sentinel matters: `-1` is not "no claim" for the second
-/// guard, only for the first. And no writer produces it at all (`ChunkCapData.java:35`
-/// starts its field at `0`, `IColonyTagCapability.java:120` at `NO_COLONY_ID`), so the
+/// guard, only for the first. And no writer produces it at all (`ChunkCapData.java:39`,
+/// inside the constructor at `:35-42`, starts its field at `0`; `IColonyTagCapability.java:120` at `NO_COLONY_ID`), so the
 /// row describes what the code would do, not what a server ever does.
 pub fn claim_effects(owning_colony: i32) -> ClaimEffects {
     ClaimEffects {
@@ -750,8 +798,49 @@ mod tests {
     }
 
     #[test]
-    fn a_foot_click_resolves_to_the_head_along_facing() {
+    fn a_held_hut_without_access_is_cancelled_without_a_message() {
+        // `:642-646`: no `ACCESS_HUTS`, `setCanceled(true)`, `return` — no window and no
+        // sentence. It is a different permission from the `PLACE_HUTS` of `:743`.
         assert_eq!(
+            held_hut_click(false, false, false, false, false),
+            HeldHut::NoAccess
+        );
+        assert_eq!(
+            held_hut_click(false, true, true, false, false),
+            HeldHut::NoAccess,
+            "creative does not save the click from `ACCESS_HUTS` (`:642` comes first)"
+        );
+    }
+
+    #[test]
+    fn a_creative_sneaking_placement_is_left_alone() {
+        assert_eq!(
+            held_hut_click(true, true, true, false, false),
+            HeldHut::Place,
+            "`!(creative && shift)` is false, so nothing is cancelled (`:648`)"
+        );
+    }
+
+    #[test]
+    fn the_suggestion_window_is_sent_by_the_server_only() {
+        assert_eq!(
+            held_hut_click(true, false, false, false, false),
+            HeldHut::Suggest { send: true }
+        );
+        assert_eq!(
+            held_hut_click(true, false, false, false, true),
+            HeldHut::Suggest { send: false },
+            "`!world.isClientSide` (`:651`): the client cancels and waits"
+        );
+        assert_eq!(
+            held_hut_click(true, true, false, true, false),
+            HeldHut::Suggest { send: false },
+            "an empty stack sends nothing (`:651`) but the click is still cancelled"
+        );
+    }
+
+    #[test]
+    fn a_foot_click_resolves_to_the_head_along_facing() {        assert_eq!(
             bed_head(BedHalf::Foot, [10, 64, 10], [0, 0, 1]),
             [10, 64, 11]
         );

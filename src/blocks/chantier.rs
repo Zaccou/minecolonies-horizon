@@ -9,11 +9,13 @@
 //! from (`BlockDecorationController.java:51-52`), and the waypoint is the marker
 //! `core/blocks/schematic/BlockWaypoint.java` puts in a blueprint.
 //!
-//! **Two of the three are `IBuilderUndestroyable`** — the controller
+//! **One of the three is `IBuilderUndestroyable`** — the controller
 //! (`BlockDecorationController.java:51`) — while the tape is not: the builder
-//! removes the tape when the hut is finished, which is what it is for. The
-//! waypoint is not on that list either, and its hardness is 0, so anything that
-//! touches it removes it (`BlockWaypoint.java:17`).
+//! removes the tape when the hut is finished, which is what it is for, and
+//! `AbstractBlockMinecoloniesFalling` (`AbstractBlockMinecoloniesFalling.java:10`)
+//! has nothing to do with that marker. Neither is the waypoint, and its hardness
+//! is 0, so anything that touches it removes it (`BlockWaypoint.java:17`). One, not
+//! two: the second of the three has no reason to be on that list.
 //!
 //! **The decoration controller's `FACING` is not the huts'.** It comes from
 //! `DirectionalBlock` (`AbstractBlockMinecoloniesDirectional.java:10`), so it has
@@ -98,12 +100,13 @@ const SIX_WAY: State = State {
     content: StateIn::Declared,
 };
 
-/// The build tool's mirror flag (`BlockDecorationController.java:94`).
+/// The build tool's mirror flag, `BooleanProperty.create("mirror")`
+/// (`BlockDecorationController.java:71`), default `false` (`:94`).
 const MIRROR: State = State {
     name: "mirror",
     values: Values::Boolean,
     default: "false",
-    source: "BlockDecorationController.java:94",
+    source: "BlockDecorationController.java:71",
     content: StateIn::Declared,
 };
 

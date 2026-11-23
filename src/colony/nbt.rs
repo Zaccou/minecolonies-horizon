@@ -9,11 +9,14 @@
 //! **Tolerant reads, strict writes.** A read accepts the three integer widths
 //! NBT can hold for a small number, so a `/data merge block` written by hand
 //! stays readable; a write always uses the width the model means.
+//!
+//! The audit that checked every citation of this module against the Java sources
+//! is `RAPPORT_AUDIT.md`, next to this file.
 
 use mod_api::{Compound, Tag};
 
 /// A position, laid out as `BlockPosUtil` lays one out: three ints under `x`,
-/// `y`, `z` (`api/util/BlockPosUtil.java:190-197`, written at `:219-226`).
+/// `y`, `z` (`api/util/BlockPosUtil.java:190-197`, written at `:88-97`).
 pub fn position(at: [i32; 3]) -> Tag {
     Tag::compound([
         ("x", Tag::Int(at[0])),
@@ -22,8 +25,16 @@ pub fn position(at: [i32; 3]) -> Tag {
     ])
 }
 
-/// The position a tag holds. A missing coordinate is `None`, not zero: an order
-/// without a position is not an order at the origin.
+/// The position a tag holds. A missing coordinate is `None`, not zero.
+///
+/// **This is one place where the port is stricter than Java, on purpose.**
+/// `BlockPosUtil.read` reads each axis with `getInt`
+/// (`api/util/BlockPosUtil.java:192-195`), which is 0 for a key that is not
+/// there: a truncated position is the origin there, and a colony whose `center`
+/// lost its `y` would quietly stand at `y = 0`. The port refuses the position
+/// instead, so the caller decides — [`position_in`] is `Option`, and
+/// `Colony::from_compound` still gives the origin to a colony with no centre at
+/// all, which is Java's answer for that one field.
 pub fn position_of(tag: &Tag) -> Option<[i32; 3]> {
     Some([
         number(tag.get("x")?)?,
@@ -73,6 +84,11 @@ pub fn compound_list(items: Vec<Compound>) -> Tag {
 }
 
 fn number(tag: &Tag) -> Option<i32> {
+    // **A declared tolerance.** `CompoundTag.getInt` (vanilla, outside this
+    // tree — `a verifier` in `RAPPORT_AUDIT.md`) answers 0 for anything that is
+    // not a `TAG_Int`, where this reads a `Byte` and a `Short` at their value.
+    // The port keeps the tolerant version: a hand-edited save that wrote
+    // `level: 3b` means level 3, and refusing it would lose the record.
     match tag {
         Tag::Int(value) => Some(*value),
         Tag::Byte(value) => Some(i32::from(*value)),

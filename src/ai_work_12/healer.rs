@@ -36,11 +36,13 @@
 //! - dossier `TREATED` → `CURE` seulement pour rendre dix points de vie sans maladie
 //!   (`:203-207`).
 //!
-//! Le tirage de guérison magique est `nextInt(60 * 60) <= max(1, mana / 20)`
-//! (`:513-516`) : une chance sur 3 600 par décision à mana 0, une sur 3 600 à mana 19,
-//! puis une sur 1 800 à mana 20. Le port prend le tirage en fait
+//! Le tirage de guérison magique est `nextInt(60 * 60) <= max(1, secondaire / 20)`
+//! (`:513-516`) : une chance sur 3 600 par décision à 0, une sur 3 600 à 19, puis une sur
+//! 1 800 à 20. La compétence secondaire du guérisseur est `Skill.Knowledge`, **pas** la
+//! mana (`BuildingModules.java:481-483`). Le port prend le tirage en fait
 //! ([`HealerFacts::cure_roll`]) et garde le seuil ([`free_cure_roll`]), parce qu'un
-//! tirage ne se rejoue pas.
+//! tirage ne se rejoue pas — et il lit **le même** tirage pour tous les patients d'un
+//! tick, alors que Java en tire un par patient (`:143`) : voir `RAPPORT_AUDIT.md`, §4.3.
 //!
 //! ## Ce que ce fichier ne fait pas
 //!
@@ -71,9 +73,10 @@ pub const REQUEST_COUNT: u32 = CURE_REQUEST_COUNT as u32;
 pub const MAX_PROGRESS_TICKS: i32 = FREE_CURE_PROGRESS_TICKS;
 /// `EntityAIWorkHealer` : `nextInt(60 * 60)` (`:515`) — la borne du tirage.
 pub const CURE_ROLL_BOUND: i32 = 60 * 60;
-/// `EntityAIWorkHealer` : `getSecondarySkillLevel() / 20` (`:515`) — les niveaux de mana
-/// qui font gagner une chance.
-pub const MANA_PER_ROLL: i32 = 20;
+/// `EntityAIWorkHealer` : `getSecondarySkillLevel() / 20` (`:515`) — vingt niveaux de la
+/// compétence **secondaire** par chance supplémentaire. Pour le guérisseur cette
+/// compétence est `Skill.Knowledge`, pas la mana (`BuildingModules.java:481-483`).
+pub const SECONDARY_PER_ROLL: i32 = 20;
 /// `EntityAIWorkHealer` : `player.getMaxHealth() - 10 - (2 * building.getBuildingLevel())`
 /// (`:220`) — la marge avant qu'un joueur soit soigné.
 pub const PLAYER_MIN_WOUND: f64 = 10.0;
@@ -98,12 +101,12 @@ pub const START_TO_DECIDE_RATE: u32 = 1;
 /// `EntityAIWorkHealer` : la cadence des six états de travail (`:88-93`).
 pub const WORK_RATE: u32 = 20;
 
-/// `testRandomCureChance()` (`:513-516`) : `roll <= max(1, mana / 20)`.
+/// `testRandomCureChance()` (`:513-516`) : `roll <= max(1, secondaire / 20)`.
 ///
 /// `roll` est `nextInt(60 * 60)`, donc la probabilité est `(seuil + 1) / 3600` : une
-/// chance sur 3 600 à mana 0 comme à mana 19, une sur 1 800 dès mana 20.
-pub fn free_cure_roll(mana_level: i32, roll: i32) -> bool {
-    roll <= (mana_level / MANA_PER_ROLL).max(1)
+/// chance sur 3 600 à 0 comme à 19, une sur 1 800 dès 20.
+pub fn free_cure_roll(secondary_level: i32, roll: i32) -> bool {
+    roll <= (secondary_level / SECONDARY_PER_ROLL).max(1)
 }
 
 /// `getStateAfterPickUp()` (`:470-473`) : après avoir pris des remèdes, le guérisseur
@@ -141,7 +144,7 @@ pub fn decide(facts: &WorldFacts, trade: &HealerFacts, memory: &mut super::facts
                     memory.healer.current_patient = Some(patient.id);
                     return decision.going(ServiceState::Cure);
                 };
-                if free_cure_roll(trade.mana_level, trade.cure_roll) {
+                if free_cure_roll(trade.secondary_skill, trade.cure_roll) {
                     // `:143-147` — la guérison magique passe avant les remèdes.
                     memory.healer.current_patient = Some(patient.id);
                     return decision.going(ServiceState::FreeCure);
@@ -299,14 +302,16 @@ pub fn cure(
     }
     let mut decision = Decision::stay();
     let Some(disease) = patient.disease else {
-        // `:332-338` — `citizen.heal(10)` et l'XP, sans remède.
+        // `:332-338` — `citizen.heal(10)` puis l'XP, **sans** statistique et sans changer
+        // l'état du dossier : dix points de vie, ce n'est pas une maladie soignée.
         memory.healer.current_patient = None;
         return decision
             .because(ServiceRefusal::HealedWithoutCure)
+            .effect(Effect::HealedTen { patient: id }) // `:335`
             .effect(Effect::Treated {
                 patient: id,
                 xp: BASE_XP_GAIN,
-            })
+            }) // `:336`
             .going(ServiceState::Base(WorkerState::Decide));
     };
     if !holds(&trade.worker_cures, &disease) {
@@ -725,12 +730,13 @@ mod tests {
     }
 
     #[test]
-    fn the_free_cure_roll_needs_mana_in_steps_of_twenty() {
+    fn the_free_cure_roll_needs_the_secondary_skill_in_steps_of_twenty() {
         // `:513-516` : `nextInt(3600) <= Math.max(1, getSecondarySkillLevel() / 20)`. Le
-        // seuil est `mana / 20` **entier**, plancher 1 : à mana 19 il vaut 1, à mana 20
-        // il vaut 1 aussi, et c'est mana 40 qui le fait passer à 2.
+        // seuil est `secondaire / 20` **entier**, plancher 1 : à 19 il vaut 1, à 20 il
+        // vaut 1 aussi, et c'est 40 qui le fait passer à 2. La compétence secondaire du
+        // guérisseur est Knowledge (`BuildingModules.java:481-483`), pas la mana.
         assert_eq!(CURE_ROLL_BOUND, 3600);
-        assert!(free_cure_roll(0, 1), "mana 0 : une chance sur 3 600");
+        assert!(free_cure_roll(0, 1), "0 : une chance sur 3 600");
         assert!(!free_cure_roll(0, 2));
         assert!(free_cure_roll(19, 1), "19 / 20 = 0, donc le plancher de 1");
         assert!(!free_cure_roll(19, 2));
@@ -857,7 +863,8 @@ mod tests {
 
     #[test]
     fn a_patient_without_a_disease_receives_ten_hit_points_and_no_item() {
-        // `:332-338`.
+        // `:332-338` : `citizen.heal(10)` (`:335`) puis l'XP (`:336`), sans statistique ni
+        // changement d'état du dossier.
         let facts = WorldFacts::new();
         let mut patient = sick(PatientState::Requested);
         patient.disease = None;
@@ -868,10 +875,14 @@ mod tests {
         assert_eq!(decision.refusal, Some(ServiceRefusal::HealedWithoutCure));
         assert_eq!(
             decision.effects,
-            vec![Effect::Treated {
-                patient: 11,
-                xp: BASE_XP_GAIN
-            }]
+            vec![
+                Effect::HealedTen { patient: 11 },
+                Effect::Treated {
+                    patient: 11,
+                    xp: BASE_XP_GAIN
+                },
+            ],
+            "dix points de vie puis l'XP : un `Treated` seul ne dirait pas de soigner"
         );
     }
 

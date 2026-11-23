@@ -166,9 +166,11 @@ impl Message for AssignField {
     fn to_compound(&self) -> Compound {
         let mut data = Compound::new();
         building_envelope(&mut data, &self.dimension, self.colony_id, self.building);
+        // `AssignFieldMessage.java:62-64` writes `assign` first, then the module,
+        // then the extension buffer — which is the tail of the message.
+        data.insert("assign".into(), boolean(self.assign));
         data.insert("moduleID".into(), int(self.module_id));
         data.insert("fieldData".into(), bytes(&self.field_data));
-        data.insert("assign".into(), boolean(self.assign));
         data
     }
 

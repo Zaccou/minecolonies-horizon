@@ -7,7 +7,8 @@
 //! `src/ui` n'a pas. Le nom d'une quete ne vient pas de la colonie mais de
 //! `IQuestManager.GLOBAL_SERVER_QUESTS` (`IQuestManager.java:22`), un `static` du
 //! client : [`Source::to_ui`] repond `None` plutot que de le ranger sous
-//! `Source::Colony`, qui serait faux.
+//! `Source::Colony`, qui serait faux — et c'est pourquoi la page « terminees », qui lit
+//! la `FinishedQuest` et non ce registre, porte [`Source::Quests`] et se convertit.
 
 use crate::ui::field::{Field, Scope, Source as UiSource, Value};
 
@@ -85,10 +86,14 @@ pub enum Source {
     /// Le gestionnaire de quetes de la colonie, ses trois listes
     /// (`IQuestManager.java:94`, `:101`, `:108`).
     Quests,
-    /// `IQuestManager.GLOBAL_SERVER_QUESTS` (`IQuestManager.java:22`), lu pour le nom
-    /// d'une quete (`WindowQuestLogAvailableQuestModule.java:35`).
+    /// `IQuestManager.GLOBAL_SERVER_QUESTS` (`IQuestManager.java:22`), lu pour le nom et
+    /// l'objectif des **deux** pages du registre
+    /// (`WindowQuestLogAvailableQuestModule.java:35`,
+    /// `WindowQuestLogInProgressQuestQuestModule.java:35`). « terminees » ne le lit pas :
+    /// son nom vient de la `FinishedQuest` (`WindowQuestLogFinishedQuestModule.java:31`).
     QuestTemplates,
-    /// Un citoyen de la vue colonie, par son id (`:77`).
+    /// Un citoyen de la vue colonie, par son id (`WindowQuestLogAvailableQuestModule.java:77`,
+    /// `WindowQuestLogInProgressQuestQuestModule.java:92`).
     Citizen,
 }
 

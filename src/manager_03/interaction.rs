@@ -25,13 +25,17 @@
 //!    `SimpleNotificationInteraction`. So an interaction saved as
 //!    `simplenotification` comes back as a `StandardInteraction`, whose
 //!    `getType()` (`StandardInteraction.java:79-82`) writes `standard` — the
-//!    value moves on the first save after the load. `SimpleNotificationInteraction`
-//!    is produced by no entry at all.
+//!    value moves on the first save after the load. The class itself is not
+//!    dead: it is built directly, without the registry, by
+//!    `ItemAssistantHammer.java:365` and `CitizenSleepHandler.java:274`, so a
+//!    save really can hold `simplenotification` — once, before the first reload.
+//!    `SimpleNotificationInteraction` has no registry entry of its own, which is
+//!    the whole quirk.
 //! 2. **The "unknown type" warning is unreachable for an unknown type.**
 //!    `:28` does `getValue(handlerType).getProducer().apply(citizen)`: when the
 //!    registry holds no entry, `getValue` answers `null` and `.getProducer()`
 //!    throws a `NullPointerException` **before** the `if (handler != null)` at
-//!    `:29`, so the `else` at `:45-48` can only be reached by a producer that
+//!    `:29`, so the `else` at `:42-45` can only be reached by a producer that
 //!    answered `null`. The port separates the two: [`KindRefusal::Unknown`] is the
 //!    registry miss, [`Refusal::NoProducer`] is the `null` producer.
 //!
@@ -135,11 +139,13 @@ impl Kind {
 // exhaustive: this port's own refusal set for a name
 pub enum KindRefusal {
     /// The key is present and empty: `new ResourceLocation("minecolonies", "")`
-    /// throws at `:26-27`.
+    /// throws at `:26`.
     Empty,
-    /// The value carries characters a path may not hold — a colon, which is what
-    /// a namespaced value does. The constructor throws; Java does not catch it
-    /// here.
+    /// The value carries a character vanilla's path pattern
+    /// (`[a-z0-9/._-]+`) rejects — a colon, which is what a namespaced value
+    /// does, or an uppercase letter. The constructor throws; Java does not catch
+    /// it here. A **slash** is *not* one of them: `/` is a path character, so
+    /// `pos/x` is a registry miss ([`Self::Unknown`]), not a throw.
     BadPath { value: String },
     /// No registry entry for that kind (`:28`): Java dereferences the `null`
     /// registry answer and throws an NPE, which `CitizenData.java:1504` catches
@@ -166,9 +172,9 @@ impl KindRefusal {
 pub enum Refusal<E> {
     /// The kind did not resolve.
     Kind(KindRefusal),
-    /// The entry exists and its producer answered `null` (`:45-48`).
+    /// The entry exists and its producer answered `null` (`:42-45`).
     NoProducer { kind: Kind },
-    /// `deserializeNBT` threw (`:31-43`): "its state cannot be restored", and
+    /// `deserializeNBT` threw (`:31-40`): "its state cannot be restored", and
     /// the answer is `null`, not a half-restored handler.
     StateLost { kind: Kind, cause: E },
 }
@@ -206,14 +212,21 @@ pub fn kind_of(compound: &Compound) -> Result<Kind, KindRefusal> {
 /// `new ResourceLocation(NAMESPACE, value)` + the registry lookup (`:26-28`),
 /// without the registry.
 ///
-/// The path charset is vanilla's (`[a-z0-9_.-/]`); what this port checks is the
-/// two things Java's own writers never produce and a hand-edited save does: an
-/// empty value, and a colon inside it.
+/// The path charset is vanilla's — `ResourceLocation.VALID_PATH` is
+/// `[a-z0-9/._-]+` — so what this checks is what the constructor checks: an
+/// empty value, a colon (a namespaced value), an uppercase letter, any other
+/// forbidden character. A **slash is allowed** and is not checked: `pos/x` gets
+/// past the constructor and dies at the registry lookup instead.
 pub fn kind_named(value: &str) -> Result<Kind, KindRefusal> {
     if value.is_empty() {
         return Err(KindRefusal::Empty);
     }
-    if value.contains(':') || value.contains('/') {
+    let in_charset = |byte: u8| {
+        byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || matches!(byte, b'/' | b'.' | b'_' | b'-')
+    };
+    if !value.bytes().all(in_charset) {
         return Err(KindRefusal::BadPath {
             value: value.to_owned(),
         });
@@ -265,23 +278,39 @@ pub fn load_options<H, E>(
 }
 
 /// The compounds of the `chatoptions` list, each already unwrapped from its
-/// `chatoption` key (`:1493-1501`), in order. A missing list is empty.
+/// `chatoption` key (`:1501`), in order. A missing list is empty.
+///
+/// **One element, one option** — Java's loop (`:1494`) runs once per element of
+/// the list and `getCompound` answers a **new empty compound** for a key that is
+/// missing or of another type, so an element with no `chatoption` wrapper is an
+/// empty option (which then reads as [`Kind::Standard`], the absent-`handlertype`
+/// default), not a skipped element. A list whose elements are not all compounds
+/// is read as **no** option at all: vanilla's typed
+/// `getList(TAG_CHAT_OPTIONS, Tag.TAG_COMPOUND)` (`:1493`) answers an empty list
+/// when the stored element type is anything else, and a real NBT list is
+/// homogeneous.
 pub fn chat_options(citizen: &Compound) -> Vec<&Compound> {
     let Some(Tag::List(entries)) = citizen.get(&KEY_CHAT_OPTIONS.into()) else {
         return Vec::new();
     };
+    if entries.iter().any(|entry| !matches!(entry, Tag::Compound(_))) {
+        return Vec::new();
+    }
     entries
         .iter()
-        .filter_map(|entry| match entry {
-            Tag::Compound(entry) => entry.get(&KEY_CHAT_OPTION.into()),
-            _ => None,
-        })
-        .filter_map(|inner| match inner {
-            Tag::Compound(inner) => Some(inner),
-            _ => None,
+        .map(|entry| match entry {
+            Tag::Compound(entry) => match entry.get(&KEY_CHAT_OPTION.into()) {
+                Some(Tag::Compound(inner)) => inner,
+                _ => &EMPTY_COMPOUND,
+            },
+            _ => &EMPTY_COMPOUND,
         })
         .collect()
 }
+
+/// What `CompoundTag.getCompound` answers for a key that is missing or holds
+/// another tag type (`CitizenData.java:1501`): an empty compound, never `null`.
+static EMPTY_COMPOUND: Compound = Compound::new();
 
 #[cfg(test)]
 mod tests {
@@ -326,10 +355,11 @@ mod tests {
     }
 
     #[test]
-    fn a_namespaced_or_empty_value_is_the_throw_java_leaves_uncaught() {
+    fn a_namespaced_or_misspelt_value_is_the_throw_java_leaves_uncaught() {
         // `AbstractInteractionResponseHandler.java:118` writes a bare path, so a
         // namespace in the value can only come from a hand-edited save — and the
-        // constructor refuses a colon.
+        // constructor refuses a colon, or any other character outside
+        // `[a-z0-9/._-]`.
         assert_eq!(
             kind_of(&saved("minecolonies:pos")),
             Err(KindRefusal::BadPath {
@@ -337,12 +367,12 @@ mod tests {
             })
         );
         assert_eq!(
-            kind_of(&saved("pos/x")),
+            kind_of(&saved("Pos")),
             Err(KindRefusal::BadPath {
-                value: "pos/x".to_owned()
+                value: "Pos".to_owned()
             })
         );
-        // A non-string reads as "" and throws at `:26-27`.
+        // A non-string reads as "" and throws at `:26`.
         assert_eq!(
             kind_of(&Compound::from([(KEY_HANDLER_TYPE.into(), Tag::Int(1))])),
             Err(KindRefusal::Empty)
@@ -351,16 +381,29 @@ mod tests {
     }
 
     #[test]
+    fn a_slash_is_a_path_character_so_it_reaches_the_registry_instead_of_throwing() {
+        // Vanilla's `VALID_PATH` is `[a-z0-9/._-]+`: `new ResourceLocation`
+        // accepts `pos/x`, so the failure is the registry miss at `:28` (whose
+        // NPE `CitizenData.java:1504` catches), not the constructor's throw.
+        assert_eq!(
+            kind_of(&saved("pos/x")),
+            Err(KindRefusal::Unknown {
+                value: "pos/x".to_owned()
+            })
+        );
+    }
+
+    #[test]
     fn an_unknown_kind_and_a_null_producer_are_two_different_refusals() {
         // The registry miss: Java dereferences the null handler registry entry
-        // at `:28` and never reaches the "unknown type" warn at `:45-48`.
+        // at `:28` and never reaches the "unknown type" warn at `:42-45`.
         assert_eq!(
             kind_of(&saved("nosuchinteraction")),
             Err(KindRefusal::Unknown {
                 value: "nosuchinteraction".to_owned()
             })
         );
-        // The producer that answered null: this *is* the branch `:45-48` logs.
+        // The producer that answered null: this *is* the branch `:42-45` logs.
         assert_eq!(
             load::<i32, ()>(&saved("quest"), |_| None, |_, _| Ok(())),
             Err(Refusal::NoProducer { kind: Kind::Quest })
@@ -436,7 +479,10 @@ mod tests {
                     KEY_CHAT_OPTION.into(),
                     Tag::Compound(saved("nosuchinteraction")),
                 )])),
-                // A list element with no `chatoption` key: skipped silently.
+                // A list element with no `chatoption` wrapper: `getCompound`
+                // answers an empty compound (`CitizenData.java:1501`), which has
+                // no `handlertype` and therefore reads as `standard` (`:25-27`)
+                // — one option, not a skipped one.
                 Tag::Compound(Compound::new()),
                 Tag::Compound(Compound::from([(
                     KEY_CHAT_OPTION.into(),
@@ -448,7 +494,10 @@ mod tests {
         let (built, refused) = load_options(&citizen, |kind| Some(kind.path().to_owned()), |_, _| {
             Ok::<(), ()>(())
         });
-        assert_eq!(built, vec!["pos".to_owned(), "quest".to_owned()]);
+        assert_eq!(
+            built,
+            vec!["pos".to_owned(), "standard".to_owned(), "quest".to_owned()]
+        );
         assert_eq!(
             refused,
             vec![Refusal::Kind(KindRefusal::Unknown {
@@ -457,5 +506,14 @@ mod tests {
         );
         // A citizen with no list has no option, and that is not an error.
         assert!(chat_options(&Compound::new()).is_empty());
+
+        // A list that is not made of compounds: vanilla's typed `getList`
+        // (`:1493`) answers an empty list for it, so the citizen has no option
+        // at all — the same answer a missing list gets.
+        let numbers = Compound::from([(
+            KEY_CHAT_OPTIONS.into(),
+            Tag::List(vec![Tag::Int(1), Tag::Int(2)]),
+        )]);
+        assert!(chat_options(&numbers).is_empty());
     }
 }

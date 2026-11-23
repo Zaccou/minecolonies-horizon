@@ -13,24 +13,26 @@
 //! `WeakReference` to a live entity (there is no entity here) or a
 //! `Network.getNetwork()` call, which is the caller's.
 //!
-//! **The save is broken in Java, and the port does not inherit the break.** The
-//! nesting is off by one on both sides, which a reader can check in three lines:
+//! **The save is nested twice, and the two nests cancel.** An earlier version of
+//! this note claimed a broken round trip; measured against the five lines it
+//! takes, it is not broken, and the shape the port writes is exactly the shape
+//! Java uses:
 //!
 //! | Where | What it does |
 //! | --- | --- |
-//! | `AnimalManager.write:347-357` | puts `animalManager` **inside** the compound it is given |
-//! | `Colony.write:940-942` | gives it an empty compound, then puts the result under `animalManager` again |
-//! | `Colony.read:772` | hands `read` the **inner** compound: `compound.getCompound(TAG_ANIMAL_MANAGER)` |
-//! | `AnimalManager.read:280` | then looks for `animalManager` inside it — and returns, because it is not there |
+//! | `Colony.write:940` | makes an **empty** compound |
+//! | `AnimalManager.write:347-357` | puts `animalManager` → `{animals, nextID}` **inside** it |
+//! | `Colony.write:942` | puts that compound under `animalManager` again |
+//! | `Colony.read:772` | hands `read` `compound.getCompound("animalManager")`, i.e. the compound the writer filled |
+//! | `AnimalManager.read:280-285` | finds `animalManager` in it — the key the writer put there — and reads `{animals, nextID}` |
 //!
-//! So a colony's file holds `animalManager: {animalManager: {animals, nextID}}`,
-//! and the reader looks for `{animals, nextID}` one level below where the writer
-//! left it: **no animal ever survives a restart**, and the early return at
-//! `:280-283` is what makes the loss silent. [`Registry::write`] and
-//! [`Registry::read`] both speak the flat shape `AnimalManager.read` was written
-//! for — the colony compound, one `animalManager` key, `animals` and `nextID`
-//! inside — and a test below round-trips it. Fixing Java would be a one-line
-//! change on either side; porting the break would lose the data twice.
+//! So the colony's file holds
+//! `animalManager: {animalManager: {animals, nextID}}`, and the reader unwraps
+//! once at `Colony.read:772` and once at `AnimalManager.read:285`: **the animals
+//! survive a restart**. [`Registry::write`] answers the compound `Colony.write`
+//! puts under its key, and [`Registry::read`] takes the compound `Colony.read`
+//! passes in, which is why a test below round-trips through the colony-level wrap
+//! as well as through the flat one.
 //!
 //! **Two javadoc claims the code contradicts**, both kept as the code has them:
 //!
@@ -42,11 +44,13 @@
 //!    means the `nextAnimalID` left over from a previous call can never be handed
 //!    out twice. The port says the proof instead of keeping the dead fallback.
 //!
-//! **A UUID that moves on every save.** `AnimalData.serializeNBT:155` writes
-//! `uuid != null ? uuid : UUID.randomUUID()`: an animal whose UUID was never set
-//! gets a **new** one each time the colony is written, so the record and the
-//! entity can disagree after any save. The port writes no `uuid` key at all when
-//! it does not know one ([`Entry::uuid`] is `Option`), and a read reports
+//! **A UUID that moves.** `AnimalData.serializeNBT:155` writes
+//! `uuid != null ? uuid : UUID.randomUUID()` **and `deserializeNBT:184` does the
+//! same on the way in** (`contains(TAG_UUID) ? getUUID(...) : UUID.randomUUID()`),
+//! so an animal whose UUID was never set gets a fresh identity at load and
+//! another at every save — the record and the entity disagree from the first
+//! reload, not just from the first save. The port writes no `uuid` key at all
+//! when it does not know one ([`Entry::uuid`] is `Option`), and a read reports
 //! [`Repair::NoUuid`] instead of minting one.
 
 use std::collections::BTreeMap;
@@ -91,8 +95,9 @@ pub struct Entry {
     pub last_position: [i32; 3],
     /// `AnimalData.maxHealth` (`:60`), an `f32` in Java and here.
     pub max_health: f32,
-    /// `AnimalData.combatCooldown` (`:50`), clamped to `[0, maxHealth]` by
-    /// `setCombatCooldown` (`:404-408`).
+    /// `AnimalData.combatCooldown` (`:50`), clamped to `[0, maxHealth]` — by
+    /// `setCombatCooldown` (`:404-408`), which `deserializeNBT` calls at `:183`,
+    /// so a file value is clamped on the way in too.
     pub combat_cooldown: f32,
     /// `AnimalData.owner` (`:55`).
     pub owner: Option<Uuid>,
@@ -168,8 +173,12 @@ impl Verdict {
     }
 
     /// Whether the caller must remove the incoming entity:
-    /// `animalEntity.remove(Entity.RemovalReason.DISCARDED)` happens on three of
-    /// the four exits, never on [`Verdict::Keep`].
+    /// `animalEntity.remove(Entity.RemovalReason.DISCARDED)` runs on the four
+    /// discard reasons, at three sites — `:86` (no id, unknown record), `:98`
+    /// (UUID mismatch), `:129` (dead newcomer) — and **never** on
+    /// [`Verdict::Attach`] (`:104-109`), [`Verdict::Keep`] (`:111-114`) or
+    /// [`Verdict::Replace`] (`:116-122`), where the animal Java removes is the
+    /// *other* one, the entity that was bound.
     pub fn removes_the_incoming(self) -> bool {
         matches!(self, Self::Discard(_))
     }
@@ -239,11 +248,13 @@ pub enum Repair {
     /// No `animals` list: the counter is still restored (`:300-335`).
     NoAnimals,
     /// An element of the list that is not a compound — vanilla's typed `getList`
-    /// filters those out and Java never sees them.
+    /// (`:303`) answers an empty list for such a list, so Java reads **none** of
+    /// it, not merely the bad one.
     NotACompound { index: usize },
     /// Two records with the same id: the later one wins (`:319-323`).
     Duplicate { id: i32 },
-    /// No `uuid`: Java mints a random one at the next save (`AnimalData.java:155`).
+    /// No `uuid`: Java mints a random one at load (`AnimalData.java:184`) and
+    /// again at each save (`:155`), which is why the port refuses to do either.
     NoUuid { id: i32 },
 }
 
@@ -457,8 +468,17 @@ impl Registry {
     }
 
     /// `write` (`:344-358`), in the shape `AnimalManager.read` expects to find:
-    /// **one** `animalManager` key holding `animals` and `nextID`, at the colony
-    /// level. See the module note for the double nesting Java actually writes.
+    /// **one** `animalManager` key holding `animals` and `nextID`. That is the
+    /// compound `Colony.write:940-942` puts under its own `animalManager` key,
+    /// so the caller hands the result to `colony.put("animalManager", …)` and
+    /// gets the file Java writes (see the module note).
+    ///
+    /// One thing Java does here that a record cannot: `:151` writes
+    /// `getManagedAnimal().isPresent() ? entity.blockPosition() : lastPosition`,
+    /// i.e. **the live entity's position for a bound animal**. There is no entity
+    /// here, so a caller with one must refresh [`Entry::last_position`] from it
+    /// before this call, or the save records where the animal was when the record
+    /// was last touched.
     pub fn write(&self) -> Compound {
         let records: Vec<Tag> = self
             .animals
@@ -474,7 +494,8 @@ impl Registry {
         )])
     }
 
-    /// `read` (`:276-336`), against the **colony** compound.
+    /// `read` (`:276-336`), against the compound `Colony.read:772` passes —
+    /// `colony.getCompound("animalManager")`, which itself holds `animalManager`.
     ///
     /// Three rules Java states and a port must keep:
     ///
@@ -505,9 +526,21 @@ impl Registry {
             repairs.push(Repair::NoAnimals);
             return repairs;
         };
-        for (index, record) in records.iter().enumerate() {
+        // `:303`: `getList(TAG_ANIMALS, Tag.TAG_COMPOUND)` answers an **empty**
+        // list when the stored element type is not compound, so a single
+        // non-compound element means Java reads no record at all. A real NBT list
+        // is homogeneous, so this is the faithful reading of that check.
+        if let Some(index) = records
+            .iter()
+            .position(|record| !matches!(record, Tag::Compound(_)))
+        {
+            repairs.push(Repair::NotACompound { index });
+            return repairs;
+        }
+        for record in records {
+            // The position() above guarantees this; the `let` keeps the code
+            // total instead of trusting a check that could drift.
             let Tag::Compound(record) = record else {
-                repairs.push(Repair::NotACompound { index });
                 continue;
             };
             let entry = entry_from(record, &mut repairs);
@@ -557,6 +590,9 @@ fn entry_compound(entry: &Entry) -> Compound {
 }
 
 /// `AnimalData.deserializeNBT` (`:172-186`), every default kept.
+///
+/// The order matters once: `maxHealth` is read at `:182`, and the cooldown at
+/// `:183` goes through `setCombatCooldown`, whose clamp needs it.
 fn entry_from(record: &Compound, repairs: &mut Vec<Repair>) -> Entry {
     let id = int_at(record, KEY_ID).unwrap_or(0);
     let home = position_of(record, KEY_HOME).filter(|at| *at != [0, 0, 0]);
@@ -564,17 +600,32 @@ fn entry_from(record: &Compound, repairs: &mut Vec<Repair>) -> Entry {
     if uuid.is_none() {
         repairs.push(Repair::NoUuid { id });
     }
+    let max_health = float_at(record, KEY_MAX_HEALTH).unwrap_or(0.0);
     Entry {
         id,
         uuid,
         home,
         last_position: position_of(record, KEY_POS).unwrap_or([0, 0, 0]),
-        max_health: float_at(record, KEY_MAX_HEALTH).unwrap_or(0.0),
-        combat_cooldown: float_at(record, KEY_COMBAT_COOLDOWN).unwrap_or(0.0),
+        max_health,
+        combat_cooldown: set_combat_cooldown(
+            float_at(record, KEY_COMBAT_COOLDOWN).unwrap_or(0.0),
+            max_health,
+        ),
         owner: uuid_at(record, KEY_OWNER),
         bound: false,
         dirty: false,
     }
+}
+
+/// `setCombatCooldown` (`:404-408`): `Math.min(new, maxHealth)` then
+/// `Math.max(0, …)`. Java's `Math.min`/`Math.max` **propagate** a NaN operand
+/// while Rust's `f32::min`/`max` answer the other one, so a NaN is carried
+/// through by hand rather than silently repaired.
+fn set_combat_cooldown(new_cooldown: f32, max_health: f32) -> f32 {
+    if new_cooldown.is_nan() || max_health.is_nan() {
+        return f32::NAN;
+    }
+    new_cooldown.min(max_health).max(0.0)
 }
 
 fn position(at: [i32; 3]) -> Tag {
@@ -815,9 +866,9 @@ mod tests {
             entry.bound = false;
         }
 
-        // One `animalManager` key at the colony level, `animals` and `nextID`
-        // inside it — the shape `AnimalManager.read:285` reads and
-        // `Colony.write:940-942` does not produce.
+        // One `animalManager` key holding `animals` and `nextID` inside it —
+        // exactly what `AnimalManager.write:347-357` fills and
+        // `AnimalManager.read:280-285` looks for.
         let Some(Tag::Compound(inner)) = compound.get(&"animalManager".into()) else {
             panic!("no animalManager compound");
         };
@@ -831,6 +882,65 @@ mod tests {
         // The zero home is no home, in Java and here (`AnimalData.java:175-180`).
         assert_eq!(read.get(1).unwrap().home, None);
         assert_eq!(read.get(2).unwrap().home, Some([10, 64, -4]));
+    }
+
+    #[test]
+    fn the_colony_level_wrap_is_symmetric_so_java_does_not_lose_its_animals() {
+        // `Colony.write:940-942` puts the manager's own output — which already
+        // holds an `animalManager` key — under a second `animalManager` key.
+        let mut registry = Registry::new();
+        registry.create(Some(1), uuid(1)).unwrap();
+        registry.animals.get_mut(&1).unwrap().last_position = [3, 70, -9];
+        let manager_level = registry.write();
+
+        let mut colony = Compound::new();
+        colony.insert(KEY_ANIMAL_MANAGER.into(), Tag::Compound(manager_level));
+        // `Colony.read:772` then hands `read` that inner compound, and `:280`
+        // finds `animalManager` in it: the two nests cancel.
+        let Some(Tag::Compound(handed)) = colony.get(&KEY_ANIMAL_MANAGER.into()) else {
+            panic!("the colony compound holds no animalManager");
+        };
+        let mut read = Registry::new();
+        assert!(read.read(handed).is_empty());
+        assert_eq!(read.len(), 1);
+        assert_eq!(read.get(1).unwrap().last_position, [3, 70, -9]);
+    }
+
+    #[test]
+    fn a_saved_cooldown_is_clamped_against_the_saved_max_health() {
+        // `:183` calls `setCombatCooldown(…)`, and `:406-407` is
+        // `Math.min(new, maxHealth)` then `Math.max(0, …)`: a file value above
+        // the maximum comes back at the maximum, a negative one at zero.
+        let over = Compound::from([(
+            "animalManager".into(),
+            Tag::Compound(Compound::from([(
+                "animals".into(),
+                Tag::List(vec![Tag::Compound(Compound::from([
+                    ("id".into(), Tag::Int(5)),
+                    ("maxhealth".into(), Tag::Float(20.0f32.to_bits())),
+                    ("combatcooldown".into(), Tag::Float(99.0f32.to_bits())),
+                ]))]),
+            )])),
+        )]);
+        let mut registry = Registry::new();
+        registry.read(&over);
+        assert_eq!(registry.get(5).unwrap().max_health, 20.0);
+        assert_eq!(registry.get(5).unwrap().combat_cooldown, 20.0);
+
+        let under = Compound::from([(
+            "animalManager".into(),
+            Tag::Compound(Compound::from([(
+                "animals".into(),
+                Tag::List(vec![Tag::Compound(Compound::from([
+                    ("id".into(), Tag::Int(6)),
+                    ("maxhealth".into(), Tag::Float(20.0f32.to_bits())),
+                    ("combatcooldown".into(), Tag::Float((-4.0f32).to_bits())),
+                ]))]),
+            )])),
+        )]);
+        let mut registry = Registry::new();
+        registry.read(&under);
+        assert_eq!(registry.get(6).unwrap().combat_cooldown, 0.0);
     }
 
     #[test]
@@ -851,27 +961,71 @@ mod tests {
         assert_eq!(registry.next_id(), 9);
         assert!(registry.is_empty());
 
-        // A `nextID` of the wrong kind and an element that is not a compound:
-        // both repaired, neither fatal.
+        // A `nextID` of the wrong kind is repaired, and is not fatal.
         let rough = Compound::from([(
             "animalManager".into(),
             Tag::Compound(Compound::from([
                 ("nextID".into(), Tag::String("nine".into())),
                 (
                     "animals".into(),
-                    Tag::List(vec![
-                        Tag::Int(1),
-                        Tag::Compound(Compound::from([("id".into(), Tag::Int(4))])),
-                    ]),
+                    Tag::List(vec![Tag::Compound(Compound::from([(
+                        "id".into(),
+                        Tag::Int(4),
+                    )]))]),
                 ),
             ])),
         )]);
         let repairs = registry.read(&rough);
         assert!(repairs.contains(&Repair::NoNextId));
-        assert!(repairs.contains(&Repair::NotACompound { index: 0 }));
         assert!(repairs.contains(&Repair::NoUuid { id: 4 }));
         assert_eq!(registry.ids(), vec![4]);
         assert_eq!(registry.next_id(), FIRST_ANIMAL_ID);
+
+        // A list that is not made of compounds at all: vanilla's typed `getList`
+        // (`:303`) answers an empty list, so Java reads **no** record — not the
+        // compound entries that happen to sit next to the bad ones.
+        //
+        // This fixture also has **no `nextID`**, and that is a second, separate
+        // repair: `:291-298` resets the counter to 1 for an absent or mistyped
+        // key *before* the list is even looked at, and it does so **silently**
+        // (no log, unlike the missing-list branch at `:334`). Two repairs are
+        // therefore correct here, in Java's read order — counter, then list.
+        let mixed = Compound::from([(
+            "animalManager".into(),
+            Tag::Compound(Compound::from([(
+                "animals".into(),
+                Tag::List(vec![
+                    Tag::Int(1),
+                    Tag::Compound(Compound::from([("id".into(), Tag::Int(7))])),
+                ]),
+            )])),
+        )]);
+        let mut registry = Registry::new();
+        let repairs = registry.read(&mixed);
+        assert_eq!(
+            repairs,
+            vec![Repair::NoNextId, Repair::NotACompound { index: 0 }]
+        );
+        assert!(registry.is_empty());
+        assert_eq!(registry.next_id(), FIRST_ANIMAL_ID);
+
+        // The same list with its counter: only the list rule is left, so the
+        // `NoNextId` above really came from the absent key and not from the
+        // non-compound element.
+        let mixed_with_counter = Compound::from([(
+            "animalManager".into(),
+            Tag::Compound(Compound::from([
+                ("nextID".into(), Tag::Int(9)),
+                ("animals".into(), Tag::List(vec![Tag::Int(1)])),
+            ])),
+        )]);
+        let mut registry = Registry::new();
+        assert_eq!(
+            registry.read(&mixed_with_counter),
+            vec![Repair::NotACompound { index: 0 }]
+        );
+        assert!(registry.is_empty());
+        assert_eq!(registry.next_id(), 9);
     }
 
     #[test]

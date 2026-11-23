@@ -154,6 +154,9 @@ pub struct Scene {
     pub glowing: bool,
     /// A player asked for help and the guard accepted (`canHelp`, `:643-657`).
     pub helping: bool,
+    /// `((EntityCitizen) worker).getThreatTable().removeCurrentTarget()` (`:319`):
+    /// the caller must drop the current entry of the carrier's table.
+    pub cleared_threat_target: bool,
     /// The patrol point the guard registered as reached (`:538`).
     pub patrol_reached: bool,
     /// `worker.setCanBeStuck(...)` / the rails flag of `onCombatEnter` (`:211-221`).
@@ -219,10 +222,22 @@ pub fn should_sleep(scene: &mut Scene) -> bool {
 }
 
 /// `sleep` (`:314-332`).
+///
+/// `if (worker.getLastHurtByMob() != null || (sleepTimer -= getTickRate()) < 0)`
+/// (`:316`): Java's `||` **short-circuits**, so a guard that was just hit leaves
+/// without the timer being decremented at all. Decrementing first (as the port did)
+/// burns a tick of the nap on the way out.
 pub fn sleep_on_duty(scene: &mut Scene) -> Option<GuardGoal> {
-    scene.memory.sleep_timer -= ENTITY_AI_TICKRATE as i32;
-    if scene.facts.last_hurt_by_mob || scene.memory.sleep_timer < 0 {
+    if scene.facts.last_hurt_by_mob {
         stop_sleeping(scene);
+        scene.cleared_threat_target = true;
+        scene.memory.target = None;
+        return Some(GuardGoal::NoTarget);
+    }
+    scene.memory.sleep_timer -= ENTITY_AI_TICKRATE as i32;
+    if scene.memory.sleep_timer < 0 {
+        stop_sleeping(scene);
+        scene.cleared_threat_target = true;
         scene.memory.target = None;
         return Some(GuardGoal::NoTarget);
     }
@@ -311,7 +326,10 @@ pub fn wake_up_guard(scene: &mut Scene) -> Option<GuardGoal> {
         None => return Some(GuardGoal::NoTarget),
     };
     if (sleeper.dist_sqr(scene.facts.at) as f64) > WAKE_REACH_SQUARED.v() {
-        scene.walked_to = Some((sleeper, 1));
+        // `walkToUnSafePos(sleepingCitizen.blockPosition())` (`:250`) is the
+        // one-argument overload: `AbstractEntityAIBasic.java:840-843` defaults the
+        // stop distance to **4**, not 1.
+        scene.walked_to = Some((sleeper, 4));
         return None;
     }
     scene.memory.sleeping_guard = None;
@@ -378,11 +396,16 @@ pub fn patrol(scene: &mut Scene) -> Option<GuardGoal> {
     }
     // `:535-539` — `currentPatrolPoint != null && (!isEntityBlockLoaded || walkToSafePos(...))` :
     // l'arrivee compte autant que le chunk decharge, et les deux appellent
-    // `setCurrentDelay(10)` puis `arrivedAtPatrolPoint(worker)`.
-    if scene.facts.patrol_point.is_some()
-        && (!scene.facts.patrol_loaded || scene.facts.arrived_at_patrol)
-    {
-        scene.patrol_reached = true;
+    // `setCurrentDelay(10)` puis `arrivedAtPatrolPoint(worker)`. Le `||` est
+    // court-circuitant : chunk decharge, `walkToSafePos` n'est meme pas appele.
+    if let Some(point) = scene.facts.patrol_point {
+        if !scene.facts.patrol_loaded || scene.facts.arrived_at_patrol {
+            scene.patrol_reached = true;
+        } else {
+            // `walkToSafePos(pos)` = `walkToPos(worker, pos, 4, true)`
+            // (`AbstractEntityAIBasic.java:830-833`).
+            scene.walked_to = Some((point, 4));
+        }
     }
     scene.memory.current_patrol_point = scene.facts.patrol_point;
     None
@@ -781,6 +804,11 @@ mod tests {
         hurt.memory.sleep_timer = 2000;
         hurt.facts.last_hurt_by_mob = true;
         assert_eq!(sleep_on_duty(&mut hurt), Some(GuardGoal::NoTarget));
+        assert_eq!(
+            hurt.memory.sleep_timer, 2000,
+            "`||` short-circuits: a hurt guard wakes without the timer moving (`:316`)"
+        );
+        assert!(hurt.cleared_threat_target, "`removeCurrentTarget()` (`:319`)");
     }
 
     #[test]
@@ -874,7 +902,7 @@ mod tests {
         assert_eq!(wake_up_guard(&mut scene), Some(GuardGoal::NoTarget));
         scene.memory.sleeping_guard = Some(Pos::new(10, 64, 0));
         assert_eq!(wake_up_guard(&mut scene), None);
-        assert_eq!(scene.walked_to, Some((Pos::new(10, 64, 0), 1)));
+        assert_eq!(scene.walked_to, Some((Pos::new(10, 64, 0), 4)));
         scene.memory.wake_timer = 31;
         assert_eq!(wake_up_guard(&mut scene), Some(GuardGoal::NoTarget));
     }
@@ -1013,6 +1041,24 @@ mod tests {
         assert_eq!(patrol(&mut scene), None);
         assert!(scene.patrol_reached);
         assert_eq!(scene.memory.current_patrol_point, Some(Pos::new(7, 64, 7)));
+        assert_eq!(
+            scene.walked_to, None,
+            "a chunk that is not loaded short-circuits before `walkToSafePos`"
+        );
+    }
+
+    #[test]
+    fn a_loaded_patrol_point_is_walked_to_with_the_default_four_block_stop() {
+        // `:535` calls `walkToSafePos(pos)`, i.e. `walkToPos(worker, pos, 4, true)`
+        // (`AbstractEntityAIBasic.java:830-833`); arrival is `walkToSafePos`
+        // answering true, not a second call.
+        let mut scene = guard();
+        scene.facts.patrol_point = Some(Pos::new(7, 64, 7));
+        scene.facts.patrol_loaded = true;
+        scene.facts.arrived_at_patrol = false;
+        assert_eq!(patrol(&mut scene), None);
+        assert_eq!(scene.walked_to, Some((Pos::new(7, 64, 7), 4)));
+        assert!(!scene.patrol_reached);
     }
 
     #[test]

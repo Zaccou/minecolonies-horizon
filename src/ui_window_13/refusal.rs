@@ -20,7 +20,8 @@ pub enum Refusal {
     /// Une page que [`super::quest_log::Page::ALL`] ne porte pas.
     UnknownPage,
     /// Un id de bouton que personne n'enregistre — dont `questLocator` sur la page
-    /// « terminees », ou `windowquestlog.xml:46-50` ne dessine pas le panneau.
+    /// « terminees », ou `windowquestlog.xml:46-50` ne dessine pas le panneau : c'est
+    /// ce que rend [`super::quest_log::Page::button`].
     UnknownButton,
     /// Ligne hors de la liste fraiche : `WindowSelectRequest.java:134` verifie
     /// `row >= 0 && row < requests.size()` et **sort sans rien rendre**.
@@ -28,11 +29,17 @@ pub enum Refusal {
     /// Ligne inexistante : le journal ne verifie **pas** l'indice
     /// (`WindowQuestLog.java:161`), donc `-1` leve.
     NoRow,
-    /// Modele de quete absent du registre client, dont Java lit le nom sans verifier
-    /// (`WindowQuestLogAvailableQuestModule.java:35-37`).
+    /// Modele de quete absent du registre client, dont Java lit le nom sans verifier —
+    /// les **deux** pages du registre font la meme chose
+    /// (`WindowQuestLogAvailableQuestModule.java:35-37`,
+    /// `WindowQuestLogInProgressQuestQuestModule.java:35-37`). « terminees » n'est pas
+    /// concerne : son nom vient de la `FinishedQuest` (`WindowQuestLogFinishedQuestModule.java:31`).
     UnknownTemplate,
-    /// Id de statistique qui ne se decoupe pas : `"a;"` et `"a;b'"` donnent un
-    /// tableau trop court, `"a';b"` un morceau vide (`WindowStatsModule.java:165-177`).
+    /// Id de statistique qui ne se decoupe pas. `"a;"` et `"a;b'"` donnent un tableau
+    /// d'un element la ou Java lit `[1]` ; `"a';b"` decoupe `split[1]`, un morceau
+    /// **sans** apostrophe, et lit donc `split2[1]` dans un tableau d'un element aussi
+    /// (`WindowStatsModule.java:165-177`). Trois tableaux trop courts, pas un morceau
+    /// vide.
     BrokenStatId,
     /// Cle d'intervalle inconnue : `INTERVAL.get` rend `null` et le `int` qui le
     /// deroule leve (`WindowStatsModule.java:110`, `:157`).

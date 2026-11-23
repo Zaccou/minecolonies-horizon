@@ -23,6 +23,18 @@
 //! wrote them unconditionally would deliver 146 tables that differ from these in
 //! a way no reader would notice.
 //!
+//! # The 26.3 spelling of a condition and of a function
+//!
+//! Java's datagen writes a `conditions` **list** of `{"condition": kind}` objects
+//! and a `functions` list of `{"function": kind}` ones; 26.3 reads a single
+//! `condition` **object** whose kind is `type`, and the functions under
+//! `modifier`, each also dispatched on `type`
+//! (`crates/horizon-port-pack/src/carry.rs:472-487` and `:580-591`, the engine's
+//! own converter, and the template `cargo-horizon-mod/template/content/loot.json`).
+//! A nested `minecraft:loot_table` entry names its target in `value`, not `name`
+//! (`horizon-items/src/items.rs:2318`). This module writes that spelling, and
+//! `LOOT_CONVERSION.md` records the conversion of the 146 delivered tables.
+//!
 //! # What a block drops, in the order Java decides it
 //!
 //! 1. **no table at all** — the decoration controller and the two graves: no
@@ -74,7 +86,10 @@ pub type Grant = (&'static str, u32, i32, Count);
 pub struct Pool {
     pub rolls: Json,
     pub bonus: Json,
+    /// Serialised as the single `condition` object of the pool (26.3), not as a
+    /// `conditions` list.
     pub conditions: Vec<Json>,
+    /// Serialised as the pool's `modifier` list (26.3), not as `functions`.
     pub functions: Vec<Json>,
     pub entries: Vec<Json>,
 }
@@ -135,13 +150,28 @@ impl Pool {
             ("entries", arr(self.entries.clone())),
             ("rolls", self.rolls.clone()),
         ];
-        if !self.conditions.is_empty() {
-            pairs.push(("conditions", arr(self.conditions.clone())));
+        // 26.3 reads **one** `condition` object on a pool, never a list
+        // (`horizon-items/src/items.rs:2173-2184`); a second condition is folded
+        // into `minecraft:all_of`, as the engine's own converter does
+        // (`horizon-port-pack/src/carry.rs:472-479`).
+        if let Some(condition) = one_condition(&self.conditions) {
+            pairs.push(("condition", condition));
         }
+        // The functions live under `modifier` (`items.rs:1902-1903`, `:2207`).
         if !self.functions.is_empty() {
-            pairs.push(("functions", arr(self.functions.clone())));
+            pairs.push(("modifier", arr(self.functions.clone())));
         }
         obj(pairs)
+    }
+}
+
+/// A condition list as the single object the engine reads: the only element, or
+/// a `minecraft:all_of` when a rule added more than one.
+fn one_condition(list: &[Json]) -> Option<Json> {
+    match list {
+        [] => None,
+        [only] => Some(only.clone()),
+        many => Some(all_of(many.to_vec())),
     }
 }
 
@@ -194,10 +224,13 @@ pub fn item_or_empty(name: &str) -> Json {
 }
 
 /// A `minecraft:loot_table` entry, which rolls another table.
+///
+/// 26.3 reads the target from `value`, not `name` — `items.rs:2318` does
+/// `match &entry["value"]`, and `horizon-world/src/loot.rs:2154` the same.
 pub fn table_ref(name: &str) -> Json {
     obj(vec![
         ("type", s("minecraft:loot_table")),
-        ("name", s(name)),
+        ("value", s(name)),
     ])
 }
 
@@ -218,14 +251,24 @@ pub fn quality(mut entry: Json, value: i32) -> Json {
 }
 
 /// `when(condition)` on an **entry**: this one entry is skipped, the pool is not.
+///
+/// The engine reads a single `condition` object per entry (`items.rs:2173-2184`),
+/// so a second call is folded into a `minecraft:all_of` — the same answer the
+/// engine's converter gives a two-element `conditions` list
+/// (`horizon-port-pack/src/carry.rs:472-479`). Measured: no delivered table has
+/// two, so every entry carries the plain object today.
 pub fn when(mut entry: Json, condition: Json) -> Json {
-    super::json::push(&mut entry, "conditions", condition);
+    let merged = match entry.get("condition").cloned() {
+        None => condition,
+        Some(previous) => all_of(vec![previous, condition]),
+    };
+    super::json::set(&mut entry, "condition", merged);
     entry
 }
 
-/// `apply(function)` on an **entry**.
+/// `apply(function)` on an **entry**, under the 26.3 key `modifier`.
 pub fn apply(mut entry: Json, function: Json) -> Json {
-    super::json::push(&mut entry, "functions", function);
+    super::json::push(&mut entry, "modifier", function);
     entry
 }
 
@@ -235,7 +278,7 @@ pub fn counted(mut entry: Json, count: Count) -> Json {
         obj(vec![
             ("add", Json::Bool(false)),
             ("count", provider),
-            ("function", s("minecraft:set_count")),
+            ("type", s("minecraft:set_count")),
         ])
     };
     match count {
@@ -251,7 +294,7 @@ pub fn counted(mut entry: Json, count: Count) -> Json {
                 entry,
                 obj(vec![
                     ("count", uniform(1.0, 32.0)),
-                    ("function", s("minecraft:looting_enchant")),
+                    ("type", s("minecraft:looting_enchant")),
                 ]),
             )
         }
@@ -269,31 +312,27 @@ pub fn grant(row: &Grant) -> Json {
 
 /// `ExplosionCondition.survivesExplosion()`.
 pub fn survives_explosion() -> Json {
-    obj(vec![("condition", s("minecraft:survives_explosion"))])
+    obj(vec![("type", s("minecraft:survives_explosion"))])
 }
 
 /// `ModLootConditions.HAS_SILK_TOUCH`.
+///
+/// The shape is the engine's, not the 1.20.1 one: `match_tool` reads
+/// `predicate.items` and `predicate.predicates."minecraft:enchantments"`
+/// (`crates/horizon-items/src/items.rs:2091-2123`) and ignores a bare
+/// `predicate.enchantments`, so the old form was true whenever the player held
+/// any item at all — the composted dirt dropped itself instead of dirt.
+/// `tool/can_silk_touch` is the named condition the engine answers with the real
+/// enchantment level (`items.rs:2062`).
 pub fn silk_touch() -> Json {
-    obj(vec![
-        ("condition", s("minecraft:match_tool")),
-        (
-            "predicate",
-            obj(vec![(
-                "enchantments",
-                arr(vec![obj(vec![
-                    ("enchantment", s("minecraft:silk_touch")),
-                    ("levels", obj(vec![("min", i(1))])),
-                ])]),
-            )]),
-        ),
-    ])
+    obj(vec![("type", s("minecraft:tool/can_silk_touch"))])
 }
 
 /// `LootItemBlockStatePropertyCondition…hasProperty(CropBlock.AGE, 6)`.
 pub fn age_six(crop: &str) -> Json {
     obj(vec![
+        ("type", s("minecraft:block_state_property")),
         ("block", s(&own(crop))),
-        ("condition", s("minecraft:block_state_property")),
         ("properties", obj(vec![("age", s("6"))])),
     ])
 }
@@ -301,12 +340,9 @@ pub fn age_six(crop: &str) -> Json {
 /// `ApplyBonusCount.addBonusBinomialDistributionCount(BLOCK_FORTUNE, p, extra)`.
 pub fn fortune_binomial(probability: f64, extra: u32) -> Json {
     obj(vec![
+        ("type", s("minecraft:apply_bonus")),
         ("enchantment", s("minecraft:fortune")),
         ("formula", s("minecraft:binomial_with_bonus_count")),
-        (
-            "function",
-            s("minecraft:apply_bonus"),
-        ),
         (
             "parameters",
             obj(vec![("extra", i(extra as i64)), ("probability", f(probability))]),
@@ -317,23 +353,29 @@ pub fn fortune_binomial(probability: f64, extra: u32) -> Json {
 /// `LootItemRandomChanceCondition.randomChance(p)`.
 pub fn random_chance(chance: f64) -> Json {
     obj(vec![
+        ("type", s("minecraft:random_chance")),
         ("chance", f(chance)),
-        ("condition", s("minecraft:random_chance")),
     ])
 }
 
 /// `CopyNameFunction.copyName(BLOCK_ENTITY)`.
+///
+/// Kept under its 1.20.1 name: 26.3 has no arm for it in the engine
+/// (`items.rs:2352` onward, `loot.rs:1475-1955`), so this function is a no-op
+/// whatever the key is — see `LOOT_CONVERSION.md` §5.
 pub fn copy_name() -> Json {
     obj(vec![
-        ("function", s("minecraft:copy_name")),
+        ("type", s("minecraft:copy_name")),
         ("source", s("block_entity")),
     ])
 }
 
 /// `SetNbtFunction.setTag(tag)`.
+///
+/// Same remark as [`copy_name`]: no engine arm, so it stays a no-op.
 pub fn set_nbt(tag: &str) -> Json {
     obj(vec![
-        ("function", s("minecraft:set_nbt")),
+        ("type", s("minecraft:set_nbt")),
         ("tag", s(tag)),
     ])
 }
@@ -341,7 +383,7 @@ pub fn set_nbt(tag: &str) -> Json {
 /// `SetNameFunction.setName(Component.translatable(key, with))`.
 pub fn set_name(key: &str, with: &str) -> Json {
     obj(vec![
-        ("function", s("minecraft:set_name")),
+        ("type", s("minecraft:set_name")),
         (
             "name",
             obj(vec![
@@ -357,6 +399,15 @@ pub fn alternatives(children: Vec<Json>) -> Json {
     obj(vec![
         ("type", s("minecraft:alternatives")),
         ("children", arr(children)),
+    ])
+}
+
+/// The condition 26.3 writes for several conditions in one place —
+/// `horizon-port-pack/src/carry.rs:478` (`"minecraft:all_of"` + `terms`).
+pub fn all_of(terms: Vec<Json>) -> Json {
+    obj(vec![
+        ("type", s("minecraft:all_of")),
+        ("terms", arr(terms)),
     ])
 }
 
@@ -564,17 +615,17 @@ pub fn lucky_ore_tables() -> Vec<File> {
 /// The nine fishing tables (`DefaultFishermanLootProvider.java:73-135`).
 pub fn fisherman_tables() -> Vec<File> {
     let any_of = obj(vec![
-        ("condition", s("minecraft:any_of")),
+        ("type", s("minecraft:any_of")),
         (
             "terms",
             arr(vec![
                 obj(vec![
-                    ("condition", s("minecolonies:entity_in_biome_tag")),
                     ("tag", s("minecraft:is_ocean")),
+                    ("type", s("minecolonies:entity_in_biome_tag")),
                 ]),
                 obj(vec![
-                    ("condition", s("minecolonies:research_unlocked")),
                     ("id", s("minecolonies:effects/fishingtreasure")),
+                    ("type", s("minecolonies:research_unlocked")),
                 ]),
             ]),
         ),
@@ -1127,7 +1178,6 @@ pub fn vanilla_banner_tables() -> Vec<File> {
                 .add(item(&vanilla(&format!("{colour}_banner"))))
                 .apply(copy_name())
                 .apply(obj(vec![
-                    ("function", s("minecraft:copy_nbt")),
                     (
                         "ops",
                         arr(["Patterns", "id"]
@@ -1142,6 +1192,7 @@ pub fn vanilla_banner_tables() -> Vec<File> {
                             .collect()),
                     ),
                     ("source", s("block_entity")),
+                    ("type", s("minecraft:copy_nbt")),
                 ]))
                 .when(survives_explosion());
             files.push(table(
@@ -1209,7 +1260,7 @@ mod tests {
             "minecolonies/loot_table/blocks/bell_pepper.json",
         );
         let table = delivered("minecolonies/loot_table/blocks/bell_pepper.json");
-        let bonus = &table["pools"][0]["entries"][0]["children"][0]["functions"][0];
+        let bonus = &table["pools"][0]["entries"][0]["children"][0]["modifier"][0];
         assert_eq!(bonus["parameters"]["probability"], f(0.5714286));
         assert_eq!(bonus["parameters"]["extra"], i(3));
     }
@@ -1247,7 +1298,7 @@ mod tests {
         matches_delivered(&pack, "minecolonies/loot_table/chests/supplyship.json");
         let camp = pack.get("minecolonies/loot_table/chests/supplycamp.json").unwrap();
         assert_eq!(
-            camp["pools"][0]["entries"][1]["functions"][0]["count"],
+            camp["pools"][0]["entries"][1]["modifier"][0]["count"],
             f(4.0),
             "four scrolls, and the count is a float"
         );
@@ -1415,7 +1466,7 @@ mod tests {
         assert!(blocks(five) > blocks(one), "level 5 rolls more");
         assert_eq!(one["pools"][1]["entries"][0]["name"], s("minecolonies:adventure_token"));
         assert_eq!(
-            one["pools"][1]["entries"][0]["functions"][0]["tag"],
+            one["pools"][1]["entries"][0]["modifier"][0]["tag"],
             s("{damage-done:5,entity-type:\"minecraft:zombified_piglin\",xp-dropped:5}")
         );
     }
@@ -1446,10 +1497,10 @@ mod tests {
         let black = &files[0];
         assert_eq!(black.path, "minecraft/loot_table/blocks/black_banner.json");
         let pool = &black.json["pools"][0];
-        assert_eq!(pool["conditions"][0]["condition"], s("minecraft:survives_explosion"));
-        assert_eq!(pool["functions"][1]["function"], s("minecraft:copy_nbt"));
+        assert_eq!(pool["condition"]["type"], s("minecraft:survives_explosion"));
+        assert_eq!(pool["modifier"][1]["type"], s("minecraft:copy_nbt"));
         assert_eq!(
-            pool["functions"][1]["ops"][0]["target"],
+            pool["modifier"][1]["ops"][0]["target"],
             s("BlockEntityTag.Patterns")
         );
         // A wall banner has no item of its own: its table keeps the wall id but
@@ -1500,8 +1551,10 @@ mod tests {
     fn collect_unknown(value: &Json, unknown: &mut Vec<String>) {
         match value {
             Json::Object(map) => {
-                // A nested table's `name` is a table id (`NestedLootTable`), not an
-                // item: `fisherman/junk` is one of the three the fishing root rolls.
+                // A nested table's target is a table id (`NestedLootTable`), not
+                // an item, and in 26.3 it lives in `value`, not `name`:
+                // `fisherman/junk` is one of the three the fishing root rolls. The
+                // `name` case is kept for a table written the 1.20.1 way.
                 let is_table_reference =
                     map.get("type").and_then(|kind| kind.as_str()) == Some("minecraft:loot_table");
                 if !is_table_reference {

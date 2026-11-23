@@ -22,10 +22,10 @@
 //!
 //! **`decide` is the whole job.** Sixteen branches, in Java's order, each of which is a
 //! named refusal here ([`WorkRefusal`]) instead of a bare `return getState()`: travelling
-//! or away, then the crafting half, then food, then the recipe's inputs, then the portal,
-//! then the five tools, then the recipe itself, then the trip counter, then the walk to
-//! the hut, then the inventory, then `checkForItems`, then the trip. [`decide`] is that
-//! list and nothing else.
+//! or away, then the crafting half's own answer, then food, then the recipe's inputs,
+//! then the portal, then the five tools, then the recipe itself, then the trip counter,
+//! then the walk to the hut, then the inventory, then `checkForItems`, then the trip.
+//! [`decide`] is that list and nothing else.
 //!
 //! **The fight is not a state.** `stayInNether`'s per-round loop (`:409-474`) needs a
 //! `LivingEntity`, a `DamageSource` and two `worker.getRandom().nextBoolean()` per round;
@@ -46,7 +46,9 @@ use crate::ai::state::{Machine, WorkerState};
 use crate::ai::worker::JobStatus;
 use crate::jobs::tool::ToolKind;
 
-use super::facts::{CraftCheck, CraftedResult, NetherFacts, ProcessedItem, SwordDamage, WorkMemory};
+use super::facts::{
+    CraftCheck, CraftedResult, CrafterState, NetherFacts, ProcessedItem, SwordDamage, WorkMemory,
+};
 use super::state::{WorkRefusal, WorkState};
 use super::{add_target, at_hut, work_action, work_action_trade, Decision};
 
@@ -82,8 +84,9 @@ pub const DELAY_TRIP_NOT_READY: u32 = 120;
 /// of the hut's menu.
 pub const FOOD_STOCK: u32 = 16;
 
-/// `BuildingNetherWorker.MAX_PER_PERIOD` (`:61`): one trip a day, until a research says
-/// otherwise (`:258-262`).
+/// `BuildingNetherWorker.MAX_PER_PERIOD` (`:61`): one trip a period, and
+/// `getMaxPerPeriod()` (`:257-260`) returns that constant as it stands — the comment
+/// about a research modifying it is a promise the code does not keep.
 pub const MAX_PER_PERIOD: u32 = 1;
 
 /// `EnchantmentHelper.getDamageBonus(sword, mob.getMobType()) / 2.5` (`:432`).
@@ -124,6 +127,19 @@ pub const AVERAGE_SATURATION: f64 = 10.0;
 /// `min_building`…`max_building`". The armour levels are
 /// `EquipmentLevelConstants.ARMOR_LEVEL_*` (`:32-62`) and the ranges
 /// `GuardConstants.*_BUILDING_LEVEL_RANGE` (`:199-203`).
+///
+/// **What one entry stands for.** Java's `buildGearForLevel` adds **four** `GuardGear`s
+/// per call — boots, chestplate, helmet, leggings (`GuardGearBuilder.java:38-41`) — all
+/// with the same two armour levels and the same building range, so a tier is one entry
+/// here and the four slots are the `equipArmor` half of the rule
+/// (`EntityAIWorkNether.java:779-785`).
+///
+/// **What is dropped.** The third argument of `buildGearForLevel` is a *citizen* level
+/// range: every call passes `LEATHER_BUILDING_LEVEL_RANGE`, which is `(0, 99)`
+/// (`GuardConstants.java:199`). It lands in `GuardGear.minLevelRequired` /
+/// `maxLevelRequired`, which this AI never reads — `GuardGear.test` compares item levels
+/// (`GuardGear.java:149-156`) and `checkAndRequestArmor` compares building levels
+/// (`:850-853`) — so it is not carried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArmorTier {
     /// `minArmorLevel` (`:110-114`).
@@ -246,10 +262,13 @@ pub fn decide(facts: &WorldFacts, nether: &NetherFacts, memory: &mut WorkMemory)
     // :199 — `job.setInNether(false)`; already false here, kept as the write Java makes.
     memory.nether.in_nether = false;
 
-    // :201-206 — the crafting parent's answer, when it is neither `IDLE` nor
-    // `START_WORKING`. That state is `src/crafting`'s and this port does not name it.
-    if nether.crafter_busy {
-        return Decision::refuse(WorkRefusal::CraftingHalfOwnsIt);
+    // :201-206 — the crafting parent's answer. `IDLE` and `START_WORKING` fall through
+    // to the rules below; `INVENTORY_FULL` is returned as Java returns it (`:205`), and
+    // the two crafting states this port cannot name stop here.
+    match nether.crafter_state {
+        CrafterState::FallsThrough => {}
+        CrafterState::Base(state) => return Decision::go(Base(state)),
+        CrafterState::Crafting => return Decision::refuse(WorkRefusal::CraftingHalfOwnsIt),
     }
 
     // :210 — `checkAndRequestArmor()`: no return value, only requests. The gear table is
@@ -295,7 +314,13 @@ pub fn decide(facts: &WorldFacts, nether: &NetherFacts, memory: &mut WorkMemory)
         {
             return Decision::go(WorkState::NetherClosePortal); // :269-276
         }
-        return Decision::refuse(WorkRefusal::NoRecipe); // :278
+        // :278 — `return getState()` in both cases; when the recipe was just found the
+        // trip is merely postponed one tick, so only a real absence is a refusal.
+        return if memory.nether.recipe_set {
+            Decision::stay()
+        } else {
+            Decision::refuse(WorkRefusal::NoRecipe)
+        };
     }
 
     // :282-287 — the hut's trip budget.
@@ -378,13 +403,18 @@ pub fn leave_for_nether(
 /// **What the caller does.** For each [`CraftedResult::Adventure`] with a fight it runs
 /// the round loop (`:409-474`) and rolls the mob's loot table (`:494-500`), then writes
 /// the result into the token's [`loot`](super::facts::AdventureToken::loot) — which is
-/// why a death is reported by `worker_dead` *after* the fight. For every processed item
-/// it moves the stack and hands out [`XP_PER_LOOT`] (`:573-581`).
+/// why a death is reported by `worker_dead` *after* the fight. For a block item it rolls
+/// the block's loot table **once per mined item** and puts each roll in
+/// [`loot`](super::facts::CraftedResult::Block), which this function repeats `count`
+/// times, as Java's loop does (`:525-531`). For every processed item it moves the stack
+/// and hands out [`XP_PER_LOOT`] (`:573-581`).
 pub fn stay_in_nether(nether: &NetherFacts, memory: &mut WorkMemory) -> Decision {
     use WorkState::Base;
     if !memory.nether.crafted.is_empty() {
         let crafted = core::mem::take(&mut memory.nether.crafted);
-        let mut delay = 0;
+        // `:561` — `setDelay(itemDelay)` is inside the per-stack branch, so a queue of
+        // adventure tokens alone sets no delay at all; the last stack that set one wins.
+        let mut delay: Option<u32> = None;
         for result in crafted {
             match result {
                 // :384-512 — an adventure token.
@@ -399,29 +429,47 @@ pub fn stay_in_nether(nether: &NetherFacts, memory: &mut WorkMemory) -> Decision
                         // :494-500 — the loot the caller rolled for this mob.
                         memory.nether.processed.extend(token.loot);
                     }
-                    // :507-510 — `TAG_XP_DROPPED`: an xp grant, no queue, no delay.
+                    // :507-510 — `TAG_XP_DROPPED`: an xp grant the caller makes
+                    // (`CitizenItemUtils.applyMending`), no queue, no delay.
                 }
+                // :513 — `else if (!currStack.isEmpty())`: an empty stack takes neither
+                // branch, so it sets no delay at all and puts nothing in the queue.
+                CraftedResult::Block { count: 0, .. } | CraftedResult::Plain { count: 0 } => {}
                 // :516-553 — a block item, mined once per item when a tiered tool exists.
-                CraftedResult::Block { count, has_tool } => {
+                CraftedResult::Block {
+                    count,
+                    has_tool,
+                    loot,
+                } => {
                     if has_tool {
+                        // :525-531 — the loot table is rolled **inside** the loop that
+                        // mines the `count` items, and each roll is added: a stack of
+                        // three blocks adds its loot three times. `loot` is what the
+                        // caller rolled for **one** mining.
+                        //
+                        // What is not modelled: the loop also stops early if the tool
+                        // breaks and no spare is found (`:525`, `:535-539`) — tool
+                        // durability is not a fact this module carries, so `count`
+                        // iterations is the assumption and the delay assumes it too.
                         for _ in 0..count {
-                            memory.nether.processed.push(ProcessedItem { count: 1 });
+                            memory.nether.processed.extend(loot.iter().copied());
                         }
-                        delay = TICK_DELAY * count.max(1); // :543
+                        delay = Some(TICK_DELAY * count); // :543
                     } else {
                         // :549-553 — no tool, one tick of work, nothing mined.
-                        delay = TICK_DELAY;
+                        delay = Some(TICK_DELAY);
                     }
                 }
                 // :555-560 — anything else copied straight over.
                 CraftedResult::Plain { count } => {
                     memory.nether.processed.push(ProcessedItem { count });
-                    delay = TICK_DELAY * count.max(1); // :559
+                    delay = Some(TICK_DELAY * count); // :559
                 }
             }
         }
-        // :561 — inside the loop, so the last stack's cost is the one that stands.
-        memory.base.delay = delay as i32;
+        if let Some(delay) = delay {
+            memory.base.delay = delay as i32;
+        }
         return Decision::stay(); // :564-565
     }
 
@@ -504,9 +552,23 @@ pub fn close_portal(nether: &NetherFacts, memory: &mut WorkMemory) -> Decision {
 }
 
 /// `walkToWorkPos(portal)`'s answer: the worker stands within `WOKR_IN_BUILDING_DIST`
-/// of the portal (`AbstractEntityAIBasic.java:800-808`).
+/// of the portal, inclusive (`AbstractEntityAIBasic.java:800-808` over
+/// `EntityNavigationUtils.java:25`, `:72`).
 fn arrived(nether: &NetherFacts, target: crate::ai::facts::Pos) -> bool {
-    nether.at.is_living_at_site(target, crate::ai::worker::WOKR_IN_BUILDING_DIST)
+    super::at_work_pos(nether.at, target)
+}
+
+/// `canBeInterrupted()` as `EntityAIWorkNether` overrides it (`:164-167`):
+/// `!worker.isInvisible()`.
+///
+/// The state flag of `AIWorkerState` is not the whole answer for this trade: Java
+/// replaces the base `getState().isOkayToEat()` (`AbstractAISkeleton.java:126-131`) with
+/// the citizen's visibility, and `inventoryNeedsDump` reads it
+/// (`AbstractEntityAIBasic.java:411`). An invisible citizen is one the colony respawned
+/// away from home (`core/colony/CitizenData.java:980`); `returnFromNether` makes it
+/// visible again (`:645`).
+pub fn can_be_interrupted(nether: &NetherFacts) -> bool {
+    !nether.worker_invisible // :167
 }
 
 /// The ores `xpOnDrop` tells apart (`:599-626`), and the bounds it draws between.
@@ -765,7 +827,7 @@ mod tests {
         // (`:238-244` comes before `:248-258`).
         let cases: Vec<(fn(&mut NetherFacts), WorkRefusal)> = vec![
             (
-                |facts| facts.crafter_busy = true,
+                |facts| facts.crafter_state = CrafterState::Crafting,
                 WorkRefusal::CraftingHalfOwnsIt,
             ),
             (
@@ -967,13 +1029,28 @@ mod tests {
     fn one_block_item_costs_ticks_and_one_without_a_tool_costs_one() {
         // `:543` — `itemDelay += TICK_DELAY` per mined item; `:552` — no tiered tool
         // means one delay and nothing mined; `:559` — a plain item costs its count.
+        // `:525-531` — the loot table is rolled **inside** the loop over the count, so a
+        // stack of three blocks puts its loot in the queue three times; the list the
+        // caller supplies is one mining's roll.
         for (result, processed, delay) in [
             (
-                CraftedResult::Block { count: 3, has_tool: true },
+                CraftedResult::Block {
+                    count: 3,
+                    has_tool: true,
+                    loot: vec![ProcessedItem { count: 2 }],
+                },
                 3,
                 TICK_DELAY * 3,
             ),
-            (CraftedResult::Block { count: 3, has_tool: false }, 0, TICK_DELAY),
+            (
+                CraftedResult::Block {
+                    count: 3,
+                    has_tool: false,
+                    loot: Vec::new(),
+                },
+                0,
+                TICK_DELAY,
+            ),
             (CraftedResult::Plain { count: 2 }, 1, TICK_DELAY * 2),
         ] {
             let label = format!("{result:?}");
@@ -984,6 +1061,42 @@ mod tests {
             assert_eq!(decision.next, None, "getState() while the queue drains");
             assert_eq!(memory.base.delay, delay as i32, "{label}");
             assert_eq!(memory.nether.processed.len(), processed, "{label}");
+            assert!(memory.nether.crafted.is_empty(), "{label} was consumed");
+        }
+        // A queue of adventure tokens only sets **no** delay at all: Java's
+        // `setDelay(itemDelay)` sits in the non-token branch (`:513-562`), not after the
+        // loop, so the previous value stands.
+        let mut memory = WorkMemory::default();
+        memory.base.delay = 17;
+        memory.nether.crafted.push(CraftedResult::Adventure(
+            AdventureToken::default(),
+        ));
+        let _ = stay_in_nether(&NetherFacts::default(), &mut memory);
+        assert_eq!(memory.base.delay, 17, "the token branch sets no delay");
+    }
+
+    #[test]
+    fn an_empty_crafted_stack_sets_no_delay_and_drops_nothing() {
+        // `:513` — `else if (!currStack.isEmpty())`: an empty stack takes neither the
+        // block branch nor the plain one, so it sets no delay (the previous value stands,
+        // as for an adventure token) and puts nothing in the processed queue. A `count`
+        // of zero is exactly an empty `ItemStack`.
+        for result in [
+            CraftedResult::Block {
+                count: 0,
+                has_tool: true,
+                loot: vec![ProcessedItem { count: 2 }],
+            },
+            CraftedResult::Plain { count: 0 },
+        ] {
+            let label = format!("{result:?}");
+            let mut memory = WorkMemory::default();
+            memory.base.delay = 17;
+            memory.nether.crafted.push(result);
+            let decision = stay_in_nether(&NetherFacts::default(), &mut memory);
+            assert_eq!(decision.next, None, "{label}");
+            assert_eq!(memory.base.delay, 17, "{label} must not call setDelay");
+            assert!(memory.nether.processed.is_empty(), "{label}");
             assert!(memory.nether.crafted.is_empty(), "{label} was consumed");
         }
     }
@@ -1327,15 +1440,68 @@ mod tests {
     }
 
     #[test]
-    fn at_hut_is_the_same_seven_blocks_as_walk_to_building() {
-        // `AbstractEntityAIBasic.java:757-766` over
-        // `EntityNavigationUtils.WOKR_IN_BUILDING_DIST = 7`.
+    fn at_hut_is_the_same_four_blocks_as_walk_to_building() {
+        // `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) delegates to
+        // `EntityNavigationUtils.walkToBuilding` (`:115-124`), which passes
+        // `BUILDING_REACH_DIST` = 4 (`:20`), and arrival is `dist <= reach` (`:72`) —
+        // four blocks away is at the hut, five is not. This is **not** the seven of
+        // `walkToWorkPos` (`:25`), which is the portal's and the hive's rule.
         let mut facts = WorldFacts::new();
         facts.building.position = Pos::new(0, 64, 0);
         assert!(at_hut(&facts));
-        facts.worker.at = Pos::new(6, 64, 0);
-        assert!(at_hut(&facts), "six is inside seven");
-        facts.worker.at = Pos::new(7, 64, 0);
-        assert!(!at_hut(&facts), "seven is not strictly inside");
+        facts.worker.at = Pos::new(3, 64, 0);
+        assert!(at_hut(&facts), "three is inside four");
+        facts.worker.at = Pos::new(4, 64, 0);
+        assert!(at_hut(&facts), "four is the last block that counts");
+        facts.worker.at = Pos::new(5, 64, 0);
+        assert!(!at_hut(&facts), "five is outside");
+        // And the work position keeps its own seven, inclusive.
+        assert!(super::super::at_work_pos(
+            Pos::new(0, 64, 0),
+            Pos::new(7, 64, 0)
+        ));
+        assert!(!super::super::at_work_pos(
+            Pos::new(0, 64, 0),
+            Pos::new(8, 64, 0)
+        ));
+    }
+
+    #[test]
+    fn the_crafting_halfs_own_state_is_returned_untouched() {
+        // `:201-206` — `if (crafterState != IDLE && crafterState != START_WORKING)
+        // return crafterState;`. `INVENTORY_FULL` is one of the answers
+        // (`AbstractEntityAICrafting.java:308`) and the port goes there instead of
+        // staying put.
+        let mut scene = new_scene();
+        with_portal(&mut scene);
+        scene.memory.nether.recipe_set = true;
+        nether(&mut scene).crafter_state =
+            CrafterState::Base(crate::ai::state::WorkerState::InventoryFull);
+        let facts = scene.nether().unwrap().clone();
+        let decision = decide(&scene.facts, &facts, &mut scene.memory);
+        assert_eq!(
+            decision.next,
+            Some(WorkState::Base(WorkerState::InventoryFull))
+        );
+
+        // `IDLE` and `START_WORKING` fall through, so the same facts with
+        // `FallsThrough` reach `NETHER_LEAVE`.
+        let mut scene = new_scene();
+        with_portal(&mut scene);
+        scene.memory.nether.recipe_set = true;
+        let facts = scene.nether().unwrap().clone();
+        let decision = decide(&scene.facts, &facts, &mut scene.memory);
+        assert_eq!(decision.next, Some(WorkState::NetherLeave));
+    }
+
+    #[test]
+    fn an_invisible_miner_cannot_be_interrupted() {
+        // `canBeInterrupted()` is overridden to `!worker.isInvisible()`
+        // (`EntityAIWorkNether.java:164-167`) and `inventoryNeedsDump` reads it
+        // (`AbstractEntityAIBasic.java:411`).
+        let mut nether = NetherFacts::default();
+        assert!(can_be_interrupted(&nether));
+        nether.worker_invisible = true;
+        assert!(!can_be_interrupted(&nether));
     }
 }

@@ -101,11 +101,13 @@ pub struct Template {
 impl Template {
     /// `loadDataFromJson(questId, jsonObject)` (`:122-243`).
     ///
-    /// The order of the reads is Java's, because the second one that can fail
-    /// changes nothing about the first: triggers (`:126-139`), objectives
-    /// (`:142-154`), the three optional numbers (`:156-180`), the name (`:182`),
-    /// rewards (`:185-197`) and parents (`:200-210`), then the order expression,
-    /// which needs the trigger count (`:212`).
+    /// The order of the reads is Java's, because it decides which refusal a file
+    /// with several mistakes gets: triggers (`:126-139`), objectives
+    /// (`:142-154`), the `triggerOrder` string (`:156-160`), the two optional
+    /// numbers (`:162-180`), the name (`:182`), rewards (`:185-197`) and parents
+    /// (`:199-210`). The order *expression* is parsed last, because
+    /// `parseTriggerOrder` is the constructor's last argument and needs the
+    /// trigger count (`:212`).
     pub fn from_json(id: Identifier, value: &Value) -> Result<Template, Refusal> {
         let map = json::object(value, &id.to_string())?;
         let at = id.to_string();
@@ -126,6 +128,20 @@ impl Template {
             )?);
         }
 
+        let order_text = match map.get(KEY_TRIGGER_ORDER) {
+            Some(_) => json::text(map, &at, KEY_TRIGGER_ORDER)?,
+            None => "",
+        };
+        let max_occurrences = match map.get(KEY_MAX_OCCURRENCES) {
+            Some(_) => json::integer(map, &at, KEY_MAX_OCCURRENCES)?,
+            None => DEFAULT_MAX_OCCURRENCES,
+        };
+        let timeout = match map.get(KEY_TIMEOUT) {
+            Some(_) => json::integer(map, &at, KEY_TIMEOUT)?,
+            None => DEFAULT_TIMEOUT,
+        };
+        let name = json::text(map, &at, KEY_NAME)?.to_owned();
+
         let mut rewards = Vec::new();
         for (index, reward) in json::array(map, &at, KEY_REWARDS)?.iter().enumerate() {
             rewards.push(Reward::from_json(
@@ -142,19 +158,6 @@ impl Template {
             )?);
         }
 
-        let name = json::text(map, &at, KEY_NAME)?.to_owned();
-        let max_occurrences = match map.get(KEY_MAX_OCCURRENCES) {
-            Some(_) => json::integer(map, &at, KEY_MAX_OCCURRENCES)?,
-            None => DEFAULT_MAX_OCCURRENCES,
-        };
-        let timeout = match map.get(KEY_TIMEOUT) {
-            Some(_) => json::integer(map, &at, KEY_TIMEOUT)?,
-            None => DEFAULT_TIMEOUT,
-        };
-        let order_text = match map.get(KEY_TRIGGER_ORDER) {
-            Some(_) => json::text(map, &at, KEY_TRIGGER_ORDER)?,
-            None => "",
-        };
         let order = Order::parse(order_text, triggers.len())?;
 
         Ok(Template {

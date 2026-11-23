@@ -2,12 +2,14 @@
 //! and the one entry a toggle-off also forgets.
 //!
 //! Java reference: `core/debug/DebugPlayerManager.java` (70 lines) — three static
-//! methods over two statics — and its five callers:
-//! `EntityCitizen.java:407` (the path renderer),
+//! methods over two statics — and its six call sites, of which two write:
+//! `CommandToggleDebug.java:38` (the command, `toggle`) and
+//! `DebugEnableMessage.java:54` (the client's own reply, `set`). The other four
+//! only read `hasDebugEnabled`: `EntityCitizen.java:407` (the path renderer),
 //! `AbstractWindowCitizen.java:61` (the debug tab),
 //! `QueryCitizenAIHistoryMessage.java:54` and
-//! `DebugEnablePathfindingMessage.java:59` (two server-side messages that only
-//! answer a debug-enabled player), and `CommandToggleDebug.java:38`, the command.
+//! `DebugEnablePathfindingMessage.java:59` (two server-side messages that answer
+//! nothing to a player without it).
 //!
 //! **One rule makes this class stranger than it looks: the flag is an `or`.**
 //! `hasDebugEnabled` is `!FMLEnvironment.production || debugPlayers.contains(uuid)`
@@ -27,16 +29,20 @@
 //!   reachable (`DebugEnableMessage.java:54` calls `set`, the command calls
 //!   `toggle`), and is a test below.
 //!
-//! **The tracking map has no writer in the shipped source.** `trackingMap` is
-//! declared once (`PathfindingUtils.java:51`,
-//! `static final Map<UUID, UUID> trackingMap = new ConcurrentHashMap<>()`) and
-//! `DebugPlayerManager` is its only mention — the code that would fill it is not
-//! in the 1.20.1 tree. The port therefore does not own the map: [`Debug::toggle`]
-//! takes it as a parameter, and what a test can hold is the removal, not a
-//! population. Inventing a `track` method would be inventing the missing half.
+//! **The tracking map belongs to the commands, not to this manager.**
+//! `PathfindingUtils.trackingMap` is declared once (`:51`,
+//! `public static final Map<UUID, UUID> trackingMap = new ConcurrentHashMap<>()`)
+//! and written by three classes this manager never sees: `CommandCitizenTrack`
+//! (`:76` put, `:69` remove), `CommandEntityTrack` (`:63` put, `:56` remove) and
+//! `DebugEnablePathfindingMessage` (`:72` put, `:76` remove). This class has
+//! exactly one line on that map — the removal on a toggle-off (`:43`) — so the
+//! port passes it in as a parameter rather than owning a map whose writers live
+//! elsewhere; those commands are themselves declared missing by
+//! `crate::commands::citizen_admin` (`MANQUANT.md` §8). A test holds the rule
+//! that is this manager's: on a disable the entry goes, on an enable it stays.
 //!
 //! **What is not here** (`MANQUANT.md` §3): the `DebugEnableMessage` client sync
-//! and the two command replies (`CommandToggleDebug.java:40-66`), which need a
+//! and the two command replies (`CommandToggleDebug.java:40-62`), which need a
 //! network and a chat message. The set itself, its two mutators and the
 //! production flag are the whole of the manager.
 

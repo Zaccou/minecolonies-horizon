@@ -16,19 +16,19 @@
 //! **Three of the four are entry points over models that already exist, and this
 //! module says so rather than repeating them.** A `BuildingDataManager` produces an `IBuilding`
 //! out of a compound; the record and its rules are `crate::building::Building`
-//! already (`src/building/instance.rs:350-421`), and the list that holds them is
-//! `crate::persistence::workshop` (`src/persistence/workshop.rs:56-124`). What
+//! already (`src/building/instance.rs:159`, `:450`), and the list that holds them is
+//! `crate::persistence::workshop` (`src/persistence/workshop.rs:61-109`). What
 //! those two do **not** answer is the question this file adds: which *kind* a
 //! saved `type` names, including Java's `home` alias, and what a save with an
 //! unknown type must do — Java's answer is to drop the entry and keep the colony
 //! (`BuildingDataManager.java:35-49`, honoured at
-//! `RegisteredStructureManager.java:172-176`). `building_data` is those two
+//! `RegisteredStructureManager.java:165-175`). `building_data` is those two
 //! steps, sized to their real content: [`kind_for`] and [`from_record`].
 //!
 //! **The fourth is not covered anywhere and was not a near miss.** `crafter.rs`
 //! owns the `crafterrecipes/` *model* and says in its own note that the manager
 //! keying them by crafter and by output "is a layer above"
-//! (`src/crafting/crafter.rs:48-52`); `src/crafting/MANQUANT.md` §6 names the
+//! (`src/crafting/crafter.rs:49-53`); `src/crafting/MANQUANT.md` §6 names the
 //! same store as deliberately absent, and `Removal` — the `remove` file — is a
 //! value nothing applied. `custom_recipes` is that layer, and it is the only file
 //! here that holds mutable state.
@@ -49,7 +49,9 @@
 //! log. A `null` is a refusal with no name. What makes it *harmless* is Java's
 //! order of operations: nothing is written before it. The port keeps that order
 //! and names the cause, so a test can hold both halves — the refusal is named
-//! **and** the store is untouched.
+//! **and** the store is untouched. (One exception, measured: `removeRecipes`
+//! removes by `CustomRecipe.equals`, not by id, so a queued id can take a
+//! *different* recipe out of the output index — `custom_recipes` behaviour 3.)
 //!
 //! **Pure data, pure rules**, like `crate::manager`, `crate::manager_01` and
 //! `crate::crafting`: no host call, no clock, no file, no thread. Every table is a

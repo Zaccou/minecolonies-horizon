@@ -83,13 +83,24 @@ pub const TIME_WAITED_STEP: i32 = 10;
 /// back to `START_WORKING` rather than searching again.
 pub const START_WORKING_CHANCE: u32 = 10;
 
-/// `BlockPosUtil.isInArea(start, end, pos)` (`:500`): inside the box the two corners
-/// span, bounds inclusive on all three axes.
+/// `BlockPosUtil.isInArea(cornerA, cornerB, location)`
+/// (`api/util/BlockPosUtil.java:1189-1236`), the test `chopTree` makes at
+/// `EntityAIWorkLumberjack.java:500`.
+///
+/// The box the two corners span is **inflated by one block on every axis**: Java tests
+/// `location >= min - 1 && location <= max + 1` (`:1232-1234`), not `min ..= max`. A tree
+/// one block outside the player's corners is inside the restriction, and dropping it
+/// because the box is read strictly loses a tree Java would cut.
 pub fn in_area(start: crate::ai::facts::Pos, end: crate::ai::facts::Pos, pos: crate::ai::facts::Pos) -> bool {
     let (x0, x1) = (start.x.min(end.x), start.x.max(end.x));
     let (y0, y1) = (start.y.min(end.y), start.y.max(end.y));
     let (z0, z1) = (start.z.min(end.z), start.z.max(end.z));
-    (x0..=x1).contains(&pos.x) && (y0..=y1).contains(&pos.y) && (z0..=z1).contains(&pos.z)
+    pos.x >= x0 - 1
+        && pos.x <= x1 + 1
+        && pos.y >= y0 - 1
+        && pos.y <= y1 + 1
+        && pos.z >= z0 - 1
+        && pos.z <= z1 + 1
 }
 
 /// What `setNewTree` (`:437-469`) does to the search radius when the search came back
@@ -355,6 +366,7 @@ fn chop_tree(trade: &LumberjackFacts, memory: &mut GatherMemory) -> Decision {
         if crate::ai::worker::has_not_delayed(&mut memory.base, WAIT_BEFORE_SAPLING) {
             return Decision::stay(); // :521-524
         }
+        let mut no_sapling = false;
         if trade.replant {
             let step = sapling_step(trade, memory.lumberjack.time_waited, memory.lumberjack.checked_in_hut);
             memory.lumberjack.time_waited = step.time_waited;
@@ -362,17 +374,22 @@ fn chop_tree(trade: &LumberjackFacts, memory: &mut GatherMemory) -> Decision {
             if step.delay > 0 {
                 memory.base.delay = step.delay as i32;
             }
-            if !step.done {
-                // Still waiting for a sapling: Java stays in `CHOP_TREE` (`:874`).
-                return Decision::refuse(GatherRefusal::NoSapling);
-            }
+            // `plantSapling()` is `void` (`:789-797`): its `false` leaves the tree in the
+            // job, but `chopTree` does not look at it and goes on to `:537-542` all the
+            // same. The port records the reason and walks the same road.
+            no_sapling = !step.done;
         } else {
             // :531-535 — no replant: forget the tree, the caller clears it.
             memory.lumberjack.checked_in_hut = false;
         }
         // :537-542 — statistics, experience, one action done, and the gathering delay.
         memory.base.delay = (TICKS_SECOND * GATHERING_DELAY) as i32;
-        return Decision::go(GatherState::LumberjackGathering);
+        let decision = Decision::go(GatherState::LumberjackGathering);
+        return if no_sapling {
+            decision.because(GatherRefusal::NoSapling)
+        } else {
+            decision
+        };
     }
 
     // :554-596 — cut one leaf (defoliation) or one log.
@@ -386,9 +403,11 @@ fn chop_tree(trade: &LumberjackFacts, memory: &mut GatherMemory) -> Decision {
         if !trade.mine_done {
             return Decision::stay(); // :589-592
         }
-        // :585 — a Dynamic Tree waits five seconds for the falling logs.
+        // :579-585 — a Dynamic Tree counts as six actions done (`1 + 5`) and waits five
+        // seconds for the falling logs. The six `incrementActionsDone()` calls are the
+        // caller's, `actions_done` being a fact (`EntityAIWorkLumberjack.java:580-583`).
         if tree.dynamic {
-            memory.base.delay = 100;
+            memory.base.delay = 100; // `:585` `setDelay(100)`
         }
         return Decision::go(GatherState::LumberjackChopTree); // `return getState()` `:597`
     }
@@ -670,10 +689,13 @@ mod tests {
 
     #[test]
     fn a_tree_outside_the_restriction_is_dropped() {
-        // `chopTree` (`:500-505`).
+        // `chopTree` (`:500-505`): the tree is dropped when its **location** is outside the
+        // hut's box, and the box is `BlockPosUtil.isInArea`'s — inflated by one on every
+        // axis (`api/util/BlockPosUtil.java:1232-1234`).
         let mut facts = trade(tree(3, 0));
         facts.restrict = true;
-        facts.restriction = Some((Pos::new(0, 60, 0), Pos::new(3, 70, 3)));
+        // The tree stands at (4, 64, 4); corners 0..2 make the Java box -1..3.
+        facts.restriction = Some((Pos::new(0, 60, 0), Pos::new(2, 70, 2)));
         let mut memory = GatherMemory::default();
         let decision = chop_wood(&WorldFacts::new(), &facts, &mut memory);
         assert_eq!(
@@ -681,8 +703,13 @@ mod tests {
             Some(GatherState::Base(WorkerState::StartWorking))
         );
         assert_eq!(decision.refusal, Some(GatherRefusal::TreeOutsideRestriction));
-        // The same tree inside a box big enough to hold it is not dropped: the walk is
-        // the only thing left, since `at_tree` is false.
+        // A corner one block further out already holds it: 0..3 is the box -1..4.
+        let mut touching = facts.clone();
+        touching.restriction = Some((Pos::new(0, 60, 0), Pos::new(3, 70, 3)));
+        let decision = chop_wood(&WorldFacts::new(), &touching, &mut memory);
+        assert_ne!(decision.refusal, Some(GatherRefusal::TreeOutsideRestriction));
+        // The same tree inside a box big enough to hold it: the walk is the only thing
+        // left, since `at_tree` is false.
         let mut inside = facts.clone();
         inside.restriction = Some((Pos::new(0, 60, 0), Pos::new(8, 70, 8)));
         let decision = chop_wood(&WorldFacts::new(), &inside, &mut memory);
@@ -825,13 +852,19 @@ mod tests {
 
     #[test]
     fn a_tree_location_inside_the_box_counts_and_one_outside_does_not() {
-        // `BlockPosUtil.isInArea` (`:500`), bounds inclusive.
+        // `BlockPosUtil.isInArea` (`api/util/BlockPosUtil.java:1189-1236`): the box is
+        // `min - 1 ..= max + 1` on every axis (`:1232-1234`), so one block outside the
+        // corners is still inside and two are not.
         let start = Pos::new(0, 60, 0);
         let end = Pos::new(10, 70, 10);
         assert!(in_area(start, end, Pos::new(0, 60, 0)));
         assert!(in_area(start, end, Pos::new(10, 70, 10)));
         assert!(in_area(end, start, Pos::new(5, 65, 5)), "order does not matter");
-        assert!(!in_area(start, end, Pos::new(11, 65, 5)));
-        assert!(!in_area(start, end, Pos::new(5, 59, 5)));
+        assert!(in_area(start, end, Pos::new(11, 65, 5)), "11 is inside: 10 + 1");
+        assert!(in_area(start, end, Pos::new(-1, 59, -1)), "as are -1 and 59");
+        assert!(in_area(start, end, Pos::new(5, 71, 5)), "and one above the top");
+        assert!(!in_area(start, end, Pos::new(12, 65, 5)), "two blocks out");
+        assert!(!in_area(start, end, Pos::new(5, 58, 5)));
+        assert!(!in_area(start, end, Pos::new(5, 65, 12)));
     }
 }

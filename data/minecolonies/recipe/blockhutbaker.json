@@ -2,15 +2,9 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
-    "B": {
-      "item": "minecraft:wheat"
-    },
-    "T": {
-      "item": "structurize:sceptergold"
-    },
-    "X": {
-      "tag": "minecraft:planks"
-    }
+    "B": "minecraft:wheat",
+    "T": "structurize:sceptergold",
+    "X": "#minecraft:planks"
   },
   "pattern": [
     "XTX",
@@ -18,7 +12,7 @@
     "XXX"
   ],
   "result": {
-    "item": "minecolonies:blockhutbaker"
+    "id": "minecolonies:blockhutbaker"
   },
   "show_notification": true
 }

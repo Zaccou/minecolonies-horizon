@@ -1,5 +1,6 @@
 //! The jobs: the 49 métiers a colony hires, the hut that hires each one, the two
-//! skills it levels, the tool it states, and the experience curve they all share.
+//! skills it levels, the tool it states, the experience curve they all share, and
+//! the four tags one job saves.
 //!
 //! Java reference: `api/colony/jobs/` (the registry and `IJob`),
 //! `core/colony/jobs/` + `core/colony/jobs/guard/` (the 50 job classes),
@@ -13,6 +14,7 @@
 //! | `employment` | which hut hires which job, with which skills, how many heads |
 //! | `experience` | what one skill level costs, and what a grant does to it |
 //! | `tool` | which tool types exist, and the level a hut accepts |
+//! | `nbt` | what a job saves: `type`, `asyncRequests`, `actionsDone`, `workPos` |
 //!
 //! **The counts, because three numbers look right.**
 //!
@@ -49,7 +51,11 @@
 //!   `crate::inventory`'s neighbour and does not exist either.
 //! - **hiring and firing**: [`employ`] answers "may this hut take this job", not
 //!   "assign this citizen": the citizen record lives in [`crate::colony`] and the
-//!   two are not wired.
+//!   two are not wired — `AbstractJob.assignTo` and `onRemoval` are
+//!   [`crate::citizens`]' business, and `jobs/MANQUANT.md` §3 says why.
+//! - **the request token codec**: [`nbt`] carries `asyncRequests` as opaque
+//!   compounds and leaves the filter Java applies at `AbstractJob.java:195` to the
+//!   caller (`jobs/MANQUANT.md` §1).
 //! - **the model**: every job names a `ResourceLocation` render model
 //!   (`IJob.getModel`), which is a client asset and not a rule.
 
@@ -57,16 +63,18 @@ pub mod employment;
 pub mod kinds;
 pub mod experience;
 pub mod job;
+pub mod nbt;
 pub mod tool;
 
 pub use employment::{
     Capacity, EMPLOYMENTS, Employment, Refusal, Skill, Worker, employ, employees,
 };
 pub use experience::{
-    LEVELS_PER_HOME_LEVEL, MAX_CITIZEN_LEVEL, Progress, gain, skill_cap, total_xp_for_level,
+    LEVELS_PER_HOME_LEVEL, MAX_CITIZEN_LEVEL, Progress, gain, lose, skill_cap, total_xp_for_level,
     xp_needed_for_next_level,
 };
 pub use job::Job;
+pub use nbt::{NbtRefusal, SavedJob, read as read_saved_job, write as write_saved_job};
 pub use tool::{
     BASIC_TOOL_LEVEL, TOOL_LEVEL_HAND, TOOL_LEVEL_MAXIMUM, TOOL_LEVEL_WOOD_OR_GOLD, ToolKind,
     ToolRequest, WOOD_HUT_LEVEL, max_equipment_level, quality, request,

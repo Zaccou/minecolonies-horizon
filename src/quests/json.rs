@@ -118,6 +118,13 @@ pub enum Refusal {
     /// An objective index the template does not have — `QuestInstance.java:227`
     /// indexes the list and throws.
     NoSuchObjective { at: String, index: i32 },
+    /// A `next-objective` chain that never reaches an objective it does not
+    /// satisfy at once. Two objectives advance from their own `startObjective`
+    /// (`BuildBuildingObjectiveTemplate.java:149`,
+    /// `ResearchObjectiveTemplate.java:95`), each by calling `advanceObjective`
+    /// again, so a file whose satisfied objective points back at another
+    /// satisfied one recurses until the JVM raises `StackOverflowError`.
+    ObjectiveLoop { at: String, index: i32 },
 }
 
 impl Refusal {
@@ -136,7 +143,8 @@ impl Refusal {
             | Refusal::OrderIndex { at, .. }
             | Refusal::OrderMismatch { at, .. }
             | Refusal::UnknownSkill { at, .. }
-            | Refusal::NoSuchObjective { at, .. } => at,
+            | Refusal::NoSuchObjective { at, .. }
+            | Refusal::ObjectiveLoop { at, .. } => at,
         }
     }
 }

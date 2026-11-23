@@ -1,10 +1,14 @@
 //! What an education goal asks the world, written as observations.
 //!
 //! Java reference: `core/entity/ai/workers/education/EntityAIWorkResearcher.java`
-//! (126 lines) and `.../EntityAIWorkTeacher.java` (237), plus the four classes they
-//! read — `colony/buildings/workerbuildings/BuildingUniversity.java` (`:115-128`),
-//! `.../BuildingSchool.java` (`:124-146`), `colony/jobs/JobResearch.java` and
-//! `api/util/InventoryUtils.java` (`:782-805`).
+//! (126 lines) and `.../EntityAIWorkTeacher.java` (237), plus the classes they read —
+//! `colony/buildings/workerbuildings/BuildingUniversity.java` (`:115-128`),
+//! `colony/jobs/JobResearch.java` (the mana) and
+//! `api/util/InventoryUtils.java` (`:782-805`). **Not `BuildingSchool`**: the teacher
+//! declares it as its hut (`EntityAIWorkTeacher.java:218-222`) and reads its racks
+//! through `InventoryUtils`, but calls no method of the class. Its
+//! `getRandomPlaceToSit` (`BuildingSchool.java:124-144`) belongs to the pupil
+//! (`EntityAIWorkPupil.java:95`).
 //!
 //! **Why the base half is reused and the trade half is not.** The citizen, its
 //! inventory, its hut and the block map already exist in `crate::ai::facts`, and this
@@ -20,7 +24,7 @@
 //! answers `ILocalResearch` records and the researcher hands one of them to
 //! `research()` (`EntityAIWorkResearcher.java:83-97`). The port reads the *id* and the
 //! two numbers that decide whether the pass concludes it — `ticks` and `progress`
-//! (`LocalResearch.java:56-75`) — and the actual state change is
+//! (`LocalResearch.java:55-73`) — and the actual state change is
 //! `crate::research::Progress::advance`, which already exists and is already tested.
 //! The scene does not own a `Progress`: a decision reads, and the caller writes.
 //!
@@ -35,10 +39,11 @@ use crate::ai::worker::Memory;
 /// One research the colony is running, as the researcher's pass reads it.
 ///
 /// Java reference: `getResearchInProgress()` (`EntityAIWorkResearcher.java:83`) gives
-/// `ILocalResearch` values; the two numbers are `LocalResearch.getProgress()` and the
-/// global research's `ticks` (the branch's base time at the record's depth,
-/// `research/branch.rs` in this crate). `LocalResearch.research` adds one progress and
-/// compares (`LocalResearch.java:56-75`), which is what [`InProgress::next_concludes`]
+/// `ILocalResearch` values; the two numbers are `LocalResearch.getProgress()`
+/// (`LocalResearch.java:75-79`) and `GlobalResearchBranch.getBaseTime(depth)`
+/// (`GlobalResearchBranch.java:83-86`, ported as `research/branch.rs`'s
+/// `Branch::ticks`). `LocalResearch.research` adds one progress and compares
+/// (`LocalResearch.java:55-73`), which is what [`InProgress::next_concludes`]
 /// restates so the decision can tell the caller "this pass finishes it".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InProgress {
@@ -46,7 +51,8 @@ pub struct InProgress {
     pub id: String,
     /// `LocalResearch.getProgress()`, in study actions.
     pub progress: u32,
-    /// How many actions this research needs: `Branch::ticks(depth)`.
+    /// How many actions this research needs:
+    /// `getBranchData(branch).getBaseTime(depth)` (`GlobalResearchBranch.java:83-86`).
     pub ticks_total: u32,
 }
 
@@ -61,7 +67,7 @@ impl InProgress {
     }
 
     /// Would one more action finish it? `LocalResearch.research` (`LocalResearch.java:
-    /// 56-75`) adds one and compares with `>=`, so a research one action short of its
+    /// 55-73`) adds one and compares with `>=`, so a research one action short of its
     /// total concludes on this pass.
     pub fn next_concludes(&self) -> bool {
         self.progress.saturating_add(1) >= self.ticks_total
@@ -78,6 +84,10 @@ pub struct ResearcherFacts {
     /// bookshelf list is empty or the drawn shelf is no longer a bookshelf
     /// (`BuildingUniversity.java:115-128`). A university built without a library
     /// therefore makes its researcher study at the door.
+    ///
+    /// Contrast with `BuildingSchool.getRandomPlaceToSit`, which **does** answer
+    /// `null` (`BuildingSchool.java:124-144`) — and is read by the pupil, not by the
+    /// teacher (`EntityAIWorkPupil.java:96-100`).
     pub book_shelf: Pos,
     /// `walkToWorkPos(studyPos)`'s answer (`:75`): the navigation result, which the
     /// caller reports because the port has no pathfinder. `walkToPosInBuilding` walks
@@ -171,6 +181,13 @@ pub struct TeacherFacts {
     /// `InventoryUtils.hasBuildingEnoughElseCount(building, PAPER, 1)` (`:91`): how
     /// many sheets the school's racks hold, counted only inside loaded chunks
     /// (`InventoryUtils.java:782-805`).
+    ///
+    /// **It is a floor, not a count.** The method is called with `count = 1` and
+    /// returns **as soon as** `totalCount >= count` (`:797-800`), so a school with two
+    /// racks holding 3 and 5 sheets answers 3, not 8. Both uses of the number in
+    /// `decide` are zero tests (`:93` adds it, `:98` asks `> 0`), so the port keeps the
+    /// field as a `u32` and only ever asks it for `> 0` / `== 0` — but a caller that
+    /// printed it as a stock level would lie.
     pub paper_in_building: u32,
     /// `InventoryUtils.getItemCountInItemHandler(worker.getInventoryCitizen(), PAPER)`
     /// (`:92`).
@@ -198,7 +215,7 @@ pub struct TeacherFacts {
     /// otherwise, which is a real branch and not a detail.
     pub teacher_seated: bool,
     /// `getSecondarySkillLevel()` = `Skill.Mana` for this job
-    /// (`BuildingModules.java:414-416`, `AbstractEntityAIBasic.java:660-663`), raw
+    /// (`BuildingModules.java:414-417`, `AbstractEntityAIBasic.java:660-663`), raw
     /// `0..99`. It is the **divisor** of the sitting time (`:133`): the better the
     /// teacher's Mana, the shorter the lesson.
     pub mana_level: i32,
@@ -320,8 +337,10 @@ pub struct ResearcherMemory {
     pub walk_delay: i32,
     /// `JobResearch.currentMana` (`JobResearch.java:34`): the one thing that decides
     /// whether a pass advances a research (`EntityAIWorkResearcher.java:84`). It is
-    /// **job state**, persisted under `TAG_CURR_MANA` (`JobResearch.java:113-116`), so
-    /// it lives in the memory rather than in the facts.
+    /// **job state**, persisted under `TAG_CURR_MANA` — written by
+    /// `serializeNBT` (`JobResearch.java:91-97`, the `putInt` at `:95`) and read back by
+    /// `deserializeNBT` (`:99-104`, the `getInt` at `:103`) — so it lives in the memory
+    /// rather than in the facts.
     pub mana: u32,
 }
 
@@ -400,7 +419,7 @@ mod tests {
 
     #[test]
     fn a_research_one_action_short_concludes_and_one_further_does_not() {
-        // `LocalResearch.research` adds one and compares with `>=` (`:56-75`).
+        // `LocalResearch.research` adds one and compares with `>=` (`:55-73`).
         assert!(InProgress::new("harmony", 9, 10).next_concludes());
         assert!(InProgress::new("harmony", 10, 10).next_concludes(), "already over");
         assert!(!InProgress::new("harmony", 8, 10).next_concludes());

@@ -171,8 +171,8 @@ pub enum MaterialsOutcome {
 
 /// `getMaterials` (`:139-196`), condition by condition.
 ///
-/// `at_hut` is `walkToBuilding()`'s answer and `complained` is the throttle; Java
-/// keeps `ticksToComplain` in the AI, which is [`super::worker::Memory`].
+/// `at_hut` is `walkToBuilding()`'s answer; Java keeps the complain throttle
+/// (`ticksToComplain`) in the AI, which is [`super::worker::Memory`].
 pub fn get_materials(facts: &WorldFacts, memory: &mut super::worker::Memory) -> MaterialsOutcome {
     let Some(composter) = facts.composter() else {
         // Not a composter's scene: the state cannot happen, and saying so is better

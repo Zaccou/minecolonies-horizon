@@ -98,7 +98,7 @@ Toutes les règles de `EntityAIWorkCook.java`, chacune avec sa ligne :
 | --- | --- | --- |
 | `isSmeltable` | `:130-134` | `cook::is_smeltable` |
 | `reachedMaxToKeep` (surcharge) | `:136-147` | `cook::reached_max_to_keep`, `::max_food_to_keep`, `::food_kept_over_limit` |
-| `requestSmeltable` | `:149-157` | `Start::ask_food` (+ `Refusal::NoFoodInMenu` comme nom) |
+| `requestSmeltable` | `:149-157` | `Start::ask_food` (la requête) et `Start::complain_no_food` (le message, menu vide) |
 | `serveFoodToCitizen` | `:163-249` | `cook::serve_food_to_citizen` |
 | `serveFoodToPlayer` | `:255-304` | `cook::serve_food_to_player` |
 | `checkForImportantJobs` | `:338-412` | `cook::important_jobs` → `cook::ImportantJob` |

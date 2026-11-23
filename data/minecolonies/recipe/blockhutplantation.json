@@ -2,15 +2,9 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
-    "B": {
-      "item": "minecraft:cactus"
-    },
-    "T": {
-      "item": "structurize:sceptergold"
-    },
-    "X": {
-      "tag": "minecraft:planks"
-    }
+    "B": "minecraft:cactus",
+    "T": "structurize:sceptergold",
+    "X": "#minecraft:planks"
   },
   "pattern": [
     "XTX",
@@ -18,7 +12,7 @@
     "XXX"
   ],
   "result": {
-    "item": "minecolonies:blockhutplantation"
+    "id": "minecolonies:blockhutplantation"
   },
   "show_notification": true
 }

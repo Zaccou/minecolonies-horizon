@@ -65,10 +65,11 @@ pub const SOURCE: &str = "AbstractEntityAICrafting.java:160-170,:180-255,:261-26
 
 /// The states of the crafting table.
 ///
-/// Java reference: `AIWorkerState`'s `CRAFT` (`:73`), `QUERY_ITEMS` (`:69`),
-/// `GET_RECIPE` (`:77`), plus the two general states the base class sends any worker
+/// Java reference: `AIWorkerState`'s `CRAFT` (`:528`), `QUERY_ITEMS` (`:523`),
+/// `GET_RECIPE` (`:518`), plus the two general states the base class sends any worker
 /// to — `INVENTORY_FULL` (`:23`) and `GATHERING_REQUIRED_MATERIALS` (`:310`). The
-/// line numbers are the Java enum's, not this module's.
+/// line numbers are the Java enum's
+/// (`api/entity/ai/statemachine/states/AIWorkerState.java`), not this module's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 // exhaustive: the six targets of this table plus the two exits the base class adds
 pub enum CraftState {
@@ -252,7 +253,7 @@ pub struct CraftFacts {
     /// The tool broke during the hit and the hand is empty (`:621-631`).
     pub tool_broke: bool,
     /// `inventoryNeedsDump()` (`:638`, the base rule of `AbstractEntityAIBasic.java:
-    /// 406-417`).
+    /// 409-416`).
     pub inventory_needs_dump: bool,
     /// `job.getProgress()` (`:528`, `:561`).
     pub progress: u32,
@@ -726,10 +727,10 @@ pub enum Execution {
     /// `job.getCraftCounter() >= job.getMaxCraftingCount()` (`:609-619`) → the task is
     /// finalized.
     Finalized,
-    /// The tool broke and the hand is empty (`:621-631`).
+    /// The tool broke and the hand is empty (`:620-628`).
     ToolBroke,
     /// One more run to make: `progress` is reset and the recipe is re-read
-    /// (`:634-637`).
+    /// (`:629-633`).
     Again,
 }
 
@@ -753,9 +754,11 @@ pub fn execute(facts: &CraftFacts) -> Execution {
 
 /// `finalizeCraftingTask`'s experience rule (`:636-646`).
 ///
-/// Java resets the three job counters **first** (`:648-654`) and then tests them, so
-/// only two conditions are ever false: `inventoryNeedsDump()` and `currentRequest !=
-/// null`. The port says so instead of repeating a test that cannot fail.
+/// Java calls `resetValues()` first (`:639`), and that method zeroes the three job
+/// counters `:641` then tests — `setMaxCraftingCount(0)`, `setProgress(0)`,
+/// `setCraftCounter(0)` (`:670-672`). So only two conditions are ever false:
+/// `inventoryNeedsDump()` and `currentRequest != null`. The port says so instead of
+/// repeating three tests that cannot fail.
 pub fn completion_experience(
     request_count: u32,
     inventory_needs_dump: bool,
@@ -837,18 +840,32 @@ fn query_action(facts: &mut CraftFacts, _: CraftState) -> Option<CraftState> {
 }
 
 /// `:169` — `craft`, then `executeCraftingAction` when the progress is reached.
+///
+/// The three arms that end a recipe call `resetValues()` in Java — `:587` (recipe
+/// failed), `:626` (tool broke) and `:639` (`finalizeCraftingTask`) — and that method
+/// clears `dumped` as its last statement (`:675`). The port writes the same fact, so
+/// the next recipe can ask for a dump again.
 fn craft_action(facts: &mut CraftFacts, state: CraftState) -> Option<CraftState> {
     match craft(facts) {
         Craft::NoWork | Craft::Cancelled | Craft::OutOfItems => Some(CraftState::StartWorking),
         Craft::NeedRecipe => Some(CraftState::GetRecipe), // `:520`
         Craft::Walking | Craft::Hitting | Craft::BadSkill => Some(state), // `:525`, `:571`
         Craft::Execute => match execute(facts) {
-            Execution::RecipeFailed => Some(CraftState::StartWorking), // `:588`
-            Execution::Finalized => Some(CraftState::InventoryFull),   // `:646`
-            Execution::ToolBroke => Some(CraftState::StartWorking),    // `:628`
+            Execution::RecipeFailed => {
+                facts.dumped = false; // `:587` → `:675`
+                Some(CraftState::StartWorking) // `:588`
+            }
+            Execution::Finalized => {
+                facts.dumped = false; // `:639` → `:675`
+                Some(CraftState::InventoryFull) // `:646`
+            }
+            Execution::ToolBroke => {
+                facts.dumped = false; // `:626` → `:675`
+                Some(CraftState::StartWorking) // `:628`
+            }
             Execution::Again => {
-                facts.progress = 0; // `:635`
-                Some(CraftState::GetRecipe) // `:636`
+                facts.progress = 0; // `:631`
+                Some(CraftState::GetRecipe) // `:632`
             }
         },
     }
@@ -1481,6 +1498,32 @@ mod tests {
             .java
             .starts_with("AbstractEntityAICrafting.java")));
         assert!(SOURCE.contains(":734-738"));
+    }
+
+    /// `:639` → `:675`: `finalizeCraftingTask` calls `resetValues()`, whose last
+    /// statement is `dumped = false`. Without it the crafter would never ask for a
+    /// second dump, because `:305` and `:348` both test `!dumped`.
+    #[test]
+    fn finalizing_a_recipe_lets_the_next_one_ask_for_a_dump_again() {
+        let mut machine = ai();
+        let mut facts = CraftFacts {
+            has_recipe: true,
+            has_request: true,
+            progress: 30, // skill 0 needs 30 hits
+            max_crafting_count: 1,
+            craft_counter: 0,
+            dumped: true, // this recipe already dumped once
+            inputs: vec![Input::item(1, 0, 8)],
+            ..busy()
+        };
+        machine.tick(&mut facts).expect("hasWorkToDo");
+        machine.tick(&mut facts).expect("decide → QUERY_ITEMS");
+        machine.tick(&mut facts).expect("queryItems → CRAFT");
+        assert_eq!(machine.state(), CraftState::Craft);
+        assert!(facts.dumped);
+        machine.tick(&mut facts).expect("craft → finalize");
+        assert_eq!(machine.state(), CraftState::InventoryFull);
+        assert!(!facts.dumped, "`resetValues()` clears it at `:675`");
     }
 
     /// A state nobody names is Java's trap (`BasicStateMachine.java:220-228`): the

@@ -1,6 +1,6 @@
 //! `QuestObjectiveEventHandler.java`: the five registries, and the bug in three of them.
 //!
-//! Java reference: `QuestObjectiveEventHandler.java`, 319 lines, 11 branches, all in
+//! Java reference: `QuestObjectiveEventHandler.java`, 319 lines, 10 branches, all in
 //! [`super::table`]. The class holds **five static maps** and nothing else: three are
 //! keyed by the game object a player touches (`Block` → `UUID` → quests, twice, and
 //! `EntityType` → `UUID` → quests), two by a colony-owned fact (`BuildingEntry` →

@@ -225,20 +225,85 @@ fn the_farmer_and_fisherman_thresholds_are_the_ones_ai_gather_already_has() {
 }
 
 #[test]
-fn the_florist_table_is_five_targets_and_the_four_base_ones_it_crosses() {
-    // `EntityAIWorkFlorist.java:129-133` plus `AbstractEntityAIBasic.java:225-226`,
-    // `:242`, `:251`.
+fn the_florist_table_is_five_targets_and_the_seven_base_ones_it_crosses() {
+    // `EntityAIWorkFlorist.java:129-133` plus les sept cibles de la classe de base que ce
+    // métier franchit : `AbstractEntityAIBasic.java:225` (domper), `:226` (vider),
+    // `:232` (requête en attente), `:238` (l'attendre), `:242` (prendre la pile),
+    // `:251` et `:255` (la pause).
     let durations = AgriTrade::Florist.durations();
-    assert_eq!(durations.len(), 7);
-    assert_eq!(durations[0].ticks, 1); // :129
-    assert_eq!(durations[1].ticks, 20); // :130
-    assert_eq!(durations[2].ticks, 200); // :131
-    assert_eq!(durations[3].ticks, 20); // :132
-    assert_eq!(durations[4].ticks, 20); // :133
-    // Les deux cibles du vidage : un événement global, puis l'état `INVENTORY_FULL`.
-    assert_eq!(durations[5].state, None);
-    assert_eq!(durations[5].ticks, 100);
-    assert_eq!(durations[6].ticks, 20);
+    let table: Vec<(&str, &str, u32)> = durations
+        .iter()
+        .map(|duration| (duration.rule, duration.java, duration.ticks))
+        .collect();
+    assert_eq!(
+        table,
+        vec![
+            ("idleToStartWorking", "EntityAIWorkFlorist.java:129", 1),
+            ("startWorkingToDecide", "EntityAIWorkFlorist.java:130", 20),
+            ("decide", "EntityAIWorkFlorist.java:131", 200),
+            ("harvest", "EntityAIWorkFlorist.java:132", 20),
+            ("compost", "EntityAIWorkFlorist.java:133", 20),
+            ("inventoryNeedsDump", "AbstractEntityAIBasic.java:225", 100),
+            ("dumpInventory", "AbstractEntityAIBasic.java:226", 20),
+            ("checkIfNeedsItem", "AbstractEntityAIBasic.java:232", 20),
+            ("waitForRequests", "AbstractEntityAIBasic.java:238", 40),
+            ("getNeededItem", "AbstractEntityAIBasic.java:242", 20),
+            ("pausedToIdle", "AbstractEntityAIBasic.java:251", 20),
+            ("bePaused", "AbstractEntityAIBasic.java:255", 10),
+        ]
+    );
+    // Les deux cibles sans état sont les deux événements globaux.
+    let events: Vec<&str> = durations
+        .iter()
+        .filter(|duration| duration.state.is_none())
+        .map(|duration| duration.rule)
+        .collect();
+    assert_eq!(events, vec!["inventoryNeedsDump", "checkIfNeedsItem"]);
+    // `getNeededItem` est la seule des sept cibles de base que Java ne règle pas à dix ou
+    // vingt : elle passe `TICKS_SECOND` (`:242`), pas `STANDARD_DELAY` (5, `:100`).
+    let needed = durations
+        .iter()
+        .find(|duration| duration.rule == "getNeededItem")
+        .expect("the base table has getNeededItem");
+    assert_eq!(needed.ticks, crate::ai_gather::TICKS_SECOND);
+    assert_ne!(needed.ticks, crate::ai::worker::STANDARD_DELAY);
+}
+
+#[test]
+fn the_farmer_and_the_fisherman_also_leave_idle_on_their_own_rate() {
+    // Fermier : `AbstractEntityAICrafting.java:164` (`IDLE → START_WORKING`,
+    // `TICKS_SECOND`, `hasWorkToDo()` répondant `true`, `EntityAIWorkFarmer.java:191-195`),
+    // puis `:166` — `START_WORKING → decide` à `STANDARD_DELAY`, la cible par laquelle il
+    // quitte `START_WORKING` depuis que `decide()` est surchargée
+    // (`EntityAIWorkFarmer.java:180-189`). Cette seconde ligne manquait à la liste : sa
+    // machine la franchit, la liste ne la nommait pas.
+    // Pêcheur : `EntityAIWorkFisherman.java:169`, un tick.
+    let farmer: Vec<(&str, &str, u32)> = AgriTrade::Farmer
+        .durations()
+        .iter()
+        .map(|duration| (duration.rule, duration.java, duration.ticks))
+        .collect();
+    assert_eq!(
+        farmer,
+        vec![
+            ("idleToStartWorking", "AbstractEntityAICrafting.java:164", 20),
+            ("decide", "AbstractEntityAICrafting.java:166", 5),
+            ("prepareForFarming", "EntityAIWorkFarmer.java:137", 20),
+            ("workAtField", "EntityAIWorkFarmer.java:138", 5),
+            ("workAtField", "EntityAIWorkFarmer.java:139", 5),
+            ("workAtField", "EntityAIWorkFarmer.java:140", 5),
+        ]
+    );
+    // `STANDARD_DELAY` est la constante que Java passe à `:166`, pas un nombre recopié.
+    assert_eq!(
+        farmer[1].2,
+        crate::ai::worker::STANDARD_DELAY,
+        "the farmer leaves START_WORKING at STANDARD_DELAY (`AbstractEntityAICrafting.java:166`)"
+    );
+    let fisherman = AgriTrade::Fisherman.durations();
+    assert_eq!(fisherman[0].java, "EntityAIWorkFisherman.java:169");
+    assert_eq!(fisherman[0].ticks, 1);
+    assert_eq!(fisherman.len(), 7);
 }
 
 #[test]
@@ -269,6 +334,7 @@ fn every_florist_target_is_reachable_and_leavable() {
         base(WorkerState::StartWorking),
         base(WorkerState::Decide),
         base(WorkerState::InventoryFull),
+        base(WorkerState::NeedsItem),
         base(WorkerState::GatheringRequiredMaterials),
         base(WorkerState::Paused),
         AgriState::FloristHarvest,
@@ -402,6 +468,53 @@ fn no_compost_anywhere_creates_the_request_and_harvests_anyway() {
 }
 
 #[test]
+fn the_compost_request_leaves_on_every_branch_of_the_empty_inventory() {
+    // `EntityAIWorkFlorist.java:183` émet la requête **avant** le test de la fleur
+    // (`:187`) et donc avant toute la branche `:193-201` : elle doit sortir du tick même
+    // quand il n'y a rien à cueillir. Le port ne l'attachait qu'au chemin de la
+    // cueillette — une hutte sans compost dans ses coffres et sans fleur mûre ne
+    // redemandait alors plus jamais de compost, c'est-à-dire exactement quand elle en a
+    // besoin.
+    //
+    // Branche `:195-198` : aucune terre compostée → `NO_COMPOST` + `START_WORKING`, et la
+    // demande de seize part quand même.
+    let facts =
+        FloristFacts::ready(1).with_ground(PlantGround::composted_dirt(Pos::new(1, 64, 1)));
+    let mut scene = florist(facts);
+    let decision = florist::decide(florist_scene(&mut scene));
+    assert_eq!(decision.next, Some(base(WorkerState::StartWorking)));
+    assert_eq!(decision.refusal, Some(AgriRefusal::NoCompost));
+    assert_eq!(
+        decision.works,
+        vec![AgriWork::RequestCompost {
+            quantity: florist::COMPOST_REQUEST_QTY
+        }]
+    );
+
+    // Branche `:200` : une terre pousse déjà → `DECIDE`, la requête part aussi, et elle
+    // **précède** les retraits de liste : Java écrit la requête (`:183`) avant les deux
+    // parcours qui retirent (`:381`, `WorkerUtil.java:326`).
+    let facts = FloristFacts::ready(1)
+        .with_ground(PlantGround::bare(Pos::new(1, 64, 1)))
+        .with_ground(PlantGround::growing(Pos::new(2, 64, 2)));
+    let mut scene = florist(facts);
+    let decision = florist::decide(florist_scene(&mut scene));
+    assert_eq!(decision.next, Some(base(WorkerState::Decide)));
+    assert_eq!(decision.refusal, Some(AgriRefusal::CompostRequested));
+    assert_eq!(
+        decision.works,
+        vec![
+            AgriWork::RequestCompost {
+                quantity: florist::COMPOST_REQUEST_QTY
+            },
+            AgriWork::RemovePlantableGround {
+                position: Pos::new(1, 64, 1)
+            },
+        ]
+    );
+}
+
+#[test]
 fn no_compost_and_nothing_growing_sends_the_florist_back_to_the_start() {
     // `EntityAIWorkFlorist.java:195-198` — `NO_COMPOST`, et `START_WORKING`.
     let facts = FloristFacts::ready(1).with_ground(PlantGround::composted_dirt(Pos::new(1, 64, 1)));
@@ -426,6 +539,54 @@ fn with_compost_the_first_bare_ground_is_the_one_to_compost() {
         florist_scene(&mut scene).memory.compost_position,
         Some(Pos::new(2, 64, 2))
     );
+}
+
+#[test]
+fn the_distance_to_the_hut_is_a_manhattan_one_not_a_euclidean_one() {
+    // `BlockPosUtil.getDistance2D` (`api/util/BlockPosUtil.java:423-429`) rend
+    // `|dx| + |dz|`. À trente blocs en x **et** en z, Java lit 60 quand un `sqrt` lirait
+    // 42,4 : la divergence n'est pas cosmétique, elle décide si le fleuriste rentre.
+    let mut world = bare_world();
+    world.worker.at = Pos::new(30, 64, 30);
+    let mut scene = AgriScene::florist_with(
+        world,
+        FloristFacts::ready(1)
+            .with_ground(PlantGround::with_flower(Pos::new(30, 64, 31)))
+            .with_compost(4),
+    );
+    let decision = florist::decide(florist_scene(&mut scene));
+    assert_eq!(decision.next, Some(base(WorkerState::Decide)));
+    assert_eq!(decision.refusal, Some(AgriRefusal::NotAtHut));
+
+    // Exactement cinquante : `>` est strict, il jardine. (50, 0) vaut 50 des deux façons,
+    // c'est la borne que Java nomme (`MAX_DISTANCE`, `:50`).
+    let mut world = bare_world();
+    world.worker.at = Pos::new(50, 64, 0);
+    let mut scene = AgriScene::florist_with(
+        world,
+        FloristFacts::ready(1)
+            .with_ground(PlantGround::with_flower(Pos::new(50, 64, 1)))
+            .with_compost(4),
+    );
+    let decision = florist::decide(florist_scene(&mut scene));
+    assert_eq!(decision.next, Some(AgriState::FloristHarvest));
+    assert_eq!(decision.refusal, None);
+}
+
+#[test]
+fn decide_clears_the_remembered_flower_when_nothing_grows_any_more() {
+    // `EntityAIWorkFlorist.java:187` — `harvestPosition = areThereFlowersToGather();` :
+    // l'affectation est inconditionnelle, donc un `decide` sans fleur **efface** la
+    // position précédente au lieu de la garder pour le tick suivant.
+    let mut scene = florist(
+        FloristFacts::ready(1)
+            .with_ground(PlantGround::growing(Pos::new(1, 64, 1)))
+            .with_compost(3),
+    );
+    florist_scene(&mut scene).memory.harvest_position = Some(Pos::new(1, 65, 1));
+    let decision = florist::decide(florist_scene(&mut scene));
+    assert_eq!(decision.next, Some(AgriState::FloristCompost));
+    assert_eq!(florist_scene(&mut scene).memory.harvest_position, None);
 }
 
 #[test]
@@ -550,6 +711,35 @@ fn compost_counts_the_action_even_when_the_block_is_not_a_composted_dirt() {
 }
 
 #[test]
+fn one_compost_is_one_action_and_one_harvest_is_two() {
+    // `EntityAIWorkFlorist.java:245` compte **une** action par compost — même raté, et
+    // c'est ce compteur que `inventoryNeedsDump` compare au seuil de `10 × niveau`
+    // (`AbstractEntityAIBasic.java:413`, `EntityAIWorkFlorist.java:326`). Une cueillette
+    // en compte **deux** : `mineBlock` a la sienne (`AbstractEntityAIInteract.java:235`)
+    // avant que `harvest` ajoute la sienne (`EntityAIWorkFlorist.java:284`).
+    let mut scene = florist(
+        FloristFacts::ready(1)
+            .with_ground(PlantGround::composted_dirt(Pos::new(1, 64, 1)))
+            .with_compost(2),
+    );
+    florist_scene(&mut scene).memory.compost_position = Some(Pos::new(1, 64, 1));
+    florist_scene(&mut scene).answers = GoalAnswers::arrived();
+    florist::compost(florist_scene(&mut scene));
+    assert_eq!(florist_scene(&mut scene).world.inventory.actions_done, 1);
+
+    // La marche ne compte rien : Java sort du tick avant `incrementActionsDone`.
+    florist_scene(&mut scene).memory.compost_position = Some(Pos::new(1, 64, 1));
+    florist_scene(&mut scene).answers = GoalAnswers::walking();
+    florist::compost(florist_scene(&mut scene));
+    assert_eq!(florist_scene(&mut scene).world.inventory.actions_done, 1);
+
+    florist_scene(&mut scene).memory.harvest_position = Some(Pos::new(1, 65, 1));
+    florist_scene(&mut scene).answers = GoalAnswers::broken();
+    florist::harvest(florist_scene(&mut scene));
+    assert_eq!(florist_scene(&mut scene).world.inventory.actions_done, 3);
+}
+
+#[test]
 fn compost_on_a_ground_the_hut_dropped_stops_instead_of_working() {
     // `EntityAIWorkFlorist.java:228` : la position retenue n'est plus dans la liste.
     let mut scene = florist(FloristFacts::ready(1).with_compost(2));
@@ -573,8 +763,9 @@ fn compost_without_a_remembered_ground_does_nothing() {
 
 #[test]
 fn harvest_needs_two_passes_of_mineblock() {
-    // `AbstractEntityAIInteract.java:141-149` : le premier `mineBlock` répond faux, Java
-    // ressort du tick et rappelle — le port retient l'état et nomme le refus.
+    // `AbstractEntityAIInteract.java:116-121` puis `:172-175` : le premier `mineBlock`
+    // répond faux, Java ressort du tick et rappelle — le port retient l'état et nomme le
+    // refus.
     let mut scene = florist(
         FloristFacts::ready(1).with_ground(PlantGround::with_flower(Pos::new(1, 64, 1))),
     );
@@ -583,7 +774,9 @@ fn harvest_needs_two_passes_of_mineblock() {
     let decision = florist::harvest(florist_scene(&mut scene));
     assert_eq!(decision.next, None);
     assert_eq!(decision.refusal, Some(AgriRefusal::MiningIncomplete));
-    // Le second passage, quand le bloc est cassé, finit le travail.
+    // Le second passage, quand le bloc est cassé, finit le travail. L'expérience est
+    // celle de `mineBlock` (`AbstractEntityAIInteract.java:49`, `:234`) **plus** celle du
+    // métier (`EntityAIWorkFlorist.java:96`, `:277`).
     florist_scene(&mut scene).answers = GoalAnswers::broken();
     let decision = florist::harvest(florist_scene(&mut scene));
     assert_eq!(decision.next, Some(base(WorkerState::StartWorking)));
@@ -591,10 +784,56 @@ fn harvest_needs_two_passes_of_mineblock() {
         decision.works,
         vec![AgriWork::Harvest {
             position: Pos::new(1, 65, 1),
-            experience: florist::XP_PER_FLOWER,
+            experience: florist::XP_PER_FLOWER + florist::XP_PER_BLOCK,
         }]
     );
     assert_eq!(florist_scene(&mut scene).memory.harvest_position, None);
+}
+
+#[test]
+fn fetching_compost_returns_to_start_working_not_to_idle() {
+    // `AbstractEntityAIBasic.java:315` — `getNeededItem` finit sur
+    // `return getStateAfterPickUp();`, et `getStateAfterPickUp()` répond `START_WORKING`
+    // (`:323-326`) ; `EntityAIWorkFlorist` ne la surcharge pas (aucune occurrence de
+    // `getStateAfterPickUp` dans le fichier). Le fleuriste repasse donc par
+    // `START_WORKING → DECIDE → FLORIST_COMPOST`, il ne repart pas de `IDLE`.
+    //
+    // **L'assertion ne compte pas les ticks.** Mon premier jet attendait un cinquième pas
+    // `DECIDE` au bout de cinq ticks : c'était faux, et c'est le Java qui tranche — la
+    // cible `START_WORKING → DECIDE` est réglée à `TICKS_SECOND`
+    // (`EntityAIWorkFlorist.java:130`) et son compte à rebours est armé dès la
+    // **première** entrée dans `START_WORKING`
+    // (`TickingTransition.countdownTicksToUpdate`), donc le retour en `DECIDE` arrive un
+    // cycle de cible plus tard, pas au tick suivant. Le test vérifie maintenant la
+    // règle — l'état **suivant** la prise de compost — et plus mon arithmétique.
+    let mut ai = AgriAi::new(AgriTrade::Florist);
+    let mut scene = florist(
+        FloristFacts::ready(1)
+            .with_ground(PlantGround::composted_dirt(Pos::new(1, 64, 1)))
+            .with_compost(0),
+    );
+    florist_scene(&mut scene).facts.compost_in_building = 32;
+    let trace = ai.trace_constant(&mut scene, 12, GoalAnswers::transferred());
+
+    let java = trace.java();
+    // `EntityAIWorkFlorist.java:179` : `decide` envoie le fleuriste chercher la pile.
+    let pickup = java
+        .iter()
+        .position(|state| *state == "GATHERING_REQUIRED_MATERIALS")
+        .expect("decide must send the florist to GATHERING_REQUIRED_MATERIALS");
+    // `AbstractEntityAIBasic.java:315` + `:323-326` : la prise rend `START_WORKING`.
+    assert_eq!(
+        java.get(pickup + 1),
+        Some(&"START_WORKING"),
+        "getNeededItem must answer START_WORKING, the whole trace was {java:?}"
+    );
+    // Et il n'y a **aucun** `IDLE` dans le cycle : un `IDLE` ici serait la version fausse
+    // (elle coûterait un tick d'entrée et casserait la continuité cueillir → composter).
+    assert!(
+        !java.contains(&"IDLE"),
+        "the florist must not fall back to IDLE after a pickup: {java:?}"
+    );
+    assert_eq!(trace.phases()[pickup], Phase::Deliver);
 }
 
 #[test]
@@ -622,9 +861,10 @@ fn harvest_without_a_remembered_flower_does_nothing() {
 
 #[test]
 fn a_broken_tool_is_named_where_the_tool_was_used() {
-    // **Pas Java** : `damageItemInHand` casse les ciseaux sans le dire à l'IA. Le port
-    // demande la réponse (`GoalAnswers::tool_broken`) et la nomme, au lieu de laisser
-    // croire que le fleuriste n'a jamais eu d'outil.
+    // **Pas Java** : `mineBlock` abîme l'outil (`AbstractEntityAIInteract.java:230-233`) sans
+    // le dire à l'IA, qui le redemandera au tick suivant (`:309`). Le port demande la
+    // réponse (`GoalAnswers::tool_broken`) et la nomme, au lieu de laisser croire que le
+    // fleuriste n'a jamais eu d'outil.
     let mut scene = florist(
         FloristFacts::ready(1).with_ground(PlantGround::with_flower(Pos::new(1, 64, 1))),
     );
@@ -762,7 +1002,9 @@ fn after_the_dump_the_florist_returns_to_idle_and_starts_over() {
 #[test]
 fn a_paused_florist_goes_to_paused_after_the_dump_and_comes_back() {
     // `AbstractEntityAIBasic.java:1215-1221` : `isPaused()` → `PAUSED` ;
-    // `:251` : `PAUSED → IDLE` quand le joueur le relance.
+    // `:251` : `PAUSED → IDLE` quand le joueur le relance. La règle qui sort de pause est
+    // la cible conditionnelle de `:251`, **pas** `bePaused` (`:255`, qui ne change jamais
+    // d'état : `bePaused` rend `null`, `:1851-1870`).
     let mut ai = AgriAi::new(AgriTrade::Florist);
     let mut scene = florist(
         FloristFacts::ready(1).with_ground(PlantGround::with_flower(Pos::new(1, 64, 1))),
@@ -778,7 +1020,41 @@ fn a_paused_florist_goes_to_paused_after_the_dump_and_comes_back() {
     florist_scene(&mut scene).world.worker.paused = false;
     let back = ai.tick(&mut scene, GoalAnswers::default());
     assert_eq!(back.state, base(WorkerState::Idle));
-    assert_eq!(back.rule(), Some("bePaused"));
+    assert_eq!(back.rule(), Some("pausedToIdle"));
+}
+
+#[test]
+fn a_paused_florist_stays_paused_while_the_player_keeps_it_paused() {
+    // `AbstractEntityAIBasic.java:251` : la sortie de pause est conditionnelle
+    // (`() -> !this.isPaused()`), et `:255` est la seule autre cible de `PAUSED` —
+    // `bePaused`, qui rend `null` (`:1851-1870`). Un `PAUSED → IDLE` inconditionnel
+    // ferait travailler un citoyen que le joueur a mis en pause.
+    let mut ai = AgriAi::new(AgriTrade::Florist);
+    let mut scene = florist(
+        FloristFacts::ready(1).with_ground(PlantGround::with_flower(Pos::new(1, 64, 1))),
+    );
+    florist_scene(&mut scene).world.worker.paused = true;
+    florist_scene(&mut scene).world.inventory.actions_done = 10;
+    ai.tick(&mut scene, GoalAnswers::default()); // le vidage passe avant
+    let paused = ai.tick(&mut scene, GoalAnswers::transferred());
+    assert_eq!(paused.state, base(WorkerState::Paused));
+    // `clearActionsDone` (`AbstractEntityAIBasic.java:1186`) est le fait de l'appelant : sans
+    // cette remise à zéro, le vidage repasserait et masquerait la question testée.
+    florist_scene(&mut scene).world.inventory.actions_done = 0;
+    for _ in 0..4 {
+        let still = ai.tick(&mut scene, GoalAnswers::default());
+        assert_eq!(still.state, base(WorkerState::Paused));
+        assert!(!still.moved());
+    }
+    // Le taux de `bePaused` est dix ticks de jeu, celui de la sortie de pause vingt : le
+    // citoyen en pause est relu deux fois plus souvent que le test qui le relancerait.
+    let durations = AgriTrade::Florist.durations();
+    let be_paused = durations
+        .iter()
+        .find(|duration| duration.rule == "bePaused")
+        .expect("the PAUSED table has a bePaused target");
+    assert_eq!(be_paused.ticks, 10);
+    assert_eq!(be_paused.java, "AbstractEntityAIBasic.java:255");
 }
 
 #[test]

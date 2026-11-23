@@ -13,10 +13,13 @@
 //! same `contains`, instead of inventing a set that Java does not have. It is
 //! only safe because no key is a substring of another; a test states that.
 //!
-//! **Seventeen marks, and one of them is written but never read.** [`MARKS`] is
-//! every `RENDER_META_*` constant in the tree; [`SHOWN`] lists the parts a model
-//! actually toggles. `bowl` appears only in the writer (`:45`, `:85`) — the cow
-//! herder model has no bowl, so that mark is dead today.
+//! **Seventeen distinct marks, but nineteen declarations, and one mark is written
+//! but never read.** [`MARKS`] is one row per distinct `RENDER_META_*` string;
+//! `EntityAIQuarrier.java:63-64` re-declares `torch` and `stone` privately, which
+//! is why the tree holds nineteen constants and not seventeen. [`SHOWN`] lists the
+//! parts a model actually toggles. `bowl` appears only in the writer (`:45`, and
+//! `EntityAIWorkCowboy.java:85`) — the cow herder model has no bowl, so that mark
+//! is dead today.
 //!
 //! **Four gates, and they are not the same question.**
 //!
@@ -32,6 +35,10 @@
 //! `CitizenModel.setupAnim` applies it to `body.xRot` and `head.xRot` when those
 //! are still 0 (`:36-44`). A loaded courier leans forward; a loaded courier that
 //! sleeps does not.
+
+/// How many `RENDER_META_*` constants the tree declares: 17 distinct strings, two
+/// of them declared twice (`EntityAIQuarrier.java:63-64`).
+pub const MARK_DECLARATIONS: usize = 19;
 
 /// `CitizenModel.RENDER_META_WORKING` (`:22`), the same string the worker AI
 /// writes (`AbstractEntityAIInteract.java:44`).
@@ -51,7 +58,10 @@ pub struct Mark {
     pub shown_as: &'static str,
 }
 
-/// Every `RENDER_META_*` constant in the tree, in key order.
+/// One row per distinct `RENDER_META_*` string in the tree, in key order.
+///
+/// Seventeen rows for [`MARK_DECLARATIONS`] declarations: `torch` and `stone` are
+/// declared a second time in `EntityAIQuarrier.java:63-64`, with the same values.
 pub const MARKS: &[Mark] = &[
     Mark { key: "arrow", written_by: "an archer guard with an arrow out", source: "EntityAIRange.java:25", shown_as: "quiver (FemaleArcherModel.java:87)" },
     Mark { key: "backpack", written_by: "a courier carrying something", source: "EntityAIWorkDeliveryman.java:93", shown_as: "backpack, and the body lean (FemaleCourierModel.java:68-77)" },
@@ -72,29 +82,30 @@ pub const MARKS: &[Mark] = &[
     Mark { key: WORKING, written_by: "every worker that is busy", source: "AbstractEntityAIInteract.java:44", shown_as: "every `isWorking` part, 40 models (FemaleBuilderModel.java:106 and following)" },
 ];
 
-/// `CitizenModel.isWorking` (`:104-108`): the marks contain `working`.
+/// `CitizenModel.isWorking` (`:106-109`): the marks contain `working`.
 ///
 /// **A substring test, on purpose**: that is Java's `contains`.
 pub fn is_working(marks: &str) -> bool {
     marks.contains(WORKING)
 }
 
-/// The three answers `displayHat` needs (`CitizenModel.java:114-121`,
-/// `RenderBipedCitizen.java:92-96`).
+/// The three answers `displayHat` needs (`CitizenModel.java:116-123`), all of them
+/// read off the *entity* and the *data view*, never off the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: three fields, all read by `display_hat`
 pub struct HatInputs {
-    /// `entity.getPose() == Pose.SLEEPING`.
+    /// `entity.getPose() == Pose.SLEEPING` (`:118`).
     pub sleeping: bool,
-    /// The entity's own head slot is empty (`getItemBySlot(HEAD).isEmpty()`).
+    /// The entity's own head slot is empty (`getItemBySlot(HEAD).isEmpty()`,
+    /// `:118`).
     pub head_empty: bool,
-    /// The data view's answer for "no displayed helmet and no custom skin";
-    /// `None` when the citizen has no data view at all, which Java treats as
-    /// "hat allowed" (`:121`).
+    /// The data view's answer for "no displayed helmet and no custom skin"
+    /// (`:122`); `None` when the citizen has no data view at all, which Java
+    /// treats as "hat allowed" (`:122`).
     pub view_allows: Option<bool>,
 }
 
-/// `CitizenModel.displayHat` (`:114-121`): a sleeping citizen wears no hat, one
+/// `CitizenModel.displayHat` (`:116-123`): a sleeping citizen wears no hat, one
 /// with something on its head wears none either, and a citizen with no view keeps
 /// its hat.
 pub fn display_hat(inputs: HatInputs) -> bool {
@@ -116,15 +127,20 @@ pub struct Ctx<'a> {
     pub hat: bool,
 }
 
-/// When a model part is visible, in the ten combinations the 86 citizen models
+/// When a model part is visible, in the combinations the 86 citizen models
 /// actually use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: ten gates, each one a Java line
+// exhaustive: eleven gates, each one a Java line
 pub enum Condition {
     /// `isWorking(entity)`.
     Working,
     /// `isWorking(entity) && displayHat(entity)`.
     WorkingAndHat,
+    /// `displayHat(entity)` alone — the `LassCap`, the healer's `Hat`, the
+    /// alchemist's `PointHat` on the male model (`FemaleFarmerModel.java:89`,
+    /// `MaleHealerModel.java:123`, `MaleAlchemistModel.java:111`). It already
+    /// carries the sleeping test, because `displayHat` tests it.
+    Hat,
     /// `entity.getPose() != Pose.SLEEPING`.
     NotSleeping,
     /// `entity.getPose() != Pose.SLEEPING && isWorking(entity)`.
@@ -148,6 +164,7 @@ impl Condition {
         match self {
             Condition::Working => working,
             Condition::WorkingAndHat => working && ctx.hat,
+            Condition::Hat => ctx.hat,
             Condition::NotSleeping => !ctx.sleeping,
             Condition::NotSleepingWorking => !ctx.sleeping && working,
             Condition::Mark(key) => ctx.marks.contains(key),
@@ -174,8 +191,13 @@ pub struct Shown {
     pub source: &'static str,
 }
 
-/// The part conditions, one row per distinct rule (not one per model: the male
-/// and female models of a trade always agree).
+/// The part conditions, one row per distinct rule (not one per model).
+///
+/// **The male and female models of a trade do not always agree.** The farmer pair
+/// proves it: `MaleFarmerModel.java:82` has a `head/straw` under
+/// `getPose() != SLEEPING`, and `FemaleFarmerModel.java:89` has a `head/LassCap`
+/// under `displayHat(entity)` instead. A row names the file it was read from, so
+/// the two are separate rows here.
 pub const SHOWN: &[Shown] = &[
     Shown { part: "body/toolbag", when: Condition::Working, source: "FemaleBuilderModel.java:106" },
     Shown { part: "head/Cap", when: Condition::WorkingAndHat, source: "FemaleBuilderModel.java:107" },
@@ -184,12 +206,13 @@ pub const SHOWN: &[Shown] = &[
     Shown { part: "head/WoodsmanHat", when: Condition::WorkingAndHat, source: "FemaleArcherModel.java:86" },
     Shown { part: "body/quiver", when: Condition::Mark("arrow"), source: "FemaleArcherModel.java:87" },
     Shown { part: "body/LogPack/Logs", when: Condition::Mark("logs"), source: "FemaleForesterModel.java:103" },
-    Shown { part: "body/backpack", when: Condition::MarkNotSleeping("backpack"), source: "FemaleCourierModel.java:77" },
+    Shown { part: "body/backpack", when: Condition::MarkNotSleeping("backpack"), source: "FemaleCourierModel.java:81" },
     Shown { part: "body/fishingPole", when: Condition::Mark("rod"), source: "FemaleFisherModel.java:104" },
     Shown { part: "body/fish", when: Condition::Mark("fish"), source: "FemaleFisherModel.java:105" },
     Shown { part: "head/WoodsmanHat/flowers", when: Condition::Mark("flowers"), source: "FemaleFloristModel.java:94" },
-    Shown { part: "head/straw", when: Condition::NotSleeping, source: "FemaleFarmerModel.java:87" },
+    Shown { part: "head/straw", when: Condition::NotSleeping, source: "MaleFarmerModel.java:82" },
     Shown { part: "body/seedBox", when: Condition::NotSleepingWorking, source: "FemaleFarmerModel.java:88" },
+    Shown { part: "head/LassCap", when: Condition::Hat, source: "FemaleFarmerModel.java:89" },
     Shown { part: "body/carrotBag", when: Condition::MarkNotSleepingWorking("carrot"), source: "FemaleRabbitHerderModel.java:95" },
     Shown { part: "body/bucketwithHandle", when: Condition::Mark("bucket"), source: "FemaleCowHerderModel.java:85" },
     Shown { part: "backpack/lid_r1", when: Condition::NotMark("stone"), source: "FemaleMinerModel.java:118" },
@@ -199,7 +222,11 @@ pub const SHOWN: &[Shown] = &[
     Shown { part: "body/potionSatchet", when: Condition::MarkAndWorking("potion"), source: "FemaleDruidModel.java:118" },
     Shown { part: "right_arm/book", when: Condition::Mark("book"), source: "FemaleStudentModel.java:97" },
     Shown { part: "body/Left_Arm_Folded", when: Condition::Mark("study"), source: "FemaleStudentModel.java:100" },
-    Shown { part: "left_arm", when: Condition::NotMark("study"), source: "FemaleStudentModel.java:101" },
+    Shown { part: "body/Right_Arm_Folded", when: Condition::Mark("study"), source: "FemaleStudentModel.java:101" },
+    Shown { part: "left_arm", when: Condition::NotMark("study"), source: "FemaleStudentModel.java:102" },
+    Shown { part: "right_arm", when: Condition::NotMark("study"), source: "FemaleStudentModel.java:103" },
+    Shown { part: "head/Hat", when: Condition::Hat, source: "MaleHealerModel.java:123" },
+    Shown { part: "body/bag", when: Condition::NotSleepingWorking, source: "FemaleHealerModel.java:137" },
     Shown { part: "head/plagueMask", when: Condition::NotSleepingWorking, source: "FemaleHealerModel.java:136" },
 ];
 
@@ -208,10 +235,10 @@ pub const SHOWN: &[Shown] = &[
 pub const CARRY_LEAN: f32 = 0.1745;
 
 /// The rotation `CitizenModel.setupAnim` applies to `body.xRot` and `head.xRot`
-/// when they are still 0 (`:36-44`).
+/// when they are still 0 (`:35-43`).
 ///
-/// Only the courier overrides it (`FemaleCourierModel.java:66-69`); every other
-/// model answers 0 (`CitizenModel.java:88-91`).
+/// Only the courier overrides it (`FemaleCourierModel.java:65-69`); every other
+/// model answers 0 (`CitizenModel.java:96-99`).
 pub fn body_rotation(sleeping: bool, marks: &str) -> f32 {
     if sleeping || !marks.contains("backpack") {
         0.0
@@ -221,7 +248,7 @@ pub fn body_rotation(sleeping: bool, marks: &str) -> f32 {
 }
 
 /// The `UseAnim` a held item asks for, the seven `RenderUtils` tests
-/// (`RenderUtils.java:38-70`).
+/// (`RenderUtils.java:33-69`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the seven animations the method names
 pub enum UseAnim {
@@ -255,12 +282,14 @@ pub struct Hand {
     pub use_ticks_left: i32,
     /// `entity.swinging`.
     pub swinging: bool,
-    /// `CrossbowItem.isCharged(stack)`.
+    /// `itemstack.getItem() instanceof CrossbowItem && CrossbowItem.isCharged(stack)`
+    /// (`RenderUtils.java:71`) — the type test is half the condition, so a charged
+    /// trident is not a held crossbow.
     pub charged: bool,
 }
 
 /// `HumanoidModel.ArmPose`, the nine values `RenderUtils.getArmPose` can answer
-/// (`:24-83`).
+/// (`:19-84`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: nine answers, one per return of the method
 pub enum ArmPose {
@@ -287,12 +316,12 @@ pub enum ArmPose {
 }
 
 /// Which hand an arm-pose question is really about: a left-handed entity swaps
-/// `MAIN_HAND` for `OFF_HAND` before reading the stack (`RenderUtils.java:26-29`).
+/// `MAIN_HAND` for `OFF_HAND` before reading the stack (`RenderUtils.java:21-24`).
 pub fn effective_hand(main_hand: bool, left_handed: bool) -> bool {
     if left_handed { !main_hand } else { main_hand }
 }
 
-/// `RenderUtils.getArmPose` (`:37-83`), in its order: the use animation first,
+/// `RenderUtils.getArmPose` (`:19-84`), in its order: the use animation first,
 /// the charged crossbow second, `ITEM` last.
 pub fn arm_pose(hand: Hand) -> ArmPose {
     if hand.empty {
@@ -316,18 +345,24 @@ pub fn arm_pose(hand: Hand) -> ArmPose {
     ArmPose::Item
 }
 
-/// What `setupMainModelFrom` sets on the model besides the arm poses
-/// (`RenderBipedCitizen.java:93-97`), and where Horizon's render state carries it.
+/// What a citizen's model is posed with, and where Horizon's render state carries
+/// it.
 ///
-/// The fourth column is the finding: two of the five have no field in
+/// **`RenderBipedCitizen.setupMainModelFrom` (`:80-98`) sets three of these, not
+/// five**: `young` (`:95`), `riding` (`:96`) and `attackTime` (`:97`). `scale` and
+/// `bodyRot` are **not** in that method — they are handed to the renderer by
+/// vanilla's `LivingEntityRenderer` (`entity.getScale()` and `setupRotations`),
+/// and `setupMainModelFrom` only swaps the model and then sets those three.
+///
+/// The boolean column is the finding: two of the five have no field in
 /// `LivingRenderState` (`crates/horizon-mod-vocab/src/client/entity_renderers.rs:38-71`),
 /// so a ported citizen model cannot be posed as Java poses it.
 pub const MODEL_INPUTS: &[(&str, &str, bool, &str)] = &[
-    ("young", "isBaby()", true, "LivingRenderState.is_baby"),
-    ("riding", "getVehicle() != null", false, "no field — MANQUANT §3"),
-    ("attackTime", "attackAnim", false, "no field — MANQUANT §3"),
-    ("scale", "getScale()", true, "LivingRenderState.scale"),
-    ("bodyRot", "yBodyRot", true, "LivingRenderState.body_rot"),
+    ("young", "isBaby()", true, "LivingRenderState.is_baby, set at RenderBipedCitizen.java:95"),
+    ("riding", "getVehicle() != null", false, "no field — MANQUANT §3, Java :96"),
+    ("attackTime", "attackAnim", false, "no field — MANQUANT §3, Java :97"),
+    ("scale", "getScale()", true, "LivingRenderState.scale, vanilla's renderer, not this method"),
+    ("bodyRot", "yBodyRot", true, "LivingRenderState.body_rot, vanilla's renderer, not this method"),
 ];
 
 #[cfg(test)]
@@ -418,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ten_conditions_answer_the_java_expressions() {
+    fn the_conditions_answer_the_java_expressions() {
         let asleep = Ctx { marks: "", sleeping: true, hat: false };
         let bleary = Ctx { marks: "workingtorch", sleeping: false, hat: true };
         let carrying = Ctx { marks: "backpack", sleeping: false, hat: true };
@@ -449,6 +484,57 @@ mod tests {
             .find(|row| row.part == "backpack/lid_r1")
             .expect("the lid row");
         assert_eq!(row.when, Condition::NotMark("stone"));
+    }
+
+    #[test]
+    fn the_hat_gate_is_display_hat_alone_and_not_the_sleeping_test() {
+        // `FemaleFarmerModel.java:89`: `head.getChild("LassCap").visible =
+        // displayHat(entity)`. No `isWorking` in it, and no bare `!sleeping` — the
+        // gate also covers the head slot and the custom skin, which is why it needs
+        // its own variant.
+        let awake = Ctx { marks: "", sleeping: false, hat: true };
+        let no_hat = Ctx { hat: false, ..awake };
+        assert!(Condition::Hat.holds(&awake));
+        assert!(!Condition::Hat.holds(&no_hat));
+        // A working, awake citizen with a hat still shows it: `Hat` does not read
+        // the marks.
+        assert!(Condition::Hat.holds(&Ctx { marks: "working", ..awake }));
+        // And a sleeping citizen never has `hat` true, because `displayHat`
+        // answers false first (`CitizenModel.java:118`) — the two gates agree.
+        assert!(!display_hat(HatInputs {
+            sleeping: true,
+            head_empty: true,
+            view_allows: Some(true)
+        }));
+    }
+
+    #[test]
+    fn the_farmer_pair_does_not_agree_and_the_table_says_so() {
+        // The premise "the male and female models of a trade always agree" is
+        // false: `MaleFarmerModel.java:82` has a straw under `!sleeping`, and
+        // `FemaleFarmerModel.java:89` has a LassCap under `displayHat`.
+        let straw = SHOWN
+            .iter()
+            .find(|row| row.part == "head/straw")
+            .expect("the straw row");
+        assert!(straw.source.starts_with("MaleFarmerModel.java:"));
+        assert_eq!(straw.when, Condition::NotSleeping);
+        let cap = SHOWN
+            .iter()
+            .find(|row| row.part == "head/LassCap")
+            .expect("the LassCap row");
+        assert!(cap.source.starts_with("FemaleFarmerModel.java:"));
+        assert_eq!(cap.when, Condition::Hat);
+        assert_ne!(straw.when, cap.when);
+    }
+
+    #[test]
+    fn nineteen_declarations_for_seventeen_strings() {
+        // `EntityAIQuarrier.java:63-64` redeclares torch and stone, so counting the
+        // constants in the tree gives 19 while there are 17 distinct keys.
+        assert_eq!(MARKS.len(), 17);
+        assert_eq!(MARK_DECLARATIONS, 19);
+        assert_eq!(MARK_DECLARATIONS - MARKS.len(), 2);
     }
 
     #[test]

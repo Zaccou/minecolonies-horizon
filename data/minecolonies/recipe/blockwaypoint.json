@@ -2,12 +2,8 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
-    "B": {
-      "item": "structurize:sceptergold"
-    },
-    "X": {
-      "tag": "minecraft:planks"
-    }
+    "B": "structurize:sceptergold",
+    "X": "#minecraft:planks"
   },
   "pattern": [
     "XXX",
@@ -16,7 +12,7 @@
   ],
   "result": {
     "count": 16,
-    "item": "minecolonies:blockwaypoint"
+    "id": "minecolonies:blockwaypoint"
   },
   "show_notification": true
 }

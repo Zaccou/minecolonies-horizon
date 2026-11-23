@@ -194,7 +194,7 @@ impl Message for ColonyFlagChange {
     }
 }
 
-/// `TeamColonyColorChangeMessage.java:16-73` — the colony's team colour, as a
+/// `TeamColonyColorChangeMessage.java:16-72` — the colony's team colour, as a
 /// `ChatFormatting` ordinal (`:69`).
 ///
 /// **An ordinal, not a name.** `ChatFormatting` is vanilla's, and this port owns no
@@ -327,7 +327,7 @@ impl Message for ChangeFreeToInteractBlock {
     }
 }
 
-/// `HireMercenaryMessage.java:16-60` — buy a wave of mercenaries
+/// `HireMercenaryMessage.java:16-59` — buy a wave of mercenaries
 /// (`:43`, `EntityMercenary.spawnMercenariesInColony`).
 ///
 /// The envelope and nothing else: what is hired and at what price lives in the
@@ -353,7 +353,7 @@ impl Message for HireMercenary {
     }
 }
 
-/// `HireSpiesMessage.java:18-59` — pay gold ingots for spies
+/// `HireSpiesMessage.java:18-58` — pay gold ingots for spies
 /// (`BuildingBarracks.SPIES_GOLD_COST`, `:38-43`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HireSpies {
@@ -376,7 +376,7 @@ impl Message for HireSpies {
     }
 }
 
-/// `TriggerConnectionEventMessage.java:17-77` — tell another colony that a
+/// `TriggerConnectionEventMessage.java:17-76` — tell another colony that a
 /// connection event happened (a raid repelled, a gift given).
 ///
 /// `ConnectionEvent` is serialized by its own `serializeByteBuf`
@@ -413,7 +413,7 @@ impl Message for TriggerConnectionEvent {
     }
 }
 
-/// `TeleportToColonyMessage.java:33-151` — take the gate house to an allied colony,
+/// `TeleportToColonyMessage.java:33-150` — take the gate house to an allied colony,
 /// for a price in gold nuggets (`:94-116`).
 ///
 /// `permissionNeeded()` is `null` here (`:63-68`): the two colonies decide, not a

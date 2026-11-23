@@ -305,6 +305,7 @@ impl Pending {
                 continue;
             };
             let (outcome, plan) = decide_one(
+                tree,
                 research,
                 progress,
                 standing,
@@ -329,7 +330,13 @@ impl Pending {
 }
 
 /// The six steps of the loop, for one research, in Java's order.
+///
+/// `tree` is the colony's table of researches, and it is here for one rule of
+/// step 1: a `minecolonies:research` requirement that names a research the tree
+/// does not hold counts as met (`LocalResearchTree.java:76-84`). [`gate::may_start`]
+/// passes the same tree for the same reason.
 fn decide_one(
+    tree: &Tree,
     research: &Research,
     progress: &Progress,
     standing: &Buildings,
@@ -338,7 +345,7 @@ fn decide_one(
     variant: u8,
 ) -> (Outcome, Plan) {
     // 1. `:150-153` — the requirements, through the same reader the gate uses.
-    if let Err(refusal) = gate::requirements_met(research, standing, progress) {
+    if let Err(refusal) = gate::requirements_met(tree, research, standing, progress) {
         let what = match refusal {
             gate::Refusal::RequirementUnmet { what } => what,
             other => other.name().to_owned(),
@@ -566,7 +573,7 @@ mod tests {
         let mut progress = Progress::new();
         let mut standing = Buildings::new();
         standing.add("university", 5);
-        let (outcome, plan) = decide_one(&research, &progress, &standing, false, true, 0);
+        let (outcome, plan) = decide_one(&tree(), &research, &progress, &standing, false, true, 0);
         assert_eq!(outcome, Outcome::OnlyAnnounce);
         assert_eq!(plan.writes(), &[Write::Announce(Message::Available)]);
         assert_eq!(Message::Available.keys(), vec![KEY_AVAILABLE.to_owned()]);
@@ -584,7 +591,7 @@ mod tests {
         research.flags = research.flags.with(crate::research::tree::Flags::AUTOSTART);
         let mut standing = Buildings::new();
         standing.add("university", 5);
-        let (outcome, plan) = decide_one(&research, &Progress::new(), &standing, false, true, 0);
+        let (outcome, plan) = decide_one(&tree(), &research, &Progress::new(), &standing, false, true, 0);
         assert_eq!(outcome, Outcome::Start { instant: false });
         assert_eq!(
             plan.writes(),
@@ -610,7 +617,7 @@ mod tests {
         research.flags = research.flags.with(crate::research::tree::Flags::AUTOSTART);
         let mut standing = Buildings::new();
         standing.add("university", 5);
-        let (outcome, plan) = decide_one(&research, &Progress::new(), &standing, true, true, 2);
+        let (outcome, plan) = decide_one(&tree(), &research, &Progress::new(), &standing, true, true, 2);
         assert_eq!(outcome, Outcome::Start { instant: true });
         assert!(plan.writes().contains(&Write::Complete));
         assert!(plan
@@ -618,7 +625,7 @@ mod tests {
             .contains(&Write::Announce(Message::Concluded { variant: 2 })));
 
         // The config off, and the same player no longer finishes anything.
-        let (outcome, _) = decide_one(&research, &Progress::new(), &standing, true, false, 2);
+        let (outcome, _) = decide_one(&tree(), &research, &Progress::new(), &standing, true, false, 2);
         assert_eq!(outcome, Outcome::Start { instant: false });
     }
 
@@ -647,13 +654,13 @@ mod tests {
         let mut research = row("unlockable/stringmesh");
         research.requirements = Vec::new();
         research.costs = Vec::new();
-        let (outcome, _) = decide_one(&research, &Progress::new(), &standing, false, true, 0);
+        let (outcome, _) = decide_one(&tree(), &research, &Progress::new(), &standing, false, true, 0);
         assert!(matches!(outcome, Outcome::Start { .. }), "the unlockables skip step 2");
 
         // The same row moved to a DEFAULT branch needs a university of its depth.
         let mut default = research.clone();
         default.branch = crate::research::Branch::Civilian;
-        let (outcome, _) = decide_one(&default, &Progress::new(), &standing, false, true, 0);
+        let (outcome, _) = decide_one(&tree(), &default, &Progress::new(), &standing, false, true, 0);
         assert_eq!(
             outcome,
             Outcome::TooDeep {
@@ -675,7 +682,7 @@ mod tests {
             crate::research::gate::can_display(&deep, window),
             "the window lets a maximum university reach depth 6"
         );
-        let (outcome, _) = decide_one(&deep, &Progress::new(), &standing, false, true, 0);
+        let (outcome, _) = decide_one(&tree(), &deep, &Progress::new(), &standing, false, true, 0);
         assert_eq!(
             outcome,
             Outcome::TooDeep {
@@ -694,7 +701,7 @@ mod tests {
         research.requirements = Vec::new();
         research.costs = Vec::new();
         assert_eq!(research.parent, Some("unlockable/ironmesh"));
-        let (outcome, _) = decide_one(&research, &Progress::new(), &Buildings::new(), false, true, 0);
+        let (outcome, _) = decide_one(&tree(), &research, &Progress::new(), &Buildings::new(), false, true, 0);
         assert_eq!(outcome, Outcome::Start { instant: true });
     }
 
@@ -709,7 +716,7 @@ mod tests {
         research.requirements = Vec::new();
         research.costs = Vec::new();
         let standing = Buildings::new();
-        let (too_deep, plan) = decide_one(&research, &Progress::new(), &standing, false, true, 0);
+        let (too_deep, plan) = decide_one(&tree(), &research, &Progress::new(), &standing, false, true, 0);
         assert_eq!(too_deep, Outcome::TooDeep { depth: 1, university: 0 });
         assert!(plan.is_empty(), "a shallow university writes nothing");
 
@@ -717,13 +724,13 @@ mod tests {
         let mut standing = Buildings::new();
         standing.add("university", 1);
         let mut progress = Progress::new();
-        let (start, plan) = decide_one(&research, &progress, &standing, false, true, 0);
+        let (start, plan) = decide_one(&tree(), &research, &progress, &standing, false, true, 0);
         assert!(matches!(start, Outcome::Start { .. }));
         assert!(!plan.is_empty());
 
         // And once recorded, it writes nothing again.
         progress.record(&research, State::Finished, research.ticks());
-        let (recorded, plan) = decide_one(&research, &progress, &standing, false, true, 0);
+        let (recorded, plan) = decide_one(&tree(), &research, &progress, &standing, false, true, 0);
         assert_eq!(recorded, Outcome::Recorded { finished: true });
         assert!(plan.is_empty(), "a recorded research writes nothing");
     }
@@ -740,7 +747,7 @@ mod tests {
         research.requirements = Vec::new();
         let mut standing = Buildings::new();
         standing.add("university", 5);
-        let (outcome, plan) = decide_one(&research, &Progress::new(), &standing, false, true, 0);
+        let (outcome, plan) = decide_one(&tree(), &research, &Progress::new(), &standing, false, true, 0);
         assert_eq!(outcome, Outcome::OnlyAnnounce);
         assert_eq!(plan.writes().len(), 1);
         assert!(!plan.writes().contains(&Write::AddRecord));

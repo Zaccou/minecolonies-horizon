@@ -23,8 +23,8 @@
 //! | 5 | `RETRIEVING_END_PRODUCT_FROM_FURNACE` | `retrieveSmeltableFromFurnace` | 5 | `:81` |
 //! | 6 | `RETRIEVING_USED_FUEL_FROM_FURNACE` | `retrieveUsedFuel` | 5 | `:82` |
 //! | 7 | `BREAK_ORES` | `breakOres` | 20 | `EntityAIWorkSmelter.java:69` |
-//! | — | `INVENTORY_FULL` | base `afterDump` → `IDLE` | — | `AbstractEntityAIBasic.java:1213-1222` |
-//! | — | `GATHERING_REQUIRED_MATERIALS` | base `getStateAfterPickUp` → `START_WORKING` | — | `AbstractEntityAIBasic.java:323-326` |
+//! | — | `INVENTORY_FULL` | base `dumpInventory` → `afterDump` → `IDLE` | 20 | `AbstractEntityAIBasic.java:226`, `:1213-1222` |
+//! | — | `GATHERING_REQUIRED_MATERIALS` | base `getNeededItem` → `getStateAfterPickUp` → `START_WORKING` | 20 | `AbstractEntityAIBasic.java:242`, `:323-326` |
 //!
 //! **`startWorking` is one method with ten exits, and each one is a named state.** The
 //! order is the rule, so [`start_working`] follows the Java line by line instead of
@@ -66,7 +66,7 @@ use super::states::{Refusal, SmeltState};
 pub const SOURCE: &str = "AbstractEntityAIUsesFurnace.java:55,:60,:66,:76-82,:117-121,:129-173,\
 :182-261,:268-306,:320-348,:376-380,:388-445,:452-499 · EntityAIWorkSmelter.java:54-59,:69,\
 :78-122,:136-152,:155-197,:200-238 · ItemStackUtils.java:719-747 · Constants.java:21,:23,:118,\
-:123,:128 · AbstractEntityAIBasic.java:323-326,:1213-1222";
+:123,:128 · AbstractEntityAIBasic.java:226,:242,:323-326,:1213-1222";
 
 /// `EntityAIWorkSmelter.BASE_XP_GAIN` (`:54`): five experience per extraction, the
 /// parent's 2 (`AbstractEntityAIUsesFurnace.java:55`) overridden (`:144`).
@@ -190,7 +190,13 @@ pub struct Start {
     /// `requestSmeltable()` was called (`:239`). **What** to ask for is
     /// [`request_smeltable`]'s answer.
     pub ask_smeltable: bool,
-    /// A `StackList` of allowed fuel was requested (`:245-247`).
+    /// A fuel request was made (`:245-247`): `new StackList(getAllowedFuel(),
+    /// REQUESTS_TYPE_BURNABLE, STACKSIZE * furnaces, 1)`.
+    ///
+    /// The **list** is the caller's, and Java builds it from the raw `ITEMLIST_FUEL`
+    /// (`getAllowedFuel`, `:268-278`): every entry of the filter, copied, with its count
+    /// set to `getMaxStackSize()`. This module has no item type, so it carries the
+    /// decision and [`smelt_request_count`] the size; the payload is the host's.
     pub ask_fuel: bool,
     /// `FURNACE_USER_NO_FUEL` was triggered (`:193-199`).
     pub complain_no_fuel_list: bool,
@@ -387,6 +393,12 @@ pub enum Demand {
 }
 
 /// `requestSmeltable` (`:200-238`): `None` when the hut is already supplied.
+///
+/// The three guards come first and in this order (`:202`, `:203-205`), then the shape:
+/// an **empty** `"ores"` list asks for the generic `SmeltableOre` (`:208-211`), a
+/// non-empty one asks for a `StackList` of the ores outside it (`:212-235`), and an
+/// empty `StackList` — every smeltable ore is already kept by the list — is the
+/// blocking `FURNACE_USER_NO_ORE` message instead of a request (`:219-226`).
 pub fn request_smeltable(facts: &SmelterFacts) -> Option<Demand> {
     if facts.smeltable_request_already_covered {
         return None; // :202
@@ -394,8 +406,8 @@ pub fn request_smeltable(facts: &SmelterFacts) -> Option<Demand> {
     if facts.open_smeltable_request {
         return None; // :203-205
     }
-    if facts.ore_list_allows_any {
-        return Some(Demand::SmeltableOre); // :208-211
+    if facts.ore_list_empty {
+        return Some(Demand::SmeltableOre); // :208-211, `allowedItems.isEmpty()`
     }
     if facts.ore_outside_list == 0 {
         return Some(Demand::ComplainNoOre); // :219-226
@@ -403,8 +415,18 @@ pub fn request_smeltable(facts: &SmelterFacts) -> Option<Demand> {
     Some(Demand::StackList) // :229-235
 }
 
-/// `STACKSIZE * furnaceModule.getFurnaces().size()` (`:151`, `:232`): the size of one
+/// `STACKSIZE * furnaceModule.getFurnaces().size()` (`:151`, `:232`): the `count` of one
 /// smeltable or fuel request, one stack per furnace.
+///
+/// Java names the other three arguments of both requests, and they are not the same
+/// number: `new SmeltableOre(count, leftOver)` (`:151`, `SmeltableOre.java:45`) and
+/// `new StackList(requests, REQUESTS_TYPE_SMELTABLE_ORE, 64 × furnaces, 1,
+/// leftOver)` (`:230-234`, `StackList.java:137`). So `minCount` is the literal `1` and
+/// `leftOver` is `building.getSetting(BuildingSmeltery.MIN).getValue()`
+/// (`BuildingSmeltery.java:63`, "min remainder at warehouse") — the amount the hut keeps.
+/// That is a hut setting the caller reads when it builds the request, not a number this
+/// rule computes, so it is not a field here: what this function answers is the `count`
+/// the two requests share.
 pub fn smelt_request_count(furnaces: usize) -> u32 {
     STACKSIZE.saturating_mul(furnaces as u32)
 }
@@ -486,6 +508,11 @@ pub fn retrieve_product(facts: &SmelterFacts, walk_to: Option<Pos>) -> Retrieve 
         return Retrieve::NotArrived; // :395-398
     }
     let Some(furnace) = facts.furnaces.iter().find(|furnace| furnace.at == at) else {
+        // Java reads the block entity at `walkTo` and never consults the module
+        // (`:400-402`); the port reads the module's list because that is where its facts
+        // live. The two agree on everything Java can reach: a position leaves the list
+        // only when its block is not a `FurnaceBlock` (`:340-343`), and such a block
+        // carries no `FurnaceBlockEntity`, so Java's gate would refuse it too.
         return Retrieve::Gone; // :400-401
     };
     if !furnace.entity {
@@ -523,18 +550,23 @@ pub fn retrieve_used_fuel(facts: &SmelterFacts, walk_to: Option<Pos>) -> Retriev
 pub enum Fill {
     /// `furnaceModule.getFurnaces().isEmpty()` (`:454-462`).
     NoFurnaces,
-    /// `walkTo == null` or its block is no longer a furnace (`:464-468`).
+    /// `walkTo == null` or its block is no longer `Blocks.FURNACE` (`:464-468`).
     NoTarget,
     /// `!walkToWorkPos(walkTo)` (`:470-473`): stay.
     NotArrived,
     /// The furnace was visited: what went in is said by the two booleans
-    /// (`:480-495`). Both false means the worker carried nothing to put in
-    /// (`:480-495` matched neither test).
+    /// (`:480-495`). Both false means either the worker carried nothing to put in
+    /// (`:480-495` matched neither test) or no transfer test could run at all
+    /// (`:476`, the block entity was gone) — `entity` tells the two apart.
     Filled {
         /// The smeltable went in.
         smeltable: bool,
         /// The fuel went in.
         fuel: bool,
+        /// `world.getBlockEntity(walkTo) instanceof FurnaceBlockEntity` (`:475-476`):
+        /// when this is false Java does nothing inside the `if`, clears `walkTo` and
+        /// answers `START_WORKING` like every other exit (`:497-498`).
+        entity: bool,
     },
 }
 
@@ -547,6 +579,11 @@ pub enum Fill {
 /// none" and "put the fuel in if the furnace has none", and the port writes them that
 /// way instead of keeping a mutable snapshot. The tests pin both cases: a furnace with
 /// neither gets both, a furnace with ore gets only the fuel.
+///
+/// **`:476` is a gate, not a detail.** If the position holds no furnace block entity
+/// neither transfer test runs, whatever the pockets hold; the port reports that in
+/// [`Fill::Filled::entity`] so the caller can stay silent like Java instead of claiming
+/// a transfer that never happened.
 pub fn fill_up_furnace(facts: &SmelterFacts, walk_to: Option<Pos>) -> Fill {
     if facts.furnaces.is_empty() {
         return Fill::NoFurnaces; // :454-462
@@ -555,13 +592,26 @@ pub fn fill_up_furnace(facts: &SmelterFacts, walk_to: Option<Pos>) -> Fill {
         return Fill::NoTarget; // :464-468
     };
     let Some(furnace) = facts.furnaces.iter().find(|furnace| furnace.at == at) else {
+        // Same model as `retrieve_product`: Java only asks the block at `walkTo`
+        // (`:464-476`), the port answers from the registered list, and a position is
+        // only ever dropped when its block stopped being a `FurnaceBlock`.
         return Fill::NoTarget; // the module no longer knows this position
     };
     if !furnace.block_is_furnace {
-        return Fill::NoTarget; // :464
+        return Fill::NoTarget; // :464, `getBlockState(walkTo).getBlock() != Blocks.FURNACE`
     }
     if !facts.at_walk_target {
         return Fill::NotArrived; // :470-473
+    }
+    if !furnace.entity {
+        // :475-476 — the whole transfer block is skipped, then `:497` still clears the
+        // target: the state is the same as a visit that had nothing to put in, and the
+        // two booleans stay false for the same reason a caller checks `entity`.
+        return Fill::Filled {
+            smeltable: false,
+            fuel: false,
+            entity: false,
+        };
     }
     // :480-486 — `hasFuelInFurnaceAndNoSmeltable || hasNeitherFuelNorSmeltAble`, which
     // is "the furnace has no input yet".
@@ -569,7 +619,11 @@ pub fn fill_up_furnace(facts: &SmelterFacts, walk_to: Option<Pos>) -> Fill {
     // :489-495 — `hasSmeltableInFurnaceAndNoFuel || hasNeitherFuelNorSmeltAble`, read
     // after the first transfer, which is "the furnace has no fuel yet".
     let fuel = facts.inventory_has_fuel && !furnace.has_fuel();
-    Fill::Filled { smeltable, fuel }
+    Fill::Filled {
+        smeltable,
+        fuel,
+        entity: true,
+    }
 }
 
 // ------------------------------------------------------------------- actions
@@ -631,7 +685,14 @@ fn retrieve_product_action(
         }
         Retrieve::Extracted => {
             scene.memory.walk_to = None; // :408
-            scene.facts.actions_done += 1; // `incrementActionsDoneAndDecSaturation`, :411
+            // Two increments, not one: `extractFromFurnace` (`:410`) is the smelter's
+            // override, which calls `incrementActionsDoneAndDecSaturation` itself
+            // (`EntityAIWorkSmelter.java:145`), and the generic method increments again
+            // right after (`:411`). `getActionsDoneUntilDumping()` is 1 (`:376-380`), so
+            // the dump decision is the same either way — but the counter Java ends with
+            // is two, and a host that waits for the dump must see the same number.
+            scene.facts.actions_done += 1; // `EntityAIWorkSmelter.java:145`
+            scene.facts.actions_done += 1; // `AbstractEntityAIUsesFurnace.java:411`
             Some(SmeltState::StartWorking) // :412
         }
     }
@@ -679,8 +740,14 @@ fn fill_action(scene: &mut Scene<SmelterFacts>, state: SmeltState) -> Option<Sme
             scene.refuse(Refusal::NotArrived);
             Some(state) // :472
         }
-        Fill::Filled { smeltable, fuel } => {
-            if !smeltable && !fuel {
+        Fill::Filled {
+            smeltable,
+            fuel,
+            entity,
+        } => {
+            // `:476` skipped both transfer tests: Java says nothing at all, so only the
+            // `:480-495` case (the tests ran and neither matched) is a refusal.
+            if entity && !smeltable && !fuel {
                 scene.refuse(Refusal::NothingToFill); // :480-495 matched neither
             }
             scene.memory.walk_to = None; // :497
@@ -772,22 +839,27 @@ pub fn register(machine: &mut Machine<SmeltState, Scene<SmelterFacts>>) {
         TICKS_SECOND,
         Action::Run(break_action),
     ));
-    // The base class's `afterDump` (`AbstractEntityAIBasic.java:1213-1222`).
+    // The base class's dump (`AbstractEntityAIBasic.java:226`, `:1213-1222`): the
+    // `INVENTORY_FULL` target is `dumpInventory` at 20 ticks, and its last line is the
+    // `afterDump()` that answers `IDLE`. The port stands the pair in for one transition
+    // because `crate::ai::worker` already carries `dumpInventory` for the base table;
+    // the rate is Java's (`:226`), not an invented 1.
     machine.add(Transition::goto(
         SmeltState::InventoryFull,
         SmeltState::Idle,
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        1,
+        "AbstractEntityAIBasic.java:226,:1213-1222",
+        TICKS_SECOND,
     ));
-    // `getStateAfterPickUp()`, which a furnace user does not override: `START_WORKING`
-    // (`AbstractEntityAIBasic.java:323-326`).
+    // `new AITarget(GATHERING_REQUIRED_MATERIALS, this::getNeededItem, TICKS_SECOND)`
+    // (`:242`), whose walk ends on `getStateAfterPickUp()` — `START_WORKING`, which a
+    // furnace user does not override (`:323-326`). Same stand-in as above, same rate.
     machine.add(Transition::goto(
         SmeltState::GatheringRequiredMaterials,
         SmeltState::StartWorking,
         "getStateAfterPickUp",
-        "AbstractEntityAIBasic.java:323-326",
-        1,
+        "AbstractEntityAIBasic.java:242,:323-326",
+        TICKS_SECOND,
     ));
 }
 
@@ -1176,12 +1248,14 @@ mod tests {
         assert_eq!(request_smeltable(&open), None);
         // `allowedItems.isEmpty()` → the generic `SmeltableOre` (`:208-211`).
         let unfiltered = SmelterFacts {
-            ore_list_allows_any: true,
+            ore_list_empty: true,
             ..SmelterFacts::new()
         };
         assert_eq!(request_smeltable(&unfiltered), Some(Demand::SmeltableOre));
-        // A filter that already hides every ore is a blocking message (`:219-226`).
+        // A filter that already hides every ore is a blocking message (`:219-226`);
+        // the list being non-empty is what sends Java down the `StackList` branch.
         let all_filtered = SmelterFacts {
+            ore_list_empty: false,
             ore_outside_list: 0,
             ..SmelterFacts::new()
         };
@@ -1190,10 +1264,22 @@ mod tests {
             Some(Demand::ComplainNoOre)
         );
         let some = SmelterFacts {
+            ore_list_empty: false,
             ore_outside_list: 3,
             ..SmelterFacts::new()
         };
         assert_eq!(request_smeltable(&some), Some(Demand::StackList));
+        // The empty list never reaches the `StackList` branch, whatever the ore count
+        // says: `:208` returns first (`:208-211` before `:214-235`).
+        let empty_list_with_ores = SmelterFacts {
+            ore_list_empty: true,
+            ore_outside_list: 3,
+            ..SmelterFacts::new()
+        };
+        assert_eq!(
+            request_smeltable(&empty_list_with_ores),
+            Some(Demand::SmeltableOre)
+        );
     }
 
     #[test]
@@ -1308,7 +1394,8 @@ mod tests {
             fill_up_furnace(&facts, Some(at(1))),
             Fill::Filled {
                 smeltable: true,
-                fuel: true
+                fuel: true,
+                entity: true
             }
         );
     }
@@ -1329,7 +1416,8 @@ mod tests {
             fill_up_furnace(&facts, Some(at(1))),
             Fill::Filled {
                 smeltable: false,
-                fuel: true
+                fuel: true,
+                entity: true
             }
         );
     }
@@ -1342,9 +1430,43 @@ mod tests {
             fill_up_furnace(&facts, Some(at(1))),
             Fill::Filled {
                 smeltable: false,
-                fuel: false
+                fuel: false,
+                entity: true
             }
         );
+    }
+
+    #[test]
+    fn a_furnace_block_without_its_block_entity_takes_nothing() {
+        // `:475-476` — the whole transfer block is skipped, `:497` still clears the
+        // target. The two booleans are false for a different reason than that of
+        // `filling_with_empty_pockets_says_so`, and `entity` is what tells them apart:
+        // Java posts no message here, so neither does the action.
+        let facts = SmelterFacts {
+            furnaces: vec![Furnace {
+                entity: false,
+                ..Furnace::empty(at(1))
+            }],
+            inventory_has_smeltable: true,
+            inventory_has_fuel: true,
+            ..SmelterFacts::new()
+        };
+        assert_eq!(
+            fill_up_furnace(&facts, Some(at(1))),
+            Fill::Filled {
+                smeltable: false,
+                fuel: false,
+                entity: false
+            }
+        );
+        let mut scene = Scene::new(facts);
+        scene.memory.walk_to = Some(at(1));
+        assert_eq!(
+            fill_action(&mut scene, SmeltState::FillUpFurnaces),
+            Some(SmeltState::StartWorking) // :498
+        );
+        assert_eq!(scene.memory.walk_to, None, ":497 clears the target");
+        assert_eq!(scene.why_not(), None, "Java posts no message at :476");
     }
 
     #[test]
@@ -1397,8 +1519,20 @@ mod tests {
         assert_eq!(machine.transitions()[1].tick_rate, START_WORKING_RATE);
         assert_eq!(machine.transitions()[2].tick_rate, STANDARD_DELAY);
         assert_eq!(machine.transitions()[3].tick_rate, TICKS_SECOND);
+        // `:81` and `:82` are `STANDARD_DELAY` too — the two retrievals, which the
+        // previous assertions left unchecked.
+        assert_eq!(machine.transitions()[4].tick_rate, STANDARD_DELAY);
+        assert_eq!(machine.transitions()[5].tick_rate, STANDARD_DELAY);
         assert_eq!(machine.transitions()[6].tick_rate, TICKS_SECOND);
         assert_eq!(START_WORKING_RATE, 60);
+        // Four of the seven furnace targets run at `STANDARD_DELAY`: `IDLE` (`:77`),
+        // `FILL_UP_FURNACES` (`:79`), `RETRIEVING_END_PRODUCT_FROM_FURNACE` (`:81`) and
+        // `RETRIEVING_USED_FUEL_FROM_FURNACE` (`:82`). The other three are 60, 20 and 20.
+        let standard = machine.transitions()[..7]
+            .iter()
+            .filter(|transition| transition.tick_rate == STANDARD_DELAY)
+            .count();
+        assert_eq!(standard, 4, "`AbstractEntityAIBasic.STANDARD_DELAY` (`:100`)");
         // `accelerateFurnaces` is the only global pass, and it stops nothing.
         assert_eq!(
             machine.transitions()[3].blocking,

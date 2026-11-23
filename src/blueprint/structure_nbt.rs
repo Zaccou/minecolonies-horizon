@@ -89,14 +89,26 @@
 //! the five root tags above are exhaustive — and vanilla's origin is always the
 //! `(0, 0, 0)` corner, so nothing is translated to make the anchor the origin
 //! and no tag is invented: the anchor comes back as data ([`Anchor`]) for the
-//! placer to do `world_origin = target - anchor`, which is what Structurize
-//! itself does (`BlueprintUtil.java:161` records `anchorPos - scanOrigin`).
-//! When a file has no `primary_offset` the anchor is recomputed the way
-//! Structurize does (`Blueprint.java:594-604`): the single cell whose block
-//! entity carries `blueprintDataProvider`, else `(size_x / 2, 0, size_z / 2)`.
-//! Structurize's rule also accepts an `IAnchorBlock` cell, which cannot be seen
-//! without a block registry, so that half is not reproduced — and it never
-//! matters on the pack: all 9 515 files declare the anchor.
+//! placer to do `world_origin = target - anchor`. Two sites say the same thing:
+//! Structurize records the offset as `anchorPos - scanOrigin`
+//! (`BlueprintUtil.java:161`), and MineColonies places by
+//! `pos.subtract(blueprint.getPrimaryBlockOffset())`
+//! (`core/util/ColonyUtils.java:131`, and again at
+//! `core/util/WorkerUtil.java:259` and
+//! `core/placementhandlers/main/SurvivalHandler.java:299`).
+//!
+//! The test between "declared" and "recovered" is the presence of the compound
+//! `optional_data.structurize`, not of `primary_offset` inside it: Java reads the
+//! three coordinates with `getInt` (`api/util/BlockPosUtil.java:58-64`), which
+//! answers 0 for a key that is missing, so an empty `structurize` compound
+//! declares `(0, 0, 0)`. Only an absent `optional_data`, or an absent
+//! `structurize`, leaves the offset unset and lets
+//! `Blueprint.findPrimaryBlockOffset` (`Blueprint.java:591-603`) recompute it:
+//! the single cell whose block entity carries `blueprintDataProvider`, else
+//! `(size_x / 2, 0, size_z / 2)` (`:600`). Structurize's rule also accepts an
+//! `IAnchorBlock` cell (`:594`), which cannot be seen without a block registry,
+//! so that half is not reproduced — and it never matters on the pack: all
+//! 9 515 files declare the anchor.
 
 use crate::blueprint::format::{BlockState, Blueprint, Pos};
 use crate::blueprint::gzip;
@@ -163,9 +175,9 @@ pub enum AnchorSource {
     /// shipped blueprints.
     Declared,
     /// Recomputed as the single cell whose block entity carries
-    /// `blueprintDataProvider` (`Blueprint.java:596-604`).
+    /// `blueprintDataProvider` (`Blueprint.java:593-602`).
     RecoveredBlockEntity,
-    /// Recomputed as `(size_x / 2, 0, size_z / 2)` (`Blueprint.java:602`).
+    /// Recomputed as `(size_x / 2, 0, size_z / 2)` (`Blueprint.java:600`).
     RecoveredDefault,
 }
 
@@ -582,7 +594,7 @@ fn linear_index(pos: Pos, size: [i32; 3]) -> i64 {
         + i64::from(pos.x)
 }
 
-/// Structurize's own resolution order (`Blueprint.java:594-604`).
+/// Structurize's own resolution order (`Blueprint.java:591-603`).
 fn find_anchor(blueprint: &Blueprint) -> Anchor {
     if let Some(pos) = blueprint.primary_offset {
         return Anchor {
@@ -1055,6 +1067,16 @@ mod tests {
         let anchor = convert(&blueprint).expect("converts").anchor;
         assert_eq!(anchor.pos, Pos::new(1, 0, 1));
         assert_eq!(anchor.source, AnchorSource::RecoveredBlockEntity);
+
+        // A declared `(0, 0, 0)` is still a declaration, never a reason to
+        // recover: the reader produces exactly this from an empty
+        // `optional_data.structurize` compound (`BlueprintUtil.java:600-609` +
+        // `api/util/BlockPosUtil.java:58-64`; see the reader's own test), and
+        // the converter must honour it.
+        blueprint.primary_offset = Some(Pos::new(0, 0, 0));
+        let anchor = convert(&blueprint).expect("converts").anchor;
+        assert_eq!(anchor.pos, Pos::new(0, 0, 0));
+        assert_eq!(anchor.source, AnchorSource::Declared);
     }
 
     #[test]

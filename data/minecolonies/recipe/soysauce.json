@@ -2,11 +2,9 @@
   "type": "minecraft:crafting_shapeless",
   "category": "misc",
   "ingredients": [
-    {
-      "item": "minecolonies:soybean"
-    }
+    "minecolonies:soybean"
   ],
   "result": {
-    "item": "minecolonies:soysauce"
+    "id": "minecolonies:soysauce"
   }
 }

@@ -75,7 +75,7 @@
 //! The cells are not positions: they are a dense array of
 //! `size_x * size_y * size_z` palette indices, laid out **y outermost, then z,
 //! then x** (`blueprints/v1/Blueprint.java:266` says so; writer `:649-658`,
-//! reader `:711-720`), packed **two per int**, first cell in the high 16 bits
+//! reader `:702-711`), packed **two per int**, first cell in the high 16 bits
 //! (`:664-669`). When the cell count is odd the last int carries one padding
 //! zero in its low half (`:670-674`), which the reader produces and never
 //! reads. Indices are unsigned: the writer stores them in a `short` and the
@@ -89,8 +89,13 @@
 //!
 //! A flat list; each compound is the vanilla block entity's NBT plus its
 //! structure-local position as `x`/`y`/`z`, written as **shorts**
-//! (`:106-108`). Java reads them with `getShort` (`:562`), which accepts any
-//! numeric tag, so this reader takes any width ([`crate::blueprint::nbt::as_i64`]).
+//! (`:106-108`). Java reads the two halves of that read path differently — the
+//! `Blueprint` constructor indexes its grid with `getShort`
+//! (`Blueprint.java:169`), `searchForTEposInTEs` re-reads the same tags with
+//! `getInt` (`:455`) — and both accept any numeric tag, so this reader takes any
+//! width too ([`crate::blueprint::nbt::as_i64`]); Java's `getShort` would also
+//! truncate to 16 bits, which a file cannot need here because the value is a
+//! cell of a grid no larger than `size`.
 //!
 //! Every entry has an `id`. MineColonies' own block entities also carry a
 //! `blueprintDataProvider` compound — the anchor payload: `corner1`, `corner2`,
@@ -132,10 +137,14 @@ use mod_api::{Compound, Tag};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// The largest structure this reader will build, in cells (8 MiB of palette
-/// indices). A refusal is better than an allocation driven by a `short` three
-/// times over: `65535³` cells would be 2.8·10¹⁴, and the `blocks` array check
-/// below is what a hostile file cannot satisfy anyway.
+/// The largest structure this reader will build, in cells. A refusal is better
+/// than an allocation driven by a `short` three times over: `65535³` cells would
+/// be 2.8·10¹⁴, and the `blocks` array check below is what a hostile file cannot
+/// satisfy anyway. The ceiling is a *cell* count, not a byte count: a
+/// [`Block`] is 24 bytes here (a `Pos`, a `u16` index and an `Arc`), so a
+/// structure at the ceiling is ~192 MiB of cells — sixteen times the 16 MiB the
+/// `u16` indices alone would take. The largest real blueprint is 79 458 cells
+/// (943 kB of file), 105 times under it.
 pub const MAX_CELLS: u64 = 8_388_608;
 
 /// A palette entry, shared by every cell that uses it.
@@ -751,16 +760,33 @@ fn read_entities(root: &Compound) -> Result<Vec<Entity>, Error> {
     Ok(out)
 }
 
+/// Read `optional_data.structurize.primary_offset` — the anchor **cell**.
+///
+/// The test that separates "declared" from "recovered" is *not* "is
+/// `primary_offset` there": Java only asks whether the compound
+/// `optional_data.structurize` exists (`BlueprintUtil.java:600-609`), then reads
+/// the three coordinates with `getInt` (`api/util/BlockPosUtil.java:58-64`),
+/// which answers **0** for a key that is missing. So an empty `structurize`
+/// compound declares the anchor `(0, 0, 0)`; only an absent `optional_data`, or
+/// an absent `structurize`, leaves the offset unset and lets
+/// `Blueprint.findPrimaryBlockOffset` (`Blueprint.java:591-603`) recompute it.
 fn read_primary_offset(root: &Compound) -> Result<Option<Pos>, Error> {
     let Some(optional) = nbt::tag(root, "optional_data").and_then(as_compound) else {
         return Ok(None);
     };
-    let Some(structurize) = nbt::tag(optional, "structurize").and_then(as_compound) else {
+    let Some(structurize) = nbt::tag(optional, "structurize") else {
         return Ok(None);
     };
-    let Some(offset) = nbt::tag(structurize, "primary_offset").and_then(as_compound) else {
-        return Ok(None);
-    };
+    // The declaration is the *presence* of `structurize`; the coordinates live
+    // one level down, in `primary_offset`. `getCompound` answers an empty
+    // compound when a tag is missing or of another type, and the three `getInt`s
+    // that follow then answer zero — so a `structurize` with no usable
+    // `primary_offset` still declares `(0, 0, 0)`.
+    let empty = Compound::new();
+    let offset = as_compound(structurize)
+        .and_then(|compound| nbt::tag(compound, "primary_offset"))
+        .and_then(as_compound)
+        .unwrap_or(&empty);
     Ok(Some(Pos::new(
         number_or_zero(offset, "x"),
         number_or_zero(offset, "y"),
@@ -1136,6 +1162,46 @@ mod tests {
         assert_eq!(blueprint.data_version, 1343);
         assert_eq!(blueprint.cells(), 1);
         assert!(blueprint.blocks[0].state.is_air());
+    }
+
+    #[test]
+    fn a_structurize_compound_without_a_primary_offset_still_declares_the_anchor() {
+        // `readBlueprintFromNBT` only asks whether the compound
+        // `optional_data.structurize` exists (`BlueprintUtil.java:600-609`); the
+        // three coordinates then come from `getInt`, which answers 0 for a key
+        // that is missing (`api/util/BlockPosUtil.java:58-64`). So an empty
+        // compound is a **declared** `(0, 0, 0)`, not a reason to recompute.
+        let mut optional = Compound::new();
+        optional.insert("structurize".into(), Tag::Compound(Compound::new()));
+        let mut document = synthetic(1, [1, 1, 1], &["minecraft:air"], &[0]);
+        document.insert("optional_data".into(), Tag::Compound(optional));
+        let blueprint = Blueprint::from_compound(&document).expect("parses");
+        assert_eq!(blueprint.primary_offset, Some(Pos::new(0, 0, 0)));
+
+        // A partial compound keeps the coordinates it has and zeroes the others,
+        // and an offset outside the grid is kept as written: Java never checks a
+        // declared anchor against the grid (`Blueprint.java:577-584` returns the
+        // cached value without looking).
+        let mut offset = Compound::new();
+        offset.insert("x".into(), Tag::Int(2));
+        offset.insert("y".into(), Tag::Int(1));
+        let mut structurize = Compound::new();
+        structurize.insert("primary_offset".into(), Tag::Compound(offset));
+        let mut optional = Compound::new();
+        optional.insert("structurize".into(), Tag::Compound(structurize));
+        let mut document = synthetic(1, [1, 1, 1], &["minecraft:air"], &[0]);
+        document.insert("optional_data".into(), Tag::Compound(optional));
+        let blueprint = Blueprint::from_compound(&document).expect("parses");
+        assert_eq!(blueprint.primary_offset, Some(Pos::new(2, 1, 0)));
+
+        // Without `structurize` the offset stays unset, which is what lets
+        // `Blueprint.findPrimaryBlockOffset` (`:591-603`) recompute the anchor.
+        let mut optional = Compound::new();
+        optional.insert("minecolonies".into(), Tag::Compound(Compound::new()));
+        let mut document = synthetic(1, [1, 1, 1], &["minecraft:air"], &[0]);
+        document.insert("optional_data".into(), Tag::Compound(optional));
+        let blueprint = Blueprint::from_compound(&document).expect("parses");
+        assert_eq!(blueprint.primary_offset, None);
     }
 
     #[test]

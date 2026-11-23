@@ -5,9 +5,9 @@
       "entries": [
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:aqua_affinity\",lvl:1s}]}"
             }
           ],
@@ -16,9 +16,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:bane_of_arthropods\",lvl:1s}]}"
             }
           ],
@@ -27,9 +27,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:blast_protection\",lvl:1s}]}"
             }
           ],
@@ -38,9 +38,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:depth_strider\",lvl:1s}]}"
             }
           ],
@@ -49,9 +49,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:efficiency\",lvl:1s}]}"
             }
           ],
@@ -60,9 +60,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:feather_falling\",lvl:1s}]}"
             }
           ],
@@ -71,9 +71,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:fire_aspect\",lvl:1s}]}"
             }
           ],
@@ -82,9 +82,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:fire_protection\",lvl:1s}]}"
             }
           ],
@@ -93,9 +93,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:flame\",lvl:1s}]}"
             }
           ],
@@ -104,9 +104,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:frost_walker\",lvl:1s}]}"
             }
           ],
@@ -115,9 +115,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:knockback\",lvl:1s}]}"
             }
           ],
@@ -126,9 +126,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:looting\",lvl:1s}]}"
             }
           ],
@@ -137,9 +137,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:power\",lvl:1s}]}"
             }
           ],
@@ -148,9 +148,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:projectile_protection\",lvl:1s}]}"
             }
           ],
@@ -159,9 +159,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:protection\",lvl:1s}]}"
             }
           ],
@@ -170,9 +170,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:punch\",lvl:1s}]}"
             }
           ],
@@ -181,9 +181,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:quick_charge\",lvl:1s}]}"
             }
           ],
@@ -192,9 +192,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:respiration\",lvl:1s}]}"
             }
           ],
@@ -203,9 +203,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:sharpness\",lvl:1s}]}"
             }
           ],
@@ -214,9 +214,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:smite\",lvl:1s}]}"
             }
           ],
@@ -225,9 +225,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:sweeping\",lvl:1s}]}"
             }
           ],
@@ -236,9 +236,9 @@
         },
         {
           "type": "minecraft:item",
-          "functions": [
+          "modifier": [
             {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{StoredEnchantments:[{id:\"minecraft:unbreaking\",lvl:1s}]}"
             }
           ],

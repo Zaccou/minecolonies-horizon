@@ -32,7 +32,8 @@ use crate::network::common::ChunkCap;
 ///
 /// The capability's own value is `crate::network::common::ChunkCap`; a chunk with no
 /// claim has `owning_colony == 0` and an empty `claiming_colonies`, which is the
-/// record `ChunkCapData(x, z)` builds (`ChunkCapData.java:33-39`).
+/// record `ChunkCapData(x, z)` builds (`ChunkCapData.java:35-42`, where `owningColony` is
+/// set to `0` at `:39`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Updated {
     /// The chunk that changed, in chunk coordinates.
@@ -45,7 +46,7 @@ pub struct Updated {
 ///
 /// `Late::push` is the packet handler's half (`UpdateChunkCapabilityMessage` →
 /// `applyCap` or, when the chunk is not there yet, the list), and `Late::apply` is
-/// `applyLate` (`ChunkClientDataHelper.java:41-59`). The drain is by position and
+/// `applyLate` (`ChunkClientDataHelper.java:40-59`). The drain is by position and
 /// removes **every** entry that matches, which is what the iterator-with-remove loop
 /// does; two packets for one chunk are both applied, in arrival order.
 #[derive(Clone, Debug, Default)]
@@ -77,7 +78,7 @@ impl Late {
     /// `applyLate`: the records of this chunk, in arrival order, which leave the
     /// queue.
     ///
-    /// `ChunkClientDataHelper.java:44-46` starts with `if (chunkCapsToAdd.isEmpty())
+    /// `ChunkClientDataHelper.java:42-45` starts with `if (chunkCapsToAdd.isEmpty())
     /// return;`, and the port's empty answer says the same without the branch.
     pub fn apply(&mut self, at: [i32; 2]) -> Vec<ChunkCap> {
         let mut applied = Vec::new();
@@ -153,7 +154,8 @@ mod tests {
 
     #[test]
     fn a_chunk_without_a_capability_still_notifies() {
-        // `ChunkCapData(x, z)`'s own record: no owner, no claim (`:33-39`).
+        // `ChunkCapData(x, z)`'s own record: no owner, no claim (`ChunkCapData.java:35-42`,
+        // `owningColony` set to `0` at `:39`).
         let updated = apply(cap(0, 0, 0, &[]));
         assert_eq!(updated.at, [0, 0]);
         assert_eq!(updated.cap.owning_colony, crate::game_events::event_handler::NO_COLONY_ID);

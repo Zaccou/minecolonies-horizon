@@ -179,8 +179,10 @@ fn the_smelter_walks_the_same_states_as_java() {
     assert_eq!(machine.state(), SmeltState::GatheringRequiredMaterials);
 
     // Same dance for the fuel, after which both sides are in the pockets and `:260`
-    // finds the empty furnace able to take them (`:330-332`).
-    fired(&mut machine, &mut scene, 1); // getStateAfterPickUp
+    // finds the empty furnace able to take them (`:330-332`). `getStateAfterPickUp` is
+    // the base class's `getNeededItem` stand-in, registered at `TICKS_SECOND` (`:242`) —
+    // four machine ticks at `ENTITY_AI_TICKRATE = 5`.
+    assert_eq!(fired(&mut machine, &mut scene, 4), Some("getStateAfterPickUp"));
     scene.facts.fuel_in_building = 0;
     scene.facts.fuel_in_inventory = 8;
     scene.facts.inventory_has_smeltable = true;

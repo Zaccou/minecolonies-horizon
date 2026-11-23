@@ -53,12 +53,17 @@
 //!    (`:365`). Le premier animal retenu n'est donc pas toujours le plus loin.
 //! 5. **`breedTimeOut` n'est décrémenté que de `DECIDING_DELAY`** (`:205`), donc un
 //!    délai de 60 secondes (`:438`, `:481`) demande 15 passages en `DECIDE`, soit 1 200
-//!    ticks de jeu. Et il n'est jamais remis à zéro explicitement : il traverse zéro.
-//! 6. **Un ramassage raté compte quand même une action.** `:579-587` : seule l'arrivée
-//!    à l'item rend `getState()`. En marchant, `walkWithProxy` rend faux et le `if`
-//!    tombe dans `incrementActionsDone()` — donc chaque tick de marche vers un item
-//!    vide un cran du quota de dix actions et renvoie `DECIDE`, qui retire le tirage de
-//!    ramassage à 10 %.
+//!    ticks de jeu. Il n'est jamais remis à zéro explicitement, mais les trois valeurs
+//!    posées (400, 1200) sont des multiples de 80 : il tombe exactement sur `0` et la
+//!    garde `> 0` l'y laisse. Un délai non multiple de 80 sauterait le zéro et
+//!    bloquerait l'accouplement pour toujours — ce n'est pas le cas aujourd'hui.
+//! 6. **La marche vers un item ne compte rien, c'est l'arrivée qui compte.** `:579-587`
+//!    teste `walkWithProxy(items.get(0).blockPosition(), 1)`, qui rend **vrai tant qu'il
+//!    marche** (`AbstractEntityAIBasic.java:898-910`) : tant qu'il approche, il reste sur
+//!    `HERDER_PICKUP` ; arrivé (ou s'il n'y a plus d'item), le `if` tombe sur
+//!    `incrementActionsDone()` et rend `DECIDE`. Un ramassage qui n'arrive jamais ne
+//!    consomme donc **aucun** cran du quota de dix actions, contrairement à la lecture
+//!    inverse que la forme du `if` suggère.
 //!
 //! ## Ce qui n'est pas ici
 //!
@@ -166,8 +171,13 @@ pub fn walking_to_pos(facts: &WorldFacts, pos: Pos) -> bool {
     !facts.worker.at.is_living_at_site(pos, WALK_TO_ANIMAL_RANGE)
 }
 
-/// `walkWithProxy(items.get(0).blockPosition(), 1)` (`:579`) : il est arrivé sur
-/// l'item.
+/// `walkWithProxy(items.get(0).blockPosition(), 1)` (`:579`), **retourné**.
+///
+/// Java pose la question dans l'autre sens : `walkWithProxy` rend « vrai tant qu'il
+/// marche » (`AbstractEntityAIBasic.java:898-910`) et faux quand
+/// `walkToBlock` a répondu « arrivé » (`AbstractWalkToProxy.java:84`, `:82`). `at_item`
+/// vrai est donc exactement `walkWithProxy` faux, et le test géométrique remplace
+/// l'appel au proxy.
 pub fn at_item(facts: &WorldFacts, item: Pos) -> bool {
     facts.worker.at.is_living_at_site(item, WALK_TO_ITEM_RANGE)
 }
@@ -553,19 +563,23 @@ pub fn pickup_items(
     _memory: &mut WorkMemory,
     _state: WorkState,
 ) -> Decision {
-    // :577-582 — des items par terre **et** il est arrivé : `return getState()`, et
-    // rien n'est compté. Java ne compte pas le ramassage lui-même, qui est
-    // `worker.setCanPickUpLoot(true)` (`:149`).
+    // :577-582 — `!items.isEmpty() && walkWithProxy(items.get(0).blockPosition(), 1)`
+    // rend `getState()`. `walkWithProxy` rend **vrai tant qu'il marche** — sa javadoc
+    // dit « true while walking to the block » et il rend `false` après
+    // `worker.getNavigation().stop()` (`AbstractEntityAIBasic.java:891-911`) : la
+    // branche qui ne compte rien est donc celle de la marche, pas celle de l'arrivée.
+    // Le ramassage lui-même n'est pas ici, il est `worker.setCanPickUpLoot(true)`
+    // (`:149`).
     if trade.items_on_ground > 0 {
         if let Some(item) = trade.first_item {
-            if at_item(facts, item) {
-                return Decision::stay();
+            if !at_item(facts, item) {
+                return Decision::refuse(WorkRefusal::NotAtItem);
             }
         }
     }
-    // :584-587 — **tout le reste compte une action**, y compris la marche vers l'item :
-    // `walkWithProxy` faux tombe dans `incrementActionsDone`, donc un ramassage qui
-    // n'arrive pas vide quand même un cran du quota de vidage.
+    // :584-587 — arrivé sur l'item, ou rien par terre : `incrementActionsDone`,
+    // `decreaseSaturationForContinuousAction`, puis `DECIDE`. C'est donc l'**arrivée**
+    // qui consomme un cran du quota de vidage, pas la marche.
     facts.inventory.actions_done += 1;
     if trade.items_on_ground == 0 {
         return Decision::go_after(
@@ -573,9 +587,7 @@ pub fn pickup_items(
             WorkRefusal::NothingToPickUp,
         );
     }
-    // La marche continue mais l'état passe à `DECIDE` : `:587` est atteint dans tous
-    // les cas sauf l'arrivée.
-    Decision::go_after(WorkState::Base(WorkerState::Decide), WorkRefusal::NotAtItem)
+    Decision::go(WorkState::Base(WorkerState::Decide))
 }
 
 herd_action!(decide_what_to_do_action, decide_what_to_do);
@@ -1158,24 +1170,30 @@ mod tests {
     }
 
     #[test]
-    fn picking_up_counts_an_action_even_while_walking_to_the_item() {
-        // `:577-587` : seule l'arrivée rend `getState()` **sans** compter.
+    fn walking_to_an_item_counts_nothing_and_the_arrival_counts_one_action() {
+        // `:577-587` : `walkWithProxy` rend **vrai tant qu'il marche**
+        // (`AbstractEntityAIBasic.java:898-910`), donc la marche tient l'état sans rien
+        // compter, et c'est l'arrivée qui tombe dans `incrementActionsDone` (`:584`).
         let mut facts = world_at_hut();
         let mut memory = WorkMemory::default();
-        // Un item loin : il marche, et la marche compte quand même un cran.
+        // Un item loin : il marche, et la marche ne compte aucun cran.
         let mut far = herd(Vec::new());
         far.items_on_ground = 1;
         far.first_item = Some(Pos::new(20, 64, 20));
         let decision = pickup_items(&mut facts, &far, &mut memory, WorkState::HerderPickup);
-        assert_eq!(decision.next, Some(WorkState::Base(WorkerState::Decide)), "`:587`");
+        assert_eq!(decision.next, None, "`:581` getState()");
         assert_eq!(decision.refusal, Some(WorkRefusal::NotAtItem));
-        assert_eq!(facts.inventory.actions_done, 1, "`:584`");
-        // Un item sur place : il ramasse et ne compte rien.
+        assert_eq!(facts.inventory.actions_done, 0, "la marche ne compte pas");
+        // Arrivé sur l'item : il compte une action et rend `DECIDE`.
         far.first_item = Some(Pos::new(0, 64, 0));
         let decision = pickup_items(&mut facts, &far, &mut memory, WorkState::HerderPickup);
-        assert_eq!(decision.next, None, "`:581` getState()");
-        assert_eq!(facts.inventory.actions_done, 1, "l'arrivée ne compte pas");
-        // Rien par terre : il compte et passe son chemin.
+        assert_eq!(
+            decision.next,
+            Some(WorkState::Base(WorkerState::Decide)),
+            "`:587`"
+        );
+        assert_eq!(facts.inventory.actions_done, 1, "`:584`");
+        // Rien par terre : il compte aussi, et le nomme.
         let nothing = herd(Vec::new());
         let decision = pickup_items(&mut facts, &nothing, &mut memory, WorkState::HerderPickup);
         assert_eq!(decision.next, Some(WorkState::Base(WorkerState::Decide)));

@@ -74,7 +74,10 @@ position du citoyen, pas celle du siège).
   (`BuildingSchool.java:138-141`, puis `:151-154`) : le tapis tiré au sort est-il
   encore un `WoolCarpetBlock` ? C'est ce qui produit le refus `StaleCarpet`.
 - `world.getEntitiesOfClass(EntityCitizen.class, new AABB(pos, pos))` (`:139-141`) :
-  y a-t-il un citoyen sur le siège ? C'est le refus `SeatTaken`.
+  une boîte **dégénérée au coin** du bloc. Elle ne voit donc **pas** un citoyen assis
+  sur le tapis (celui-ci est posé au centre, `SittingEntity.java:246`, et sa boîte va
+  de `x + 0.2` à `x + 0.8`). C'est ce que le fait `PupilFacts::other_citizen_at_seat`
+  demande — la question de Java, pas « le siège est-il occupé ».
 
 **Ce qui manque.** `crate::blocks` est un **registre** (une table de blocs et de
 leurs propriétés), pas un lecteur d'instance ; aucune API du SDK ne lit l'état d'un
@@ -114,7 +117,9 @@ Rien à faire côté Horizon, mais à savoir avant de brancher :
 - **`Machine<S, F>` est monomorphique en `S` et en `F`.** Un métier ne peut donc pas
   *contenir* la table de base (`crate::ai::worker::register_base`, sur
   `WorkerState`/`Scene`). Le pont est le même que `crate::ai_gather` : trois états de
-  base et trois retours vers `IDLE`, cités ligne à ligne dans `pupil.rs`.
+  base et leur sortie, avec la cadence et la condition de chaque cible Java
+  (`AbstractEntityAIBasic.java:226`, `:238`, `:251` — 20, 40 et 20 ticks, et
+  `afterDump` (`:1213-1222`) qui rend `PAUSED` quand le citoyen l'est).
 - **Le quadruple de la table de base n'est pas vérifié ici.** `PupilState::ALL`
   annonce huit états et `pupil::register` en couvre huit ; mais rien, à la
   compilation, n'empêche un métier futur d'en annoncer un de plus. Un

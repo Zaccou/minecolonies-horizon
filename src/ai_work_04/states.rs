@@ -49,7 +49,10 @@ pub enum SiftState {
 }
 
 impl SiftState {
-    /// Every state of this table, in Java's declaration order.
+    /// Every state of this table, in the order this module lists them — the order is not
+    /// load-bearing (nothing here `match`es on it). It is **not** `AIWorkerState`'s
+    /// declaration order, which is `IDLE` (`:15`), `INVENTORY_FULL` (`:23`),
+    /// `START_WORKING` (`:31`), … and `SIFT` last (`:546`).
     pub const ALL: [SiftState; 4] = [
         SiftState::Idle,
         SiftState::StartWorking,
@@ -122,7 +125,11 @@ pub enum SmeltState {
 }
 
 impl SmeltState {
-    /// Every state of this table, in Java's declaration order where one exists.
+    /// Every state of this table, six of them in the order
+    /// `AbstractEntityAIUsesFurnace.java:77-82` registers them and `BREAK_ORES` after
+    /// (`EntityAIWorkSmelter.java:69`), then the two the base class adds. The order is
+    /// not load-bearing, and it is **not** `AIWorkerState`'s declaration order, which
+    /// puts `INVENTORY_FULL` (`:23`) before everything else here.
     pub const ALL: [SmeltState; 8] = [
         SmeltState::Idle,
         SmeltState::StartWorking,
@@ -180,8 +187,9 @@ impl core::fmt::Display for SmeltState {
 // exhaustive: one variant per "I cannot go further" branch of the three trades
 pub enum Refusal {
     /// The queue is empty or the current task cannot be read
-    /// (`AbstractEntityAICrafting.java:273-276`), or the ore module has nothing to
-    /// propose (`EntityAIWorkSmelter.java:83-86`).
+    /// (`AbstractEntityAICrafting.java:261-264`, the `hasWorkToDo` the sifter inherits
+    /// and extends at `EntityAIWorkSifter.java:97-100`). The furnace user's "no ore
+    /// recipe" is a different reason and has its own variant ([`Refusal::NoOreRecipe`]).
     NothingToCraft,
     /// `building.getCurrentDailyQuantity() >= building.getMaxDailyQuantity()`
     /// (`EntityAIWorkSifter.java:110-113`).
@@ -216,8 +224,10 @@ pub enum Refusal {
     /// `!walkToWorkPos(pos)`: still walking to the target furnace
     /// (`AbstractEntityAIBasic.java:800-806`).
     NotArrived,
-    /// `furnaceModule.getFurnaces().isEmpty()` (`AbstractEntityAIUsesFurnace.java:
-    /// 201-208`).
+    /// `furnaceModule.getFurnaces().isEmpty()`, answered at **both** places the furnace
+    /// user looks: `startWorking` (`AbstractEntityAIUsesFurnace.java:201-208`) and
+    /// `fillUpFurnace` (`:454-462`). Both post the same
+    /// `BAKER_HAS_NO_FURNACES_MESSAGE`.
     NoFurnace,
     /// `itemListModule.getList().isEmpty()` (`AbstractEntityAIUsesFurnace.java:
     /// 193-199`): the hut has no fuel filter, so it will never be fuelled.
@@ -233,8 +243,9 @@ pub enum Refusal {
     /// `module.fullFillRecipe(...)` answered false (`EntityAIWorkSmelter.java:
     /// 101-104`).
     OreBreakFailed,
-    /// The furnace in `walkTo` is gone or is not a furnace block entity
-    /// (`AbstractEntityAIUsesFurnace.java:400-406`, `:434-439`).
+    /// The furnace in `walkTo` is gone or is not a furnace block entity — read by both
+    /// retrievals: `retrieveSmeltableFromFurnace` (`AbstractEntityAIUsesFurnace.java:
+    /// 400-406`) and `retrieveUsedFuel` (`:433-439`).
     FurnaceGone,
     /// The result slot is empty when the worker arrives
     /// (`AbstractEntityAIUsesFurnace.java:402`).
@@ -245,8 +256,11 @@ pub enum Refusal {
     /// `walkTo` is null or is no longer a furnace block
     /// (`AbstractEntityAIUsesFurnace.java:464-468`).
     TargetNotAFurnace,
-    /// The worker carries neither smeltable nor fuel for this furnace
-    /// (`AbstractEntityAIUsesFurnace.java:480-495`).
+    /// Nothing was put in: either the worker carries neither smeltable nor fuel for this
+    /// furnace (`AbstractEntityAIUsesFurnace.java:480-495`, neither test matched), or
+    /// `checkIfAbleToSmelt` found no furnace wanting anything and answered
+    /// `checkForAdditionalJobs()` (`:347`, `:355-358`). Two Java lines, one reason: the
+    /// tick reached the end of its furnace work with nothing to do.
     NothingToFill,
 }
 
@@ -254,28 +268,32 @@ impl Refusal {
     /// The Java line that decides this refusal, for a log line or a test failure.
     pub fn java(self) -> &'static str {
         match self {
-            Refusal::NothingToCraft => "AbstractEntityAICrafting.java:273-276",
+            Refusal::NothingToCraft => "AbstractEntityAICrafting.java:261-264",
             Refusal::QuotaReached => "EntityAIWorkSifter.java:110-113",
-            Refusal::InventoryFull => "EntityAIWorkSifter.java:120-123",
+            Refusal::InventoryFull => {
+                "EntityAIWorkSifter.java:120-123,EntityAIWorkSmelter.java:162-165"
+            }
             Refusal::NoMesh => "EntityAIWorkSifter.java:133-146",
             Refusal::MeshInInventory => "EntityAIWorkSifter.java:135-140",
             Refusal::NoRecipe => "EntityAIWorkSifter.java:131-158",
             Refusal::RecipeIncomplete => "EntityAIWorkSifter.java:166-170",
             Refusal::RecipeFailed => "EntityAIWorkSifter.java:199-203",
             Refusal::BrokenSkillLevel => "EntityAIWorkSifter.java:188",
-            Refusal::Walking => "EntityAIWorkSifter.java:115-118",
+            Refusal::Walking => {
+                "EntityAIWorkSifter.java:115-118,AbstractEntityAIUsesFurnace.java:184-187"
+            }
             Refusal::NotArrived => "AbstractEntityAIBasic.java:800-806",
-            Refusal::NoFurnace => "AbstractEntityAIUsesFurnace.java:201-208",
+            Refusal::NoFurnace => "AbstractEntityAIUsesFurnace.java:201-208,454-462",
             Refusal::NoFuelList => "AbstractEntityAIUsesFurnace.java:193-199",
             Refusal::NoOre => "EntityAIWorkSmelter.java:219-226",
             Refusal::NoOreRecipe => "EntityAIWorkSmelter.java:83-86",
             Refusal::NoOreInput => "EntityAIWorkSmelter.java:92-95",
             Refusal::OreBreakFailed => "EntityAIWorkSmelter.java:101-104",
-            Refusal::FurnaceGone => "AbstractEntityAIUsesFurnace.java:400-406",
+            Refusal::FurnaceGone => "AbstractEntityAIUsesFurnace.java:400-406,433-439",
             Refusal::ResultEmpty => "AbstractEntityAIUsesFurnace.java:402",
             Refusal::FuelEmpty => "AbstractEntityAIUsesFurnace.java:435",
             Refusal::TargetNotAFurnace => "AbstractEntityAIUsesFurnace.java:464-468",
-            Refusal::NothingToFill => "AbstractEntityAIUsesFurnace.java:480-495",
+            Refusal::NothingToFill => "AbstractEntityAIUsesFurnace.java:347,480-495",
         }
     }
 
@@ -407,5 +425,29 @@ mod tests {
                 refusal.key()
             );
         }
+    }
+
+    #[test]
+    fn a_refusal_names_every_site_it_stands_for() {
+        // A reason shared by two Java branches must cite both, or a reader following the
+        // citation misses a rule. `NothingToFill` (`:347`, `:480-495`) and
+        // `InventoryFull` (sifter `:120-123`, smelter `:162-165`) already did; these three
+        // cited one site each.
+        assert!(
+            Refusal::Walking.java().contains("184-187"),
+            "`AbstractEntityAIUsesFurnace.java:184-187` walks like `EntityAIWorkSifter.java:115-118`"
+        );
+        assert!(
+            Refusal::NoFurnace.java().contains("454-462"),
+            "`fillUpFurnace` posts the same message at `:454-462`"
+        );
+        assert!(
+            Refusal::FurnaceGone.java().contains("433-439"),
+            "`retrieveUsedFuel` forgets the target at `:433-439` too"
+        );
+        // Both sites of each stay visible in the same string.
+        assert!(Refusal::Walking.java().starts_with("EntityAIWorkSifter.java:115-118,"));
+        assert!(Refusal::NoFurnace.java().starts_with("AbstractEntityAIUsesFurnace.java:201-208,"));
+        assert!(Refusal::FurnaceGone.java().starts_with("AbstractEntityAIUsesFurnace.java:400-406,"));
     }
 }

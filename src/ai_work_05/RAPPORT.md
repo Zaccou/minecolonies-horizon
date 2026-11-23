@@ -1,5 +1,14 @@
 # RAPPORT — `ai_work_05`, les buts d'IA de la pierre taillée, du tailleur de pierre et de l'écolier
 
+> **Relecture faite (17/11/2026) : lire `RAPPORT_RELECTURE.md` à côté.** Cinq points de
+> ce rapport de construction ont été corrigés contre le Java depuis : la porte de
+> recette porte **quatre** tags par métier (le tag unique `#minecolonies:stonemason`
+> n'existe pas) et un verdict à trois valeurs ; le pont des trois états de base a les
+> cadences 20/40/20 (et non 5/5/20) ; les trois gardes de four ne rendent pas le même
+> état ; la durée d'une recette ne descend pas à « un coup dès le niveau 20 » ; et
+> « un citoyen sur le siège » ne dit pas ce que la phrase suggère. Le reste du présent
+> rapport tient.
+
 ## 1. En une phrase
 
 Deux des trois fichiers nommés par le brief **ne contiennent aucune machine à états**

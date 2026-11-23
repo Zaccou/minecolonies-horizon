@@ -66,10 +66,12 @@
 //! `src/ai_work_02/MANQUANT.md` liste cinq choses que l'API de mod ne permet pas
 //! d'écrire — la requête de carburant, l'accélération d'un `FurnaceBlockEntity`, le
 //! retrait d'un four du module, la remise à zéro du quota au réveil, et le délai de
-//! `idle` — avec, pour chacune, ce que le port fait à la place. Il porte aussi trois
+//! `idle` — avec, pour chacune, ce que le port fait à la place. Il porte aussi quatre
 //! constats mesurés : deux citations d'`AIWorkerState.java` fausses dans
 //! `crate::ai_build::crafter`, une branche de `EntityAIWorkCrusher.java:158-161` que
-//! `:121` rend inatteignable, et le fait que le boulanger d'`ai_work_01` porte déjà un
+//! `:121` rend inatteignable, le filet de `afterDump` sur une requête restée
+//! `IN_PROGRESS` (`AbstractEntityAICrafting.java:681-695`) qui demande un fait que
+//! `CraftFacts` ne porte pas, et le fait que le boulanger d'`ai_work_01` porte déjà un
 //! second port de `AbstractEntityAIRequestSmelter` — deux fichiers que seul
 //! l'orchestrateur peut arbitrer, puisqu'il les voit tous les deux compilés.
 
@@ -150,8 +152,10 @@ impl Trade {
     /// (`CraftingWorkerBuildingModule.getCraftSpeedSkill()`), et sa ligne.
     pub fn craft_speed_skill(self) -> (&'static str, &'static str) {
         match self {
-            // `BuildingModules.java:457`
-            Trade::Chef => ("Knowledge", "BuildingModules.java:457"),
+            // `BuildingModules.java:456` — sixième argument du constructeur à sept
+            // arguments (`CraftingWorkerBuildingModule.java:26`), `:457` est la
+            // compétence d'amélioration de recette.
+            Trade::Chef => ("Knowledge", "BuildingModules.java:456"),
             // `:295`
             Trade::Dyer => ("Dexterity", "BuildingModules.java:295"),
             // `:280-281` — le constructeur à cinq arguments prend la primaire
@@ -178,11 +182,11 @@ impl Trade {
         state::states_of(self)
     }
 
-    /// La table du métier : les sept cibles de l'atelier, puis les siennes, puis la
+    /// La table du métier : les six cibles de l'atelier, puis les siennes, puis la
     /// couture du retour.
     ///
     /// **L'ordre est celui de Java** : le constructeur du parent enregistre les
-    /// sept cibles de `AbstractEntityAICrafting.java:160-170`, celui de la
+    /// six cibles de `AbstractEntityAICrafting.java:164-169`, celui de la
     /// sous-classe ajoute les siennes derrière (`AbstractEntityAIRequestSmelter.java:
     /// 71-82`, `EntityAIWorkCrusher.java:49-52`). La liste d'un état étant parcourue
     /// dans l'ordre d'enregistrement, c'est cet ordre qui donne `hasWorkToDo` avant

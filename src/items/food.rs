@@ -1,7 +1,7 @@
 //! What the **79 edible items** feed you, and what they do besides feeding you.
 //!
 //! Java reference: `api/items/ModItems.java` (the three `getAllFoods` lists,
-//! `:196-246`), `apiimp/initializer/ModItemsInitializer.java:143-230` (the sixty
+//! `:188-254`), `apiimp/initializer/ModItemsInitializer.java:143-230` (the sixty
 //! `ItemFood`/`ItemBowlFood` rows and their numbers), the four bread classes
 //! (`ItemMilkyBread`, `ItemSugaryBread`, `ItemGoldenBread`, `ItemChorusBread`),
 //! `core/items/ItemFood.java` (83 lines), `ItemBowlFood.java` (84) and
@@ -25,9 +25,13 @@
 //!    MineColonies line: this tree carries no vanilla source, so
 //!    [`saturation_points`] states the formula and `MANQUANT.md` §3 says where it
 //!    comes from.
-//! 2. Java's `getAllFoods()` lists **59** of the 60, and the missing one is
-//!    `fried_rice` (`ModItemsInitializer.java:366`): it is a food, it is served,
-//!    and it is the **one food that is not compostable**.
+//! 2. Java's `getAllFoods()` lists **all 60** of the 60 (`ModItems.java:188-254`),
+//!    `fried_rice` included — it is the last entry of the tier-3 block
+//!    (`ModItems.java:253`). The four it does **not** list are the four breads,
+//!    which are `ItemFood` subclasses but are registered for compost by hand.
+//!    (An earlier revision of this module claimed 59 and called `fried_rice` the
+//!    one food that is not compostable; the line above contradicts it. The
+//!    correction and its evidence are in `RAPPORT_AUDIT.md` §4.)
 //! 3. The four breads are registered for compost **one by one**
 //!    (`ModItemsInitializer.java:468-471`), not through `getAllFoods`, which is
 //!    the only reason a bread is compostable at all.
@@ -434,17 +438,15 @@ pub fn use_ticks(food: &Food) -> Result<i32, Refusal> {
 /// Whether `getAllFoods()` names this item — the list the composter and the
 /// creative food tab read (`ModItems.java:186-254`).
 ///
-/// **59 of the 79**, and the five that are not are named: `fried_rice`, which the
-/// list forgets, and the four breads, which are registered for compost by hand
+/// **All 60** of the `ItemFood`/`ItemBowlFood` rows, `fried_rice` included
+/// (`ModItems.java:253`); the four it does **not** name are the four breads,
+/// which are registered for compost by hand
 /// (`ModItemsInitializer.java:468-471`). A crop is never in it either: the list
 /// is `ItemFood` items, and a crop is an `ItemCrop`.
 pub fn in_all_foods(item: &str) -> bool {
     of(item).is_some()
         && of(item).map(|food| food.form) != Some(FoodForm::Crop)
-        && !matches!(
-            item,
-            "fried_rice" | "milky_bread" | "sugary_bread" | "golden_bread" | "chorus_bread"
-        )
+        && !matches!(item, "milky_bread" | "sugary_bread" | "golden_bread" | "chorus_bread")
 }
 
 /// The composter's chance for one item, or `None` where Java registers none.
@@ -452,21 +454,20 @@ pub fn in_all_foods(item: &str) -> bool {
 /// `ModItemsInitializer.java:466-495` in three branches:
 ///
 /// - the four breads, `factor 6` each (`:468-471`);
-/// - every `getAllFoods()` item, `factor 6` (`:477-480`);
+/// - every `getAllFoods()` item, `factor 6` (`:477-480`) — `fried_rice` included,
+///   since the list names it (`ModItems.java:253`);
 /// - `mistletoe`, a flat `0.25` (`:482`);
 ///
 /// with `strength = min(1, nutrition / factor)`, and **nothing** where
 /// `getFoodProperties` answers `null` — which is exactly what happens to the
 /// seven ingredients, all plain `Item`s: the loop at `:473-476` runs seven times
-/// and registers nothing. `fried_rice` is absent because `getAllFoods()` forgets
-/// it. `mistletoe` is the only non-food entry.
+/// and registers nothing (their factor is `10`, which no line of this module
+/// needs because they never get that far). `mistletoe` is the only non-food
+/// entry, and a crop is not registered at all: it is not in `getAllFoods()`.
 pub fn compost_chance(item: &str) -> Option<f64> {
     const FACTOR: f64 = 6.0;
     if item == "mistletoe" {
         return Some(0.25);
-    }
-    if matches!(item, "fried_rice") {
-        return None;
     }
     if matches!(item, "milky_bread" | "sugary_bread" | "golden_bread" | "chorus_bread") {
         let food = of(item)?;
@@ -491,8 +492,9 @@ pub fn compost_strength(nutrition: u8, factor: f64) -> f64 {
 
 /// The four items that make a citizen **ill**, as the `minecolonies:poisonousfood`
 /// tag lists them (`api/items/ModTags.java:70`, values from
-/// `DefaultItemTagsProvider.java:178` and the generated
-/// `data/minecolonies/tags/items/poisonousfood.json`).
+/// `core/generation/defaults/DefaultItemTagsProvider.java:178-182`, and the
+/// generated tag itself at
+/// `src/datagen/generated/minecolonies/data/minecolonies/tags/items/poisonousfood.json`).
 ///
 /// **All four are vanilla**, and no MineColonies food is in the tag: a mod dish
 /// cannot poison a citizen, and the only way to make one sick by mouth is to feed
@@ -702,7 +704,8 @@ mod tests {
             ]
         );
         // `ItemBowlFood` is a `Item` with eight of the sixty rows, not a subclass
-        // of `ItemFood`: the two classes share no code (`ItemBowlFood.java:15`).
+        // of `ItemFood`: the two classes share no code
+        // (`ItemBowlFood.java:22`, `ItemFood.java:25`).
         assert_eq!(bowls.len(), 8);
     }
 
@@ -759,14 +762,16 @@ mod tests {
     }
 
     #[test]
-    fn the_food_list_names_fifty_nine_and_the_five_it_does_not() {
+    fn the_food_list_names_the_sixty_foods_and_not_the_four_breads() {
         let listed: Vec<&str> = ALL
             .iter()
             .filter(|food| in_all_foods(food.item))
             .map(|food| food.item)
             .collect();
-        assert_eq!(listed.len(), 59);
-        assert!(!in_all_foods("fried_rice"), "the one food the list forgets");
+        // `getAllFoods()` is 60 entries (`ModItems.java:188-254`) and the table's
+        // sixty `ItemFood`/`ItemBowlFood` rows are exactly those.
+        assert_eq!(listed.len(), 60, "60 ItemFood rows, all named by the list");
+        assert!(in_all_foods("fried_rice"), "the list names it last (`:253`)");
         assert!(!in_all_foods("milky_bread"));
         assert!(!in_all_foods("sugary_bread"));
         assert!(!in_all_foods("golden_bread"));
@@ -776,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn the_composter_takes_every_food_except_fried_rice_and_the_ingredients() {
+    fn the_composter_takes_every_food_including_fried_rice_and_the_ingredients_not() {
         // all `getAllFoods` entries: nutrition >= 6 at factor 6, so exactly 1.0
         assert_eq!(compost_chance("cheddar_cheese"), Some(1.0));
         assert_eq!(compost_chance("squash_soup"), Some(1.0));
@@ -784,8 +789,12 @@ mod tests {
         assert_eq!(compost_chance("sugary_bread"), Some(1.0));
         let milky = compost_chance("milky_bread").unwrap();
         assert!((milky - 5.0 / 6.0).abs() < 1e-9);
-        // the one food the list forgets, and the seven ingredients
-        assert_eq!(compost_chance("fried_rice"), None);
+        // `fried_rice` is the last entry of `getAllFoods()` (`ModItems.java:253`),
+        // so it reaches `registerCompostItemFromNutrition(…, 6f)`
+        // (`ModItemsInitializer.java:477-480`) and 13 / 6 clamps to 1.0
+        assert_eq!(compost_chance("fried_rice"), Some(1.0));
+        // the seven ingredients have no food properties: the loop at `:473-476`
+        // runs and registers nothing
         for id in crate::items::materials::INGREDIENTS {
             assert_eq!(compost_chance(id), None, "{id} has no food properties to read");
         }

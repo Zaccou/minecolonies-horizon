@@ -62,7 +62,7 @@
 //!
 //! | Occupation | State carrying it | Decided in | Java |
 //! | --- | --- | --- | --- |
-//! | go to the site | `START_WORKING` → `START_BUILDING` | the builder table `crate::ai::builder::register` installs, `ai::builder::ai()` | `EntityAIStructureBuilder.java:144-161` |
+//! | go to the site | `START_WORKING` → `LOAD_STRUCTURE` → `START_BUILDING` | the builder table `crate::ai::builder::register` installs, `ai::builder::ai()` | `EntityAIStructureBuilder.java:144-161` (walk, then `LOAD_STRUCTURE`), `AbstractEntityAIStructureWithWorkOrder.java:113-171` (`loadRequirements`, which returns `afterStructureLoading()` once the work order is requested), `AbstractEntityAIStructure.java:292-299` (`startBuilding` → `BUILDING_STEP`) |
 //! | place one block | `BUILDING_STEP` | `crate::ai::builder::step_outcome` + [`order::decide`] | `AbstractEntityAIStructure.java:334-535` |
 //! | ask for a material | `NEEDS_ITEM` | [`materials::resolve`] | `AbstractEntityAIStructure.java:816-923` |
 //! | wait for it | `NEEDS_ITEM` (self-transition, 40 ticks) | the base table of `crate::ai::worker::JobAi::base` | `AbstractEntityAIBasic.java:238`, `:534-643` |
@@ -147,8 +147,8 @@ pub use materials::{
 };
 pub use order::{
     BlockFacts, Decision, Direction, Operation, Refusal as OrderRefusal, Skip as SkipPosition, StepFacts,
-    accepts, before, decide as decide_placement, is_decoration, order_of, skip_building,
-    skip_clearing, skip_decorate, skip_removal, walks,
+    accepts, before, decide as decide_placement, goes_through_the_iterator, is_decoration, order_of,
+    skip_building, skip_clearing, skip_decorate, skip_removal, walks,
 };
 pub use work_time::{
     MiningTime, Refusal as TimeRefusal, craft_hits, craft_ticks, mining_ticks, place_ticks,

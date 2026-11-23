@@ -53,16 +53,18 @@ le fichier de hook.
 ## 4. Aucun codec NBT : les modificateurs ne survivent pas à un rechargement
 
 Java sérialise chaque modificateur (`read`/`write`,
-`AbstractHappinessModifier.java:110-133`, `TimeBasedHappinessModifier.java:124-160`,
-`ExpirationBasedHappinessModifier.java:240-255`) sous `happinessHandler`, et
-`CitizenData.read` ignore purement et simplement un fichier sans ce tag (`:160-183`).
-Le port n'a **rien** : un citoyen rechargé repart avec les dix modificateurs neufs
-et perd `damage`/`death`/`quest`/`greatfood`/`raidwithoutdeath` en cours.
+`AbstractHappinessModifier.java:62-85`, `TimeBasedHappinessModifier.java:125-160`,
+`ExpirationBasedHappinessModifier.java:79-95`) sous la clé **`newhappinesshandler`**
+(`HappinessConstants.java:42`, écrite à `CitizenHappinessHandler.java:197`), et
+`CitizenHappinessHandler.read` ignore purement et simplement un fichier sans cette
+clé (`:160-184`). Le port n'a **rien** : un citoyen rechargé repart avec les dix
+modificateurs neufs et perd `damage`/`death`/`quest`/`greatfood`/`raidwithoutdeath`
+en cours.
 
 Ce que je voulais écrire : `Happiness::to_compound(&self) -> Compound` et
 `Happiness::from_compound(&Compound) -> Result<Happiness, Refusal>`, en réutilisant
 `crate::building::nbt` (`mod_api::{Compound, Tag}`), avec un refus nommé pour un id
-inconnu — ce que Java fait silencieusement (`:174-181`).
+inconnu — ce que Java fait silencieusement (`CitizenHappinessHandler.java:174-181`).
 
 Le champ `source()` et `Source::from_name` sont déjà là pour ça ; il ne manque que
 les deux fonctions, et elles tombent dans un fichier que je n'ai pas ouvert pour ne

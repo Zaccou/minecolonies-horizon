@@ -36,11 +36,16 @@
 //!
 //! **What is *not* here, and what each gap costs.**
 //!
-//! - **no content file**: `data/minecolonies/horizon/block/` holds three blocks
-//!   (`blockhutbuilder.json`, `blockwaypoint.json`, `farmland.json`) out of 86.
-//!   [`State`] says, block by block, which state properties that file must
-//!   declare and which the template already carries; writing the 83 others is a
-//!   content job, not this module's.
+//! - **no content file of its own**: `data/minecolonies/horizon/block/` now holds
+//!   all 86 blocks — three were there when this module was written, the other 83
+//!   arrived since. [`State`] still says, block by block, which state properties
+//!   each file must declare and which the template already carries, and it is the
+//!   table a content change is checked against. **Three kinds of disagreement
+//!   remain**: `blockhutbuilder.json` writes a crafting table's properties, 25 of
+//!   the 54 colony files have no `explosion_resistance` at all, and the rack's
+//!   `variant` list below still holds `RackType`'s translation keys where the file
+//!   holds its serialized names. `RAPPORT_AUDIT.md` gives the Java line that
+//!   settles each.
 //! - **no removal**: what a broken hut *gives back* is
 //!   `crate::building::behaviour::casse` — this module answers how long the break
 //!   takes, who may not make it, and whether the contents drop.
@@ -100,14 +105,26 @@ pub const PROGRESS_DIVISOR: f32 = 30.0;
 /// back (`AbstractColonyBlock.java:108`).
 pub const BREAK_WARNING_WINDOW: i64 = 100;
 
-/// The message constant `getDestroyProgress` sends, spelled as
-/// `TranslationConstants` declares it
-/// (`api/util/constant/TranslationConstants.java:454`).
+/// The **name** of the message constant `getDestroyProgress` sends, as
+/// `TranslationConstants` declares it (`api/util/constant/TranslationConstants.java:454`).
+///
+/// Not its value: `:454` is `HUT_BREAK_WARNING_CHILD_BUILDINGS = "block.minecolonies.blockhut.breakwarn.children"`,
+/// and the sentence behind that key lives in `assets/minecolonies/lang/`, which
+/// this module does not own — the same rule [`Refusal`] follows.
 pub const BREAK_WARNING_KEY: &str = "HUT_BREAK_WARNING_CHILD_BUILDINGS";
 
-/// `BlockStateProperties.FACING`'s four horizontal values, in vanilla's order
-/// (`Direction`'s `by2DData`: south, west, north, east — hence the order of
-/// [`FACING_VALUES`] being the *declaration* order and not the index order).
+/// The four values `HorizontalDirectionalBlock.FACING` can take
+/// (`AbstractColonyBlock.java:65`, `BlockColonySign.java:141`).
+///
+/// **The order below is neither of vanilla's two, and nothing reads it.**
+/// `Direction`'s enum order is `DOWN, UP, NORTH, SOUTH, WEST, EAST`, and the
+/// plane that property is built from (`Plane.HORIZONTAL`) lists `NORTH, EAST,
+/// SOUTH, WEST`; this list is `NORTH, SOUTH, EAST, WEST`. No rule here indexes
+/// it: [`Values::allows`] and a content file's `"values": [...]` use it as a set,
+/// and [`facing_from_yaw`] goes through its own `by2DData` table. So the list is
+/// left in the order it was written rather than renumbered, and the divergence is
+/// recorded in `RAPPORT_AUDIT.md` instead of being hidden behind a comment that
+/// claims vanilla's order.
 pub const FACING_VALUES: &[&str] = &["north", "south", "east", "west"];
 
 /// The four families, which are the four files. The cut is by **what the player
@@ -169,22 +186,32 @@ pub enum Form {
     /// `BlockColonySign.java:66`).
     SmallBox,
     /// The same box, 1.9 high: the graveyard hut alone
-    /// (`BlockHutGraveyard.java:22`).
+    /// (`BlockHutGraveyard.java:23`).
     TallBox,
     /// Half the block on the facing side, four boxes
-    /// (`BlockPostBox.java:22-25`, `BlockStash.java:37-40`).
+    /// (`BlockPostBox.java:22-25`, `BlockStash.java:36-39`).
     HalfBox,
     /// The full footprint, with a height of its own: 1.5 for the barrel
     /// (`BlockBarrel.java:96-99`), 1.1 for the named grave
-    /// (`BlockMinecoloniesNamedGrave.java:89`), the cube for the rack
-    /// (`BlockMinecoloniesRack.java:103-108`).
+    /// (`BlockMinecoloniesNamedGrave.java:89`), and the two farmlands, **15/16
+    /// and 13/16 high** — the height is the third constructor argument
+    /// (`ModBlocksInitializer.java:127-128`), used by
+    /// `Block.box(0, 0, 0, 16, height, 16)` (`MinecoloniesFarmland.java:71`).
+    ///
+    /// The rack is **not** here: its outline is a 0.8 box and only its collision
+    /// is the cube, so it is [`Form::Rack`].
     Full,
-    /// A door leaf, 0.3 to 0.7 across (`AbstractBlockGate.java:60-61`).
+    /// A door leaf, 0.3 to 0.7 across (`AbstractBlockGate.java:63-64`).
     Gate,
-    /// A hanging cloth
-    /// (`core/blocks/decorative/BlockColonyFlagBanner.java:46-50`).
+    /// A hanging cloth: one box for the standing banner
+    /// (`core/blocks/decorative/BlockColonyFlagBanner.java:31`, `:45-49`), four —
+    /// one per facing — for the wall one (`BlockColonyFlagWallBanner.java:35-39`).
     Banner,
-    /// A two-plane cross, grown by age (`MinecoloniesCropBlock.java:72-79`).
+    /// **Not a cross: a full-footprint box whose height grows with `age`** — 2,
+    /// 4, 6, 8, 10, 12 then 14 sixteenths for age 0 to 6
+    /// (`MinecoloniesCropBlock.java:72-79`), picked out of `SHAPE_BY_AGE` by the
+    /// age (`:103-106`). Seven boxes, so no [`Form::box_of`]; `noCollission()`
+    /// (`:93`) makes it an outline and nothing else.
     Crop,
     /// A tape with no collision at all (`BlockConstructionTape.java:54-57`).
     Tape,
@@ -194,27 +221,38 @@ pub enum Form {
     /// A scarecrow, 0.1 to 0.9 across and 2.2 high
     /// (`api/blocks/huts/AbstractBlockMinecoloniesDefault.java:32-40`).
     TwoTall,
-    /// A plot's frame (`BlockPlantationField.java:139-157`).
+    /// A plot's frame (`BlockPlantationField.java:138-156`).
     Field,
-    /// A bookcase's cube (`BlockMinecoloniesRack.java:103-108`).
+    /// **Two boxes, and they are not the same one.** The outline is the
+    /// 0.1..0.9 box `getShape` answers (`BlockMinecoloniesRack.java:81`,
+    /// `:103-106`) and the collision is the whole block — `getCollisionShape`
+    /// returns `Shapes.block()` (`:110-113`). Calling it a cube gets the outline
+    /// wrong, calling it the small box gets the collision wrong, and that is why
+    /// it has no [`Form::box_of`]; `blockminecoloniesrack.json` writes the two
+    /// boxes separately.
     Rack,
-    /// Nothing at all: `collision_shapes.default` is empty
-    /// (`BlockWaypoint.java:12-40`, and the content file already says so).
+    /// **An empty collision and a full outline.** The waypoint sets
+    /// `noCollission()` (`BlockWaypoint.java:34`) and overrides no `getShape`, so
+    /// its outline stays vanilla's cube while nothing collides —
+    /// `data/minecolonies/horizon/block/blockwaypoint.json` writes exactly that
+    /// (`"collision_shapes": {"default": []}` and no `shapes` key at all).
     Empty,
 }
 
 impl Form {
     /// The box, in **block units**, exactly as `Shapes.box` in Java takes them,
-    /// or `None` when the shape is not one box — which includes
-    /// [`Form::Empty`], whose content file writes
-    /// `"collision_shapes": {"default": []}` and no box at all.
+    /// or `None` when the block is not one box for both the outline and the
+    /// collision: [`Form::Empty`] (empty collision, cube outline),
+    /// [`Form::Rack`] (0.8 outline, cube collision) and [`Form::Crop`] (seven
+    /// boxes) are the three, and the rest are spelled per state by their content
+    /// file.
     pub fn box_of(self) -> Option<[f32; 6]> {
         match self {
             // `AbstractColonyBlock.java:80`
             Form::SmallBox => Some([0.1, 0.1, 0.1, 0.9, 0.9, 0.9]),
-            // `BlockHutGraveyard.java:22`
+            // `BlockHutGraveyard.java:23`
             Form::TallBox => Some([0.1, 0.1, 0.1, 0.9, 1.9, 0.9]),
-            // `AbstractBlockGate.java:60-61`, the east-west leaf
+            // `AbstractBlockGate.java:63`, the east-west leaf
             Form::Gate => Some([0.3, 0.0, 0.0, 0.7, 1.0, 1.0]),
             // no box, or a shape the content file spells per state
             _ => None,
@@ -399,7 +437,7 @@ pub enum Window {
     /// (`AbstractColonyBlock.java:228`).
     Hut,
     /// The colony overview, or the founding screen when there is no colony
-    /// (`BlockHutTownHall.java:206-211`).
+    /// (`BlockHutTownHall.java:196-201`, and the server asked at `:202-206`).
     ColonyOverview,
     /// The reactivation screen of a deactivated building
     /// (`AbstractColonyBlock.java:205`).
@@ -412,7 +450,8 @@ pub enum Window {
     /// The plot assignment of a plantation field
     /// (`BlockPlantationField.java:127`).
     PlantationField,
-    /// A scarecrow's field (`BlockScarecrow.java:106`).
+    /// A scarecrow's field (`BlockScarecrow.java:110`; the block entity is read
+    /// off the **lower** half at `:104-107`, whichever half was clicked).
     Field,
     /// A rack's chest (`BlockMinecoloniesRack.java:234-241`).
     Rack,
@@ -431,7 +470,11 @@ pub enum Window {
 pub enum Click {
     /// `AbstractColonyBlock.use`: the building's screen, `ACCESS_HUTS` required.
     Hut,
-    /// `BlockHutTownHall.use`: the colony overview, no permission.
+    /// `BlockHutTownHall.use`: the colony overview, and **`ACCESS_HUTS` is
+    /// checked like on any hut** (`BlockHutTownHall.java:196-201`). A player
+    /// without it is *not* refused: the server is asked who owns the colony
+    /// (`:202-206`), which is how a stranger founds or joins one. The earlier
+    /// wording here said "no permission", the opposite of the Java.
     TownHall,
     /// `BlockHutGateHouse.use`: the hut screen, and the connection module for a
     /// player who may not open huts.
@@ -474,7 +517,7 @@ pub enum Held {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: one message among the 86 classes
 pub enum Question {
-    /// `GetColonyInfoMessage` (`BlockHutTownHall.java:210`).
+    /// `GetColonyInfoMessage` (`BlockHutTownHall.java:204`).
     ColonyInfo,
 }
 
@@ -487,7 +530,7 @@ pub enum Answer {
     Open { window: Window, shift: bool },
     /// Ask the server, then open.
     Ask(Question),
-    /// Change the block and use the item (`BlockScarecrow.java:94-101`): the
+    /// Change the block and use the item (`BlockScarecrow.java:93-99`): the
     /// property and its new value.
     Consume {
         sets: Option<(&'static str, &'static str)>,
@@ -495,10 +538,20 @@ pub enum Answer {
     /// Flip this boolean property (`AbstractBlockGate.java:92-97`).
     Toggle { property: &'static str },
     /// The block entity takes the held stack and its own variant follows
-    /// (`BlockBarrel.java:81-87`, `TileEntityBarrel.useBarrel`).
+    /// (`BlockBarrel.java:83-89`, `TileEntityBarrel.useBarrel`).
     Insert,
     /// Nothing of ours: the engine's own use runs, which for a block with a
     /// container is the menu it opens (`src/menu.rs`).
+    ///
+    /// **Known deviation.** Three Java paths return `InteractionResult.SUCCESS`
+    /// — the click is consumed and nothing happens — where this module answers
+    /// `Pass`, because the enum has no "consumed, nothing" arm and adding one
+    /// would break every exhaustive `match` on [`Answer`] outside this folder:
+    /// the stash when the player may not open it (`BlockStash.java:106`), the
+    /// barrel with no block entity (`BlockBarrel.java:91`) and the decoration
+    /// controller with none (`BlockDecorationController.java:170`). With `Pass`
+    /// a held block can be placed where Java would refuse the interaction.
+    /// `RAPPORT_AUDIT.md` records it; the four *refusing* paths are exact.
     Pass,
     /// Refused, with the message Java sends.
     Refused(Refusal),
@@ -514,7 +567,11 @@ pub enum Answer {
 // exhaustive: the port's own refusal set, closed on purpose
 pub enum Refusal {
     /// The click came through the off hand and Java answers `FAIL` so a second
-    /// screen cannot open (`AbstractColonyBlock.java:187-190`).
+    /// screen cannot open. **Three blocks check it, not one**: the parent at
+    /// `AbstractColonyBlock.java:187-190`, the gate house at
+    /// `BlockHutGateHouse.java:69-72` and the plantation field at
+    /// `BlockPlantationField.java:120-123`. [`Refusal::java`] can only give one
+    /// line, so it gives the parent's.
     OffHand,
     /// A deactivated building whose chunk belongs to no colony
     /// (`AbstractColonyBlock.java:197-201`, `MISSING_COLONY`).
@@ -525,11 +582,23 @@ pub enum Refusal {
     /// The building exists but knows no colony
     /// (`AbstractColonyBlock.java:216-220`, `HUT_BLOCK_MISSING_COLONY`).
     NoColony,
-    /// The block entity the click needed is not there
-    /// (`BlockPlantationField.java:129-132`, `BlockMinecoloniesRack.java:232-245`).
+    /// The block entity the click needed is not there. **Four sites answer
+    /// `FAIL` for it** — the plantation field (`BlockPlantationField.java:125-132`),
+    /// the scarecrow (`BlockScarecrow.java:106-116`), the rack
+    /// (`BlockMinecoloniesRack.java:232-244`) and the grave
+    /// (`BlockMinecoloniesGrave.java:154-168`) — and the decoration controller is
+    /// the odd one out: it returns `SUCCESS` and simply opens nothing
+    /// (`BlockDecorationController.java:164-170`). [`Refusal::java`] gives the
+    /// plantation field's line.
     NoBlockEntity { block: &'static str },
-    /// The rank does not carry `Action.ACCESS_HUTS`
-    /// (`AbstractColonyBlock.java:222-226`, `PERMISSION_DENIED`).
+    /// The rank does not carry `Action.ACCESS_HUTS`. **Three sites, and only one
+    /// of them speaks**: the parent sends `PERMISSION_DENIED`
+    /// (`AbstractColonyBlock.java:222-226`), while the rack
+    /// (`BlockMinecoloniesRack.java:232`) and the grave
+    /// (`BlockMinecoloniesGrave.java:156`) only fall through to a silent `FAIL`.
+    /// The name is shared because the test is the same; [`Refusal::java`] gives
+    /// the one line that sends a message, and a caller that sends a sentence for
+    /// a rack must know it is inventing one.
     LacksAccess { rank: Rank },
     /// A real block of the 86 with no building to look up: the 32 that are not
     /// colony blocks answer this, and it is not an error in the data.
@@ -1059,7 +1128,12 @@ pub enum PlacePath {
     /// (`AbstractColonyBlock.java:249-276`). **Refuses nothing.**
     Item,
     /// The build tool's paste, `AbstractBlockHut.setup` → `canPaste`
-    /// (`:305-338`). Refuses four things.
+    /// (`:305-338`). Refuses **four** things: no colony and not a town hall
+    /// (`:309-327`, two messages), no `PLACE_HUTS` (`:328-333`), a second town
+    /// hall and a second tavern (`:336` → the two `canPlaceAt` overrides). An
+    /// anchor that is not a hut at all is **not** one of them: `setup` answers
+    /// `true` and lets the paste through without touching a colony
+    /// (`:225-229`).
     BuildTool,
 }
 
@@ -1095,7 +1169,15 @@ pub struct Placed {
 
 /// What placing `block` does.
 pub fn placement(block: &Block, place: &Place<'_>) -> Result<Placed, Refusal> {
-    let facing = facing_from_yaw(place.yaw);
+    // **Two blocks read the yaw differently.** A colony block faces the way its
+    // placer looks, `Direction.fromYRot(getYRot())`
+    // (`AbstractColonyBlock.java:237`); the scarecrow faces **away** from him,
+    // `Direction.fromYRot(getYRot() + 180)` (`BlockScarecrow.java:205`). Every
+    // other block of the 86 is placed with the default state and no yaw at all.
+    let facing = match block.click {
+        Click::Scarecrow => facing_from_yaw(place.yaw.map(|yaw| yaw + 180.0)),
+        _ => facing_from_yaw(place.yaw),
+    };
     match place.path {
         // `setPlacedBy` refuses nothing: the hut stands, and the colony link is
         // written only when a colony is there (`:269-274`).
@@ -1112,9 +1194,14 @@ pub fn placement(block: &Block, place: &Place<'_>) -> Result<Placed, Refusal> {
 /// (`BlockHutTownHall.java:219-234`, `BlockHutTavern.java:50-65`).
 fn build_tool(block: &Block, place: &Place<'_>, facing: &'static str) -> Result<Placed, Refusal> {
     let Some(kind) = block.building else {
-        // `setup` and `canPaste` are `AbstractBlockHut`'s: the build tool has
-        // nothing to paste for a block with no building.
-        return Err(Refusal::NotAColonyBlock { block: block.name });
+        // `setup` on an anchor that is not a hut answers **true** and lets the
+        // paste run with no colony logic behind it (`AbstractBlockHut.java:225-229`):
+        // that is not a refusal, it is "this block is none of the four rules".
+        return Ok(Placed {
+            facing,
+            building: None,
+            linked: false,
+        });
     };
     let Some(colony) = place.colony else {
         // A town hall is the one hut placed outside a colony
@@ -1587,11 +1674,18 @@ mod tests {
         assert_eq!(placed.building, Some(Kind::TownHall));
         assert!(!placed.linked);
 
-        // A block that is not a colony block has nothing to paste.
+        // A block that is not a colony block is pasted with no colony logic and
+        // **no refusal**: `setup` answers `true` when the anchor is not a hut
+        // (`AbstractBlockHut.java:225-229`).
         let gate = block("minecolonies:gate_iron").unwrap();
         assert_eq!(
             placement(gate, &outside),
-            Err(Refusal::NotAColonyBlock { block: "gate_iron" })
+            Ok(Placed {
+                facing: "north",
+                building: None,
+                linked: false,
+            }),
+            "an anchor that is not a hut is no refusal"
         );
     }
 
@@ -1641,6 +1735,43 @@ mod tests {
         );
         // Any other hut is fine, twice.
         assert!(placement(builder(), &place).is_ok());
+    }
+
+    #[test]
+    fn a_scarecrow_faces_away_from_its_placer_where_a_hut_faces_the_way_he_looks() {
+        // `BlockScarecrow.java:205`: `Direction.fromYRot(getYRot() + 180)`.
+        let scarecrow = block("minecolonies:blockhutfield").unwrap();
+        let place = Place {
+            yaw: Some(0.0),
+            colony: None,
+            owns_colony: false,
+            rank: Rank::Neutral,
+            path: PlacePath::Item,
+        };
+        assert_eq!(
+            placement(scarecrow, &place).map(|placed| placed.facing),
+            Ok("north"),
+            "yaw 0 plus 180 is a north-facing scarecrow"
+        );
+        // A hut at the same yaw faces south (`AbstractColonyBlock.java:237`).
+        assert_eq!(
+            placement(builder(), &place).map(|placed| placed.facing),
+            Ok("south"),
+            "the same yaw, the other way round"
+        );
+        // A dispenser has no placer: Java answers NORTH for both.
+        let machine = Place {
+            yaw: None,
+            ..place
+        };
+        assert_eq!(
+            placement(scarecrow, &machine).map(|placed| placed.facing),
+            Ok("north")
+        );
+        assert_eq!(
+            placement(builder(), &machine).map(|placed| placed.facing),
+            Ok("north")
+        );
     }
 
     #[test]

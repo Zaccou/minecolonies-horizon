@@ -6,15 +6,16 @@
 //!
 //! | Rule | Java |
 //! | --- | --- |
-//! | a request is in progress while computing or following | `isInProgress`, `:98-101` |
+//! | a request is in progress while computing or following | `isInProgress`, `:94-97` |
 //! | it has failed when it is done and does not reach | `failedToReachDestination`, `:107-110` |
 //! | it is usable when it is done, has a path, and reaches | `isPathReachingDestination`, `:115-118` |
-//! | cancelling settles it without a path | `cancel`, `:296-305` |
-//! | the node count is kept for the debug view | `searchedNodes`, `:68` |
+//! | cancelling settles it without a path | `cancel`, `:343-352` |
+//! | the node count is kept for the debug view | `searchedNodes`, `:64` |
 //!
 //! **The refusal is the interesting part.** The first version's `plan` answers
 //! `Result<Path, Refusal>`, and Java answers a path with a `canReach` boolean
-//! (`Path.canReach`, queried by `PathResult` at `:213-215`). A port that kept
+//! (`Path.canReach`, read by `PathResult` at `:294` and by
+//! `PathJobFindWater.java:97`). A port that kept
 //! only the boolean would lose *why* the path stopped; this keeps both: the
 //! status machine and the named refusal.
 
@@ -40,7 +41,7 @@ pub enum Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reached {
     /// The goal test succeeded: `pathReachesDestination = true`
-    /// (`PathResult.java:76`, set at `AbstractPathJob.java:381`).
+    /// (`PathResult.java:34`, set at `AbstractPathJob.java:385`).
     Yes,
     /// The frontier emptied (`PathResult.java:107-110` names it
     /// `failedToReachDestination`).
@@ -61,7 +62,7 @@ pub struct Progress {
 
 impl Progress {
     /// A request that has just been submitted: computing, nothing else known
-    /// (`PathResult.java:40`, `:60`).
+    /// (`PathResult.java:30`, `:59`).
     pub fn started() -> Progress {
         Progress {
             status: Status::Computing,
@@ -100,18 +101,18 @@ impl Progress {
     }
 
     /// Whether the request is computing or being followed — `isInProgress`
-    /// (`:98-101`), which is `Computing || Following`.
+    /// (`:94-97`), which is `Computing || Following`.
     pub fn in_progress(&self) -> bool {
         matches!(self.status, Status::Computing | Status::Following)
     }
 
-    /// Whether the calculation is still running — `isComputing` (`:103-106`).
+    /// Whether the calculation is still running — `isComputing` (`:99-102`).
     pub fn computing(&self) -> bool {
         self.status == Status::Computing
     }
 
     /// Whether the calculation finished and was processed — `isDone`
-    /// (`:283-294`). Java also *processes* on this call; here processing has
+    /// (`:326-338`). Java also *processes* on this call; here processing has
     /// already happened in [`Self::finished`], and this only reports.
     pub fn done(&self) -> bool {
         matches!(
@@ -121,10 +122,15 @@ impl Progress {
     }
 
     /// Whether the request finished and did not reach — `failedToReachDestination`
-    /// (`:107-110`): **done and not reaching**, so a cancelled request is not a
-    /// failure (Java asks `isDone() && !pathReachesDestination`, and `cancel`
-    /// leaves `pathReachesDestination` false — the distinction is why the
-    /// status is checked first here).
+    /// (`PathResult.java:107-110`): done and not reaching.
+    ///
+    /// **A deliberate divergence, and its reason.** Java's `cancel`
+    /// (`:343-352`) sets `pathingDoneAndProcessed` and leaves
+    /// `pathReachesDestination` false, so a cancelled request answers
+    /// `failedToReachDestination() == true` — Java cannot tell "I stopped it"
+    /// from "it could not". The port checks the status first, so a cancelled
+    /// request is [`Status::Cancelled`] and not a failure: a caller that logs a
+    /// failure will not log its own cancel.
     pub fn failed(&self) -> bool {
         self.status == Status::Calculated && matches!(self.reached, Some(Reached::No(_)))
     }
@@ -154,7 +160,7 @@ impl Progress {
     }
 
     /// Hand the path to an entity: `CALCULATION_COMPLETE → IN_PROGRESS_FOLLOWING`
-    /// (the status Java sets from the navigator, `PathFindingStatus.java:5`).
+    /// (the status Java sets from the navigator, `PathFindingStatus.java:6`).
     ///
     /// Refused, and nothing changes, when there is no usable path: a caller that
     /// tries to follow a failure has a bug, and a `false` says so without
@@ -168,7 +174,7 @@ impl Progress {
         }
     }
 
-    /// The entity arrived: `FOLLOWING → COMPLETE` (`PathFindingStatus.java:7`).
+    /// The entity arrived: `FOLLOWING → COMPLETE` (`PathFindingStatus.java:9`).
     pub fn arrive(&mut self) -> bool {
         if self.status == Status::Following {
             self.status = Status::Complete;
@@ -178,15 +184,19 @@ impl Progress {
         }
     }
 
-    /// `cancel` (`:296-305`): the request is settled, with no path to give.
+    /// `cancel` (`PathResult.java:343-352`): the request is settled, with no path
+    /// to give.
     ///
     /// Java only drops the `Future` and sets `pathingDoneAndProcessed`; the
     /// status is set by the caller (`setStatus(CANCELLED)`). Here cancelling
-    /// *is* the state change, and it drops the path with it.
+    /// *is* the state change, and it drops the path with it. It also drops the
+    /// verdict rather than inventing one: a cancelled request is not
+    /// [`Refusal::Unreachable`], which would put a reason on a decision the
+    /// caller made.
     pub fn cancel(&mut self) {
         self.status = Status::Cancelled;
         self.path = None;
-        self.reached = Some(Reached::No(Refusal::Unreachable));
+        self.reached = None;
     }
 }
 
@@ -253,7 +263,7 @@ mod tests {
         let mut p = Progress::finished(Ok(a_path()), 7);
         assert!(p.follow(), "calculated → following");
         assert_eq!(p.status(), Status::Following);
-        assert!(p.in_progress(), "a followed path is in progress (:100)");
+        assert!(p.in_progress(), "a followed path is in progress (:96)");
         assert!(p.arrive(), "following → complete");
         assert_eq!(p.status(), Status::Complete);
         assert!(p.usable(), "a finished path is still a path");
@@ -277,7 +287,12 @@ mod tests {
         p.cancel();
         assert_eq!(p.status(), Status::Cancelled);
         assert!(p.done() && !p.in_progress());
-        assert!(p.path().is_none(), "cancel drops the path (:296-305)");
+        assert!(p.path().is_none(), "cancel drops the path (:343-352)");
+        assert_eq!(
+            p.refusal(),
+            None,
+            "and invents no reason: stopping is not failing"
+        );
         assert!(!p.usable(), "a cancelled path is not handable");
         assert!(
             !p.failed(),

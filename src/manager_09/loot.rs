@@ -3,9 +3,11 @@
 //!
 //! Java reference: `core/generation/DatagenLootTableManager.java` (71 lines), a
 //! `LootDataManager` subclass that overrides `getLootTable` with a lazy map. Its
-//! two callers are datagen providers (`DefaultSifterCraftingProvider.java:47`,
-//! `DefaultNetherWorkerLootProvider.java:50`), both feeding
-//! `LootTableAnalyzer` (`core/colony/crafting/LootTableAnalyzer.java`).
+//! two call sites are datagen providers, both through the analyzer
+//! (`DefaultSifterCraftingProvider.java:284`,
+//! `DefaultNetherWorkerLootProvider.java:238`, each calling
+//! `LootTableAnalyzer.toDrops(lootTableManager, ..)` — `core/colony/crafting/LootTableAnalyzer.java`,
+//! 535 lines).
 //!
 //! **This manager exists only for datagen, and the port says so rather than
 //! pretending otherwise.** `GatherDataHandler.java:24` constructs it once and
@@ -17,7 +19,8 @@
 //!   `LootTableAnalyzer.toDrops` (`manager_02/MANQUANT.md` §5) is the analysis
 //!   that would consume it. What [`Tables`] therefore returns is the **JSON
 //!   document** of the table file, which is the honest half: the cache, the path
-//!   it looks a table up at, and the four answers Java gives.
+//!   it looks a table up at, and the three answers Java gives (a table, `EMPTY`
+//!   after an exception, `EMPTY` after a codec that declined).
 //! - **No datagen in a wasm mod.** Neither the provider nor the writer of the
 //!   file exists here, so [`Source`] is a parameter. The rules are testable with
 //!   a source that answers from a map, which is exactly what a test needs.
@@ -33,7 +36,9 @@
 //! 3. **A failure is not cached.** Java's `catch (Throwable e)` (`:64-67`) prints
 //!    and falls through to `LootTable.EMPTY` (`:69`) *without* the `tables.put`
 //!    of `:59`, so the next call reads the file again. A miss costs a read every
-//!    time; only a success is remembered.
+//!    time; only a success is remembered. The JSON that parses but whose table
+//!    the codec refuses (`:56-61`, `loadLootTable` answering `null`) takes the
+//!    same route without even an exception.
 //!
 //! **The port refuses where Java returns `EMPTY`.** Java's answer keeps no
 //! information at all — the only trace is `e.printStackTrace()` — while a
@@ -53,13 +58,16 @@ pub const DIRECTORY: &str = "loot_tables";
 /// The file suffix of the same call (`:50`).
 pub const SUFFIX: &str = ".json";
 
-/// The pack type of the same call (`:50`), spelled the way the helper's
-/// `PackType` enum does: server data is `data/`, not `assets/`.
+/// The pack type of the same call (`:50`), named the way the `PackType` enum
+/// does; its directory inside a pack is `data/`, not `assets/`.
 pub const PACK: &str = "server_data";
 
-/// Where the table for `id` lives inside the pack: Java asks
-/// `existingFileHelper.getResource(location, SERVER_DATA, ".json", "loot_tables")`,
-/// which resolves to `data/<namespace>/loot_tables/<path>.json`.
+/// The resource `id` is looked up under. Java asks
+/// `existingFileHelper.getResource(location, SERVER_DATA, ".json", "loot_tables")`
+/// (`:50`), which builds the location `<namespace>:loot_tables/<path>.json` — the
+/// string returned here, and the key a [`Source`] is asked for. A resource pack
+/// stores that at `data/<namespace>/loot_tables/<path>.json` (`SERVER_DATA` is the
+/// `data` directory), which is the path a file-backed source would open.
 pub fn path(id: &Identifier) -> String {
     format!("{}:{DIRECTORY}/{}{SUFFIX}", id.namespace(), id.path())
 }
@@ -88,7 +96,11 @@ pub trait Source {
 
 /// Why a table could not be handed out.
 #[derive(Clone, Debug, PartialEq, Eq)]
-// exhaustive: the three ways `getLootTable` fails
+// exhaustive for this port: the two failures it can *see*. Java has a third exit
+// to `LootTable.EMPTY` that is not an exception: the JSON parses and
+// `ForgeHooks.loadLootTable` returns `null` (`:56-61`), so the `if` at `:57` is
+// not taken and nothing is cached either. Telling that apart from a valid table
+// needs the loot-table codec, which a wasm mod has not — `MANQUANT.md` §4.
 pub enum Refusal {
     /// The file is absent, or does not parse (`:64`).
     Unreadable { id: Identifier, reason: String },
@@ -178,7 +190,9 @@ impl<S: Source> Tables<S> {
         self.tables.is_empty()
     }
 
-    /// How many reads failed, cached or not.
+    /// How many lookups came back a refusal: a read that failed (`:64`) or a
+    /// document that is not an object (`:55`). Java counts nothing; a caller here
+    /// needs to know the cost, since a miss is a read every time.
     pub fn misses(&self) -> u32 {
         self.misses
     }

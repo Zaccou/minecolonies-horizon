@@ -30,7 +30,8 @@
 //!    `getNextCraftingState()` quand le métier n'a pas de tâche d'artisanat
 //!    (`AbstractEntityAICrafting.java:300-302`) — et un planteur n'en a jamais. C'est
 //!    **ce** `IDLE` que la surcharge de `:420-423` transforme en `PREPARING`. La
-//!    branche `IDLE` de `super.decide` (`:269-271`) est morte pour lui, parce que
+//!    branche `IDLE` de `super.decide` (`AbstractEntityAICrafting.java:273-275`) est
+//!    morte pour lui, parce que
 //!    `hasWorkToDo` est surchargé en `true` (`:468-471`).
 //! 2. **Le seuil de vidage dépend de l'état *et* du champ.** `getActionsDoneUntilDumping`
 //!    (`:445-459`) rend la limite du module quand l'état est `DECIDE_FIELD_WORK` ou
@@ -234,7 +235,9 @@ pub fn decide_field_work(
             WorkRefusal::ModuleAnsweredNothing,
         );
     };
-    memory.planter.active_result = Some(decided);
+    // :197 — `result.build(planterModule, position)` : la réponse **et** le module qui
+    // l'a donnée. `workField` relit `getActionLimit()` sur ce module-là (`:208`, `:239`).
+    memory.planter.set_active_result(decided, field.action_limit);
     // :198
     Decision::go(WorkState::PlantationWorkField)
 }
@@ -286,20 +289,22 @@ pub fn work_field(
                 next = WorkState::PlantationDecideFieldWork;
             }
             // :239-244 — `shouldResetCurrentField() || currentFieldActionCount >=
-            // getActionLimit()`.
-            let limit = trade.field.as_ref().map(|field| field.action_limit).unwrap_or(0);
+            // getActionLimit()`. La limite est celle du module qui a répondu (`:208`),
+            // mémorisée avec la réponse — pas celle du champ courant, qui peut avoir
+            // été dé-affecté en cours d'action (`:127-130`).
+            let limit = memory.planter.active_action_limit;
             if result.should_reset_current_field()
                 || memory.planter.current_field_action_count >= limit
             {
                 memory.planter.reset_active_field(); // :241
                 next = WorkState::PlantationPickField; // :243
             }
-            memory.planter.active_result = None; // :246
+            memory.planter.clear_active_result(); // :246
             Decision::go(next)
         }
         // :249-253 — `NEEDS_ITEM` : le résultat est jeté et il rentre.
         HandlerResult::NeedsItem(refusal) => {
-            memory.planter.active_result = None; // :251
+            memory.planter.clear_active_result(); // :251
             Decision::go_after(WorkState::PlantationReturnToBuilding, refusal)
         }
         // :255
@@ -334,16 +339,18 @@ pub fn decide(
     _memory: &mut WorkMemory,
     state: WorkState,
 ) -> Decision {
-    // `:269-271` — `!hasWorkToDo()` : **inatteignable** pour un planteur, qui surcharge
-    // `hasWorkToDo` en `true` (`EntityAIWorkPlanter.java:468-471`). Le port garde la
-    // ligne et dit qu'elle est morte ; la supprimer cacherait le fait.
+    // `AbstractEntityAICrafting.java:273-275` — `if (!hasWorkToDo()) return IDLE;` :
+    // **inatteignable** pour un planteur, qui surcharge `hasWorkToDo` en `true`
+    // (`EntityAIWorkPlanter.java:468-471`). Le port garde la ligne et dit qu'elle est
+    // morte ; la supprimer cacherait le fait.
     //
-    // `:281-284` — `!walkToBuilding()`.
+    // `AbstractEntityAICrafting.java:279-281` — `!walkToBuilding()`.
     if !super::at_hut(facts) {
         return Decision::go(WorkState::Base(WorkerState::StartWorking));
     }
-    // `:286-290` — `job.getActionsDone() >= getActionsDoneUntilDumping()` : il attend de
-    // vider avant de continuer, sans changer d'état.
+    // `AbstractEntityAICrafting.java:284-287` — `job.getActionsDone() >=
+    // getActionsDoneUntilDumping()` : il attend de vider avant de continuer, sans
+    // changer d'état (`return getState()`).
     if facts.inventory.actions_done >= actions_until_dumping(trade, state) {
         return Decision::refuse(WorkRefusal::InventoryDumpDue);
     }
@@ -705,7 +712,7 @@ mod tests {
             Some(WorkState::PlantationDecideFieldWork)
         );
 
-        memory.planter.active_result = Some(FieldWork::plant(Pos::new(1, 65, 1), Pos::new(1, 66, 1)));
+        memory.planter.set_active_result(FieldWork::plant(Pos::new(1, 65, 1), Pos::new(1, 66, 1)), 5);
         let not_there = PlanterFacts {
             at_action: false,
             ..planter()
@@ -745,7 +752,7 @@ mod tests {
         // `shouldResetWorkingPosition()` envoie sur `DECIDE_FIELD_WORK`.
         let mut facts = world_at_hut();
         let mut memory = WorkMemory::default();
-        memory.planter.active_result = Some(FieldWork::plant(Pos::new(1, 65, 1), Pos::new(1, 66, 1)));
+        memory.planter.set_active_result(FieldWork::plant(Pos::new(1, 65, 1), Pos::new(1, 66, 1)), 5);
         let decision = work_field(&mut facts, &planter(), &mut memory, WorkState::PlantationWorkField);
         assert_eq!(decision.next, Some(WorkState::PlantationDecideFieldWork));
         assert_eq!(memory.planter.current_field_action_count, 1);
@@ -759,10 +766,69 @@ mod tests {
         let mut facts = world_at_hut();
         let mut memory = WorkMemory::default();
         memory.planter.current_field_action_count = 4;
-        memory.planter.active_result = Some(FieldWork::plant(Pos::new(1, 65, 1), Pos::new(1, 66, 1)));
+        memory.planter.set_active_result(FieldWork::plant(Pos::new(1, 65, 1), Pos::new(1, 66, 1)), 5);
         let decision = work_field(&mut facts, &planter(), &mut memory, WorkState::PlantationWorkField);
         assert_eq!(decision.next, Some(WorkState::PlantationPickField), "5 == limite");
         assert_eq!(memory.planter.current_field_action_count, 0);
+    }
+
+    #[test]
+    fn deciding_on_a_position_keeps_the_limit_of_the_module_that_answered() {
+        // `:196-197` puis `:208` : le résultat **porte** son module
+        // (`IPlantationModule.java:56-59`) et c'est lui que `:239` interroge.
+        let mut facts = world_at_hut();
+        let mut memory = WorkMemory::default();
+        let decided = decide_field_work(
+            &mut facts,
+            &planter(),
+            &mut memory,
+            WorkState::PlantationDecideFieldWork,
+        );
+        assert_eq!(decided.next, Some(WorkState::PlantationWorkField));
+        assert_eq!(memory.planter.active_action_limit, 5, "le module du champ à 5");
+        // Un champ au bambou (`:102`, `UpwardsGrowingPlantModule.java:213`) pose 10.
+        let bamboo = PlanterFacts {
+            field: Some(super::super::facts::FieldFacts {
+                action_limit: 10,
+                ..field(10)
+            }),
+            ..planter()
+        };
+        let mut memory = WorkMemory::default();
+        decide_field_work(
+            &mut facts,
+            &bamboo,
+            &mut memory,
+            WorkState::PlantationDecideFieldWork,
+        );
+        assert_eq!(memory.planter.active_action_limit, 10);
+    }
+
+    #[test]
+    fn the_limit_survives_a_field_unassigned_mid_action() {
+        // `:208` + `:239` : `planterModule` est `activeModuleResult.getModule()`, pas le
+        // champ courant. Un champ dé-affecté en cours d'action (`:127-130`) ne change
+        // donc pas la limite du travail en cours — alors que la relire sur un champ
+        // disparu donne 0 et rendrait le champ à chaque tick.
+        let mut facts = world_at_hut();
+        let mut memory = WorkMemory::default();
+        memory.planter.current_field_action_count = 2;
+        memory
+            .planter
+            .set_active_result(FieldWork::plant(Pos::new(1, 65, 1), Pos::new(1, 66, 1)), 5);
+        let orphan = PlanterFacts {
+            field: None,
+            ..planter()
+        };
+        let decision = work_field(
+            &mut facts,
+            &orphan,
+            &mut memory,
+            WorkState::PlantationWorkField,
+        );
+        // 2 < 5 : le champ n'est pas rendu, seule la position l'est (`:235-238`).
+        assert_eq!(decision.next, Some(WorkState::PlantationDecideFieldWork));
+        assert_eq!(memory.planter.current_field_action_count, 3);
     }
 
     #[test]
@@ -771,7 +837,7 @@ mod tests {
         // `PlantationModuleResult.NONE` (`:214`) pose `pickNewField()`.
         let mut facts = world_at_hut();
         let mut memory = WorkMemory::default();
-        memory.planter.active_result = Some(FieldWork::none(Pos::new(1, 65, 1)));
+        memory.planter.set_active_result(FieldWork::none(Pos::new(1, 65, 1)), 5);
         let decision = work_field(&mut facts, &planter(), &mut memory, WorkState::PlantationWorkField);
         assert_eq!(decision.next, Some(WorkState::PlantationPickField));
         assert_eq!(memory.planter.current_field_action_count, 0, "NONE ne compte pas");
@@ -783,12 +849,15 @@ mod tests {
         // `IPlantationModule.java:180` : `CLEAR(false)`.
         let mut facts = world_at_hut();
         let mut memory = WorkMemory::default();
-        memory.planter.active_result = Some(FieldWork {
-            working_position: Pos::new(1, 65, 1),
-            action: PlantAction::Clear,
-            action_position: Some(Pos::new(1, 66, 1)),
-            reset: super::super::facts::ResetState::None,
-        });
+        memory.planter.set_active_result(
+            FieldWork {
+                working_position: Pos::new(1, 65, 1),
+                action: PlantAction::Clear,
+                action_position: Some(Pos::new(1, 66, 1)),
+                reset: super::super::facts::ResetState::None,
+            },
+            5,
+        );
         let decision = work_field(&mut facts, &planter(), &mut memory, WorkState::PlantationWorkField);
         assert_eq!(decision.next, Some(WorkState::PlantationWorkField));
         assert_eq!(memory.planter.current_field_action_count, 0);
@@ -800,7 +869,7 @@ mod tests {
         // `:307-311` puis `:249-253`.
         let mut facts = world_at_hut();
         let mut memory = WorkMemory::default();
-        memory.planter.active_result = Some(FieldWork::plant(Pos::new(1, 65, 1), Pos::new(1, 66, 1)));
+        memory.planter.set_active_result(FieldWork::plant(Pos::new(1, 65, 1), Pos::new(1, 66, 1)), 5);
         let empty = PlanterFacts {
             plant_count: 0,
             plants_to_request: 8,
@@ -826,12 +895,15 @@ mod tests {
         // `:341-344` : `new StackList(bonemeal, ..., BONEMEAL_TO_KEEP, 1)`.
         let mut facts = world_at_hut();
         let mut memory = WorkMemory::default();
-        memory.planter.active_result = Some(FieldWork {
-            working_position: Pos::new(1, 65, 1),
-            action: PlantAction::Bonemeal,
-            action_position: Some(Pos::new(1, 66, 1)),
-            reset: super::super::facts::ResetState::Position,
-        });
+        memory.planter.set_active_result(
+            FieldWork {
+                working_position: Pos::new(1, 65, 1),
+                action: PlantAction::Bonemeal,
+                action_position: Some(Pos::new(1, 66, 1)),
+                reset: super::super::facts::ResetState::Position,
+            },
+            5,
+        );
         let decision = work_field(&mut facts, &planter(), &mut memory, WorkState::PlantationWorkField);
         assert_eq!(decision.refusal, Some(WorkRefusal::NoBonemeal));
         assert_eq!(
@@ -842,12 +914,15 @@ mod tests {
             })
         );
         // Avec un seul bonemeal, il en a assez pour agir.
-        memory.planter.active_result = Some(FieldWork {
-            working_position: Pos::new(1, 65, 1),
-            action: PlantAction::Bonemeal,
-            action_position: Some(Pos::new(1, 66, 1)),
-            reset: super::super::facts::ResetState::Position,
-        });
+        memory.planter.set_active_result(
+            FieldWork {
+                working_position: Pos::new(1, 65, 1),
+                action: PlantAction::Bonemeal,
+                action_position: Some(Pos::new(1, 66, 1)),
+                reset: super::super::facts::ResetState::Position,
+            },
+            5,
+        );
         let one = PlanterFacts {
             bonemeal_count: 1,
             ..planter()
@@ -861,12 +936,15 @@ mod tests {
         // `:366-369` — `!holdEfficientTool(...)` rend `NEEDS_ITEM`.
         let mut facts = world_at_hut();
         let mut memory = WorkMemory::default();
-        memory.planter.active_result = Some(FieldWork {
-            working_position: Pos::new(1, 65, 1),
-            action: PlantAction::Harvest,
-            action_position: Some(Pos::new(1, 66, 1)),
-            reset: super::super::facts::ResetState::Position,
-        });
+        memory.planter.set_active_result(
+            FieldWork {
+                working_position: Pos::new(1, 65, 1),
+                action: PlantAction::Harvest,
+                action_position: Some(Pos::new(1, 66, 1)),
+                reset: super::super::facts::ResetState::Position,
+            },
+            5,
+        );
         let blunt = PlanterFacts {
             has_tool: false,
             ..planter()
@@ -881,12 +959,15 @@ mod tests {
         // `:371-382` — `mineResult` faux rend `BUSY`, donc `WORK_FIELD`.
         let mut facts = world_at_hut();
         let mut memory = WorkMemory::default();
-        memory.planter.active_result = Some(FieldWork {
-            working_position: Pos::new(1, 65, 1),
-            action: PlantAction::Harvest,
-            action_position: Some(Pos::new(1, 66, 1)),
-            reset: super::super::facts::ResetState::Position,
-        });
+        memory.planter.set_active_result(
+            FieldWork {
+                working_position: Pos::new(1, 65, 1),
+                action: PlantAction::Harvest,
+                action_position: Some(Pos::new(1, 66, 1)),
+                reset: super::super::facts::ResetState::Position,
+            },
+            5,
+        );
         let slow = PlanterFacts {
             action_done: false,
             ..planter()
@@ -927,7 +1008,7 @@ mod tests {
 
     #[test]
     fn a_planter_with_no_distance_left_stays_on_start_working() {
-        // `AbstractEntityAICrafting.java:281-284` — `!walkToBuilding()`.
+        // `AbstractEntityAICrafting.java:279-281` — `!walkToBuilding()`.
         let mut facts = WorldFacts::new();
         facts.building.position = Pos::new(0, 64, 0);
         facts.worker.at = Pos::new(40, 64, 40);

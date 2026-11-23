@@ -287,9 +287,12 @@ pub enum WorkRefusal {
     /// de l'éleveur de poulets (`EntityAIWorkChickenHerder.java:67-71`, puis
     /// `AbstractEntityAIHerder.java:379-389` renvoie `HERDER_BUTCHER`).
     AnimalSurvived,
-    /// `searchForItemsInArea()` est vide (`:577-587`).
+    /// `searchForItemsInArea()` est vide (`:577-587`) : il compte quand même l'action
+    /// et rend `DECIDE`.
     NothingToPickUp,
-    /// `walkWithProxy(items.get(0).blockPosition(), 1)` a répondu faux (`:579-582`).
+    /// `walkWithProxy(items.get(0).blockPosition(), 1)` a répondu **vrai**, c'est-à-dire
+    /// qu'il marche encore vers l'item (`:579-582` ; le sens du retour est celui de
+    /// `AbstractEntityAIBasic.java:898-910`, « true while walking »).
     NotAtItem,
     /// Tous les animaux ont été nourris il y a moins de cinq minutes (`:532-544`).
     FeedNotDue,

@@ -1,19 +1,19 @@
 //! Le block entity d'une hutte : son rattachement à une colonie, son accès, et
 //! ce que son tick recalcule.
 //!
-//! Référence Java : `core/tileentities/TileEntityColonyBuilding.java` (758 lignes)
-//! sur `api/tileentities/AbstractTileEntityColonyBuilding.java` (318 lignes).
+//! Référence Java : `core/tileentities/TileEntityColonyBuilding.java` (767 lignes)
+//! sur `api/tileentities/AbstractTileEntityColonyBuilding.java` (316 lignes).
 //!
 //! **Une classe, cinq block entities.** En Java, la hutte d'un bâtiment, la
 //! **warehouse**, l'**enchanter** et la **stash** sont la même classe par
-//! héritage (`TileEntityWareHouse.java:234`, `TileEntityEnchanter.java:17`,
-//! `TileEntityStash.java:34` déclarent tous `extends TileEntityColonyBuilding`) :
-//! elles héritent du rattachement, du miroir, du schéma et de l'accès. Le port
-//! n'a pas d'héritage : ce fichier porte ces règles une fois, et
-//! `warehouse.rs`, `enchanter.rs` et `stash.rs` les reprennent en appelant
-//! [`BuildingEntity`] au lieu de les recopier.
+//! héritage — `TileEntityEnchanter.java:17` et `TileEntityStash.java:20`
+//! déclarent `extends TileEntityColonyBuilding`, et la warehouse y arrive par
+//! `AbstractTileEntityWareHouse.java:15` : elles héritent du rattachement, du
+//! miroir, du schéma et de l'accès. Le port n'a pas d'héritage : ce fichier porte
+//! ces règles une fois, et `warehouse.rs`, `enchanter.rs` et `stash.rs` les
+//! reprennent en appelant [`BuildingEntity`] au lieu de les recopier.
 //!
-//! **Deux moitiés dans le Java.** Le bloc de `tick()` (`:449-525`) fait trois
+//! **Deux moitiés dans le Java.** Le bloc de `tick()` (`:452-525`) fait trois
 //! choses de natures différentes : adopter la colonie quand le bloc est posé
 //! hors colonie, rafraîchir les panneaux du bâtiment une fois par seconde, et
 //! appliquer un blueprint dont le chargement asynchrone vient de finir. Le port
@@ -22,10 +22,10 @@
 //! écrire sur un panneau, charger un schéma) et reste à l'appelant, ce que
 //! `MANQUANT.md` chiffre.
 //!
-//! **Ce que la classe retient** (`:83-124`) : l'identifiant de colonie, le
+//! **Ce que la classe retient** (`:72-124`) : l'identifiant de colonie, le
 //! miroir, le pack et le chemin du schéma, et le nom de registre du bâtiment.
 //! Les clés sauvées sont `colony`, `mirror`, `pack`, `path`, `type`
-//! (`:75-79`, `:433-448`). Le reste (`colony`, `building`, les caches) est
+//! (`:75-79`, `:438-450`). Le reste (`colony`, `building`, les caches) est
 //! reconstruit, jamais sauvé.
 
 use mod_api::{Compound, Tag};
@@ -110,22 +110,30 @@ impl BuildingEntity {
 
     /// Lectures tolérantes : une clé absente prend la valeur par défaut de Java
     /// (`:361-435`). Un `colony` à zéro ou négatif est un lien absent.
+    ///
+    /// **Le chemin est normalisé à la lecture, comme Java** (`:417-425`) : un
+    /// chemin enregistré sans extension en gagne une, un chemin vide ou porteur
+    /// de `null` n'en est pas un. Ce dernier cas retombe chez Java sur un défaut
+    /// construit par `BlueprintMapping` (`:419`), que le port n'a pas
+    /// (`MANQUANT.md` §4) : le port garde alors la chaîne vide plutôt que
+    /// d'inventer `builder1.blueprint`.
     pub fn from_compound(data: &Compound) -> BuildingEntity {
+        let path = nbt::text(data, KEY_PATH).unwrap_or_default();
         BuildingEntity {
             colony: crate::hut::colony_of(data),
             mirror: nbt::boolean(data, KEY_MIRROR).unwrap_or(false),
             pack: nbt::text(data, KEY_PACK).unwrap_or_default(),
-            path: nbt::text(data, KEY_PATH).unwrap_or_default(),
+            path: normalise_path(&path).unwrap_or_default(),
             building_type: nbt::text(data, KEY_BUILDING_TYPE).filter(|name| !name.is_empty()),
         }
     }
 
-    /// Ce qu'il faut fusionner pour sauver l'état (`saveAdditional`, `:438-451`).
+    /// Ce qu'il faut fusionner pour sauver l'état (`saveAdditional`, `:438-450`).
     ///
     /// **Java écrit `colony` même quand il n'y en a pas** — `putInt(TAG_COLONY,
     /// colonyId)` sans condition, `:441` — donc un zéro, et `0` se relit comme
     /// aucun lien (`crate::hut::colony_of`). `type` est la seule clé
-    /// conditionnelle (`:446-448` : `if (registryName != null)`).
+    /// conditionnelle (`:446-449` : `if (registryName != null)`).
     pub fn merge(&self) -> Compound {
         let mut data = Compound::from([
             (
@@ -218,11 +226,15 @@ impl BuildingEntity {
     }
 
     /// Les travaux que ce tick demande, dans l'ordre où Java les fait
-    /// (`:449-525`).
+    /// (`:452-525`).
     ///
     /// Les deux premiers s'excluent : Java teste `colonyId == 0` puis un `else`
-    /// (`:460`, `:467`), donc un bloc qui vient d'adopter sa colonie ne
-    /// rafraîchit pas les panneaux au même tick.
+    /// (`:460`, `:468`), donc un bloc qui vient d'adopter sa colonie ne
+    /// rafraîchit pas les panneaux au même tick. Il la **résout** pourtant dans
+    /// le même tick (`:508-511` s'exécute après le `if`/`else`) : le port rend
+    /// `AdoptColony` seul, et la résolution revient au tick suivant, une fois le
+    /// lien écrit — c'est le prix d'un step qui décrit l'écriture et pas
+    /// l'objet.
     ///
     /// `has_blueprint` dit qu'un chargement asynchrone est terminé — le port ne
     /// lance aucun chargement, il dit quand l'appliquer. `colony_resolved` dit
@@ -247,9 +259,15 @@ impl BuildingEntity {
     }
 }
 
-/// Le chemin d'un schéma, normalisé comme Java le normalise (`:416-426`) :
+/// Le chemin d'un schéma, normalisé comme Java le normalise (`:417-425`) :
 /// vide ou porteur de `null` n'est pas un chemin, et l'extension est ajoutée si
 /// elle manque.
+///
+/// **Écart nommé : le port rogne les espaces.** Java ne le fait pas — il écrit
+/// `path += ".blueprint"` tel quel (`:424`) —, donc un chemin lu «  builder1  »
+/// deviendrait «  builder1  .blueprint » chez lui. Le port rogne, parce qu'un
+/// chemin venu d'un `/data merge` à la main n'a pas d'espaces significatifs ;
+/// c'est le seul endroit où cette fonction s'écarte de la ligne de Java.
 ///
 /// Rend `None` là où Java retombe sur un chemin par défaut construit par
 /// `BlueprintMapping` : cette table vient du pack de structures, pas du code
@@ -430,15 +448,34 @@ mod tests {
     }
 
     #[test]
+    fn un_chemin_de_la_cle_type_absence_vaut_vide() {
+        // `getString` sur une clé absente rend "" en Java (`:390-391`) : le port
+        // garde la chaîne vide, et le défaut de `BlueprintMapping` reste dehors.
+        let read = BuildingEntity::from_compound(&Compound::new());
+        assert_eq!(read.path(), "");
+        assert_eq!(read.pack(), "");
+        assert_eq!(read.building_type(), None);
+    }
+
+    #[test]
     fn le_chemin_d_une_hutte_n_est_normalise_qu_a_la_lecture() {
-        // `setBlueprintPath` de la hutte affecte sans condition
+        // `setBlueprintPath` de la hutte affecte **sans condition**
         // (`TileEntityColonyBuilding.java:588-593`) ; c'est `load` qui ajoute
-        // l'extension (`:422-426`). Le contrôleur de décoration, lui, normalise
+        // l'extension (`:417-425`). Le contrôleur de décoration, lui, normalise
         // dans son poseur (`TileEntityDecorationController.java:206-213`) : la
         // différence entre les deux classes est reproduite, pas lissée.
         let mut building = BuildingEntity::new();
         building.set_path("builder1");
-        assert_eq!(building.path(), "builder1");
-        assert_eq!(normalise_path(building.path()).as_deref(), Some("builder1.blueprint"));
+        assert_eq!(building.path(), "builder1", "le poseur n'ajoute rien");
+        // La relecture, elle, l'ajoute : c'est `load` (`:422-425`).
+        let read = BuildingEntity::from_compound(&building.merge());
+        assert_eq!(read.path(), "builder1.blueprint");
+        // Un chemin déjà complet ne double pas son extension.
+        let mut complete = BuildingEntity::new();
+        complete.set_path("builder1.blueprint");
+        assert_eq!(
+            BuildingEntity::from_compound(&complete.merge()).path(),
+            "builder1.blueprint"
+        );
     }
 }

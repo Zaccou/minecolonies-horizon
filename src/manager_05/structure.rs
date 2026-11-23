@@ -14,7 +14,7 @@
 //! | where the copy is filed | `blueprints/structbackup/<colony>/<namespace><path>/<anchor>.blueprint` | `:100-105` |
 //! | what two events on one anchor do | the second overwrites the first: the map is keyed by position | `:58`, `:112` |
 //! | when a backup is given back | at `onFinish`, **before** the event leaves the map | `:194`, `EventManager.java:191-197` |
-//! | what a missing event on load does | restores **immediately**, then forgets the entry | `:186-190` |
+//! | what a missing event on load does | forgets the entry, restores **nothing**, and leaves the file on disk | `:182-190` |
 //!
 //! **The `structbackup` folder is the only thing Java remembers of it.** The map
 //! holds `BlockPos → eventID` and nothing else (`:58`); the blocks themselves are
@@ -32,11 +32,18 @@
 //! 2. **The dimension is concatenated, not joined.** `getNamespace() +
 //!    getPath()` (`:104`) writes `minecraftoverworld`, with no separator. That is
 //!    the folder the restore looks in, and [`backup_path`] reproduces it.
-//! 3. **A cancelled event keeps its backup.** `EventManager.java:202-206` removes
-//!    a `CANCELED` event without `onFinish`, so nothing calls
-//!    [`Backups::restore`] — and the entry is still there. It is dropped at the
-//!    next load, where its event is gone, and **restored then**: a cancelled
-//!    pirate raid's terrain comes back after a restart. A test below holds it.
+//! 3. **A cancelled event's backup is never given back, and its file is never
+//!    deleted.** `EventManager.java:202-206` removes a `CANCELED` event without
+//!    `onFinish`, so nothing calls [`Backups::restore`] and the entry is written
+//!    to the next save as it stands (`:201-207`). At the next load that entry's
+//!    event is gone, and `:182-190` **does not restore it**: the `else` branch
+//!    calls `loadBackupForEvent(eventID)` *before* the anchor is in the map, and
+//!    that method only walks the map (`:125-131`) — it finds nothing, logs
+//!    "Discarding schematic backup" (`:189`) and drops the record. The terrain
+//!    stays raided and the `.blueprint` file is orphaned on disk, unreachable
+//!    because nothing will ever name it again. A test below holds this: it is the
+//!    one finding of this slice that changes what a player sees, and it is the
+//!    opposite of "the terrain comes back after a restart".
 //!
 //! **Pure rules**: no host call, no clock, no file. Positions in, positions out.
 
@@ -179,9 +186,16 @@ pub struct Read {
     /// holding `eventstructure_manager` alone never reads its backups — they are
     /// simply lost.
     pub read: bool,
-    /// The anchors whose event the save no longer holds. Java restores them
-    /// **during the read** (`:186-190`), so they never enter the map.
-    pub restored: Vec<[i32; 3]>,
+    /// The anchors the read **threw away**: their event is not in the save, and
+    /// `:182-190` answers that by calling `loadBackupForEvent(eventID)` and
+    /// logging `:189`. That call restores nothing here, because the entry has not
+    /// been put in the map yet and `loadBackupForEvent` only walks the map
+    /// (`:125-131`, `:163`) — so the anchor is forgotten, its `.blueprint` stays
+    /// on disk, and the terrain it described is never given back.
+    ///
+    /// The field was called `restored` before the audit and claimed the opposite;
+    /// the name now says what Java does, not what the log line wishes.
+    pub dropped: Vec<[i32; 3]>,
 }
 
 /// The map of backups: anchor → event, and the two things done to it.
@@ -195,6 +209,15 @@ pub struct Backups {
 impl Backups {
     pub fn new() -> Backups {
         Backups::default()
+    }
+
+    /// How many times this map changed — **not** Java's `markDirty`, because
+    /// `EventStructureManager` never calls it: neither `spawnTemporaryStructure`
+    /// (`:83-120`) nor `loadBackupForEvent` (`:123-166`) marks the colony dirty.
+    /// The tally is the port's own, so a test can say "the slot moved" or "the
+    /// slot did not" without reading a private field.
+    pub fn writes(&self) -> u32 {
+        self.writes
     }
 
     pub fn len(&self) -> usize {
@@ -299,8 +322,11 @@ impl Backups {
     /// - the map is **cleared** first (`:173`), so a reload forgets anything the
     ///   previous state held;
     /// - an entry whose event the save still holds is kept (`:182-185`);
-    /// - an entry whose event is gone is **restored right now** and dropped
-    ///   (`:186-190`) — not queued, not kept.
+    /// - an entry whose event is gone is **dropped here and restored nowhere**
+    ///   (`:186-190`): the `else` branch calls `loadBackupForEvent(eventID)`
+    ///   before the anchor is in the map, and that method only looks at the map
+    ///   (`:125-131`), so its loop body never runs. Java logs `:189` and moves on;
+    ///   the file it does not delete is orphaned.
     ///
     /// A missing `pos` reads as the origin, because `BlockPosUtil.read` answers
     /// `(0, 0, 0)` for an absent compound (`api/util/BlockPosUtil.java:190-197`)
@@ -309,19 +335,19 @@ impl Backups {
         if !nbt::holds(compound, KEY_EVENT_MANAGER) {
             return Read {
                 read: false,
-                restored: Vec::new(),
+                dropped: Vec::new(),
             };
         }
         let Some(Tag::Compound(manager)) = compound.get(&KEY_STRUCTURE_MANAGER.into())
         else {
             return Read {
                 read: true,
-                restored: Vec::new(),
+                dropped: Vec::new(),
             };
         };
 
         self.entries.clear();
-        let mut restored = Vec::new();
+        let mut dropped = Vec::new();
         let records = nbt::compounds(manager, KEY_SCHEMATIC_LIST);
         for record in records {
             let anchor = nbt::position_in(record, KEY_POS).unwrap_or([0, 0, 0]);
@@ -329,12 +355,14 @@ impl Backups {
             if book.get(event).is_some() {
                 self.entries.insert(anchor, event);
             } else {
-                restored.push(anchor);
+                // `:186-190`: `loadBackupForEvent(eventID)` here finds nothing —
+                // the anchor is not in `self.entries` yet — so no restore happens.
+                dropped.push(anchor);
             }
         }
         Read {
             read: true,
-            restored,
+            dropped,
         }
     }
 }
@@ -437,7 +465,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_event_keeps_its_backup_until_the_next_load_restores_it() {
+    fn a_cancelled_event_keeps_its_backup_and_the_next_load_drops_it_without_restoring() {
         let book = book_with(&[1]);
         let mut backups = Backups::new();
         let plan = backups
@@ -445,11 +473,11 @@ mod tests {
             .expect("exists");
 
         // The event is cancelled: `EventManager.java:202-206` removes it and never
-        // calls `onFinish`, so nothing restores it.
+        // calls `onFinish`, so nothing restores it and the entry is still owed.
         assert_eq!(backups.for_event(1), vec![plan.anchor], "the copy is still owed");
 
-        // It is not saved either, so the next read finds an event it does not
-        // know, and restores it there (`:186-190`).
+        // It is written out as it stands (`:201-207`), so the next read holds an
+        // entry whose event the save no longer has.
         //
         // The compound is built the way `writeToNBT` builds one: the book first,
         // which **always** puts `event_manager` (`EventManager.java:262`) even
@@ -469,12 +497,30 @@ mod tests {
             read.read,
             ":223 — the counter and the list are still written, even empty (:260-262)"
         );
+        // `:186-190`: the `else` branch calls `loadBackupForEvent(eventID)` while
+        // `backupSchematics` does not hold this anchor yet, and that method walks
+        // `backupSchematics` (`:125-131`) — so the loop body never runs, nothing
+        // is placed, and the file is not deleted.
         assert_eq!(
-            read.restored,
+            read.dropped,
             vec![plan.anchor],
-            "a cancelled raid's terrain comes back after a restart"
+            "the anchor is forgotten, and it is NOT restored"
         );
-        assert!(reloaded.is_empty());
+        assert!(
+            reloaded.is_empty(),
+            ":184 is the only `put`, and this entry never reaches it"
+        );
+        // A second load cannot find it either: `writeToNBT` only writes what the
+        // map holds (`:201-207`), and the map no longer holds it.
+        let mut rewritten = Compound::new();
+        reloaded.write_into(&mut rewritten);
+        let Some(Tag::Compound(manager)) = rewritten.get(&KEY_STRUCTURE_MANAGER.into()) else {
+            panic!("the structure manager is always written");
+        };
+        assert!(
+            nbt::items(manager, KEY_SCHEMATIC_LIST).is_empty(),
+            "the orphaned file is unreachable from here on"
+        );
     }
 
     #[test]
@@ -497,7 +543,7 @@ mod tests {
         let mut reloaded = Backups::new();
         reloaded.entries.insert([999, 64, 999], 1);
         let read = reloaded.read_from_colony(&saved, &book);
-        assert_eq!(read.restored, Vec::<[i32; 3]>::new(), "event 1 is still in the book");
+        assert_eq!(read.dropped, Vec::<[i32; 3]>::new(), "event 1 is still in the book");
         assert_eq!(
             reloaded.for_event(1),
             vec![kept.anchor],
@@ -524,7 +570,7 @@ mod tests {
         let mut read_into = Backups::new();
         let read = read_into.read_from_colony(&colony, &empty);
         assert!(!read.read, "EventManager.java:223-245 is the only caller, and its guard is shut");
-        assert_eq!(read.restored, Vec::<[i32; 3]>::new(), "nothing is restored");
+        assert_eq!(read.dropped, Vec::<[i32; 3]>::new(), "nothing is touched");
         assert!(read_into.is_empty(), "and nothing is read");
         let _ = plan;
     }

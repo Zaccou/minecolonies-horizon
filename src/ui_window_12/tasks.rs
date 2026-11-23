@@ -1,4 +1,4 @@
-//! La liste des tâches d'un artisan : quatre textes, une icône, **aucun bouton**.
+//! La liste des tâches d'un artisan : trois textes, deux icônes, **aucun bouton**.
 //!
 //! Java reference : `core/client/gui/modules/building/WindowHutRequestTaskModule.java`
 //! (le fournisseur de données, `:46-119`) et
@@ -8,7 +8,7 @@
 //! **Ce que cette fenêtre demande** : une liste de jetons de requête, le gestionnaire de
 //! requêtes de la colonie pour les résoudre, et — pour la ligne — la position du
 //! demandeur, son nom affiché, l'icône de la requête, son détail court et sa priorité.
-//! **Ce qu'elle rend** : quatre textes et deux images par ligne, et **rien à cliquer** :
+//! **Ce qu'elle rend** : trois textes et deux images par ligne, et **rien à cliquer** :
 //! le constructeur n'appelle aucun `registerButton` (`:41-44`).
 //!
 //! # Trois choses que Java fait et qui se voient dans la donnée
@@ -53,9 +53,11 @@ pub const DELIVERY_IMAGE: &str = "deliveryImage";
 /// (`layouttasklist.xml:12`).
 pub const DETAIL_ICON: &str = "detailIcon";
 
-/// Les cinq panneaux que la ligne remplit, dans l'ordre où Java les écrit.
+/// Les cinq panneaux que la ligne remplit, dans l'ordre où Java les écrit
+/// (`:82`, `:96`, `:101`, `:111`, `:116`) : le demandeur, l'icône de détail, le détail
+/// court, la priorité, puis l'image de livraison.
 pub const ROW_PANES: &[&str] =
-    &[REQUESTER, SHORT_DETAIL, PRIORITY, DELIVERY_IMAGE, DETAIL_ICON];
+    &[REQUESTER, DETAIL_ICON, SHORT_DETAIL, PRIORITY, DELIVERY_IMAGE];
 
 /// Le titre (`layouttasklist.xml:4-5`).
 pub const TITLE_KEY: &str = "com.minecolonies.coremod.gui.workerhuts.crafter.tasks";
@@ -76,10 +78,13 @@ pub const WHITE_CODE: &str = "§f";
 /// Ce que la requête est, du point de vue de cet écran : le test
 /// `request.getRequest() instanceof IDeliverymanRequestable` (`:109`).
 ///
-/// Le port ne peut pas le déduire : `crate::requests::Request` n'a ni type de
-/// requétable ni priorité de livraison, et son tag `type`
-/// (`src/requests/request.rs:56`, `KEY_TYPE`) porte le **bâtiment demandeur**, pas la
-/// requête. L'appelant le dit, et `MANQUANT.md` §2 nomme le champ qui manque.
+/// Le port ne peut pas le déduire : `crate::requests::Request` porte bien une priorité de
+/// livraison (`priority`, `src/requests/request.rs:188`, lue à [`Row::of`]), mais **rien
+/// qui dise d'où elle vient** — il n'y a pas de type de requétable, et son tag `type`
+/// (`src/requests/request.rs:55`, `KEY_TYPE`) nomme le **bâtiment demandeur**. Java lit
+/// `((IDeliverymanRequestable) request.getRequest()).getPriority()` (`:112`) sur l'objet
+/// demandé ; le port lit la priorité de la **requête**. L'appelant dit lequel des deux
+/// cas il tient, et `MANQUANT.md` §2 nomme le champ qui manque.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: les deux branches du `instanceof`
 pub enum Kind {
@@ -163,8 +168,13 @@ pub struct Row {
     /// Le jeton de la requête (`IToken<?>`), qui est aussi l'identité du message qui la
     /// modifierait — aucun n'est envoyé par cette fenêtre.
     pub id: i32,
-    /// `request.getDisplayIcon()` (`:115-116`) : toujours écrite, jamais vide dans Java.
-    pub icon: ItemName,
+    /// L'objet de la requête (`request.item()`), et **pas** ce que le panneau
+    /// `deliveryImage` dessine : celui-là est une `Image`, et Java l'alimente avec
+    /// `request.getDisplayIcon()` (`:115-116`), une **texture** — `ResourceLocation`,
+    /// `IRequest.java:270-278`, `MISSING` par défaut (`AbstractRequest.java:429-434`). Le
+    /// port n'a aucune texture de requête : le champ porte donc l'objet, que l'écran peut
+    /// dessiner en icône d'objet, et `MANQUANT.md` §2 nomme ce qui manque.
+    pub item: ItemName,
     /// L'icône du détail, `None` quand elle est cachée (`:105`).
     pub detail_icon: Option<(ItemName, u32)>,
     /// Le panneau `shortDetail`.
@@ -177,6 +187,11 @@ pub struct Row {
     pub requester: String,
     /// L'infobulle du panneau `requester`, deux positions (`:88-89`), quand il y a un
     /// parent ailleurs.
+    ///
+    /// `None` veut dire « pas d'infobulle », et le rendu doit donc **effacer** celle de la
+    /// ligne précédente : Java ne le fait pas — la branche sans parent (`:80-83`) écrit le
+    /// texte et ne touche pas au `hoverPane` posé par `PaneBuilders` —, si bien qu'une
+    /// ligne sans parent qui suit une ligne parente garde son ancienne infobulle.
     pub requester_tip: Option<String>,
 }
 
@@ -185,13 +200,13 @@ impl Row {
     /// déjà résolu.
     ///
     /// Le parent n'est **pas** cherché ici : `crate::requests::Request` n'en porte pas
-    /// (`src/requests/request.rs:118-135`), et le remonter est le travail de l'appelant
-    /// qui a la file.
+    /// (`src/requests/request.rs:130-139`, et `IRequest.getParent` n'a pas d'équivalent),
+    /// et le remonter est le travail de l'appelant qui a la file.
     pub fn of(request: &Request, kind: Kind, detail: Detail, parent: Option<&Request>) -> Row {
         let requester = requester_text(request, parent);
         Row {
             id: request.id(),
-            icon: request.item().clone(),
+            item: request.item().clone(),
             detail_icon: detail.icon(),
             detail: detail.text(),
             colour: Colour::of(request.state()),
@@ -215,7 +230,7 @@ impl Row {
 ///
 /// Java appelle `getRequesterDisplayName(manager, request)` (`:82`), qui répond le nom du
 /// bâtiment, du citoyen ou de la colonie selon le demandeur. Le port n'a que le **slug du
-/// type de bâtiment** (`crate::requests::Requester.building`, `src/requests/request.rs:120-123`)
+/// type de bâtiment** (`crate::requests::Requester.building`, `src/requests/request.rs:113-116`)
 /// et aucune table de noms : la ligne montre le slug, et `MANQUANT.md` §2 dit pourquoi.
 pub fn requester_name(request: &Request) -> String {
     request.requester().building.clone()
@@ -302,6 +317,12 @@ impl Tasks {
     /// demande à l'objet requétable (`:94`, `:109`). L'appelant les fournit par une
     /// fermeture, et une requête dont il ne sait rien est un
     /// [`Refusal::TaskMissing`] plutôt qu'une ligne vide.
+    ///
+    /// **Le parent est passé à `None`.** Java le remonte en `:65-78` par
+    /// `request.getParent()`, et `crate::requests::Request` n'a pas ce lien
+    /// (`IRequest.getParent`, `IRequest.java:121`) : les lignes rendues ici n'ont donc ni
+    /// flèche ni infobulle. [`Row::of`] les rend quand l'appelant a résolu le parent
+    /// lui-même ; `MANQUANT.md` §2 dit ce qu'il faudrait pour le résoudre ici.
     pub fn rows<F, G>(&self, requests: &Queue, kind: F, detail: G) -> (Vec<Row>, Vec<Refusal>)
     where
         F: Fn(&Request) -> Kind,
@@ -404,6 +425,17 @@ mod tests {
         // Only the white code is stripped: another colour stays.
         assert_eq!(without_white("§aa§fb"), "§aab");
         assert_eq!(WHITE_CODE, "§f");
+    }
+
+    #[test]
+    fn the_row_carries_the_request_object_and_not_a_texture() {
+        // Java writes `request.getDisplayIcon()` into `deliveryImage` (:116), which is a
+        // texture (IRequest.java:270-278). The port has no request texture, so the row
+        // carries the request's own item and the field doc says which is which.
+        let request = request(8, [3, 4, 5]);
+        let row = Row::of(&request, Kind::Other, Detail::Text("t".into()), None);
+        assert_eq!(row.item, request.item().clone());
+        assert_eq!(row.id, 8);
     }
 
     #[test]

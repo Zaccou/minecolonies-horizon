@@ -2,12 +2,8 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
-    "T": {
-      "item": "structurize:sceptergold"
-    },
-    "X": {
-      "item": "minecraft:map"
-    }
+    "T": "structurize:sceptergold",
+    "X": "minecraft:map"
   },
   "pattern": [
     "XXX",
@@ -15,7 +11,7 @@
     "XXX"
   ],
   "result": {
-    "item": "minecolonies:colonymap"
+    "id": "minecolonies:colonymap"
   },
   "show_notification": true
 }

@@ -14,6 +14,11 @@
 //! | `ordre` | what a work order is, and which state changes it accepts |
 //! | `nbt` | the tag reads and writes the three others share |
 //!
+//! | Beside them | Question |
+//! | --- | --- |
+//! | `MANQUANT.md` | what Java does here and the port cannot, with the lines |
+//! | `RAPPORT_AUDIT.md` | every rule re-read against the Java source, verdict by verdict |
+//!
 //! **Pure data, pure rules**: no host call, no clock, no thread, no file —
 //! nothing a wasm mod could do anyway, and what lets every rule be tested on the
 //! host target with no game, no wasm and no prepared resources (`src/tests.rs`

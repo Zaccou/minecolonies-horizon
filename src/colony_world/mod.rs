@@ -1,11 +1,22 @@
 //! The colony's hand on the world: four writes, one order, one refusal, one claim.
 //!
-//! Java reference: `core/colony/Colony.java` — the operations that touch the world, of
-//! which this version has exactly one that matters, `isCoordInColony`
-//! (`:1298-1308`), plus the state a ticking colony publishes
-//! (`isActive`, `:1903-1906`) — and `api/util/BlockPosUtil.java` — the primitives every
-//! one of them goes through: `setBlock` (`:664-667`), `getBlockState` (`:650-654`), the
-//! chunk box (`:591-598`) and the distance (`:469-481`).
+//! **The Java reference, and the premise it was given that does not hold as stated.**
+//! `core/colony/Colony.java` touches the world three ways and **writes no block at all**
+//! (there is no `setBlock` and no `destroyBlock` in the file): `isCoordInColony`
+//! (`:1297-1308`) reads the chunk's owning colony, `updateWayPoints` (`:1231-1259`) reads
+//! the block at one waypoint per tick, and `checkChunkAndRegisterTicket` (`:588-599`) asks
+//! for the chunk tickets. The writes live in the placement handlers and in
+//! `AbstractBuilding.deconstruct` (`:884-897`), and each cite below names its own call.
+//!
+//! `api/util/BlockPosUtil.java` is **not** the file those writes go through: its `setBlock`
+//! (`:664-667`) has **no caller in this tree**, and its `getBlockState` (`:650-654`) is read
+//! by `Tree.java:147` and `:734` only. Two of its helpers are used by this module's
+//! neighbours — the chunk box (`:591-598`, `RegisteredStructureManager.java:701`) and the
+//! 2D distance (`:469-481`, `CreateColonyMessage.java:147`) — so the file is a reference for
+//! *shapes*, not the primitive the colony's writes pass through.
+//!
+//! The state a ticking colony publishes is `isActive` (`:1903-1906`), over `ColonyState`'s
+//! three values (`api/colony/ColonyState.java:13-23`).
 //!
 //! | File | Question |
 //! | --- | --- |
@@ -47,8 +58,9 @@
 //!    first refusal and builds nothing. A sink can only be reached through an `Intent`,
 //!    so a caller cannot write half a batch by forgetting a check.
 //! 2. **One order.** An accepted batch is handed over by `y` then `x` then `z`
-//!    ([`intent::order`], the order `structure_template` reports a template in), so two
-//!    calls that name the same cells hand the engine the same sequence.
+//!    ([`intent::order`], the `y, x, z` tail of the order `structure_template` reports a
+//!    template in — `intent`'s header says which part of that order is not reproduced), so
+//!    two calls that name the same cells hand the engine the same sequence.
 
 pub mod engine;
 pub mod guard;

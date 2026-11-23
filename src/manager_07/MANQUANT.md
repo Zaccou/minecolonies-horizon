@@ -85,20 +85,22 @@ l'un des deux manque — plutôt que de continuer.
 
 ## 5. `IRecipeStorage` n'est pas modélisé : une recette est un compound et un jeton
 
-**Ce qui manque.** `RecipeStorage` fait 780 lignes (209 pour l'interface) : entrées nettoyées,
-sorties secondaires, outils, `equals` sur quatorze champs (`:529-594`), `hashCode` sur neuf
-(`:598-614`). Le port ne lit de la recette que ce que le filtre de `read` demande : au moins une
-entrée qui nomme un item, une sortie primaire (`id` non-air), un `loot-table`, des sorties
-alternatives (`recipes.rs`, `has_input`/`has_output`).
+**Ce qui manque.** `RecipeStorage` fait 909 lignes (209 pour l'interface) : entrées nettoyées,
+sorties secondaires, outils, `equals` sur **onze** champs (`:529-594` — taille de grille, entrées
+nettoyées, sortie primaire, alternatives, secondaires, outil requis, liste d'outils, source, table de
+butin, type, intermédiaire), `hashCode` sur neuf (`:598-614`). Le port ne lit de la recette que ce que
+le filtre de `read` demande : au moins une entrée qui nomme un item, une sortie primaire (`id`
+non-air), un `loot-table`, des sorties alternatives (`recipes.rs`, `has_input`/`has_output`).
 
 **D'où ça vient.** Un `RecipeStorage` se construit à partir d'une recette de données et d'une grille :
 c'est `crate::crafting` (types, ingrédients, résolution) plus un inventaire, pas une structure de
 sauvegarde.
 
 **Ce que ça coûte, dit sans détour.** L'identité d'une recette est ici **l'égalité du compound moins
-son `Token`**, et c'est plus strict que `equals` en deux endroits : le compte de la sortie primaire
-(ignoré par `equals`, `:547`) et la fusion des entrées dupliquées
-(`RecipeStorage.java:350-420`). Conséquence : deux recettes que Java tiendrait pour identiques
+son `Token`**, et c'est plus strict que `equals` en trois endroits : le compte de la sortie primaire
+(ignoré par `equals`, `:551`), ses **dégâts** (même appel, `matchDamage = false`,
+`api/util/ItemStackUtils.java:513`) et la fusion des entrées dupliquées
+(`RecipeStorage.java:348-420`). Conséquence : deux recettes que Java tiendrait pour identiques
 peuvent être deux recettes ici.
 
 **Le défaut de Java que le port corrige, et son prix.** `hashCode` ignore `recipeSource`, le
@@ -144,6 +146,12 @@ nettoyage après réception. Le port de `Delivered` sur `COMPLETED` est dit dans
 
 **La sortie.** Les treize états avec leur ordinal sauvé, et les trois gestionnaires correspondants.
 
+**Ce qui manque, compté juste.** Six cas dans le `switch` (`:304-331`), deux représentés
+(`COMPLETED`, `CANCELLED`) : les **quatre** autres — `RESOLVED`, `OVERRULED`, `FAILED`, `RECEIVED` —
+n'ont pas de suite ici. `FAILED` est celui que la phrase ci-dessus oublie : Java le fait passer par
+le même gestionnaire qu'`CANCELLED` (`:318-325`), donc `FollowUp::Cancelled` le couvre à moitié, mais
+aucun état du port ne peut le nommer.
+
 ---
 
 ## 8. Un `reset` a besoin de jetons, et un mod wasm n'a pas de source d'aléa
@@ -165,7 +173,8 @@ c'est écrit dans la doc de `reset`.
 ## 9. Les six gestionnaires que le `StandardRequestManager` appelle
 
 **Ce qui manque.** `UpdateHandler`, `TokenHandler`, `ResolverHandler`, `RequestHandler` et
-`ProviderHandler` (`:96-108`), plus les six magasins typés. Ils parcourent des résolveurs, des
+`ProviderHandler` (`:96-108`), plus les **cinq** magasins typés que le gestionnaire expose
+(`:600-631`, les cinq mêmes que `setup` enregistre). Ils parcourent des résolveurs, des
 fournisseurs et des enfants — trois choses que ce crate n'a pas (`src/requests/mod.rs`).
 
 **Ce que le port garde d'eux.** La version (`CURRENT_VERSION = 15`), la table des suites, le balayage
@@ -192,3 +201,61 @@ trois clés ; un fichier Java relu ici les ignore.
 
 **La sortie.** Deux lignes dans `write`/`read` le jour où `ItemStack` et les positions de siège sont
 modélisés dans ce module.
+
+---
+
+## 11. Le port écrit des compounds nus là où Java écrit `{NType, Data}`
+
+**Ce qui manque.** Tout ce que le `StandardFactoryController` sérialise est enveloppé :
+`serialize(CompoundTag)` répond `{NType: <short>, Data: <ce que la fabrique a rendu>}`
+(`StandardFactoryController.java:267-268`), et `deserialize` ne rend à la fabrique que
+`compound.getCompound(NBT_DATA)` (`:305`, branche héritée `Type` en `:291`). Cela couvre **les sept
+jetons** de `StandardRequestManager` (`:437-445`), **le livre de magasins** (`:437`), **le `Token` et
+le corps de chaque entrée** (`StandardDataStoreManager.java:104-105`,
+`StandardRequestIdentitiesDataStore.java:103`) et **chaque recette** (`StandardRecipeManager.java:101`,
+`RecipeStorageFactory.java:117`).
+
+**Ce que le port fait depuis l'audit.** Il **ouvre** l'enveloppe en lecture
+(`datastores.rs`, `unwrap`), pour les trois chemins : le livre, ses entrées et les sept clés. Sans ça
+une sauvegarde Java se relisait comme un unique magasin sous le jeton `0` — tous les jetons étaient lus
+dans l'enveloppe au lieu du `Data`.
+
+**Ce qui reste impossible.** `Book::write`, `RecipeBook::write` et `Manager::write` produisent la
+forme **nue** : un jeton en `{Id_MSB, Id_LSB}`, un corps de magasin tel quel, une recette telle
+quelle. Un serveur Java qui relit ce fichier trouve, pour chaque entrée, un compound sans `NType` ni
+`Type` : `StandardFactoryController.deserialize` lève avant même de choisir une fabrique
+(`:291-300`), donc `StandardDataStoreManager.deserialize` perd **chaque** entrée (`:128-131`) et
+`StandardRecipeManager.read` reçoit `null` pour **chaque** recette (`:114`, `:115`).
+
+**D'où ça vient.** `NType` est un `short` attribué par fabrique
+(`SerializationIdentifierConstants`, `factory.getSerializationId()`), et le port ne modélise aucune
+fabrique : un magasin est un corps opaque et une recette un compound. Écrire l'enveloppe demanderait
+la table des identifiants de sérialisation de Java **et** la fabrique qui va avec, c'est-à-dire le
+`StandardFactoryController` entier.
+
+**Ce que ça coûte.** Une sauvegarde écrite par ce port n'est pas relisible par un serveur Java ; une
+sauvegarde écrite par Java est relisible ici (c'est ce que l'audit a corrigé), mais un aller-retour
+Java → port → Java perd tout le système de requêtes. Aucun dégât aujourd'hui : le port n'a pas de
+monde, donc pas de fichier.
+
+**La sortie.** `NType` dans le modèle de magasin et de recette (un `u16` conservé tel que lu), plus la
+table de `SerializationIdentifierConstants` pour en écrire un neuf.
+
+---
+
+## 12. Un `reset` de recettes que Java peut défaire, et que le port défait pour de bon
+
+**Ce qui manque.** `StandardRecipeManager.reset` vide `recipes` et `usedRecipes` (`:132-136`) et
+**laisse** `nbtCache` et `dirty` en place. Le `write` suivant (`:99-106`) voit `dirty == false` et un
+cache non nul, donc il **réécrit la liste d'avant le reset** : les recettes supprimées ressuscitent.
+C'est un défaut de Java, pas une règle.
+
+**Ce que fait le port.** `RecipeBook::reset` vide aussi `snapshot` et `saved` : un reset qui peut être
+annulé par la sauvegarde suivante n'est pas un reset.
+
+**Ce que ça coûte.** Un port qui `reset` puis `write` produit le fichier que Java aurait produit
+**avant** son propre défaut, pas celui que Java produit avec. La différence est visible seulement sur
+une instance qui a chargé des recettes puis les a jetées sans les réutiliser.
+
+**La sortie.** Rien à demander à l'hôte : c'est un choix, et il est dit ici pour qu'on ne le prenne pas
+pour un oubli.

@@ -23,8 +23,11 @@ use mod_api::{Compound, Tag};
 use super::nbt;
 
 /// The saved keys, with `AbstractWorkOrder`'s names (`:49-67`, written at
-/// `:709-730`). `building` and the int form of `claimedByBuilding` are this
-/// port's: Java identifies a building by its position.
+/// `:709-742`). `building` is this port's: Java saves the order's *class* under
+/// `type` (`"building"`, `"decoration"`, …, `:713`) and reads it back through a
+/// registry (`:240-248`), which the port has no equivalent of. The claim is
+/// `claimedByBuilding` as a **position**, exactly as Java writes it
+/// (`:715`, `BlockPosUtil.write`), even though the name says "building".
 pub const KEY_ID: &str = "id";
 pub const KEY_PRIORITY: &str = "priority";
 pub const KEY_TYPE: &str = "workOrderType";
@@ -72,10 +75,10 @@ impl WorkType {
 // exhaustive: this port's own value, not a `mod_api` type
 pub enum OrderState {
     /// No builder holds it: `claimedBy` is at the origin
-    /// (`AbstractWorkOrder.java:414-417`).
+    /// (`AbstractWorkOrder.java:413-417`).
     Open,
     /// A builder's hut holds it, named by the hut's position
-    /// (`AbstractWorkOrder.java:398-411`).
+    /// (`AbstractWorkOrder.java:397-411`).
     Claimed { by: [i32; 3] },
     /// Built, upgraded, repaired or removed; Java has removed the order by then
     /// (`WorkManager.java:80-95`).
@@ -107,7 +110,7 @@ pub enum TransitionRefusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: this port's own value, not a `mod_api` type
 pub struct WorkOrder {
-    /// The id the colony's counter gave it (`WorkManager.java:305-311`).
+    /// The id the colony's counter gave it (`WorkManager.java:308-312`).
     pub id: i32,
     /// The kind of building, `minecolonies:builder` style. Java finds the
     /// building by position instead (`WorkOrderBuilding.java:47-63`).
@@ -120,7 +123,8 @@ pub struct WorkOrder {
     /// (`WorkOrderBuilding.java:63`).
     pub target_level: i32,
     /// Higher goes first. Starts at zero, which is Java's field default
-    /// (`AbstractWorkOrder.java:95`).
+    /// (`AbstractWorkOrder.java:98`, and `read` keeps it when the key is absent,
+    /// `:657-660`).
     pub priority: i32,
     pub state: OrderState,
 }
@@ -210,11 +214,16 @@ impl WorkOrder {
     /// The saved form, or `None` for a finished order: Java has removed it
     /// before it could be saved (`WorkManager.java:80-95`), so saving one would
     /// resurrect work that is over.
+    ///
+    /// The claim is written **always**, as Java writes it
+    /// (`AbstractWorkOrder.java:715`): the origin when nobody holds the order,
+    /// which is how `isClaimed` reads it back (`:413-417`).
     pub fn to_compound(&self) -> Option<Compound> {
         if !self.state.is_live() {
             return None;
         }
-        let mut data = Compound::from([
+        let claim = self.claimed_by().unwrap_or([0, 0, 0]);
+        let data = Compound::from([
             (KEY_ID.into(), Tag::Int(self.id)),
             (KEY_PRIORITY.into(), Tag::Int(self.priority)),
             (KEY_TYPE.into(), Tag::Int(self.work.ordinal())),
@@ -224,23 +233,37 @@ impl WorkOrder {
                 Tag::String(self.building.as_str().into()),
             ),
             (KEY_LOCATION.into(), nbt::position(self.at)),
+            (KEY_CLAIMED_BY.into(), nbt::position(claim)),
         ]);
-        if let Some(by) = self.claimed_by() {
-            data.insert(KEY_CLAIMED_BY.into(), nbt::position(by));
-        }
         Some(data)
     }
 
-    /// Reads an order. `None` when there is no id, no position, or no work type
-    /// the port knows: a half-read order is not put in the colony.
+    /// Reads an order. `None` when there is no position or no work type the port
+    /// knows: a half-read order is not put in the colony.
+    ///
+    /// **Two Java behaviours the port does not copy, on purpose.** An unknown
+    /// `workOrderType` makes Java throw out of `values()[…]`
+    /// (`AbstractWorkOrder.java:681`) and, for an unknown order class, out of
+    /// `nameToClassBiMap.get(type).getA()` (`:247`, an NPE the `catch` at `:256`
+    /// does not list) — either way the exception climbs to `Colony.loadColony`,
+    /// whose catch **drops the whole colony** (`Colony.java:740-744`). The port
+    /// returns `None` and keeps the colony: one unreadable order is not worth a
+    /// lost town. Recorded in `MANQUANT.md` §6.
+    ///
+    /// An order saved with id 0 is read as such (`getInt` gives 0,
+    /// `AbstractWorkOrder.java:656`); the colony hands it a fresh id, as Java's
+    /// `addWorkOrder` does (`WorkManager.java:308-312`).
     pub fn from_compound(data: &Compound) -> Option<WorkOrder> {
         let work = WorkType::from_ordinal(nbt::int(data, KEY_TYPE)?)?;
+        // `claimedBy` at the origin **is** "nobody": Java's whole definition of a
+        // claim (`AbstractWorkOrder.java:413-417`), and what `setClaimedBy(null)`
+        // writes back (`:407-410`).
         let state = match nbt::position_in(data, KEY_CLAIMED_BY) {
-            Some(by) => OrderState::Claimed { by },
-            None => OrderState::Open,
+            Some(by) if by != [0, 0, 0] => OrderState::Claimed { by },
+            _ => OrderState::Open,
         };
         Some(WorkOrder {
-            id: nbt::int(data, KEY_ID)?,
+            id: nbt::int(data, KEY_ID).unwrap_or(0),
             building: nbt::text(data, KEY_BUILDING).unwrap_or_default(),
             at: nbt::position_in(data, KEY_LOCATION)?,
             work,
@@ -352,6 +375,18 @@ mod tests {
 
         order.complete().expect("complete");
         assert_eq!(order.to_compound(), None, "a removed order is not resurrected");
+    }
+
+    #[test]
+    fn a_claim_at_the_origin_is_no_claim_as_in_java() {
+        let mut order = order();
+        order.claim([0, 0, 0]).expect("claim");
+        let read = WorkOrder::from_compound(&order.to_compound().expect("claimed")).expect("read");
+        assert_eq!(
+            read.state,
+            OrderState::Open,
+            "`claimedBy` at the origin is `isClaimed() == false` (AbstractWorkOrder.java:413-417)"
+        );
     }
 
     #[test]

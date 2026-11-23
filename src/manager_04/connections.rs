@@ -48,6 +48,17 @@
 //! would throw at `:271` — the port reads it as [`Status::Neutral`], which is what
 //! `getColonyDiplomacyStatus` answers for an unknown id anyway (`:803`).
 //!
+//! **Two corrections of the 17/11/2026 audit** (`RAPPORT_AUDIT.md` §3), both against
+//! lines of the same file and both before any test was written:
+//!
+//! * `resolve` read the gate-house branch's `next` from `nodes[gate]` instead of from the
+//!   **pending entry** (`:257`), so `addNewGateHouse`'s repair never ran — the orphan kept
+//!   `previous == 0` and no reciprocal was produced. Fixed at `:255-275`.
+//! * `notice` checked our own map **before** recording the notice (`:735-748` before
+//!   `:732`), so an origin colony that exists but is not in our maps lost its event where
+//!   Java keeps it. Fixed, and the "colony in no dimension at all" case (`:726-730`, which
+//!   writes nothing) is now its own answer.
+//!
 //! **What is deliberately not here.** The path job itself (`PathJobSignConnection`,
 //! `:444-446`) and the block reads of `findLowestPoint` (`:454-466`): a wasm mod has no
 //! pathfinder and no block state, so a caller hands [`Connections::resolve`] the one bit
@@ -242,14 +253,16 @@ pub enum Refusal {
     ChainBroken { at: [i32; 3], terminal: [i32; 3] },
     /// There is nothing pending at that position (`:222-225`).
     NotPending { at: [i32; 3] },
-    /// The colony the gate names is not in this dimension (`:343-348`).
+    /// The colony a `getColonyByDimension` answers null for: the gate's target is not in
+    /// this dimension (`:343-348`), or the colony that sent a notice is not in it either
+    /// (`:726-730` — the earliest of the two, and the one that writes nothing at all).
     NoSuchColony { colony: i32 },
     /// The target node already carries a link and is not a gate house (`:370-375`).
     TargetBusy { at: [i32; 3] },
     /// The target's own chain does not reach one of its gate houses (`:389-393`).
     TargetChainBroken { at: [i32; 3] },
-    /// The colony that sent the notice is neither a direct nor an indirect connection
-    /// (`:727-730`) — **nothing is written**.
+    /// The colony that sent the notice is not in one of this colony's two maps
+    /// (`:735-748`) — the notice **is** recorded (`:732`), nothing else moves.
     UnknownOrigin { id: i32 },
     /// The colony that sent the notice does not know us back (`:773-776`) — the notice
     /// **is** recorded, the diplomacy is not.
@@ -628,6 +641,16 @@ impl Connections {
     /// checked (`:229-236`), and the node is written **after** that check (`:237`). A
     /// [`Resolved::Refused`] leaves [`nodes`](Self::nodes) exactly as it was; a test
     /// proves it.
+    ///
+    /// **Two neighbours are rewritten after the write, and they do not read the same
+    /// field.** Towards the gate it is the *node* at `previous` (`:245-253`); towards
+    /// the far colony it is the *pending entry's* `next` (`:257`), because a gate house
+    /// is not a node. Reading `nodes[at].next` there finds nothing — a test pins the
+    /// difference.
+    ///
+    /// Java's `if (pendingColonyConnections.remove(key) == null) return;` (`:222-225`)
+    /// abandons the **whole tick**, `updateConnectedColonies` included; the port answers
+    /// [`Refusal::NotPending`] for that one position and lets the caller decide.
     pub fn resolve(&mut self, at: [i32; 3], reached: bool) -> Result<Resolved, Refusal> {
         let Some(pending) = self.pending.remove(&at) else {
             return Err(Refusal::NotPending { at });
@@ -673,11 +696,15 @@ impl Connections {
         }
         let mut reciprocal = None;
         if self.gate_houses.contains(&at) {
-            let next = self.node(at).map(|node| node.next).unwrap_or(ZERO);
-            if next != ZERO {
-                if let Some(node) = self.nodes.get_mut(&next) {
-                    node.previous = at;
-                }
+            // `:257`: `colonyConnections.get(pendingConnection.getValue().getNextNode())`
+            // — the **pending entry's** `next`, not a node at the gate's own position.
+            // A gate house is not in `colonyConnections` unless it is also a sign, so
+            // reading `self.node(at)` finds nothing and the orphan that `addNewGateHouse`
+            // (`:535-540`) scheduled this walk for keeps its `previous` at zero: the
+            // chain never reaches its own gate. Fixed against `:255-275`.
+            let next = pending.node.next;
+            if let Some(node) = self.nodes.get_mut(&next) {
+                node.previous = at;
                 if target != NO_TARGET {
                     // Java reads `directlyConnectedColonies.get(target).diplomacyStatus`
                     // and would throw on a null (`:271`); the port answers Neutral, which
@@ -989,18 +1016,29 @@ impl Connections {
         changes
     }
 
-    /// `triggerConnectionEvent` (`:722-784`), with **the two refusals at their real
-    /// places**: an unknown origin writes nothing at all (`:727-730`, before `:732`), and
-    /// an origin that does not know us is registered in the notice map and *then* refused
-    /// (`:732` before `:773-776`).
+    /// `triggerConnectionEvent` (`:722-784`), with **the three refusals at their real
+    /// places**, which is the whole point of the function:
+    ///
+    /// 1. the origin colony is not in this dimension (`:726-730`) — **nothing is
+    ///    written**, not even the notice;
+    /// 2. the notice is recorded (`:732`) **before** either lookup;
+    /// 3. the origin is in neither of my two maps (`:735-748`) — the notice **stays**,
+    ///    the diplomacy does not move;
+    /// 4. the origin does not know me back (`:763-776`) — the notice and my own link
+    ///    stay, the two diplomacy maps do not.
     ///
     /// Java writes into the other colony's manager directly; the port takes it as an
-    /// argument, and `None` is that colony being gone.
+    /// argument, so `None` is case 1 (`getColonyByDimension` answering null).
     pub fn notice(
         &mut self,
         notice: Notice,
         other: Option<&mut Connections>,
     ) -> Result<Status, Refusal> {
+        let Some(other) = other else {
+            return Err(Refusal::NoSuchColony { colony: notice.id });
+        };
+        // `:732`: the notice is recorded before anything else can fail.
+        self.notices.insert(notice.id, notice.clone());
         let held = self
             .direct
             .get(&notice.id)
@@ -1010,8 +1048,6 @@ impl Connections {
             return Err(Refusal::UnknownOrigin { id: notice.id });
         };
         let indirect = !self.direct.contains_key(&notice.id);
-        // `:732`: the notice is recorded before anything else can fail.
-        self.notices.insert(notice.id, notice.clone());
         let status = notice.kind.sets().unwrap_or(held.status);
         let updated = Link {
             status,
@@ -1022,9 +1058,6 @@ impl Connections {
         } else {
             self.direct.insert(notice.id, updated);
         }
-        let Some(other) = other else {
-            return Err(Refusal::OriginUnreachable { id: notice.id });
-        };
         let theirs = other
             .direct
             .get(&self.id)
@@ -1419,6 +1452,75 @@ mod tests {
     }
 
     #[test]
+    fn a_gate_house_that_arrives_mends_the_orphan_it_was_placed_for() {
+        // An orphan sign that lost its way home: `removeGateHouse` zeroes its `previous`
+        // (`:552-556`), which is the shape `addNewGateHouse` looks for (`:531`).
+        let mut connections = Connections::new(1, "Maison");
+        connections.nodes.insert(
+            [10, 64, 0],
+            Node {
+                previous: ZERO,
+                next: ZERO,
+                target: 2,
+            },
+        );
+        // `:535-540`: the gate joins and schedules a `FIX_PATH` **at its own position**,
+        // whose `next` is the orphan it is here to mend.
+        let plan = connections
+            .add_gate_house([30, 64, 0])
+            .expect("one orphan in reach");
+        assert_eq!(
+            plan,
+            Plan {
+                at: [30, 64, 0],
+                previous: [10, 64, 0],
+                target: 2,
+                kind: PendingKind::FixPath,
+            }
+        );
+        connections.direct.insert(
+            2,
+            Link {
+                id: 2,
+                name: "Voisine".to_owned(),
+                gate: [90, 64, 0],
+                status: Status::Hostile,
+            },
+        );
+
+        // The path arrives. `:257` reads the **pending** entry's `next`: reading the node
+        // at the gate's own position instead finds nothing (a gate house is not a sign),
+        // the orphan keeps `previous == 0`, and no reciprocal is ever produced.
+        let resolved = connections
+            .resolve([30, 64, 0], true)
+            .expect("the gate is pending");
+        let Resolved::Linked {
+            reciprocal, kind, ..
+        } = resolved
+        else {
+            panic!("a gate house whose path arrives links");
+        };
+        assert_eq!(kind, PendingKind::FixPath);
+        assert_eq!(
+            connections.node([10, 64, 0]).map(|node| node.previous),
+            Some([30, 64, 0]),
+            ":260 — `nextNode.alterPreviousNode(gateKey)`"
+        );
+        let reciprocal = reciprocal.expect("the gate names a colony we know");
+        assert_eq!(reciprocal.colony, 2);
+        assert_eq!(
+            reciprocal.link.gate, [30, 64, 0],
+            ":271 — the gate's own position, not the previous node"
+        );
+        assert_eq!(
+            reciprocal.link.status,
+            Status::Hostile,
+            ":271 reads the direct link's status, not NEUTRAL"
+        );
+        assert_eq!(reciprocal.link.id, 1, "it is *our* colony the other side records");
+    }
+
+    #[test]
     fn two_colonies_link_only_when_both_chains_reach_a_gate() {
         let mut ours = with_chain(1);
         let mut theirs = Connections::new(2, "Voisine");
@@ -1490,12 +1592,27 @@ mod tests {
             name: "Voisine".to_owned(),
             kind,
         };
-        // 1. an unknown origin writes nothing at all, not even the notice (:727-730).
+        // 1a. the origin colony is not in this dimension (`:726-730`): nothing is
+        // written, not even the notice — `None` is that colony being gone.
+        assert_eq!(
+            ours.notice(notice(EventKind::FeudStarted), None),
+            Err(Refusal::NoSuchColony { colony: 2 })
+        );
+        assert!(ours.notices().is_empty());
+
+        // 1b. the origin colony **exists** but is in neither of my two maps
+        // (`:735-748`): the notice was recorded at `:732` before that lookup, so it
+        // stays and nothing else moves.
         assert_eq!(
             ours.notice(notice(EventKind::FeudStarted), Some(&mut theirs)),
             Err(Refusal::UnknownOrigin { id: 2 })
         );
-        assert!(ours.notices().is_empty());
+        assert_eq!(
+            ours.notices().get(&2).map(|n| n.kind),
+            Some(EventKind::FeudStarted),
+            ":732 runs before :735-748"
+        );
+        assert!(ours.direct().is_empty() && ours.indirect().is_empty());
 
         // 2. a known origin that does not know us back: the notice is recorded and the
         // diplomacy is not (:732 before :773).

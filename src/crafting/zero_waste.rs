@@ -53,9 +53,15 @@ impl ZeroWaste {
     /// `result` goes through `ShapedRecipe.itemStackFromJson` (`:70`), which
     /// reads a `{"item": …, "count": …}` object — **`item`**, not the `id` a
     /// 26.3 `result` uses. `ingredients` is a plain array of ingredient values
-    /// (`:71-76`), read with `strict = false`, so an element the game cannot
-    /// parse becomes an empty ingredient instead of an error; this port names
-    /// such an element instead of silently emptying a slot.
+    /// (`:71-76`), each read through `Ingredient.fromJson(array.get(i), false)`
+    /// (`:75`).
+    ///
+    /// That `false` was documented here as "`strict = false`", i.e. as the
+    /// *lenient* flag — the opposite of what it can be: a call site that passes
+    /// `false` and is described as tolerant is at best unread. Vanilla's source is
+    /// not in this workspace, so the flag's meaning is **not** claimed here; what
+    /// this port does is refuse an element it cannot read and name the field,
+    /// which is never more lenient than the game (see `MANQUANT.md` §9).
     pub fn parse(value: &Value) -> Result<Self, Refusal> {
         let object = value
             .get("result")
@@ -175,6 +181,33 @@ mod tests {
             r#"{"ingredients": [], "result": {"id": "minecolonies:large_soy_milk_bottle"}}"#,
         ));
         assert_eq!(refused, Err(Refusal::MissingField { field: "item" }));
+    }
+
+    /// An ingredient element the game cannot read. `ZeroWasteRecipe.java:75` passes
+    /// `false` as `Ingredient.fromJson`'s second argument, which this module used to
+    /// call "lenient" and is not read as lenient any more: whatever that flag means,
+    /// refusing the file cannot silently turn an ingredient into an empty slot that
+    /// then matches a hole in the grid.
+    #[test]
+    fn an_ingredient_element_that_is_not_an_ingredient_is_refused_by_name() {
+        assert_eq!(
+            ZeroWaste::parse(&json(
+                r#"{"ingredients": [null], "result": {"item": "minecraft:bread"}}"#
+            )),
+            Err(Refusal::WrongType {
+                field: "ingredients"
+            })
+        );
+        assert_eq!(
+            ZeroWaste::parse(&json(
+                r#"{"ingredients": ["minecolonies:large_water_bottle"],
+                    "result": {"item": "minecraft:bread"}}"#
+            )),
+            Err(Refusal::WrongType {
+                field: "ingredients"
+            }),
+            "a bare id is not an ingredient object"
+        );
     }
 
     #[test]

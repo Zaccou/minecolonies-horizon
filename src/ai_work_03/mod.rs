@@ -135,9 +135,14 @@ pub fn after_dump_pickup_allowed(base_facts: &CraftFacts) -> bool {
     !base_facts.has_request // `:743`
 }
 
-/// `getStateAfterPickUp()` (`:436-439`) : après une cueillette de matériaux, le métier
-/// d'atelier revient à `START_WORKING` — et non à `IDLE` comme la classe de base
-/// (`AbstractEntityAIBasic.java:325`).
+/// `getStateAfterPickUp()` (`:435-439`) : après une cueillette de matériaux, le métier
+/// d'atelier revient à `START_WORKING` (`:438`).
+///
+/// C'est la même réponse que la classe de base
+/// (`AbstractEntityAIBasic.java:323-326`, `return START_WORKING` à `:325`) : la
+/// surcharge ne change donc rien, elle fige seulement l'état pour les descendants. Une
+/// première version de ce commentaire disait « et non `IDLE` comme la classe de base »,
+/// ce que le Java contredit — la base ne rend jamais `IDLE` ici.
 pub fn state_after_pickup(_trade: Trade) -> TradeState {
     base(CraftState::StartWorking) // `:438`
 }
@@ -374,20 +379,34 @@ pub fn register_crafting(machine: &mut Machine<TradeState, Scene>) {
     ));
     // `afterDump` (`AbstractEntityAIBasic.java:1213-1222`) : le vidage rend la main à
     // `IDLE`, le profil d'atelier ne surchargeant pas `afterDump`.
+    //
+    // Le **rythme** vient de la cible elle-même, pas de la valeur de retour :
+    // `new AITarget(INVENTORY_FULL, this::dumpInventory, 20)` (`:226`). Le port y mettait
+    // `STANDARD_DELAY` (`:100`, 5) et citait `:1213-1222`, qui ne porte pas ce nombre :
+    // le vidage repartait quatre fois trop tôt. `AbstractEntityAICrafting` **surcharge**
+    // `afterDump` (`:678-721`, livraison des sorties secondaires) et finit par
+    // `super.afterDump()` (`:720`) : la destination reste `IDLE`, la livraison est un
+    // manque déclaré dans `MANQUANT.md`.
     machine.add(Transition::goto(
         base(CraftState::InventoryFull),
         base(CraftState::Idle),
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:226, :1213-1222",
+        TICKS_SECOND,
     ));
     // `getStateAfterPickUp()` (`AbstractEntityAICrafting.java:436-439`).
+    //
+    // Même correction de rythme : la cible est
+    // `new AITarget(GATHERING_REQUIRED_MATERIALS, this::getNeededItem, TICKS_SECOND)`
+    // (`AbstractEntityAIBasic.java:242`), et c'est `getNeededItem` qui rend
+    // `getStateAfterPickUp()` (`:315`). Java regarde donc cette sortie toutes les vingt
+    // ticks, pas toutes les cinq.
     machine.add(Transition::goto(
         base(CraftState::GatheringRequiredMaterials),
         base(CraftState::StartWorking),
         "getStateAfterPickUp",
-        "AbstractEntityAICrafting.java:436-439",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:242, :315 · AbstractEntityAICrafting.java:436-439",
+        TICKS_SECOND,
     ));
 }
 
@@ -405,23 +424,49 @@ pub(crate) fn apply(scene: &mut Scene, state: TradeState, decision: Decision) ->
     decision.next.or(Some(state))
 }
 
+/// `resetValues` (`AbstractEntityAICrafting.java:668-677`) : les compteurs que ce port
+/// porte repartent à zéro. Java vide aussi les deux mains (`:673-674`), ce qui n'est pas
+/// modélisé — l'action qui les remplit n'existe pas non plus (voir `MANQUANT.md`).
+pub(crate) fn reset_values(base_facts: &mut CraftFacts) {
+    base_facts.max_crafting_count = 0; // `:670`
+    base_facts.progress = 0; // `:671`
+    base_facts.craft_counter = 0; // `:672`
+    base_facts.dumped = false; // `:675`
+}
+
 /// `AbstractEntityAICrafting.executeCraftingAction` (`:579-637`), la moitié que le
 /// souffleur de verre délègue quand sa recette ne passe pas par un four
 /// (`AbstractEntityAIRequestSmelter.java:434-437`).
+///
+/// Les trois sorties qui abandonnent la tâche passent par `resetValues` (`:588`, `:626`,
+/// `:639`) ; l'oubli de cette remise à zéro laisserait un compteur de fabrications dans le
+/// `job`, que le tick suivant relirait comme si la tâche continuait.
 pub(crate) fn execute_base(base_facts: &mut CraftFacts) -> Decision {
     match crafter::execute(base_facts) {
-        Execution::RecipeFailed => Decision::go(base(CraftState::StartWorking)), // `:588`
-        Execution::Finalized => {
-            base_facts.max_crafting_count = 0; // `:670`
-            base_facts.progress = 0; // `:671`
-            base_facts.craft_counter = 0; // `:672`
-            base_facts.dumped = false; // `:676`
-            Decision::go(base(CraftState::InventoryFull)) // `:646`
+        // `:582-589` — `currentRequest = null`, `finishRequest(false)`, `resetValues()`.
+        Execution::RecipeFailed => {
+            base_facts.has_request = false; // `:584`
+            reset_values(base_facts); // `:587`
+            Decision::go(base(CraftState::StartWorking)) // `:588`
         }
-        Execution::ToolBroke => Decision::go(base(CraftState::StartWorking)), // `:628`
+        // `:609-618` — `finalizeCraftingTask`: `currentRecipeStorage = null` (`:638`),
+        // `resetValues()` (`:639`), puis `INVENTORY_FULL` (`:645`). `currentRequest` est
+        // **gardé** : `:641` le relit.
+        Execution::Finalized => {
+            base_facts.has_recipe = false; // `:638`
+            reset_values(base_facts); // `:639`
+            Decision::go(base(CraftState::InventoryFull)) // `:645`
+        }
+        // `:620-628` — l'outil a cassé : `currentRequest = null`, `finishRequest(false)`,
+        // `resetValues()`, `START_WORKING` (`:627`). La recette, elle, reste chargée.
+        Execution::ToolBroke => {
+            base_facts.has_request = false; // `:623`
+            reset_values(base_facts); // `:626`
+            Decision::go(base(CraftState::StartWorking)) // `:627`
+        }
         Execution::Again => {
-            base_facts.progress = 0; // `:635`
-            Decision::go(base(CraftState::GetRecipe)) // `:636`
+            base_facts.progress = 0; // `:631`
+            Decision::go(base(CraftState::GetRecipe)) // `:632`
         }
     }
 }

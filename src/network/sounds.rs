@@ -112,7 +112,7 @@ impl Message for PlayMusicAtPos {
 pub struct PlaySoundForCitizen {
     pub entity_id: i32,
     pub sound_event: String,
-    /// Java's `SoundSource` ordinal (`:168`).
+    /// Java's `SoundSource` ordinal (`:155`, read back at `:168`).
     pub sound_source: i32,
     pub pos: [i32; 3],
     pub dimension: Dimension,

@@ -6,7 +6,7 @@
 //! | Rule | Where it comes from |
 //! | --- | --- |
 //! | a file has `variants` **or** `multipart`, and nothing else is a blockstate | `BlockStateModelLoader.loadBlockState` |
-//! | a variant key names *some* properties; the ones it omits match every value | the wiki and 10 of this mod's own files, see [`Definition::coverage`] |
+//! | a variant key names *some* properties; the ones it omits match every value | the wiki and 11 of this mod's own files, see [`Definition::coverage`] |
 //! | `x`, `y`, `z` are degrees, multiples of 90, taken modulo 360 | `Variant::decode` |
 //! | `uvlock` defaults to `false`, `weight` to `1`, and a weight of 0 is refused | `VariantSet::decode` |
 //! | a `when` is a property test, `OR`, or `AND`; a term may be `a\|b` or `!a` | `Condition::decode` |
@@ -30,8 +30,10 @@
 //!    `overlaps` returns empty on all 95 (see `variants.rs`).
 //! 2. A condition that is a one-key object named `OR` or `AND` is taken as such
 //!    and refused if its value is not a list of conditions. The game's reader
-//!    falls back to reading it as a property test, which turns a typo into a
-//!    condition that never matches.
+//!    falls back to reading it as a property test (`blockstate.rs:226-243`), which
+//!    the bind step then refuses as an unknown property
+//!    (`blockstate/bind.rs:57-59`) - an error either way, but one that names the
+//!    property and not the `OR` typo.
 //!
 //! **What this file does not do**: it draws nothing, and it never asks the game
 //! whether a model exists — [`Selection`] names model ids, the caller resolves
@@ -57,9 +59,12 @@ pub struct Variant {
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: two shapes, and `weight` only exists in the second
 pub enum VariantSet {
-    /// `{"model": …}` - the common case, 87 of the 88 block files.
+    /// `{"model": …}` - the common case: 86 of the 88 block files have nothing
+    /// else, and 87 have at least one (`generer_table.py` counts it; the rack
+    /// mixes both shapes, and the citizen hut's four keys are all weighted sets).
     Single(Variant),
-    /// `[{"model": …, "weight": 40}, …]` - the rack and the citizen hut.
+    /// `[{"model": …, "weight": 40}, …]` - the rack (eight of its twenty keys, on
+    /// the two full variants) and the citizen hut (its four keys, 5 × 20).
     Weighted(Vec<(Variant, u16)>),
 }
 
@@ -576,7 +581,9 @@ impl Definition {
     /// A `variants` map answers with its **first** matching key, as the game's
     /// `bind` does; a `multipart` file answers with every case whose `when`
     /// matches, in file order. A file may carry both, and a `variants` key wins
-    /// over the list, which is also the game's order.
+    /// over the list, which is also the game's order: `bind` fills the variant half
+    /// first and only then the multipart cases
+    /// (`crates/horizon-assets/src/blockstate/bind.rs:119-135`).
     pub fn resolve(&self, state: &[(String, String)]) -> Result<Selection<'_>, Refusal> {
         if let Some((_, set)) = self.variants.iter().find(|(key, _)| key.matches(state)) {
             return Ok(Selection {
@@ -818,7 +825,7 @@ mod tests {
 
     #[test]
     fn a_key_that_omits_a_property_matches_every_value_of_it() {
-        // The rule ten files rely on: `colonysign` names `connected` only, so all
+        // The rule the wildcard files rely on: `colonysign` names `connected` only, so all
         // four facings resolve.
         let definition = Definition::parse(SIGN).expect("valid");
         for facing in FACING4 {
@@ -1071,6 +1078,49 @@ mod tests {
         assert!(!negated.matches(&state(&[("north", "true")])));
         // Absent counts as "not true": vanilla's `!a` is not-equal, not has-value.
         assert!(negated.matches(&state(&[("east", "true")])));
+    }
+
+    #[test]
+    fn an_and_condition_requires_every_branch_and_a_nested_or_only_one() {
+        // No file of this mod writes `OR` or `AND` (measured: no `blockstates/*.json`
+        // contains either key), so the rule is proved on a literal and the mod is
+        // not at risk from it.
+        let condition = condition_of(r#"{"AND": [{"north": "true"}, {"east": "true"}]}"#);
+        assert!(condition.matches(&state(&[("north", "true"), ("east", "true")])));
+        assert!(!condition.matches(&state(&[("north", "true"), ("east", "false")])));
+        assert!(!condition.matches(&state(&[("north", "false"), ("east", "true")])));
+        // An `OR` nested inside an `AND`: both halves have to hold.
+        let nested = condition_of(
+            r#"{"AND": [{"north": "true"}, {"OR": [{"east": "true"}, {"west": "true"}]}]}"#,
+        );
+        assert!(nested.matches(&state(&[("north", "true"), ("west", "true")])));
+        assert!(!nested.matches(&state(&[("north", "true"), ("south", "true")])));
+        assert!(!nested.matches(&state(&[("north", "false"), ("east", "true")])));
+    }
+
+    #[test]
+    fn a_file_with_both_halves_answers_from_the_variants_half() {
+        // No file of this mod writes both halves (measured: 87 `variants`, 1
+        // `multipart`, 7 neither), but the game accepts it and fills the variant
+        // half first (`crates/horizon-assets/src/blockstate/bind.rs:119-135`), so
+        // the port must answer the same way.
+        let both = r#"{"variants":{"facing=north":{"model":"minecolonies:block/a"}},
+                        "multipart":[{"apply":{"model":"minecolonies:block/b"}}]}"#;
+        let definition = Definition::parse(both).expect("valid");
+        assert_eq!(definition.variants.len(), 1);
+        assert_eq!(definition.multipart.len(), 1);
+        let selection = definition
+            .resolve(&state(&[("facing", "north")]))
+            .expect("a model");
+        assert_eq!(selection.from, Origin::Variants);
+        assert_eq!(selection.parts.len(), 1);
+        assert_eq!(selection.parts[0].model, "minecolonies:block/a");
+        // A state the variant half does not name falls through to the list.
+        let selection = definition
+            .resolve(&state(&[("facing", "south")]))
+            .expect("a model");
+        assert_eq!(selection.from, Origin::Multipart);
+        assert_eq!(selection.parts[0].model, "minecolonies:block/b");
     }
 
     #[test]

@@ -113,17 +113,21 @@ le module est laissé hors compilation pour que le dépôt compile.
 
 **Fait à la place.** Deux faits, et un refus nommé :
 
-- `NetherFacts::crafter_busy` — `super.decide()` a répondu autre chose que `IDLE` ou
-  `START_WORKING` (`:203`). Le port **nomme** cet état
-  ([`WorkRefusal::CraftingHalfOwnsIt`]) au lieu d'inventer `CRAFT`/`GET_RECIPE`/
-  `QUERY_ITEMS`, qui ne sont pas dans `WorkerState`.
+- `NetherFacts::crafter_state` — `super.decide()` a répondu `IDLE` ou `START_WORKING`
+  (`:203`, on continue), `INVENTORY_FULL` (`AbstractEntityAICrafting.java:308`, on y va
+  comme Java) ou un état de crafting (`QUERY_ITEMS` `:313`, `GET_RECIPE` `:316`). Les deux
+  premiers sont portés tels quels ; les deux états de crafting, que `WorkerState` ne
+  connaît pas, sont nommés [`WorkRefusal::CraftingHalfOwnsIt`] et le mineur reste sur
+  place — c'est le seul état de cette branche que le port ne sait pas exprimer.
 - `NetherFacts::craft_check` — `checkForItems` répond exactement trois choses utiles ici
   (`GATHERING_REQUIRED_MATERIALS`, `GET_RECIPE`, `CRAFT`), et `decide` en distingue deux
   (`:299`, `:306`). Ces trois-là sont portées ([`CraftCheck`]) parce qu'elles décident.
 
 **Coût.** `hasWorkToDo()` (`:147-150`, `super.hasWorkToDo() || building.isReadyForTrip()`)
-n'est **pas** porté : sa première moitié appartient à la table de crafting. Un appelant qui
-veut la règle complète la compose avec `crate::ai` une fois `src/crafting` déclaré.
+n'est **pas** porté : sa première moitié appartient à la table de crafting, et c'est la
+condition de la ligne `IDLE → START_WORKING` que le port enregistre sans condition. Un
+appelant qui veut la règle complète la compose avec `crate::ai` une fois `src/crafting`
+déclaré.
 
 ---
 
@@ -200,8 +204,16 @@ appliquée à une donnée venue du monde.
 
 | Java | Risque | Port |
 | --- | --- | --- |
-| `EntityAIWorkBeekeeper.java:202` | `99 / getSecondarySkillLevel()` : `ArithmeticException` sur une compétence à zéro, ce que `CitizenSkillHandler` permet (`:182`) | [`beekeeper::decide_delay`] plancher le diviseur à 1 |
+| `EntityAIWorkBeekeeper.java:202` | `99 / getSecondarySkillLevel()` : `ArithmeticException` sur un diviseur nul, ou `NullPointerException` sur une compétence absente de la carte (`getLevel`, `CitizenSkillHandler.java:167-170`) | [`beekeeper::decide_delay`] plancher le diviseur à 1 |
 | `EntityAIWorkNether.java:176` | `size() * 400` en `int` | [`nether::vault_travel_ticks`] sature au lieu de déborder |
+
+**Correction du 18/11.** L'ancienne version de ce tableau disait qu'une compétence à zéro
+était « permise par `CitizenSkillHandler.java:182` ». C'est faux : la ligne 182 est dans
+`addXpToSkill` (valeur par défaut d'une entrée absente de la carte) et le constructeur
+remplit **toutes** les compétences au niveau 1 (`:40-47`), `init` aussi (`:50-65`). Zéro
+n'est donc pas atteignable, et le plancher est un garde-fou. Conséquence mesurée : pour une
+compétence au-delà de 99, Java calcule `99 / skill - 1` = `-1` et pose **39**, pas 40 —
+`decide_delay` suit maintenant Java (39) au lieu de saturer.
 
 Le second n'est pas un bug Java sur une partie normale ; c'est une `unwrap`-libre par
 prudence, et c'est écrit pour qu'on ne croie pas à une règle.

@@ -2,9 +2,9 @@
 //!
 //! Java reference: `core/colony/buildings/modules/BuildingModules.java` (635
 //! lines), a flat list of `BuildingEntry.ModuleProducer`s. The **key** is what a
-//! building saves its module under (`api/colony/buildings/registry/BuildingEntry.java:204-220`,
+//! building saves its module under (`api/colony/buildings/registry/BuildingEntry.java:227-230`,
 //! the `public final String key`), never the runtime id, which is a counter that
-//! changes between builds (`:216`, `id = ++runtimeIdGenerator`).
+//! changes between builds (`:211`, `id = ++runtimeIdGenerator`).
 //!
 //! **157 keys, and one of them is dead.** `druid_tower_work` is declared at
 //! `BuildingModules.java:573-574` and **no building entry adds it**: the guard
@@ -260,7 +260,7 @@ impl ModuleKey {
     /// declaring skills: the residence's `living`, the tavern's
     /// `tavern_living`, the warehouse's `warehouse_couriers` and the two quarry
     /// modules (`QuarryModule extends AbstractAssignedCitizenModule`,
-    /// `modules/QuarryModule.java:28`).
+    /// `modules/QuarryModule.java:30`).
     pub fn hires(self) -> bool {
         crate::jobs::EMPLOYMENTS
             .iter()
@@ -341,7 +341,7 @@ impl ModuleKey {
     /// module supplier and only a view (`BuildingModules.java:52-53`, `:164-165`,
     /// `:423-424`, `:442-443`, `:478-479`, `:505-506`, `:587-589`).
     ///
-    /// `BuildingEntry.produceBuilding` skips those (`BuildingEntry.java:150-155`),
+    /// `BuildingEntry.produceBuilding` skips those (`BuildingEntry.java:141-144`),
     /// so they exist on the client only and can hold nothing.
     pub fn is_view_only(self) -> bool {
         matches!(

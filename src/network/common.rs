@@ -71,7 +71,7 @@ use mod_api::{Compound, Tag};
 pub const MAX_TEXT: usize = 32767;
 
 /// The range a message crosses without being dropped
-/// (`IRangeRestrictedPacket.java:11`), and the shorter one a message about a
+/// (`IRangeRestrictedPacket.java:13`), and the shorter one a message about a
 /// building uses (`AbstractBuildingServerMessage.java:70-73`).
 pub const RANGE: i32 = 15;
 pub const BUILDING_RANGE: i32 = 5;
@@ -508,7 +508,7 @@ pub fn dimension_of(data: &Compound, key: &'static str) -> Result<Dimension, Ref
 /// (`crates/horizon-mod-vocab/src/text/mod.rs:9-31`). The four messages that carry
 /// one here use the same shape every time: a translation key, with zero or one
 /// number already rendered into it
-/// (`OpenCantFoundColonyWarningMessage.java:98`, `InteractionResponse.java:100`).
+/// (`OpenCantFoundColonyWarningMessage.java:56`, `InteractionResponse.java:85`).
 /// [`Component`] keeps exactly that, and says so instead of pretending to carry a
 /// style nobody reads.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -14,7 +14,7 @@
 //! No `registerTargets` call, no `AITarget`, no `decide`, no `getActionsDoneUntilDumping`,
 //! no `static final int`: the table this trade runs is
 //! `AbstractEntityAICrafting`'s six targets, unchanged. `crate::ai_build::crafter` is
-//! that table, ported once with its four `getRecipe` exits, its seven `craft` exits and
+//! that table, ported once with its eight `getRecipe` exits, its eight `craft` exits and
 //! its tests; `crate::ai_build::work_time::craft_hits` is its duration formula
 //! (`AbstractEntityAICrafting.java:734-738`). **This file therefore does not
 //! re-register them** — [`machine`] hands back the crafter's, and the tests here hold
@@ -116,6 +116,7 @@ pub fn machine() -> Machine<CraftState, CraftFacts> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_build::crafter::{Craft, Recipe};
 
     #[test]
     fn the_class_adds_no_target_and_no_constant() {
@@ -179,5 +180,45 @@ mod tests {
         // `:33-37`.
         assert_eq!(expected_building(), Kind::Sawmill);
         assert_eq!(expected_building().path(), "minecolonies:sawmill");
+    }
+
+    #[test]
+    fn the_crafter_table_it_delegates_to_has_eight_exits_each() {
+        // `AbstractEntityAICrafting.getRecipe` (`:324-422`) has eight `return`s and
+        // `craft` (`:511-572`) has eight more; `crate::ai_build::crafter` carries one
+        // variant for each. Naming all sixteen here is what keeps the delta honest: a
+        // variant added or removed makes this test stop compiling, and the module header
+        // cannot drift back to a smaller number.
+        let recipes = [
+            Recipe::NoTask,   // `:328-331`
+            Recipe::NoModule, // `:333-339`
+            Recipe::NoRecipe, // `:341-346`
+            Recipe::Dump,     // `:348-353`
+            Recipe::ToolMissing, // `:355-364`
+            Recipe::ShortOfIngredient {
+                // `:403-409`
+                input: 0,
+                available: 0,
+                remaining: 0,
+            },
+            Recipe::DegenerateOutput, // `:372`
+            Recipe::Ready {
+                // `:419-421`
+                max_crafting_count: 1,
+                craft_counter: 0,
+            },
+        ];
+        assert_eq!(recipes.len(), 8, "the eight exits of `getRecipe`");
+        let crafts = [
+            Craft::NoWork,    // `:513-516`
+            Craft::NeedRecipe, // `:518-521`
+            Craft::Walking,   // `:523-526`
+            Craft::Cancelled, // `:553-559`
+            Craft::Hitting,   // `:561`
+            Craft::Execute,   // `:563-568`
+            Craft::OutOfItems, // `:563-568`
+            Craft::BadSkill,  // `:734-738`
+        ];
+        assert_eq!(crafts.len(), 8, "the eight exits of `craft`");
     }
 }

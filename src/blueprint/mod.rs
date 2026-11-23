@@ -4,8 +4,9 @@
 //! # Why this module exists, in one paragraph
 //!
 //! MineColonies describes every building it builds as a Structurize blueprint:
-//! `data/minecolonies/blueprints/minecolonies/**/*.blueprint`, 25 styles × the
-//! building kinds × up to 5 levels, **9 515 files, 24 MiB gzipped — 338 MiB and
+//! `data/minecolonies/blueprints/minecolonies/**/*.blueprint`, **23 style
+//! folders** (24 directories, but `template/` holds only the style icons) × the
+//! building kinds × up to 5 levels — **9 515 files, 24 MiB gzipped — 338 MiB and
 //! 47.6 million cells decompressed**. Turned into vanilla structure templates
 //! ahead of time they weigh about **2 GB** (41 bytes per cell), which a mod
 //! shipping as one `.hmod` cannot carry — so the port carries the pack and
@@ -61,7 +62,11 @@
 //! * **Turning the structure.** A blueprint is scanned with a facing; a hut
 //!   placed the other way round needs a rotation, which the engine applies to a
 //!   template, not to a blueprint (`Blueprint.java:628-770` is Java's). The
-//!   converter emits the structure **as scanned** and says so.
+//!   converter emits the structure **as scanned** and says so. Java's turn is
+//!   not a corner pivot: the cells are transformed about the origin and the box
+//!   is then shifted back into `[0, size)` (`:682-701`), `R90` is the clockwise
+//!   one, and the block-state rewrite is vanilla's own. The five rules a port
+//!   has to keep are written out in `MANQUANT.md` §5.
 //!
 //! What is missing from the SDK for the step *after* the conversion — handing a
 //! `Structure` to a placement path without a registry round trip — is written

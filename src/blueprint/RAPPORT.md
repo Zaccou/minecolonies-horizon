@@ -36,20 +36,24 @@ validé le format sur 9 515/9 515 fichiers) :
 
 | Fichier | Lignes | dont tests | Tests |
 |---|---:|---:|---:|
-| `mod.rs` (doc du module, pipeline, ré-exports) | 80 | 0 | — |
-| `format.rs` (le modèle + le lecteur, format documenté champ par champ) | 1254 | 403 | 21 |
-| `structure_nbt.rs` (conversion, ancre, écriture + relecture) | 1315 | 487 | 14 |
+| `mod.rs` (doc du module, pipeline, ré-exports) | 90 | 10 | — |
+| `format.rs` (le modèle + le lecteur, format documenté champ par champ) | 1318 | 445 | 22 |
+| `structure_nbt.rs` (conversion, ancre, écriture + relecture) | 1347 | 497 | 14 |
 | `nbt.rs` (couche octets sur l'arbre du moteur) | 789 | 221 | 16 |
 | `gzip.rs` (conteneur RFC 1952) | 353 | 125 | 8 |
-| `inflate.rs` (DEFLATE RFC 1951) | 448 | 94 | 9 |
-| `corpus.rs` (**test seulement**) | 136 | 48 | 3 |
-| **total** | **4375** | **1378** | **71** |
+| `inflate.rs` (DEFLATE RFC 1951) | 449 | 94 | 9 |
+| `corpus.rs` (**test seulement**) | 137 | 129 | 3 |
+| **total** | **4483** | **1521** | **72** |
 
-La cible annoncée était 1 800–2 400 lignes : **dépassée de ~80 %**. Répartition honnête : ~2 990
-lignes de code (dont ~450 de documentation de format, exigée par la règle 3) et ~1 380 lignes de
+Lignes recomptées le 18/11/2026 (l'audit de fidélité a ajouté un test et quelques
+lignes de documentation ; les chiffres d'origine, 4 375 lignes et 71 tests, étaient
+déjà faux de 20 lignes avant ces ajouts).
+
+La cible annoncée était 1 800–2 400 lignes : **dépassée de ~87 %**. Répartition honnête : ~2 960
+lignes de code (dont ~450 de documentation de format, exigée par la règle 3) et ~1 520 lignes de
 tests. Le code seul est proche du crate porté (3 215 lignes *tests compris*) ; l'écart vient de
 `nbt.rs` (568 lignes qui n'existaient pas là-bas : il réutilisait son propre arbre) et du nombre de
-tests (71 contre ~30 demandés). Rien n'a été ajouté hors sujet : pas de placement, pas de rotation.
+tests (72 contre ~30 demandés). Rien n'a été ajouté hors sujet : pas de placement, pas de rotation.
 
 ## 3. Les blueprints réellement touchés, et pourquoi ceux-là
 
@@ -72,9 +76,9 @@ Pourquoi ce choix :
    nommée `dig`. Un lecteur qui suppose `palette[0] == air` passe les 9 514 autres tests et échoue
    ici.
 3. **Les 24 échantillonnés** viennent d'un pas régulier sur les 9 515 chemins triés, donc ils
-   traversent **22 des 25 styles** et toutes les catégories (roads, mineshafts, military,
+   traversent **22 des 23 styles** et toutes les catégories (roads, mineshafts, military,
    craftsmanship, decorations…), au lieu de 24 voisins du même dossier. Convertis en entier, ils
-   couvrent plus de 100 000 cellules — dont `original/decorations/supplies/ship.blueprint`
+   couvrent **101 901 cellules** — dont `original/decorations/supplies/ship.blueprint`
    (14 688 cellules, 212 block entities) — pour ~1 Mo décompressés, donc un test rapide.
    Quatre d'entre eux subissent en plus l'aller-retour NBT complet (écriture puis relecture
    identique, payloads et entités compris).
@@ -112,7 +116,7 @@ de palette, l'ancre déclarée et ses deux replis, l'aller-retour NBT sur trois 
 * **Rien n'a été compilé depuis ce conteneur** (règle 2). Si un test tombe, c'est ici qu'il faut
   regarder d'abord : les valeurs épinglées (palettes, comptes, cellules) sont mesurées, mais une
   erreur de type ou un `matches!` sur une valeur déplacée reste possible et invisible pour moi.
-  Les 71 tests ont été écrits relus un par un ; aucun n'a été exécuté.
+  Les 72 tests ont été écrits relus un par un ; aucun n'a été exécuté.
 * **Le NBT produit n'a pas été relu par le jeu.** La forme suit `template.rs:276-322`
   (`StructureTemplate::save`), et l'aller-retour passe par mon propre lecteur : c'est une preuve de
   cohérence, pas une validation externe. La validation externe existe côté `port-blueprint`

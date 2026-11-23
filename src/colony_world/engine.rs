@@ -9,8 +9,8 @@
 //! (`crates/horizon-mod-vocab/src/host/world_edit.rs`): `edit_blocks`,
 //! `upgrade_block_entity_nbt`, `upgrade_entity_nbt`, `surface_heights`, `read_columns` and
 //! `structure_template`. The last one **reads** a template — blocks, states and saved NBT,
-//! in vanilla's placement order, "without placing anything" (`:70-79`) — and `edit_blocks`
-//! **writes** complete states (`:10-20`). `place_template` exists in the engine
+//! in vanilla's placement order, "without placing anything" (`:72-90`) — and `edit_blocks`
+//! **writes** complete states (`:7-17`). `place_template` exists in the engine
 //! (`crates/horizon-world/src/level/bonemeal.rs:162`,
 //! `horizon-client/src/game/administration/structure_blocks.rs:384`) and is **not part of
 //! the mod API**: no host method and no hook reaches it. Writing `place_template(...)`
@@ -22,15 +22,18 @@
 //! * **the block entities' data** — `structure_template` carries it
 //!   (`world/structure_template.rs:47-55`), `edit_blocks` takes none ("NBT is not
 //!   supported", `game.rs:28`). Java's handlers write the state **then** re-apply the saved
-//!   data (`RackPlacementHandler.java:46-52`), a two-call sequence the port can describe
+//!   data (`RackPlacementHandler.java:42-46`), a two-call sequence the port can describe
 //!   but not perform;
 //! * **the template's entities** — the snapshot "leaves out" the template's entities
-//!   (`world_edit.rs:74-79`), and no SDK call spawns them;
-//! * **the neighbour updates** — `edit_blocks` says "no neighbour is told" (`:12`); a
-//!   `Level.setBlock` with `UPDATE_FLAG` (`Constants.java:32`) tells them;
+//!   (`world_edit.rs:79-80`), and no SDK call spawns them;
+//! * **the neighbour updates** — `edit_blocks` says "no neighbour is told" (`:11`); a
+//!   `Level.setBlock` with `UPDATE_FLAG` (`Constants.java:32`) tells them, and that is what
+//!   every placement handler of the mod uses (`RackPlacementHandler.java:42`,
+//!   `GravePlacementHandler.java:48`, `BeehivePlacementHandler.java:44`);
 //! * **the chunk tickets** — Java keeps a colony's chunks loaded (`Colony.java:543`,
-//!   `:596`); the mod API has no ticket call, and an edit in an unloaded chunk is silently
-//!   left out (`world_edit.rs:10-20`), which is why
+//!   `:596`) **when** `forceLoadColony` is on (`:533`) and the colony still has a building
+//!   worth loading (`:592`, `keepChunkColonyLoaded`); the mod API has no ticket call, and an
+//!   edit in an unloaded chunk is silently left out (`world_edit.rs:12`), which is why
 //!   [`super::refusal::Refusal::Unloaded`] exists.
 
 use super::intent::{Change, Intent};
@@ -46,12 +49,18 @@ use super::intent::{Change, Intent};
 pub const AIR: &str = "minecraft:air";
 
 /// Java's `UPDATE_FLAG` (`api/util/constant/Constants.java:32`, `0x03`): the two low bits of
-/// `Level.setBlock`'s flags, `UPDATE_NEIGHBORS | UPDATE_CLIENTS`.
+/// `Level.setBlock`'s flags, `UPDATE_NEIGHBORS | UPDATE_CLIENTS`. **Two declarations, one
+/// value**: Structurize spells it `Block.UPDATE_NEIGHBORS | Block.UPDATE_CLIENTS`
+/// (`src/api/java/com/ldtteam/structurize/api/util/constant/Constants.java:19`), and half of
+/// MineColonies' handlers import that one instead
+/// (`DoDoorBlockPlacementHandler.java:25`, `SolidPlaceholderPlacementHandler.java:24`).
 ///
 /// **Carried as a documented value, not as a flag anyone passes.** `edit_blocks` takes no
-/// flags (`host/world_edit.rs:19-20`), so a write through this bridge always behaves as
+/// flags (`host/world_edit.rs:16-17`), so a write through this bridge always behaves as
 /// `fill … strict` does; a caller that needs the neighbours told must ask outside the
-/// bridge.
+/// bridge. Java's placement handlers do pass it — `RackPlacementHandler.java:42`,
+/// `GravePlacementHandler.java:48`, `BeehivePlacementHandler.java:44` — and that is the
+/// half of the write this port cannot reproduce.
 pub const UPDATE_FLAG: i32 = 0x03;
 
 /// Which half of the bridge carries one change out.
@@ -59,11 +68,11 @@ pub const UPDATE_FLAG: i32 = 0x03;
 // exhaustive: two halves of one bridge
 pub enum Handled {
     /// The engine writes it: `edit_blocks`, for a placement, a replacement or a break
-    /// (`host/world_edit.rs:10-20`).
+    /// (`host/world_edit.rs:7-17`).
     Engine,
     /// Nothing is written: the cell keeps exactly what the world holds. This is
     /// [`Change::Keep`], the port's answer where Java rewrites a block only to restore its
-    /// data afterwards (`RackPlacementHandler.java:46-52`).
+    /// data afterwards (`RackPlacementHandler.java:42-46`).
     Decided,
 }
 
@@ -77,14 +86,15 @@ pub fn handled(change: &Change) -> Handled {
 
 /// What a caller implements to carry an accepted batch into the world.
 ///
-/// **One call per write, in the order [`Intent`] holds them**, which is vanilla's placement
-/// order (`host/world_edit.rs:74-79`: "each by y, x, z"). A `Keep` never arrives: there is
-/// nothing to write, and calling a sink for it would make a decision indistinguishable from
-/// a write in every log.
+/// **One call per write, in the order [`Intent`] holds them**, which is the `y, x, z` tail
+/// of `structure_template`'s order (`host/world_edit.rs:78`: "each by y, x, z"; the grouping
+/// by kind that precedes it at `:77` is not reproduced — see [`super::intent`]'s header).
+/// A `Keep` never arrives: there is nothing to write, and calling a sink for it would make
+/// a decision indistinguishable from a write in every log.
 ///
 /// The real implementation resolves `block` with `block_state_id` — a complete typed state,
 /// never a command string (`host/block_states.rs:16-25`) — collects the runs and calls
-/// `edit_blocks` once per batch (`:10-20`). It cannot call it *from* here: that is a host
+/// `edit_blocks` once per batch (`:7-17`). It cannot call it *from* here: that is a host
 /// call, and this module is pure.
 pub trait Sink {
     /// Write `block` at `at`. `block` is a registry name `/setblock` reads,

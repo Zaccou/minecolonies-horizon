@@ -3,8 +3,9 @@
 //!
 //! Java reference: `core/colony/jobs/registry/JobDataManager.java` (93 lines),
 //! read by `core/colony/CitizenData.java:1462-1465` (the file) and written by
-//! `core/colony/jobs/AbstractJob.java:192` (`serializeNBT`) and `:233`
-//! (`writeToBuffer`).
+//! `core/colony/jobs/AbstractJob.java:192` (`serializeNBT`, the file) and
+//! `:206` (`serializeToView`, the wire) — there is **no** `writeToBuffer` in
+//! this tree, which an earlier version of this note named.
 //!
 //! **The registry is not duplicated here.** `IJobRegistry` is a Forge registry of
 //! `JobEntry` (`api/colony/jobs/registry/JobEntry.java:20-140`); its content is
@@ -18,31 +19,33 @@
 //! reader does `new ResourceLocation(jobTypeName)` (`:31-32`), and a
 //! `ResourceLocation` built from a string with **no colon** gets the `minecraft`
 //! namespace: a save holding `builder` asks the registry for `minecraft:builder`,
-//! which no job is, and `:38-42` logs and returns `null` — **the citizen loses
-//! its job, silently, for a missing namespace**. [`job_of`] names that case
+//! which no job is, and `:42-46` logs and returns `null` — **the citizen loses
+//! its job, silently, for a missing namespace**. [`job_named`] names that case
 //! ([`NameRefusal::Foreign`]) instead of folding it into "unknown".
 //!
 //! **Three dead checks in Java, kept as decisions here.**
 //!
-//! 1. `:34-37` tests `jobType == null`, which a `ResourceLocation` never is.
-//! 2. `:44` re-wraps `jobEntry` in `Optional.ofNullable` **after** `:38` already
+//! 1. `:34-38` tests `jobType == null`, which a `ResourceLocation` never is.
+//! 2. `:48` wraps `jobEntry` in `Optional.ofNullable` **after** `:42-46` already
 //!    returned when it was `null`.
-//! 3. The `else` at `:64-67` ("Unknown Job type or missing constructor") can only
+//! 3. The `else` at `:63-66` ("Unknown Job type or missing constructor") can only
 //!    be reached when `produceJob` answered `null`, because the registry miss was
-//!    answered at `:38`. That is [`Refusal::NoProducer`] here.
+//!    answered at `:42-46`. That is [`Refusal::NoProducer`] here.
 //!
 //! **What a refusal costs differs between the two halves**, and the difference is
 //! Java's:
 //!
 //! | Half | A refused job costs |
 //! | --- | --- |
-//! | the file (`CitizenData.java:1462-1465`, no `try`) | **nothing** — `createFrom` answers `null` and `setJob(null, true)` takes it |
-//! | the wire (`createViewFrom`, `:72-93`) | that job's view on one client |
+//! | the file (`CitizenData.java:1462-1465`, no `try`) | the citizen's job — `createFrom` answers `null`, and `setJob(null, true)` (`:1001-1026`) accepts a jobless citizen |
+//! | the wire (`createViewFrom`, `:71-92`) | that job's view on one client |
 //!
-//! The one thing that does cost the colony is a `type` key that is **not a
+//! The one thing that does cost the **colony** is a `type` key that is **not a
 //! string**: `getString` answers `""`, `new ResourceLocation("")` throws
-//! (`:32-33`), and nothing between `:33` and `Colony.read` catches it. [`job_of`]
-//! names it [`NameRefusal::Empty`].
+//! (`:32`), nothing between `:32` and `Colony.read` catches it — and the nearest
+//! `catch` is `Colony.loadColony:727-744`, which logs, returns `null`, and makes
+//! `IColonyManagerCapability:181-187` skip the colony: **it is not loaded at
+//! all**, and the next save drops it. [`job_of`] names it [`NameRefusal::Empty`].
 
 use mod_api::{Compound, Tag};
 
@@ -67,7 +70,7 @@ pub const NAMESPACE: &str = "minecolonies";
 // exhaustive: this port's own refusal set for a name
 pub enum NameRefusal {
     /// The key is present and not a usable string: `new ResourceLocation("")`
-    /// throws at `:33`, outside any `catch`.
+    /// throws at `:32`, outside any `catch` before `Colony.loadColony:727`.
     Empty,
     /// More than one colon, or an empty half: the same throw, for a value that
     /// is not empty. (Vanilla also refuses characters outside
@@ -76,7 +79,7 @@ pub enum NameRefusal {
     /// A namespace that is not the mod's — in practice `minecraft`, which is
     /// what a bare path becomes (`:31-32`).
     Foreign { namespace: String, path: String },
-    /// `<mod>:<path>` where no job answers to `path` (`:38-42`).
+    /// `<mod>:<path>` where no job answers to `path` (`:42-46`).
     Unknown { path: String },
 }
 
@@ -99,11 +102,11 @@ impl NameRefusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: Java's two null exits, plus the name
 pub enum Refusal<E> {
-    /// The name did not resolve (`:31-42`).
+    /// The name did not resolve (`:29-46`).
     Name(NameRefusal),
-    /// `produceJob` answered `null` (`:44`, `:64-67`).
+    /// `produceJob` answered `null` (`:48`, `:63-66`).
     NoProducer { job: Job },
-    /// `deserializeNBT` threw (`:54-61`): "its state cannot be restored", and Java
+    /// `deserializeNBT` threw (`:52-61`): "its state cannot be restored", and Java
     /// answers `null` rather than a half-restored job.
     StateLost { job: Job, cause: E },
 }
@@ -133,10 +136,16 @@ impl<E: std::fmt::Debug> std::fmt::Display for Refusal<E> {
 }
 
 /// `new ResourceLocation(value)` followed by the registry lookup
-/// (`:31-41`), without the registry: [`Job::from_path`] is it.
+/// (`:29-46`), without the registry: [`Job::from_saved_path`] is it.
 ///
 /// A value with no colon is **not** "one of ours": Java gives it the `minecraft`
 /// namespace, so it is [`NameRefusal::Foreign`].
+///
+/// `from_saved_path`, not `from_path`, because the registry still holds the
+/// deprecated `cookassistant` id and its producer is `JobChef::new`
+/// (`apiimp/initializer/ModJobsInitializer.java:298-302`): a colony saved before
+/// the cook/chef split loads a **chef**. Reading it as "unknown" would erase
+/// every cook assistant's job on the first load, which Java does not do.
 pub fn job_named(value: &str) -> Result<Job, NameRefusal> {
     let mut parts = value.split(':');
     let (namespace, path) = match (parts.next(), parts.next(), parts.next()) {
@@ -167,24 +176,24 @@ pub fn job_named(value: &str) -> Result<Job, NameRefusal> {
             path: path.to_owned(),
         });
     }
-    Job::from_path(path).ok_or_else(|| NameRefusal::Unknown {
+    Job::from_saved_path(path).ok_or_else(|| NameRefusal::Unknown {
         path: path.to_owned(),
     })
 }
 
-/// The job a saved compound names (`:31-35`), with Java's default: **an absent
+/// The job a saved compound names (`:29-32`), with Java's default: **an absent
 /// `type` key is the placeholder**, not a refusal.
 pub fn job_of(compound: &Compound) -> Result<Job, NameRefusal> {
     match compound.get(&KEY_JOB_TYPE.into()) {
         None => Ok(Job::Placeholder),
         Some(Tag::String(value)) => job_named(&value.to_string_lossy()),
         // A `type` key of another kind: `getString` answers "" and the
-        // constructor throws (`:32-33`), which nothing here catches.
+        // constructor throws (`:32`), which nothing here catches.
         Some(_) => Err(NameRefusal::Empty),
     }
 }
 
-/// `createFrom` (`:27-70`), whole, with the job's own decoding handed in.
+/// `createFrom` (`:26-69`), whole, with the job's own decoding handed in.
 ///
 /// The order is the port's whole value, and a test below pins it: **resolve the
 /// name, then build, then restore**. Nothing is built for a name that does not
@@ -202,13 +211,14 @@ pub fn load<T, E>(
     }
 }
 
-/// `createViewFrom` (`:72-93`): the same three steps on a name that arrived over
-/// the wire, with `AbstractJob.java:233` as the writer.
+/// `createViewFrom` (`:71-92`): the same three steps on a name that arrived over
+/// the wire, with `AbstractJob.java:206` (`serializeToView`) as the writer.
 ///
 /// Two differences from the file half, both Java's: there is **no placeholder**
-/// for a missing name (the buffer always carries one), and a producer that is
+/// for a missing name (the buffer always carries one — `:206` writes
+/// `getKey().toString()` before anything else), and a producer that is
 /// absent is a different failure — Java calls `getJobViewProducer().get()` on an
-/// `Optional` (`:85`), which throws when it is empty. The port answers
+/// `Optional` (`:84`), which throws when it is empty. The port answers
 /// [`Refusal::NoProducer`], since a view is what the producer makes.
 pub fn load_view<T, E>(
     name: &str,
@@ -233,7 +243,7 @@ mod tests {
 
     #[test]
     fn a_missing_type_is_the_placeholder_and_a_full_id_is_the_job() {
-        // `:34-35`: no key, no refusal — the placeholder.
+        // `:29-32`: no key, no refusal — the placeholder.
         assert_eq!(job_of(&Compound::new()), Ok(Job::Placeholder));
         // `AbstractJob.java:192` writes `getKey().toString()`.
         assert_eq!(job_of(&saved("minecolonies:builder")), Ok(Job::Builder));
@@ -271,7 +281,7 @@ mod tests {
     #[test]
     fn an_empty_or_malformed_name_is_the_one_refusal_that_costs_the_colony() {
         // `getString` on a non-string answers "", and `new ResourceLocation("")`
-        // throws at `:33` with nothing to catch it.
+        // throws at `:32` with nothing to catch it before `Colony.loadColony`.
         assert_eq!(
             job_of(&Compound::from([(KEY_JOB_TYPE.into(), Tag::Int(3))])),
             Err(NameRefusal::Empty)
@@ -292,20 +302,25 @@ mod tests {
     }
 
     #[test]
-    fn a_path_no_job_answers_to_is_unknown_including_the_deprecated_one() {
+    fn a_path_no_job_answers_to_is_unknown_but_the_deprecated_id_still_resolves() {
         assert_eq!(
             job_of(&saved("minecolonies:nosuchjob")),
             Err(NameRefusal::Unknown {
                 path: "nosuchjob".to_owned()
             })
         );
-        // `cookassistant` is in `ModJobs` but reuses `JobChef` and has no entry
-        // of its own (`crate::jobs::job`, and `ModJobs.java:64-65`), so a save
-        // naming it resolves to nothing rather than to a chef.
+        // `cookassistant` is `@Deprecated` (`api/colony/jobs/ModJobs.java:64-65`)
+        // but the registry entry is still there and its producer is
+        // `JobChef::new` (`apiimp/initializer/ModJobsInitializer.java:298-302`).
+        // A save naming it therefore loads a **chef**; answering `Unknown` here
+        // would strip every cook assistant's job on the first load.
+        assert_eq!(job_of(&saved("minecolonies:cookassistant")), Ok(Job::Chef));
+        // And a form without the namespace never reaches the registry.
         assert_eq!(
-            job_of(&saved("minecolonies:cookassistant")),
-            Err(NameRefusal::Unknown {
-                path: "cookassistant".to_owned()
+            job_of(&saved("cookassistant")),
+            Err(NameRefusal::Foreign {
+                namespace: "minecraft".to_owned(),
+                path: "cookassistant".to_owned(),
             })
         );
     }
@@ -329,7 +344,7 @@ mod tests {
         assert!(matches!(refused, Err(Refusal::Name(_))));
         assert_eq!((produced, restored), (0, 0));
 
-        // A producer that answers nothing stops before the restore (`:64-67`).
+        // A producer that answers nothing stops before the restore (`:63-66`).
         let refused = load::<i32, ()>(
             &saved("minecolonies:builder"),
             |_| None,
@@ -393,7 +408,7 @@ mod tests {
 
     #[test]
     fn the_wire_has_no_placeholder_and_the_same_three_steps() {
-        // `:76-83`: an unknown name on the wire is an error log and a `null`
+        // `:78-82`: an unknown name on the wire is an error log and a `null`
         // view, never a placeholder.
         assert_eq!(
             load_view::<i32, ()>("minecolonies:nosuchjob", |_| Some(1), |_| Ok(())),
@@ -408,7 +423,7 @@ mod tests {
                 path: "builder".to_owned(),
             }))
         );
-        // `:85`: the view producer's `Optional.get()` throws when it is empty,
+        // `:84`: the view producer's `Optional.get()` throws when it is empty,
         // which the port names.
         assert_eq!(
             load_view::<i32, ()>("minecolonies:builder", |_| None, |_| Ok(())),

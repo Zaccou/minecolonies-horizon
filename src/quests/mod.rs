@@ -11,8 +11,8 @@
 //! | File | Question | Java |
 //! | --- | --- | --- |
 //! | [`template`] | what one file declares, which fields default, how its triggers decide | `QuestTemplate.java` 128, `QuestJsonListener.java:122-243` |
-//! | [`instance`] | the state of one colony's quest: giver, participants, index, counter, timeout, save | `QuestInstance.java` 360 |
-//! | [`objective`] | the seven objective types and the rule that says each is done | `objectives/*.java` 1 226 |
+//! | [`instance`] | the state of one colony's quest: giver, participants, index, counter, timeout, save, and what starting the next objective does | `QuestInstance.java` 360 |
+//! | [`objective`] | the seven objective types, the rule that says each is done, and the tree each one opens | `objectives/*.java` 1 226 |
 //! | [`reward`] | the eight rewards, what each changes, and the one side effect | `rewards/*.java` 506, `sideeffects/*.java` 141 |
 //! | [`trigger`] | when a quest may start: six triggers, the `triggerOrder` expression, the NBT matcher | `triggers/*.java` 338, `IQuestTriggerTemplate.java:52-139` |
 //! | [`json`] | the seven reads a file needs and the refusal each failure names | the parsers of all four |
@@ -53,6 +53,17 @@
 //!    six read it inside (`DialogueObjectiveTemplateTemplate.java:81` against
 //!    `BreakBlockObjectiveTemplate.java:79`).
 //!
+//! **A seventh, found by the fidelity audit of 17/11/2026: a new objective is
+//! *started*, not merely installed.** `QuestInstance.java:227` calls
+//! `startObjective`, and two of the seven types use that moment to read the
+//! colony — the `count-existing` building scan
+//! (`BuildBuildingObjectiveTemplate.java:143-151`) and the already-finished
+//! research check (`ResearchObjectiveTemplate.java:91-96`) — each of which
+//! **advances on the spot** when the objective is already met. [`Instance::advance`]
+//! takes a [`Holdings`] and follows that chain, [`Instance::world_load`] replays it
+//! after a load (`onWorldLoad`, `:192-195`), and a `next-objective` cycle is
+//! refused by name where Java raises `StackOverflowError`.
+//!
 //! **No host call, no clock, no thread, no random of its own.** The colony is
 //! [`trigger::Colony`], the player's pocket is [`objective::Hand`], the
 //! partnerships are [`reward::Partners`], and everything else is a value: which
@@ -67,7 +78,7 @@ pub mod reward;
 pub mod template;
 pub mod trigger;
 
-pub use instance::{Advance, Completion, Deletion, Instance, Step, NO_GIVER};
+pub use instance::{Advance, Completion, Deletion, Holdings, Instance, Step, NO_GIVER};
 pub use json::Refusal;
 pub use objective::{
     Answer, Dialogue, Effect, Event, Hand, NbtMode, Objective, Progress, Seen, Subject, Target,

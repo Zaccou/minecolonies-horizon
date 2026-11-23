@@ -348,12 +348,12 @@ pub enum NodeType {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 // exhaustive: three statuses in Java
 pub enum NodeStatus {
-    /// `AVAILABLE` (`:377`): not built yet.
+    /// `AVAILABLE` (`:378`): not built yet.
     #[default]
     Available,
-    /// `IN_PROGRESS` (`:379`).
+    /// `IN_PROGRESS` (`:380`).
     InProgress,
-    /// `COMPLETED` (`:381`).
+    /// `COMPLETED` (`:382`).
     Completed,
 }
 
@@ -422,7 +422,8 @@ pub struct MinerFacts {
     pub max_depth_setting: i32,
     /// Whether that setting still holds its default (`BuildingMiner.java:207`).
     pub max_depth_is_default: bool,
-    /// `module.getStartingLevelShaft()` (`:510-515`), `0` before it is set.
+    /// `module.getStartingLevelShaft()` (`:510`, `:515`), `0` before it is set. The value
+    /// the AI compares against; [`MinerMemory::starting_level_shaft`] holds the write.
     pub starting_level_shaft: i32,
 }
 
@@ -702,9 +703,14 @@ pub struct MinerMemory {
     pub working_location: Option<Pos>,
     /// `currentStandingPosition` (`:138`): the last safe spot, now air.
     pub standing_position: Option<Pos>,
-    /// `workingNode` (`:141`).
+    /// `workingNode` (`:141`). **Never read**: Java's copy exists so
+    /// `searchANodeToMine` can work a node whose status it reset itself, but the node and
+    /// its status are the module's (`MinerFacts::node`, `:691`, `:736-739`), and a copy
+    /// here could never learn that the node was completed. The field is kept so the
+    /// struct still mirrors Java's own fields; the decision reads the fact.
     pub working_node: Option<NodeFacts>,
-    /// `module.setStartingLevelShaft` (`:510-513`), `0` before it is set.
+    /// The value `module.setStartingLevelShaft` would write (`:510-513`), for the caller
+    /// to apply. The value **read** is [`MinerFacts::starting_level_shaft`].
     pub starting_level_shaft: i32,
     /// `module.setCurrentLevel(module.getNumberOfLevels() - 1)` (`:674`): whether the
     /// level was picked at least once.

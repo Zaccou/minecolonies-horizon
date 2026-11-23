@@ -60,8 +60,9 @@ use super::{Decision, Effect, TICKS_SECOND, at_hut, edu_action};
 pub const PAPER_TO_REQUEST: u32 = 16;
 
 /// `EntityAIWorkTeacher.getActionsDoneUntilDumping` (`:200-204`): fifty lessons before
-/// the teacher empties its pockets, where the base class's threshold is 32
-/// (`AbstractEntityAIBasic.java:425-428`).
+/// the teacher empties its pockets, where the base class's getter
+/// (`AbstractEntityAIBasic.java:425-428`) answers `CitizenConstants.ACTIONS_UNTIL_DUMP`
+/// = 32 (`CitizenConstants.java:166`).
 pub const ACTIONS_UNTIL_DUMPING: u32 = 50;
 
 /// `EntityAIWorkTeacher`'s own experience per lesson (`:169`):
@@ -179,7 +180,9 @@ pub fn teach(facts: &WorldFacts, trade: &TeacherFacts, memory: &mut EduMemory) -
     let mut decision = Decision::stay();
 
     // `:130-137` — sit down, once. Java re-seats when the vehicle is gone even though
-    // the timer still runs, which is why `teacher_seated` is a fact.
+    // the timer still runs, which is why `teacher_seated` is a fact. Note that Java
+    // **redraws** `maxSittingTicks` on that path (`:134`); the port reads `sit_roll`
+    // again, so a caller that wants the new draw answers a new roll.
     if memory.teacher.max_sitting_ticks == 0 || !trade.teacher_seated {
         let seconds = max_sitting_ticks(trade.mana_level, trade.sit_roll);
         memory.teacher.max_sitting_ticks = seconds;
@@ -265,10 +268,17 @@ pub fn max_sitting_ticks(mana_level: i32, roll: u32) -> i32 {
 /// xp *= 1 + getPrimarySkillLevel() / 10               // :165, Knowledge
 /// ```
 ///
-/// The three factors multiply, so a teacher of Knowledge 40 with the `teachingmultiplier`
-/// research at 0.25 gives a pupil of Intelligence 12 `1.5 * 2.2 * 1.25 * 5 = 20.625`
-/// experience. Negative levels are clamped to zero: Java would accept them and hand a
-/// pupil a negative experience, which `addXpToSkill` then subtracts.
+/// **`intelligence_level` is the teacher's, not the pupil's.** `:163` reads
+/// `worker.getCitizenData().getCitizenSkillHandler().getLevel(Skill.Intelligence)`,
+/// and `worker` is the teacher: the pupil's own Intelligence is what the lesson
+/// *increases*, never what it is computed from. `getPrimarySkillLevel()` is the
+/// teacher's `Skill.Knowledge` (`BuildingModules.java:414-417`, `:650-653`).
+///
+/// The three factors multiply, so a teacher of Intelligence 12 and Knowledge 40 with
+/// the `teachingmultiplier` research at 0.25 hands over
+/// `1.5 * 2.2 * 1.25 * 5 = 20.625` experience. Negative levels are clamped to zero:
+/// Java would accept them and hand a pupil a negative experience, which
+/// `addXpToSkill` then subtracts.
 pub fn teach_xp(intelligence_level: i32, teaching_effect: f64, knowledge_level: i32) -> f64 {
     let intelligence = f64::from(intelligence_level.max(0));
     let knowledge = f64::from(knowledge_level.max(0));

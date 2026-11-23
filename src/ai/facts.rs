@@ -75,7 +75,7 @@ impl fmt::Display for Pos {
     }
 }
 
-/// The five kinds of block the ported rules tell apart, named after the question
+/// The six kinds of block the ported rules tell apart, named after the question
 /// they answer.
 ///
 /// Java reference: `net.minecraft.world.level.block.Blocks` for the sentinels the
@@ -84,13 +84,22 @@ impl fmt::Display for Pos {
 /// `skipRemoval` asks the same (`AbstractEntityAIStructure.java:661-668`), and the
 /// composter asks "is there a `TileEntityBarrel` here?"
 /// (`EntityAIWorkComposter.java:217-219`).
+///
+/// **Water is not "any fluid".** `doMining` short-circuits on
+/// `worldState.getBlock() == Blocks.WATER` (`AbstractEntityAIStructure.java:717`) —
+/// the water block, not `getFluidState().isEmpty()`. Lava is a fluid Java keeps
+/// mining, so the two answers are separate here: [`Block::Water`] is Java's water,
+/// [`Block::Fluid`] is every other fluid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-// exhaustive: the five answers the ported rules ask for, not the block registry
+// exhaustive: the six answers the ported rules ask for, not the block registry
 pub enum Block {
     /// `Blocks.AIR`.
     #[default]
     Air,
-    /// Water or lava: a fluid state that is not empty.
+    /// `Blocks.WATER`, still or flowing — the one fluid `doMining` skips.
+    Water,
+    /// Lava and any other fluid: `getFluidState()` is not empty, but the block is
+    /// neither air nor water.
     Fluid,
     /// Any ordinary block.
     Solid,
@@ -107,9 +116,15 @@ impl Block {
         self == Block::Air
     }
 
-    /// `!state.getFluidState().isEmpty()`.
+    /// Any fluid at all: `!state.getFluidState().isEmpty()`. True for water too.
     pub fn is_fluid(self) -> bool {
-        self == Block::Fluid
+        matches!(self, Block::Water | Block::Fluid)
+    }
+
+    /// `state.getBlock() == Blocks.WATER` (`AbstractEntityAIStructure.java:717`).
+    /// Lava answers `false`: Java mines through it.
+    pub fn is_water(self) -> bool {
+        self == Block::Water
     }
 
     /// What `mineBlock` answers at `AbstractEntityAIInteract.java:160-166`: an air,
@@ -589,8 +604,8 @@ impl Stages {
         self.stages.get(at + 1).copied()
     }
 
-    /// `BuildingStructureHandler.getStage() != null && != CLEAR`
-    /// (`BuildingStructureHandler.java:317`): a stage that is still work.
+    /// `BuildingStructureHandler.allowReplace()` (`BuildingStructureHandler.java:317`):
+    /// `getStage() != null && getStage() != CLEAR` — a stage that is still work.
     pub fn is_work(&self, stage: Stage) -> bool {
         stage != Stage::Clear
     }
@@ -876,7 +891,22 @@ mod tests {
         assert!(Block::Undestroyable.needs_no_mining());
         assert!(!Block::Solid.needs_no_mining());
         assert!(!Block::Barrel.needs_no_mining());
-        assert!(!Block::Fluid.needs_no_mining(), "a fluid is removed, not mined");
+        assert!(
+            !Block::Water.needs_no_mining(),
+            "water is removed by its stage, not mined"
+        );
+        assert!(!Block::Fluid.needs_no_mining(), "lava is mined, not skipped");
+    }
+
+    #[test]
+    fn water_and_lava_are_two_answers_because_java_names_two() {
+        // `AbstractEntityAIStructure.java:717` skips `Blocks.WATER` and nothing else:
+        // `Block::is_fluid` answers "any fluid", `Block::is_water` answers Java's test.
+        assert!(Block::Water.is_water());
+        assert!(Block::Water.is_fluid());
+        assert!(!Block::Fluid.is_water(), "lava is not water");
+        assert!(Block::Fluid.is_fluid());
+        assert!(!Block::Air.is_water());
     }
 
     #[test]
@@ -907,7 +937,8 @@ mod tests {
         assert_eq!(Stages::REMOVAL.next(Stage::RemoveWater), Some(Stage::Remove));
         // A stage that is not in the list has no successor either.
         assert_eq!(Stages::REMOVAL.next(Stage::Decorate), None);
-        // `is_work` is false only for CLEAR (`BuildingStructureHandler.java:317`).
+        // `is_work` is false only for CLEAR (`BuildingStructureHandler.java:317`,
+        // `allowReplace()`).
         assert!(!Stages::NEW_BUILD.is_work(Stage::Clear));
         assert!(Stages::NEW_BUILD.is_work(Stage::BuildSolid));
         assert_eq!(Stage::ClearNonSolids.java_name(), "CLEAR_NON_SOLIDS");

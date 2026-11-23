@@ -1,10 +1,10 @@
 //! What a citizen needs — food, health, sleep — and how a tick moves it.
 //!
-//! Java reference: `core/colony/CitizenData.java:1158-1204` (the saturation
+//! Java reference: `core/colony/CitizenData.java:1157-1171` (the saturation
 //! field and its two writers), `core/entity/citizen/EntityCitizen.java:279-288`
-//! (the tick rate of each decay), `:887-910` (`checkHeal`), `:1970-1996`
+//! (the tick rate of each decay), `:889-910` (`checkHeal`), `:1975-1998`
 //! (`decreaseIdleSaturation`), `core/entity/citizen/citizenhandlers/
-//! CitizenSleepHandler.java:232-280` (`shouldGoSleep`), `api/util/FoodUtils.java:
+//! CitizenSleepHandler.java:231-281` (`shouldGoSleep`), `api/util/FoodUtils.java:
 //! 393-405` (the consumption factor) and `CitizenConstants.java` (the thresholds).
 //!
 //! **No clock, and that is the design.** Java calls `level.getDayTime()` and
@@ -16,11 +16,11 @@
 //! | Value | Number | Where |
 //! | --- | ---: | --- |
 //! | `MAX_SATURATION` | 60 | `api/colony/ICitizenData.java:30` |
-//! | `AVERAGE_SATURATION` / `LOW_SATURATION` | 10 / 6 | `CitizenConstants.java:50`, `:55` |
-//! | `RESTAURANT_LIMIT` / `SEEK_DOCTOR_HEALTH` | 2.5 / 6 | `EntityAIEatTask.java:74`, `CitizenDiseaseHandler.java:41` |
-//! | `MAX_HEALTH` / `HEAL_CITIZENS_AFTER` | 20 / 100 | `CitizenData.java:82`, `CitizenConstants.java:58` |
+//! | `AVERAGE_SATURATION` / `LOW_SATURATION` | 10 / 6 | `CitizenConstants.java:43`, `:48` |
+//! | `RESTAURANT_LIMIT` / `SEEK_DOCTOR_HEALTH` | 2.5 / 6 | `EntityAIEatTask.java:75`, `CitizenDiseaseHandler.java:36` |
+//! | `MAX_HEALTH` / `HEAL_CITIZENS_AFTER` | 20 / 100 | `CitizenData.java:83`, `CitizenConstants.java:58` |
 //! | `SATURATION_DECREASE_AFTER` | 1200 | `CitizenConstants.java:63` |
-//! | `NIGHT` / `NOON` | 12600 / 6000 | `:203`, `:198` |
+//! | `NIGHT` / `NOON` | 12600 / 6000 | `:241`, `:236` |
 //!
 //! **Two things are not modelled, and each is named where it bites.** `checkHeal`
 //! also needs `getLastHurtByMob() == null` (`:889`) — a citizen just hit does not
@@ -30,25 +30,25 @@
 
 /// `ICitizenData.MAX_SATURATION` (`api/colony/ICitizenData.java:30`).
 pub const MAX_SATURATION: f64 = 60.0;
-/// `CitizenConstants.AVERAGE_SATURATION` (`:50`): "smaller than this = bad".
+/// `CitizenConstants.AVERAGE_SATURATION` (`:43`): "smaller than this = bad".
 pub const AVERAGE_SATURATION: f64 = 10.0;
-/// `CitizenConstants.LOW_SATURATION` (`:55`).
+/// `CitizenConstants.LOW_SATURATION` (`:48`).
 pub const LOW_SATURATION: f64 = 6.0;
-/// `FULL_SATURATION`, which Java writes as an alias of the maximum (`:60`).
+/// `FULL_SATURATION`, which Java writes as an alias of the maximum (`:53`).
 pub const FULL_SATURATION: f64 = MAX_SATURATION;
-/// `EntityAIEatTask.RESTAURANT_LIMIT` (`EntityAIEatTask.java:74`).
+/// `EntityAIEatTask.RESTAURANT_LIMIT` (`EntityAIEatTask.java:75`).
 pub const RESTAURANT_LIMIT: f64 = 2.5;
-/// `CitizenData.MAX_HEALTH` (`core/colony/CitizenData.java:82`).
+/// `CitizenData.MAX_HEALTH` (`core/colony/CitizenData.java:83`).
 pub const MAX_HEALTH: f32 = 20.0;
-/// `CitizenDiseaseHandler.SEEK_DOCTOR_HEALTH` (`:41`).
+/// `CitizenDiseaseHandler.SEEK_DOCTOR_HEALTH` (`:36`).
 pub const SEEK_DOCTOR_HEALTH: f32 = 6.0;
 /// `CitizenConstants.SATURATION_DECREASE_AFTER` (`:63`): 20 × 60, one minute.
 pub const SATURATION_DECREASE_AFTER: u32 = 20 * 60;
 /// `CitizenConstants.HEAL_CITIZENS_AFTER` (`:58`).
 pub const HEAL_CITIZENS_AFTER: u32 = 100;
-/// `CitizenConstants.NIGHT` (`:203`): "point at which you can sleep".
+/// `CitizenConstants.NIGHT` (`:241`): "point at which you can sleep".
 pub const NIGHT: i64 = 12600;
-/// `CitizenConstants.NOON` (`:198`).
+/// `CitizenConstants.NOON` (`:236`).
 pub const NOON: i64 = 6000;
 /// One Minecraft day: the modulus Java applies before any hour comparison
 /// (`WorldUtil.java:178`, `CitizenAI.java:244`).
@@ -93,13 +93,13 @@ impl World {
     }
 }
 
-/// The arguments of `decreaseIdleSaturation` (`EntityCitizen.java:1970-1996`),
-/// `decreaseSaturation` (`CitizenData.java:1164-1170`) and `checkHeal`
-/// (`:887-910`), in one value so [`Needs::advance`] takes a single parameter.
+/// The arguments of `decreaseIdleSaturation` (`EntityCitizen.java:1975-1998`),
+/// `decreaseSaturation` (`CitizenData.java:1164-1171`) and `checkHeal`
+/// (`:889-910`), in one value so [`Needs::advance`] takes a single parameter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 // exhaustive: this port's own value, not a `mod_api` type
 pub struct Advance {
-    /// `level.isNight()`, vanilla's own flag (`:1976`). Taken rather than
+    /// `level.isNight()`, vanilla's own flag (`:1977`). Taken rather than
     /// recomputed: vanilla's `isNight` is not `dayTime > NIGHT`.
     pub night: bool,
     /// The home building's level, `0` with no home (`:1977`) — the `default`
@@ -110,11 +110,23 @@ pub struct Advance {
     /// `cachedActionSaturationDecrease`, accrued since the last check
     /// (`EntityCitizen.java:1082-1094`).
     pub actions: f64,
-    /// `citizenData.isChild()` — a child consumes half (`:1990-1993`).
+    /// `citizenData.isChild()` — a child consumes half (`:1993-1996`).
     pub child: bool,
     /// The server's `foodModifier`, applied to every decrease
     /// (`CitizenData.java:1168`).
     pub food_modifier: f64,
+    /// `colony != null && colony.isActive()` — **the gate inside
+    /// `decreaseSaturation` itself** (`CitizenData.java:1166`).
+    ///
+    /// A colony becomes `INACTIVE` when nobody is near it
+    /// (`Colony.java:1903-1906`, state machine returning `INACTIVE` at
+    /// `Colony.java:419-424`), and an inactive colony's citizens **stop burning
+    /// saturation and keep `justAte` set**. It is not the same flag as `night` or
+    /// `asleep`: those are checked one level up, in `decreaseIdleSaturation`
+    /// (`EntityCitizen.java:1977`), and only stop the *idle* burn. A citizen that
+    /// eats through another door (`increaseSaturation`/`decreaseSaturation` are
+    /// public) is still gated here.
+    pub colony_active: bool,
     /// `REGENERATION` research strength (`:898`, `:906`).
     pub regeneration: f64,
     /// `SATLIMIT` research strength (`:896`): it raises the doubling point.
@@ -130,6 +142,7 @@ impl Default for Advance {
             actions: 0.0,
             child: false,
             food_modifier: 1.0,
+            colony_active: true,
             regeneration: 0.0,
             saturation_limit: 0.0,
         }
@@ -315,12 +328,17 @@ impl Needs {
         }
     }
 
-    /// One `decreaseIdleSaturation` (`EntityCitizen.java:1970-1996`), in Java's
+    /// One `decreaseIdleSaturation` (`EntityCitizen.java:1975-1998`), in Java's
     /// order: housing factor, the job's, at most half the base again for the
-    /// accrued actions, the child halving, then the config's `foodModifier`
-    /// inside `decreaseSaturation` (`CitizenData.java:1168`) which clears
-    /// `justAte`.
+    /// accrued actions, the child halving — then `decreaseSaturation`
+    /// (`CitizenData.java:1164-1171`), which applies the config's `foodModifier`
+    /// **behind the `colony.isActive()` gate** and clears `justAte`.
     fn decrease(&mut self, advance: &Advance) {
+        // `CitizenData.java:1166`: an inactive colony burns nothing and keeps
+        // `justAte` — the clearing at `:1169` is inside the same `if`.
+        if !advance.colony_active {
+            return;
+        }
         let mut decrease = consumption_factor(advance.house_level);
         decrease *= advance.job_factor;
         if advance.actions != 0.0 {
@@ -334,17 +352,24 @@ impl Needs {
     }
 }
 
-/// `CitizenSleepHandler.shouldGoSleep` (`:232-280`): is it late enough, and is the
+/// `CitizenSleepHandler.shouldGoSleep` (`:231-281`): is it late enough, and is the
 /// walk home short enough, to go to bed now?
 ///
-/// - **where**: no home, `false` (`:234`); invisible, never (`:240-243`);
-/// - **when**: `timeNeeded = sqrt(dx² + dz² + (1.5·dy)²) · 6` ticks (`:266-268`)
-///   and `timeLeft = NIGHT + workLonger·1000 − dayTime % 24000` (`:271-272`).
+/// - **where**: no home, `false` (`:234-239`); invisible, never (`:243-246`);
+/// - **when**: `timeNeeded = sqrt(dx² + dz² + (1.5·dy)²) · 6` ticks (`:257-261`)
+///   and `timeLeft = NIGHT + workLonger·1000 − dayTime % 24000` (`:264-265`).
 ///   The citizen leaves when `timeLeft <= 0` or when it would arrive after
 ///   `NIGHT` — "estimated arrival is 1 hour past night", says the comment.
 ///
+/// **The y term is truncated to an `int` before it is squared** (`:259`):
+/// `final int yDiff = (int) (Math.abs(...) * Y_DIFF_WEIGHT)`. That is not
+/// cosmetic — a 1-block climb is worth `1.5 → 1`, so a citizen 40 blocks up walks
+/// as if it were 33. That is why the cast is kept instead of folding `1.5` into
+/// the sum.
+///
 /// `work_longer` is the `WORK_LONGER` research strength, in thousands of ticks.
-/// The miner's detour (`:247-251`) is not ported: it needs the job and its shaft.
+/// The miner's detour (`:248-254`, `additionalDist`) is not ported: it needs the
+/// job and its shaft.
 pub fn should_go_sleep(
     home: Option<[i32; 3]>,
     at: [i32; 3],
@@ -358,9 +383,10 @@ pub fn should_go_sleep(
     let Some(home) = home else {
         return false;
     };
-    let x = (home[0] - at[0]) as f64;
-    let z = (home[2] - at[2]) as f64;
-    let y = (home[1] - at[1]) as f64 * 1.5;
+    let x = (home[0] - at[0]).abs() as f64;
+    let z = (home[2] - at[2]).abs() as f64;
+    // `:259`: `(int) (Math.abs(dy) * 1.5)` — truncated, not kept fractional.
+    let y = (((home[1] - at[1]).abs() as f64) * 1.5) as i64 as f64;
     let time_needed = (x * x + z * z + y * y).sqrt() * 6.0;
     let time_left = (NIGHT + work_longer * 1000 - world.time_of_day()) as f64;
     time_left <= 0.0 || time_left - time_needed <= 0.0
@@ -440,6 +466,81 @@ mod tests {
         empty.advance(1200, &Advance::at_level(3));
         close(empty.saturation, 0.0);
         assert!(!empty.just_ate, "CitizenData.java:1169");
+    }
+
+    #[test]
+    fn an_inactive_colony_burns_nothing_and_keeps_just_ate() {
+        // `CitizenData.java:1166`: the whole body of `decreaseSaturation` — the
+        // `Math.max(MIN_SATURATION, …)` and the `justAte = false` at `:1169` —
+        // sits inside `if (colony != null && colony.isActive())`.
+        let mut needs = Needs::new();
+        needs.just_ate = true;
+        needs.advance(
+            2 * SATURATION_DECREASE_AFTER,
+            &Advance {
+                colony_active: false,
+                ..Advance::at_level(3)
+            },
+        );
+        close(needs.saturation, 60.0);
+        assert!(
+            needs.just_ate,
+            "the clearing at :1169 never runs when the colony is inactive"
+        );
+
+        // Same citizen, same ticks, an active colony: two checks, two points.
+        let mut active = needs;
+        active.advance(
+            2 * SATURATION_DECREASE_AFTER,
+            &Advance::at_level(3),
+        );
+        close(active.saturation, 58.0);
+        assert!(!active.just_ate);
+
+        // The gate is `decreaseSaturation`'s alone: it is what a caller that
+        // writes saturation directly (`increaseSaturation`, `setSaturation`)
+        // still meets, and it is *not* the night/asleep rule of `:1977`.
+        let mut night = Needs::new();
+        night.advance(
+            SATURATION_DECREASE_AFTER,
+            &Advance {
+                night: true,
+                colony_active: false,
+                ..Advance::at_level(3)
+            },
+        );
+        close(night.saturation, 60.0);
+    }
+
+    #[test]
+    fn the_walk_home_truncates_the_y_term_before_squaring_it() {
+        // `CitizenSleepHandler.java:259`: `final int yDiff = (int) (Math.abs(dy) * 1.5);`
+        // Three blocks up is worth 4 ticks of walking, not 4.5 — the cast happens
+        // before the squaring, so a citizen 3 blocks above its bed walks 24 ticks
+        // home, where folding `1.5` into the sum would say 27.
+        let home = [0, 64, 0];
+        let dy3 = [0, 67, 0];
+        // 26 and 25 ticks left are more than the truncated 24: it stays up. The
+        // un-truncated 27 would have sent it home at both.
+        assert!(
+            !should_go_sleep(Some(home), dy3, &World::at_day_time(NIGHT - 26), 0, false),
+            "(int)4.5 = 4, so 24 ticks is the walk: 26 left is not enough"
+        );
+        assert!(!should_go_sleep(
+            Some(home),
+            dy3,
+            &World::at_day_time(NIGHT - 25),
+            0,
+            false
+        ));
+        // Exactly 24 left is `timeLeft - timeNeeded <= 0`: it leaves.
+        assert!(should_go_sleep(
+            Some(home),
+            dy3,
+            &World::at_day_time(NIGHT - 24),
+            0,
+            false
+        ));
     }
 
     #[test]

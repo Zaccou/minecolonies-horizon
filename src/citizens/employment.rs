@@ -15,7 +15,7 @@
 //! - **The hut's** is a [`Staffing`]: how many heads a module holds at a level
 //!   against how many are assigned. A module with room and nobody in it is not an
 //!   error in Java — it is what the auto-hire pass exists for
-//!   (`WorkerBuildingModule.java:155-172`) — so it is a refusal only for the
+//!   (`WorkerBuildingModule.java:163-175`) — so it is a refusal only for the
 //!   caller that needs the titulaire now.
 //!
 //! **The table stays `crate::jobs`'.** Which hut hires which job at how many heads
@@ -24,11 +24,15 @@
 //! ([`Refusal::NotEmployed`]), so a log line still says whether the hut employs
 //! nobody or just not this job.
 //!
-//! **What is not here.** The *firing* side — `removeFromWorkerBuilding`
-//! (`AbstractJob.java:435-446`) and `removeCitizen` — is the same table read
-//! backwards and belongs with the assignment list, which is `crate::colony`'s. No
-//! gold and no research gate either (`WorkerBuildingModule.java:63`, `:170`): both
-//! are data the hooks will read.
+//! **What is not here.** The *firing* side is `AbstractJob.onRemoval`
+//! (`core/colony/jobs/AbstractJob.java:426-452`, which drops the job and asks
+//! every `IAssignsJob` module of the old building to `removeCitizen`) plus
+//! `CitizenManager.removeCivilian` (`:378-407`, which sweeps **every** building)
+//! — the same table read backwards, and it belongs with the assignment list,
+//! which is `crate::colony`'s. (This header used to name a
+//! `removeFromWorkerBuilding`; no such method exists in the tree.) No research
+//! gate either (`WorkerBuildingModule.java:65` declares the requirement, `:167`
+//! tests it): it is data the hook reads.
 
 use crate::building::Kind;
 use crate::jobs::{Job, Refusal as EmploymentRefusal, employ};
@@ -86,7 +90,7 @@ pub enum Refusal {
     /// registry entry (`:157-160`), so this pair is impossible there too.
     HutWithoutJob { hut: Kind },
     /// A worker module of this hut holds nobody. Java's answer is the auto-hire
-    /// pass (`WorkerBuildingModule.java:155-172`), not a refusal; this variant
+    /// pass (`WorkerBuildingModule.java:163-175`), not a refusal; this variant
     /// exists for the caller that needs the titulaire now.
     HutWithoutHolder { hut: Kind },
 }
@@ -146,21 +150,24 @@ impl Posting {
 
     /// Whether the pair is coherent now.
     ///
-    /// `Job::Placeholder` is the one job allowed to stand alone: it is what Java
-    /// gives a citizen that has none, and its worker AI is `null`
-    /// (`core/colony/jobs/JobPlaceholder.java:9`, `:31-34`), so it names no
-    /// building by design.
+    /// **A job always names a building.** `assignTo` writes `workBuilding` and
+    /// `workBuildingPos` in the same call that creates the job
+    /// (`AbstractJob.java:173-174`), and the only way back to no job is
+    /// `citizen.setJob(null)` (`AbstractJob.java:428`) — so `Some(job), None` is a
+    /// pair Java cannot produce, whatever the job.
+    ///
+    /// **`Job::Placeholder` gets no exemption.** This file used to let it stand
+    /// alone, on the theory that it is "what Java gives a citizen that has none".
+    /// That is false: `JobPlaceholder` is registered as the producer of the
+    /// `placeholder` entry (`apiimp/initializer/ModJobsInitializer.java:29`) and
+    /// **never instantiated anywhere in the tree** — no `new JobPlaceholder`, no
+    /// `createJob` returning it. A jobless citizen has `job == null`
+    /// (`AbstractJob.java:428`). The exemption was invented, so it is gone.
     pub fn check(&self) -> Result<(), Refusal> {
         match (self.job, self.hut) {
             (None, None) => Ok(()),
             (None, Some(hut)) => Err(Refusal::HutWithoutJob { hut }),
-            (Some(job), None) => {
-                if job == Job::Placeholder {
-                    Ok(())
-                } else {
-                    Err(Refusal::JobWithoutHut { job })
-                }
-            }
+            (Some(job), None) => Err(Refusal::JobWithoutHut { job }),
             (Some(job), Some(hut)) => employ(hut, job)
                 .map(|_| ())
                 .map_err(Refusal::NotEmployed),
@@ -174,6 +181,17 @@ impl Posting {
     /// | already in this module | `WorkerBuildingModule.java:101` |
     /// | module full at this level | `:101` → `AbstractAssignedCitizenModule.java:106-109` |
     /// | the module's job is not this job | `AbstractJob.java:157-160` |
+    ///
+    /// **Why the job test comes first in the code.** Java's `assignCitizen` runs
+    /// on **an already-chosen module** (`this`), so `contains` and `isFull` are
+    /// asked of a module whose job entry is known, and `job.assignTo(this)`
+    /// (`:112`) only re-checks that the citizen's job matches it. The port passes
+    /// the pair instead of the module, so `employ(hut, job)` — the lookup that
+    /// names *which* module — has to answer before there is a module to ask
+    /// `isFull` of. When the hut does carry that module the order is Java's; when
+    /// it does not, Java's `assignTo` would have returned `false` at `:112` and
+    /// this returns [`Refusal::NotEmployed`] instead. Java loses the distinction
+    /// in both cases: `assignCitizen` answers a bare `false`.
     pub fn assign(
         &mut self,
         hut: Kind,
@@ -226,7 +244,7 @@ impl Staffing {
 
     /// The head count at this level — the module's own lambda through
     /// [`crate::jobs::Capacity::at`] (`WorkerBuildingModule.java:60`; a level-0 hut
-    /// answers `0`, `AbstractSchematicProvider.java:64`).
+    /// answers `0`, `AbstractSchematicProvider.java:52` and `:474-477`).
     pub fn capacity(&self) -> Result<i32, Refusal> {
         Ok(employ(self.hut, self.job)
             .map_err(Refusal::NotEmployed)?
@@ -273,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_without_a_building_is_refused_and_the_placeholder_is_the_one_exception() {
+    fn a_job_without_a_building_is_refused_with_no_exception() {
         assert_eq!(
             Posting {
                 job: Some(Job::Farmer),
@@ -282,14 +300,20 @@ mod tests {
             .check(),
             Err(Refusal::JobWithoutHut { job: Job::Farmer })
         );
+        // `Job::Placeholder` used to be exempted here. It is not: nothing in the
+        // tree constructs a `JobPlaceholder` (only its producer registration
+        // exists, `ModJobsInitializer.java:29`), so a jobless citizen carries
+        // `job == null` and this pair is unreachable in Java too.
         assert_eq!(
             Posting {
                 job: Some(Job::Placeholder),
                 hut: None
             }
             .check(),
-            Ok(()),
-            "the jobless job names no hut (JobPlaceholder.java:31-34)"
+            Err(Refusal::JobWithoutHut {
+                job: Job::Placeholder
+            }),
+            "a job always names its building (AbstractJob.java:173-174)"
         );
         assert_eq!(Posting::jobless().check(), Ok(()));
         assert_eq!(

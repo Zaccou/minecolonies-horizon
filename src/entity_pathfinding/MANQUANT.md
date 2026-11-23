@@ -79,12 +79,20 @@ exprimable mais appartient au navigateur. La blessure demande `damage` et un `Da
 
 **Fait à la place.** Chaque cran est **nommé** : `Action::WorldWrite(Unstuck::PlaceLadder |
 BuildLeafBridge | BreakBlocks | TeleportAlongPath)` au milieu de l'échelle, et
-`Action::Complete { teleport, damage }` pour le dernier recours. Rien n'est sauté en silence : le
-module dit quel cran il franchirait, l'appelant décide s'il peut.
+`Action::Complete { teleport, damage, break_ahead }` pour le dernier recours —
+les trois effets de `completeStuckAction` (`:287-297` téléport sur l'objectif,
+`:299-302` blessure avec `damagePct = 0.2` par défaut, `:304-320` casse des
+`completeStuckBlockBreakRange` blocs devant). Rien n'est sauté en silence : le
+module dit quel cran il franchirait, avec le pourcentage de vie et la portée de
+casse que Java appliquerait, l'appelant décide s'il peut.
 
 **Coût.** Un serveur sans citoyen « casseur » verra l'échelle s'arrêter au cran 3 et le dernier
 recours rendre `teleport: false` ; c'est le comportement Java avec les mêmes options éteintes
-(`:83-118`), donc rien n'est perdu par défaut.
+(`:86-117`), donc rien n'est perdu par défaut. **Attention au défaut** : un navigateur de citoyen
+n'utilise PAS le défaut de la classe — il installe
+`withTakeDamageOnStuck(0.2f).withTeleportSteps(6).withTeleportOnFullStuck()`
+(`MinecoloniesAdvancedPathNavigate.java:159`), c'est-à-dire
+`StuckHandler::for_a_navigator()`.
 
 ---
 
@@ -171,7 +179,7 @@ comme Java par défaut.
 ## 8. La recherche imbriquée de `PathJobFindWater`
 
 **Voulu.** `PathJobFindWater.isAtDestination` lance un **second** `AbstractPathJob`
-(`PathJobFindFishingPos`, `:251-306`) depuis son test d'objectif, pour vérifier qu'une rive est
+(`PathJobFindFishingPos`, `:94-104`) depuis son test d'objectif, pour vérifier qu'une rive est
 atteignable depuis le point d'eau.
 
 **Ce que le SDK offre.** Rien qui permette un test d'objectif qui recalcule : le module n'a pas de
@@ -184,3 +192,47 @@ l'invente pas.
 
 **Coût.** Sans cette réponse, la pêche ne trouve aucun point d'eau (le test d'objectif refuse tout) —
 ce qui est un refus visible, pas un chemin faux.
+
+---
+
+## 9. Le plafond de nœuds configurable du serveur
+
+**Voulu.** `pathNodeLimitMultiplier` (`api/configuration/ServerConfiguration.java:199`, défaut `1`,
+plage `1..4`) multiplie le plafond de **chaque** job à sa construction :
+`this.maxNodes = (int) (maxNodes * MineColonies.getConfig().getServer().pathNodeLimitMultiplier.get())`
+(`AbstractPathJob.java:208`, `:240`, `:287`).
+
+**Ce que le SDK offre.** Aucune lecture de configuration. `horizon-mod-vocab` n'expose ni
+`ForgeConfigSpec` ni l'équivalent d'un réglage serveur au mod.
+
+**Fait à la place.** `Ceiling::scaled(multiplier: f64)` applique la multiplication (et la troncature
+du cast) si l'appelant la fournit ; le module ne la devine pas. Un job construit sans `scaled` a le
+plafond par défaut de Java, qui est `× 1`.
+
+**Coût.** Un serveur qui a monté le réglage à 4 verra le port plafonner comme s'il était à 1 tant que
+l'appelant n'appelle pas `scaled(4.0)` : des recherches plus courtes, donc plus de chemins partiels
+sur les longs trajets. C'est visible dans le `Ceiling` rendu, pas silencieux.
+
+---
+
+## 10. Le raffinement d'heuristique en cours de recherche
+
+**Voulu.** `AbstractPathJob.reevaluteHeuristic` (`:529-652`) ré-estime le multiplicateur
+d'heuristique pendant la recherche (échantillon de 20 nœuds de la frontière, `visitedLevel`,
+`recalcHeuristic` sur toute la frontière), et `heuristicMod` est lui-même multiplié par le coût par
+distance constaté. C'est ce qui fait qu'un même job peut explorer plus large quand ses chemins
+coûtent plus cher que l'historique de l'entité.
+
+**Ce que le SDK offre.** Rien de particulier — mais ce n'est pas une API manquante : la règle
+appartient à la **recherche** (`crate::pathfinding`), pas à la description du job. `Job::heuristic`
+rend `computeHeuristic × heuristicMod` avec Java, et `heuristic_modifier()` rend `2` par défaut
+(`:155`), `5` pour le raider (`PathJobRaiderPathing.java:57`).
+
+**Fait à la place.** Le module fournit la valeur de départ de Java et la garde visible ; c'est
+`crate::pathfinding` qui devrait la dépenser et ré-estimer. Il ne le fait pas encore (une seule
+heuristique de Manhattan, sans multiplicateur).
+
+**Coût.** Les chemins du port sont optimaux là où ceux de Java sont « bons mais pas les plus courts »
+(`:963-971`), et un nœud plafonné ne bénéficie pas du relèvement dynamique. La différence est dans
+le module de recherche, pas ici : elle est notée dans le rapport d'audit, section « hors de mon
+dossier ».

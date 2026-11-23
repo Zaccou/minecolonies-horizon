@@ -53,12 +53,14 @@
 //! keeps its history and loses its pending work.
 //!
 //! **The manager is not a tick of its own.** `Colony.worldTickSlow`
-//! (`Colony.java:487`, "Called every 500 ticks") calls `questManager.onColonyTick()`
-//! ninth in its list (`:497`), which is [`crate::manager_06::COLONY_TICK`] and not
-//! an interval this file owns. Nothing here reads a clock.
+//! (`Colony.java:481-482`, "Called every 500 ticks, for slower updates") calls
+//! `questManager.onColonyTick()` **last of its eight `onColonyTick` calls**
+//! (`:497`, after `reproductionManager` at `:496`); the interval itself is
+//! [`crate::manager_06::COLONY_TICK`], not a value this file owns. Nothing here
+//! reads a clock.
 //!
-//! **What is deliberately not here** (each in `MANQUANT.md`): the six
-//! `QuestInstance` fields and their compound — the manager hands an instance's
+//! **What is deliberately not here** (each in `MANQUANT.md`): the seven
+//! persisted `QuestInstance` fields and their compound — the manager hands an instance's
 //! compound through untouched, so [`Instance`] *is* that compound and Java's
 //! `serializeNBT()` (`QuestInstance.java:262-287`) stays the instance's job; the
 //! `FriendlyByteBuf` the flag guards; and the `Player` argument of
@@ -92,12 +94,12 @@ pub const KEY_ID: &str = "id";
 /// `TAG_QUANTITY` (`NbtTagConstants.java:588`), the count of a finished quest.
 pub const KEY_QUANTITY: &str = "quantity";
 /// Where the colony compound keeps this manager: `quest_manager`
-/// (`NbtTagConstants.java:59`, written at `Colony.java:955`, read at `:783`).
+/// (`NbtTagConstants.java:59`, written at `Colony.java:956`, read at `:783`).
 pub const KEY_MANAGER: &str = "quest_manager";
 
 /// What a quest template answers the tick: `IQuestTemplate.getMaxOccurrence()`
-/// (`IQuestTemplate.java:32`) and `getParents()` (`:66`). The two fields the
-/// manager reads; `getQuestTimeout()` (`:25`) is read by `QuestInstance.isValid`
+/// (`IQuestTemplate.java:32`) and `getParents()` (`:67`). The two fields the
+/// manager reads; `getQuestTimeout()` (`:26`) is read by `QuestInstance.isValid`
 /// (`QuestInstance.java:152`), not here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Template {
@@ -184,7 +186,11 @@ impl Instance {
 }
 
 /// One entry of `getFinishedQuests` (`:343-359`), Java's `FinishedQuest` record
-/// (`api/quests/FinishedQuest.java:9`): the template id and how often.
+/// (`api/quests/FinishedQuest.java:9`, `(IQuestTemplate template, int
+/// finishedCount)`). Java holds the template **object**, which it looked up two
+/// lines earlier (`:350`); the port holds its id, since the registry is the one
+/// source of templates and that lookup has already happened by then. `count` is
+/// Java's `finishedCount`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finished {
     pub template: Identifier,
@@ -219,10 +225,12 @@ pub enum Completion {
 
 /// Why a `quest_manager` compound could not be read.
 ///
-/// Java throws `ResourceLocationException` out of `deserializeNBT` for all three
-/// of these (`:257`, `:273`, `:290`, `:298` all construct a `ResourceLocation`
-/// from the stored string), taking the whole colony load with it. The port
-/// refuses with the list's name instead, so the caller can say which key broke.
+/// Java builds a `ResourceLocation` from the stored string in **each of the four
+/// lists** — `:257` available, `:273` in progress, `:290` finished, `:298`
+/// unlocked — and a bad id throws a `ResourceLocationException` out of
+/// `deserializeNBT`, taking the whole colony load with it. The port refuses with
+/// the list's name and the record's index instead, so the caller can say which
+/// key broke; one test drives a malformed id through all four lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: the one cause a read has
 pub enum ReadError {
@@ -233,7 +241,7 @@ pub enum ReadError {
 /// `QuestManager` makes into other classes.
 ///
 /// All four are Java methods on `IQuestTemplate` / `IQuestInstance`, not on the
-/// manager: `attemptStart` (`IQuestTemplate.java:23`), `isValid`
+/// manager: `attemptStart` (`IQuestTemplate.java:20`), `isValid`
 /// (`IQuestInstance.java`), `onDeletion` (`QuestInstance.java:162`) and
 /// `onWorldLoad` (`:192`). They need citizens, a day and a registry of objective
 /// types, so they come in as an actor and not as world access.
@@ -247,8 +255,13 @@ pub trait Actor {
     /// `getQuestTimeout()`.
     fn valid(&mut self, instance: &Instance) -> bool;
 
-    /// `IQuestInstance.onDeletion()` (`QuestInstance.java:162-190`): the citizens
-    /// forget the quest and the current objective is cancelled.
+    /// `IQuestInstance.onDeletion()` (`QuestInstance.java:162-183`). Three
+    /// effects, and the third is a call back into the manager: the giver and the
+    /// participants forget the quest (`:164-175`), the current objective is
+    /// cancelled (`:177-181`), and `colony.getQuestManager().deleteQuest(..)` is
+    /// called at `:182`, which removes the id from **both** maps
+    /// (`QuestManager.java:175-177`). A wasm actor cannot re-enter the book it is
+    /// borrowed from, so [`QuestBook::tick`] applies that third effect itself.
     fn deleted(&mut self, instance: &Instance);
 
     /// `IQuestInstance.onWorldLoad()` (`QuestInstance.java:192-195`).
@@ -388,6 +401,15 @@ impl QuestBook {
     /// (`:157`) — for `q:a1` before `q:a2` is even looked at. `new
     /// ArrayList<>(..)` (`:151`, `:161`) copies because Java removes while it
     /// iterates; the copied key list is the same thing here.
+    ///
+    /// **A purge can remove the id from the *other* map too.** `onDeletion` is
+    /// not only a notification: `QuestInstance.onDeletion` ends with
+    /// `deleteQuest(this.questTemplateID)` (`QuestInstance.java:182`), and that
+    /// removes the id from `availableQuests` *and* `inProgressQuests`
+    /// (`QuestManager.java:175-177`). Java can do it because the call re-enters
+    /// the manager; here the callback is a plain trait method on a borrow the
+    /// book already holds, so [`QuestBook::delete`] is applied right after it. A
+    /// quest held in both maps is therefore dropped from both by one pass.
     pub fn tick<A: Actor>(&mut self, registry: &Registry, actor: &mut A) {
         for (id, template) in registry.iter() {
             // `availableQuests.containsKey || inProgressQuests.containsKey ||
@@ -428,9 +450,18 @@ impl QuestBook {
             if !doomed {
                 continue;
             }
-            if let Some(instance) = self.available.get(&id) {
-                // `onDeletion` runs before the removal (`:155-156`).
-                actor.deleted(instance);
+            let own = match self.available.get(&id) {
+                Some(instance) => {
+                    // `onDeletion` runs before the removal (`:155-156`), and its
+                    // last line deletes the instance's own id from both maps
+                    // (`QuestInstance.java:182` → `QuestManager.java:175-177`).
+                    actor.deleted(instance);
+                    instance.id()
+                }
+                None => None,
+            };
+            if let Some(own) = own {
+                self.delete(&own);
             }
             self.available.remove(&id);
             self.dirty = true;
@@ -445,8 +476,15 @@ impl QuestBook {
             if !doomed {
                 continue;
             }
-            if let Some(instance) = self.in_progress.get(&id) {
-                actor.deleted(instance);
+            let own = match self.in_progress.get(&id) {
+                Some(instance) => {
+                    actor.deleted(instance);
+                    instance.id()
+                }
+                None => None,
+            };
+            if let Some(own) = own {
+                self.delete(&own);
             }
             self.in_progress.remove(&id);
             self.dirty = true;
@@ -535,8 +573,9 @@ impl QuestBook {
         self.cache.is_some()
     }
 
-    /// `serializeNBT` (`:209-248`): the five keys, in Java's insertion order
-    /// (a `BTreeMap` then sorts them, which no reader can see).
+    /// `serializeNBT` (`:209-248`): the five keys. Java walks a `HashMap` here, so
+    /// its order is arbitrary and no reader can depend on it; this writes a
+    /// `BTreeMap`, which is a fixed order with the same content.
     pub fn serialize(&self) -> Compound {
         let mut manager = Compound::new();
         manager.insert(
@@ -1018,6 +1057,34 @@ mod tests {
     }
 
     #[test]
+    fn purging_a_quest_drops_its_id_from_the_other_map_too() {
+        // `QuestInstance.onDeletion` ends with
+        // `colony.getQuestManager().deleteQuest(this.questTemplateID)`
+        // (`QuestInstance.java:182`), and `deleteQuest` removes from both maps
+        // (`QuestManager.java:175-177`). A quest can be in both at one time —
+        // `injectAvailableQuest` after an `accept` puts it there, which is the
+        // state the previous test builds — and one purge then empties both.
+        let registry = registry(&[("q:tie", 1, &[])]);
+        let mut book = book_with(&[], &["q:tie"]);
+        book.inject(Instance::new(instance("q:tie"))).expect("an id");
+        assert_eq!(
+            (book.available().count(), book.in_progress().count()),
+            (1, 1),
+            "the same id is held twice"
+        );
+
+        let mut actor = Fake::refusing(&["q:tie"]);
+        book.tick(&registry, &mut actor);
+        assert_eq!(actor.journal, ["valid q:tie".to_owned(), "delete q:tie".to_owned()]);
+        assert_eq!(book.available().count(), 0);
+        assert_eq!(
+            book.in_progress().count(),
+            0,
+            "`onDeletion` deleted the other map's entry (`:182`)"
+        );
+    }
+
+    #[test]
     fn the_compound_round_trips_under_javas_five_keys() {
         let registry = registry(&[("q:a", 2, &[]), ("q:b", 2, &[])]);
         let mut book = book_with(&["q:a"], &["q:b"]);
@@ -1100,6 +1167,36 @@ mod tests {
                 "the refusal names which list broke"
             ),
             Ok(_) => panic!("a malformed id is refused, not dropped"),
+        }
+    }
+
+    #[test]
+    fn read_refuses_a_malformed_id_in_each_of_the_four_lists() {
+        // `deserializeNBT` builds a `ResourceLocation` from the stored string in
+        // all four lists (`QuestManager.java:257` available, `:273` in progress,
+        // `:290` finished, `:298` unlocked); a bad id in any of them throws and
+        // takes the colony load down. The refusal has to name the list it broke
+        // in, or the caller cannot tell which key to fix.
+        for list in [KEY_AVAILABLE, KEY_IN_PROGRESS, KEY_FINISHED, KEY_UNLOCKED] {
+            let mut data = Compound::new();
+            data.insert(
+                list.into(),
+                nbt::compound_list(vec![Compound::from([(
+                    KEY_ID.into(),
+                    Tag::String("Not An Id".into()),
+                )])]),
+            );
+            match QuestBook::read(&data, &registry(&[])) {
+                Err(error) => assert_eq!(
+                    error,
+                    ReadError::MalformedId {
+                        list,
+                        index: 0
+                    },
+                    "{list} names itself"
+                ),
+                Ok(_) => panic!("a malformed id in {list} is refused, not dropped"),
+            }
         }
     }
 

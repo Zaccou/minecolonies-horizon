@@ -47,7 +47,10 @@ pub enum Admission {
     /// Une décoration : la fenêtre de construction s'ouvre sur le fichier de niveau 1 quand
     /// le nom en porte un (`:266-284`, `:270-278`).
     Decoration,
-    /// Un champ de plantation : la fenêtre du champ s'ouvre (`:134-138`).
+    /// Un champ de plantation : la fenêtre du champ s'ouvre (`:134-138`). Java **n'y
+    /// retourne pas** : il continue vers le test `AbstractBlockHut` de `:140`, qui échoue,
+    /// puis vers la fenêtre de décoration de `:266-284`. Le port s'arrête au champ, pour ne
+    /// pas ouvrir deux fenêtres sur le même clic.
     Field,
     /// Une caisse de ravitaillement : le collage a lieu et un des deux items est consommé.
     Supplies(Supply),
@@ -71,11 +74,17 @@ pub enum Refusal {
     /// `BP_OUTSIDE_COLONY` (`:127-132`) : la boîte du blueprint sort de la colonie.
     OutsideColony,
     /// `BUILDING_MISSING` (`:142-147`) : pack inconnu côté serveur, ou blueprint scanné
-    /// (`scans/`), qui n'est pas un bâtiment.
+    /// (`scans/`), qui n'est pas un bâtiment. **Le second site de ce refus** est
+    /// `SuppliesHandler.java:70-75`, où la même condition (pack absent, ou pack seulement
+    /// côté client) porte un autre message : `NO_CUSTOM_CAMPS`. Le nom du refus est celui du
+    /// port ; les deux textes du joueur sont donc cités ici pour qu'aucun des deux ne se
+    /// perde.
     MissingPack,
     /// `WRONG_COLONY` (`:161-166`) : l'item en main appartient à une autre colonie.
     WrongColony { carried: i32, here: i32 },
-    /// `onBlockHutPlaced` a dit non (`:150`), et Java se tait : pas de message, pas de son.
+    /// `onBlockHutPlaced` a dit non (`:150`), et Java ne dit rien : pas de message. Il joue
+    /// quand même le son de **succès** de `:264`, qui est hors du `if` et ferme la branche
+    /// des huttes — le port ne porte pas les sons, donc le refus y est muet.
     EventRefused,
     /// Aucun item à consommer (`:152-157`) : un son d'erreur et un `return`.
     NoItem,
@@ -152,8 +161,17 @@ pub struct Gate<'a> {
     pub path: &'a str,
     /// `EventHandler.onBlockHutPlaced(world, player, block, pos)` (`:150`).
     pub event_allows: bool,
+    /// Un item du bloc d'ancrage a-t-il été **trouvé** dans l'inventaire ?
+    /// `InventoryUtils.findFirstSlotInItemHandlerWith(...) != -1`
+    /// (`SurvivalHandler.java:152`). C'est une question distincte de celle du tag : Java
+    /// cherche l'item d'abord (`:152-157`) et ne lit `TAG_COLONY_ID` qu'ensuite (`:160-161`),
+    /// sur l'item trouvé **s'il en porte un**. Un item sans tag est donc parfaitement
+    /// valide, et c'est le cas que le nom `carried` seul ne savait pas dire.
+    pub held: bool,
     /// L'identifiant de colonie que l'item en main porte (`TAG_COLONY_ID`, `:161`), ou
-    /// `None` quand l'item n'en porte pas.
+    /// `None` quand l'item n'en porte pas — un item sans tag se pose (`:160` teste
+    /// `compound != null` avant de lire). **Indépendant de `held`** : un item trouvé peut
+    /// n'avoir aucun tag, et une absence d'item n'a pas de tag non plus.
     pub carried: Option<i32>,
     /// La colonie de la cellule (`tempColony`, `:161`), quand il y en a une.
     pub colony: Option<i32>,
@@ -174,6 +192,7 @@ impl<'a> Gate<'a> {
             pack_known: true,
             path,
             event_allows: true,
+            held: true,
             carried: None,
             colony: Some(1),
             creative: false,
@@ -212,12 +231,14 @@ pub fn admit(gate: &Gate<'_>) -> Result<Admission, Refusal> {
             if !gate.pack_known || gate.path.starts_with("scans/") {
                 return Err(Refusal::MissingPack);
             }
-            // `:150` — l'événement peut refuser, et Java se tait.
+            // `:150` — l'événement peut refuser : pas de message, et Java joue quand même
+            // le son de succès de `:264`.
             if !gate.event_allows {
                 return Err(Refusal::EventRefused);
             }
-            // `:152-157` — un créatif pose sans item ; les autres paient un.
-            if gate.carried.is_none() && !gate.creative {
+            // `:152-157` — un créatif pose sans item ; les autres paient un, et c'est
+            // l'item **trouvé** qui compte (`slot != -1`), pas le tag qu'il porte.
+            if !gate.held && !gate.creative {
                 return Err(Refusal::NoItem);
             }
             // `:161-166` — un item taillé pour une autre colonie ne se pose pas ici.
@@ -335,16 +356,32 @@ mod tests {
     #[test]
     fn a_hut_still_needs_its_item_and_the_event() {
         let mut gate = Gate::hut("minecolonies:original/fundamentals/builder1");
+        // `:152-157` : aucun item trouvé, et pas en créatif.
+        gate.held = false;
         assert_eq!(admit(&gate), Err(Refusal::NoItem));
-        gate.carried = Some(1);
+        // Un item trouvé **sans** `TAG_COLONY_ID` passe : `:160` ne lit le tag que s'il
+        // est là, et l'absence de tag n'est pas une erreur.
+        gate.held = true;
+        assert!(gate.carried.is_none(), "the item carries no colony tag");
         assert_eq!(admit(&gate), Ok(Admission::Hut));
         // Un créatif pose sans item (`:153`).
-        gate.carried = None;
+        gate.held = false;
         gate.creative = true;
         assert_eq!(admit(&gate), Ok(Admission::Hut));
         // Mais pas sans l'événement (`:150`).
         gate.event_allows = false;
         assert_eq!(admit(&gate), Err(Refusal::EventRefused));
+    }
+
+    #[test]
+    fn an_item_without_a_colony_tag_is_not_an_item_from_another_colony() {
+        // `:160-161` : `compound != null && contains(TAG_COLONY_ID)` — un item sans tag
+        // n'entre pas dans la comparaison, donc il ne peut pas tomber en `WRONG_COLONY`.
+        let mut gate = Gate::hut("minecolonies:original/fundamentals/builder1");
+        gate.held = true;
+        gate.carried = None;
+        gate.colony = Some(7);
+        assert_eq!(admit(&gate), Ok(Admission::Hut));
     }
 
     #[test]

@@ -14,7 +14,7 @@ d'un module de la hutte, dont la clé est `farmer_work`, `baker_craft`, `smelter
 `…CraftingModuleView::new` chacune), et il n'en existe aucune qui les réunisse.
 
 **Ce qui existe** : `crate::ui::field::Source::Module(&'static str)`
-(`src/ui/field.rs:120-125`) — **une** clé, fixée à la compilation. Il n'y a ni
+(`src/ui/field.rs:122`) — **une** clé, fixée à la compilation. Il n'y a ni
 `Source::AnyModule`, ni `Source::ModuleOf(&'static [&'static str])`.
 
 **Ce que j'ai fait** : [`recipes::MODULE`] est la première des 28, un test vérifie qu'elle
@@ -24,15 +24,16 @@ est une variante dans `src/ui`, donc hors de mon dossier.
 
 ## 2. Ce que la requête est
 
-Trois manques dans `crate::requests::Request` (`src/requests/request.rs`), et chacun coûte
-une branche de `WindowHutRequestTaskModule` :
+Cinq manques côté requête (`crate::requests`), et chacun coûte une branche de
+`WindowHutRequestTaskModule` :
 
 | Ce que Java lit | Ce que le port a | Ce que j'ai fait |
 | --- | --- | --- |
-| `request.getRequest() instanceof IDeliverymanRequestable` (`:109`) | rien : ni type de requétable, ni priorité de livraison ; le tag `type` (`:56`) est le **bâtiment demandeur** | [`tasks::Kind`], que l'appelant fournit |
-| `request.getRequester().getRequesterDisplayName(...)` (`:82`) | `Requester.building` est un **slug** (`minecolonies:builder`), pas un nom affiché | le slug est écrit tel quel ; [`tasks::requester_name`] le dit |
-| `request.getParent()` (`:65`) | rien : les chaînes de requêtes ne sont pas portées (`src/requests/mod.rs`) | [`tasks::Row::of`] reçoit le parent **déjà résolu**, et [`tasks::requester_text`] applique la règle d'arrêt (même position) |
+| `request.getRequest() instanceof IDeliverymanRequestable` (`:109`) | le **type** de requétable, absent : `crate::requests::Request` porte une priorité de livraison (`priority`, `src/requests/request.rs:188`) mais rien qui dise qu'elle vient d'un livreur, et son tag `type` (`:55`) nomme le **bâtiment demandeur** | [`tasks::Kind`], que l'appelant fournit |
+| `request.getRequester().getRequesterDisplayName(...)` (`:82`) | `Requester.building` est un **slug** (`minecolonies:builder`), pas un nom affiché (`src/requests/request.rs:113-116`) | le slug est écrit tel quel ; [`tasks::requester_name`] le dit |
+| `request.getParent()` (`:65`) | rien : les chaînes de requêtes ne sont pas portées (`src/requests/mod.rs`), et `IRequest.getParent` (`IRequest.java:121`) n'a pas d'équivalent | [`tasks::Row::of`] reçoit le parent **déjà résolu**, et [`tasks::requester_text`] applique la règle d'arrêt (même position) |
 | `getShortDisplayString()` / `getDisplayPrefix()` / `getDisplayIcon()` (`:101`, `:106`, `:116`) | un `Request` a un item, un compte et un état | [`tasks::Detail`] : c'est l'appelant qui fournit l'icône et le texte |
+| `request.getDisplayIcon()` pour le panneau `deliveryImage` (`:116`) | rien : c'est une **texture** (`ResourceLocation`, `IRequest.java:270-278`, `MISSING` par défaut à `AbstractRequest.java:429-434`), pas un objet | [`tasks::Row::item`] porte l'objet de la requête et la doc dit qu'il n'est **pas** ce que ce panneau dessine |
 
 Le préfixe de pile (`IStackBasedTask.getDisplayPrefix`) et le compte d'affichage
 (`getDisplayCount`) sont, eux aussi, des méthodes d'interface qui n'ont pas d'équivalent :
@@ -44,7 +45,7 @@ Le préfixe de pile (`IStackBasedTask.getDisplayPrefix`) et le compte d'affichag
 `wo.getDisplayName().getString().contains("main") && wo.getLocation().getY() == depth`
 (`MinerLevelManagementModuleView.java:104-115`).
 
-**Ce qui existe** : `crate::colony::WorkOrder` (`src/colony/ordre.rs:109-126`) porte
+**Ce qui existe** : `crate::colony::WorkOrder` (`src/colony/ordre.rs:109-130`) porte
 `building`, `at`, `work`, `target_level`, `priority`, `state` — **pas** de nom de schéma ni
 de clé de traduction. La chaîne « main » vient du nom du schéma
 (`infrastructure/mineshafts/minermainshaft`, `MineNode.java:390-391`) passé à l'ordre
@@ -60,7 +61,7 @@ modification de `src/colony/`, hors de mon dossier.
 carrier travaille dans la hutte (`MinerLevelManagementModuleView.java:86-96`).
 
 **Ce qui existe** : `crate::ui::screen::Gate` a **une** variante,
-`Advancement(&'static str)` (`src/ui/screen.rs:76-81`), celle du builder. Rien pour une
+`Advancement(&'static str)` (`src/ui/screen.rs:88-92`), celle du builder. Rien pour une
 visibilité qui dépend d'une **autre** vue de module.
 
 **Ce que j'ai fait** : [`miner::visible`] est une fonction, pas un `Gate`, et la doc de
@@ -73,7 +74,7 @@ place juste.
 d'affichage, les neuf entrées, l'outil, le bloc intermédiaire, `getRecipeSource()` et
 `getRecipeType()`.
 
-**Ce qui existe** : `crate::crafting::CrafterRecipe` (`src/crafting/crafter.rs:131-168`)
+**Ce qui existe** : `crate::crafting::CrafterRecipe` (`src/crafting/crafter.rs:142-179`)
 pour un fichier de `crafterrecipes/` — inputs, `result`, `count`, `tool`, `intermediate`,
 `alternate_output` — et rien pour une recette **enseignée** (une recette de grille que le
 joueur donne à l'artisan, donc avec un `recipeSource` non nul et pas de fichier).
@@ -81,15 +82,17 @@ joueur donne à l'artisan, donc avec un `recipeSource` non nul et pas de fichier
 **Ce que j'ai fait** : [`recipes::Row`] est la ligne d'affichage, et
 [`recipes::Row::from_crafter`] la remplit depuis un `CrafterRecipe` — l'autre moitié, la
 recette de grille, n'a pas de modèle et se remplit à la main. `getOutputDisplayStacks`
-appartient au **type** de recette : j'ai pris `result` + `alternate_output`, ce qui est la
-lecture la plus proche, et la doc le dit.
+appartient au **type** de recette : [`recipes::output_stacks`] lit
+`CrafterRecipe::storage_type` et rend la liste du type — principale puis secondaires pour
+`classic`, principale puis alternatives pour `multi_output` —, ce qui est exactement ce que
+Java donne aux deux (`ClassicRecipe.java:30-41`, `MultiOutputRecipe.java:29-40`).
 
 ## 6. Le citoyen n'a pas de bâtiment de travail
 
 **Ce que je voulais faire** : retrouver la tour d'un garde par
 `citizen.getWorkBuilding()` (`WindowMineGuardModule.java:57`, `:156`).
 
-**Ce qui existe** : `crate::colony::Citizen { id, name }` (`src/colony/colonie.rs:61-64`).
+**Ce qui existe** : `crate::colony::Citizen { id, name }` (`src/colony/colonie.rs:114-117`).
 Aucune affectation.
 
 **Ce que j'ai fait** : [`guards::Guards`] reçoit les tours avec leurs gardes déjà dedans, et
@@ -104,20 +107,31 @@ une ligne porte l'index de sa tour. C'est la même information, lue d'un autre c
 (`crates/horizon-mod-vocab/src/client/widgets.rs:300-322`) n'a que `add_button` et
 `add_text_field` — `src/ui/MANQUANT.md` §1 le dit en détail, et ce module ne le répète pas.
 
-**Ce que ce module ajoute au constat** : trois comportements de Java reposent sur la
+**Ce que ce module ajoute au constat** : **cinq** comportements de Java reposent sur la
 **réutilisation** des panneaux de ligne, et un widget qui détruit puis recrée ses lignes ne
 les reproduira pas — il les *corrigera* :
 
 - la priorité d'une tâche qui n'est pas un livreur garde le nombre de la ligne précédente
   (`WindowHutRequestTaskModule.java:109-113`) ;
+- l'infobulle du demandeur n'est posée que dans la branche « il y a un parent »
+  (`:84-91`) : la branche sans parent (`:80-83`) écrit le texte et laisse le `hoverPane`
+  précédent, si bien qu'une ligne simple qui suit une ligne parente garde son ancienne
+  infobulle ;
 - le nom d'un garde non chargé garde le nom de la ligne précédente
   (`WindowMineGuardModule.java:185-189`) ;
-- le libellé d'un bouton de garde n'est écrit que dans deux branches sur trois
-  (`:161-182`).
+- l'état `enabled` d'un bouton de garde « désassigner » n'est **pas** réécrit : la branche
+  `:174-177` n'écrit que le libellé, là où `:165-172` et `:181` appellent `setEnabled` — un
+  bouton qui suit une ligne grisée reste donc grisé (`guards::ButtonState::writes_enabled`
+  le dit) ;
+- l'emplacement `res6` d'une recette à **quatre** entrées n'est jamais écrit : la boucle de
+  nettoyage de `WindowListRecipes.java:256` va de `i = 6` à `8`, donc elle vide `res7`,
+  `res8`, `res9` et laisse `res6` avec l'icône de la ligne précédente
+  (`recipes::Cell::Unwritten`).
 
-C'est pourquoi [`tasks::Row::priority`] est un `Option` et
-[`guards::Row::name`] aussi : le rendu doit **vider** ces panneaux, et le port le dit au
-lieu de laisser un widget les remplir comme Java.
+C'est pourquoi [`tasks::Row::priority`] est un `Option`, [`tasks::Row::requester_tip`]
+aussi, [`guards::Row::name`] aussi, et [`recipes::Cell`] a trois états : le rendu doit
+**vider** ces panneaux, et le port le dit au lieu de laisser un widget les remplir comme
+Java.
 
 ## 8. Un envoi, et de quoi remplir six messages
 

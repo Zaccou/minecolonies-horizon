@@ -133,9 +133,11 @@ impl Kind {
 
     /// Whether the game matches this kind against a crafting grid.
     ///
-    /// `composting` is `false` and that is its point: it has no `result` field at
-    /// all (`CompostRecipe.java:28-45` builds a fixed `compost` × 6), because a
-    /// barrel ferments over time rather than matching a grid.
+    /// `composting` is `false` and that is its point: the **file** has no `result`
+    /// field at all, because the constructor builds a fixed `compost` × 6
+    /// (`CompostRecipe.java:31`, `:44`), and the class matches nothing: `matches`
+    /// returns `false` outright (`:79-83`) because a barrel ferments over time
+    /// rather than matching a grid.
     /// `zero_waste` is `true` — it extends `ShapelessRecipe`
     /// (`ZeroWasteRecipe.java:38`).
     pub fn craftable(self) -> bool {
@@ -448,13 +450,13 @@ const REMOVE_FIELDS: &[Field] = &[
     Field {
         name: "recipe-id-to-remove",
         kind: FieldKind::Id,
-        // Java reads it with a default of "" and then builds a
-        // `ResourceLocation` from it, which throws
-        // (`CrafterRecipeListener.java:60-61`); the catch there is for
-        // `JsonParseException` only, so a `remove` file without this field aborts
-        // the whole load. Effectively required, and the port says so.
+        // The key is `RECIPE_ID_TO_REMOVE_PROP` (`CustomRecipe.java:77`), read at
+        // `CrafterRecipeListener.java:60` with a default of "" and then handed to
+        // `new ResourceLocation`, which throws. The catch there is for
+        // `JsonParseException` only (`:65`), so a `remove` file without this field
+        // aborts the whole load. Effectively required, and the port says so.
         default: Fallback::Required,
-        source: "CustomRecipe.java:59-61",
+        source: "CrafterRecipeListener.java:60",
     },
 ];
 
@@ -499,9 +501,10 @@ impl StorageType {
     /// Whether the output display shows the secondary outputs too.
     ///
     /// `ClassicRecipe` shows the primary output *and* every secondary output
-    /// (`ClassicRecipe.java:30-41`); `MultiOutputRecipe` shows the primary and
+    /// (`ClassicRecipe.java:29-41`); `MultiOutputRecipe` shows the primary and
     /// the alternates, and never the secondary ones
-    /// (`MultiOutputRecipe.java:78-89`).
+    /// (`MultiOutputRecipe.java:28-40`, which adds the primary and
+    /// `getAlternateOutputs()` and nothing else).
     pub fn shows_secondary(self) -> bool {
         matches!(self, Self::Classic)
     }
@@ -509,7 +512,7 @@ impl StorageType {
     pub fn source(self) -> &'static str {
         match self {
             Self::Classic => "ClassicRecipe.java:14-48",
-            Self::MultiOutput => "MultiOutputRecipe.java:11-46",
+            Self::MultiOutput => "MultiOutputRecipe.java:11-47",
         }
     }
 }
@@ -555,18 +558,33 @@ impl Teaching {
     }
 
     /// Where the recipes it teaches come from.
+    ///
+    /// Each line is the **whole** filter Java applies, not the first half of it:
+    /// a crafting recipe is "small" if it fits 2×2 (`ModCraftingTypesInitializer.java:25-26`)
+    /// and "large" if it fits 3×3 **and does not fit 2×2** (`:28-30`) — the second
+    /// clause is what keeps a 2×2 recipe out of the large crafting hut, so it is
+    /// part of the rule and not a detail.
     pub fn source(self) -> &'static str {
         match self {
             Self::SmallCrafting => {
-                "RecipeCraftingType over minecraft:crafting, grid 2 (ModCraftingTypesInitializer)"
+                "RecipeCraftingType over minecraft:crafting, canCraftInDimensions(2, 2) \
+                 (ModCraftingTypesInitializer.java:25-26)"
             }
             Self::LargeCrafting => {
-                "RecipeCraftingType over minecraft:crafting, grid 3 (ModCraftingTypesInitializer)"
+                "RecipeCraftingType over minecraft:crafting, canCraftInDimensions(3, 3) && \
+                 !canCraftInDimensions(2, 2) (ModCraftingTypesInitializer.java:28-30)"
             }
-            Self::Smelting => "RecipeCraftingType over minecraft:smelting (:4-6)",
-            Self::Brewing => "BrewingCraftingType.java:34-60 over Forge's brewing registry",
+            Self::Smelting => {
+                "RecipeCraftingType over minecraft:smelting, no filter \
+                 (ModCraftingTypesInitializer.java:32-33)"
+            }
+            Self::Brewing => {
+                "BrewingCraftingType.java:32-70, the loop over \
+                 BrewingRecipeRegistry.getRecipes() at :39, three of each (:56-58)"
+            }
             Self::ArchitectsCutter => {
-                "ArchitectsCutterCraftingType.java:28-31, domum's architects_cutter recipes"
+                "ArchitectsCutterCraftingType.java:29-32, domum's architects_cutter recipes \
+                 read at :39"
             }
         }
     }
@@ -790,8 +808,37 @@ mod tests {
                 "{} teaches recipes, it is not one",
                 teaching.id()
             );
+            // Every teaching source must name a file and a line: a citation that
+            // reads "(:4-6)" cannot be checked against the Java, and one that
+            // stops at the grid size hides the half of the filter that matters.
+            assert!(
+                teaching.source().contains(".java:"),
+                "{} cites no file:line",
+                teaching.id()
+            );
         }
         // The cutter is the one id outside this mod's namespace.
         assert!(Teaching::ArchitectsCutter.id().starts_with("domum_ornamentum:"));
+        // The large crafting hut is "fits 3x3 **and not** 2x2"
+        // (ModCraftingTypesInitializer.java:28-30); the exclusion is half the rule.
+        assert!(
+            Teaching::LargeCrafting.source().contains("!canCraftInDimensions(2, 2)"),
+            "a 2x2 recipe belongs to the small hut only"
+        );
+    }
+
+    #[test]
+    fn every_field_of_every_kind_cites_a_java_file_and_a_line() {
+        for kind in Kind::ALL {
+            for field in kind.fields() {
+                assert!(
+                    field.source.contains(".java:"),
+                    "{} field {} cites {:?}, which names no file:line",
+                    kind.type_name(),
+                    field.name,
+                    field.source
+                );
+            }
+        }
     }
 }

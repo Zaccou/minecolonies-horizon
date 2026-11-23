@@ -193,6 +193,12 @@ pub fn crush(scene: &mut Scene, from: WorkState) -> Decision {
 
     // `:126` — `checkForItems(currentRecipeStorage)`.
     let check = crafter::check_for_items(&scene.crafting_facts());
+    // `AbstractEntityAICrafting.java:494` — `needsCurrently` est écrit **par**
+    // `checkForItems`, donc aussi pour cet appelant-là. Sans cette ligne, la réponse
+    // `GATHERING_REQUIRED_MATERIALS` de `:169` arriverait sans rien à ramasser.
+    if let Some(need) = state::need_for(&check) {
+        scene.memory.needed = Some(need);
+    }
     // `:127` — le seuil, sur la compétence **secondaire**.
     let threshold = progress_threshold(scene.job.skills().secondary, MAX_LEVEL);
 
@@ -276,8 +282,10 @@ pub fn craft(scene: &mut Scene, from: WorkState) -> Decision {
     // `:213` — `currentRequest = job.getCurrentTask()`.
     scene.memory.request_open = scene.craft.current_task;
 
-    // `:215-221`
-    if scene.memory.request_cancelled {
+    // `:215-221` — `currentRequest != null && (CANCELLED || FAILED)`. Le
+    // `!= null` compte : `:213` vient d'écrire `job.getCurrentTask()`, qui peut être
+    // nul, et une requête absente ne s'annule pas.
+    if scene.memory.request_open && scene.memory.request_cancelled {
         scene.memory.request_open = false;
         scene.memory.recipe = None;
         scene.memory.actions_done = scene.memory.actions_done.saturating_add(1);
@@ -549,6 +557,32 @@ mod tests {
             ":157, :162-164"
         );
         assert_eq!(scene.memory.recipe, Some(recipe()), ":156");
+    }
+
+    /// `:169` — `return check` : quand `crush` rend `GATHERING_REQUIRED_MATERIALS`, la
+    /// demande a été écrite **par `checkForItems`** (`AbstractEntityAICrafting.java:494`),
+    /// pas par l'état qui la rend ; sans elle, le citoyen part au coffre sans savoir quoi
+    /// prendre.
+    #[test]
+    fn a_crush_that_needs_items_says_which_ones() {
+        let mut scene = crushing();
+        // Rien dans l'inventaire, quatre dans le bâtiment : `:489-495`.
+        scene.craft.inputs = vec![Input::item(1, 4, 0)];
+        scene.memory.progress = 49;
+        let decision = crush(&mut scene, WorkState::base(CraftState::Craft));
+        assert_eq!(
+            decision.next,
+            Some(WorkState::base(CraftState::GatheringRequiredMaterials)),
+            ":169 — `return check`"
+        );
+        assert_eq!(
+            scene.memory.needed,
+            Some(Need {
+                item: NeedItem::Input(0),
+                count: 8, // `:486` — `amount × max(maxCraftingCount, 1)`
+            }),
+            ":494 — `needsCurrently = new Tuple<>(predicate, remaining)`"
+        );
     }
 
     /// `:158-161` : le `requestQty <= 0` de Java est **inatteignable** tel quel — `:121`

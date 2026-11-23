@@ -74,7 +74,7 @@ use crate::ai::state::{Action, Fired, Machine, Transition, WorkerState};
 use crate::ai::worker::JobProfile;
 
 pub use facts::{
-    AdventureToken, Bee, BeekeeperFacts, BeekeeperMemory, CraftCheck, CraftedResult,
+    AdventureToken, Bee, BeekeeperFacts, BeekeeperMemory, CraftCheck, CraftedResult, CrafterState,
     HarvestType, Hive, NetherFacts, NetherMemory, NetherRecipe, ProcessedItem, SwordDamage,
     WorkBlock, WorkBlocks, WorkJob, WorkMemory, WorkScene,
 };
@@ -88,6 +88,17 @@ pub const TICKS_SECOND: u32 = 20;
 /// `AbstractEntityAIBasic.STANDARD_DELAY` (`:100`), the rate the crafting parent
 /// registers `START_WORKING → decide` at (`AbstractEntityAICrafting.java:166`).
 pub const STANDARD_DELAY: u32 = crate::ai::worker::STANDARD_DELAY;
+
+/// `EntityNavigationUtils.BUILDING_REACH_DIST` (`core/entity/pathfinding/navigation/
+/// EntityNavigationUtils.java:20`): how close to its hut a citizen counts as arrived.
+///
+/// **Four, not seven.** `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`)
+/// delegates to `EntityNavigationUtils.walkToBuilding` (`:115-124`), which passes
+/// `BUILDING_REACH_DIST`; the seven of `WOKR_IN_BUILDING_DIST` is the *work position*
+/// range `walkToWorkPos` uses (`:800-808`), a different rule. Arrival is
+/// `BlockPosUtil.dist(pos, target) <= reach` (`:72`), i.e. inclusive — and on integer
+/// block positions `dist <= 4` is exactly `dist_sqr <= 16`.
+pub const BUILDING_REACH_DIST: i32 = 4;
 
 /// The three trades this slice names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -172,6 +183,22 @@ impl WorkTrade {
             WorkTrade::Beekeeper => "EntityAIWorkBeekeeper.java:109",
             // `crate::ai::composter::register` carries it (`EntityAIWorkComposter.java:97`).
             WorkTrade::Composter => "EntityAIWorkComposter.java:97",
+        }
+    }
+
+    /// The tick rate of that line, which the three Java classes do **not** share.
+    ///
+    /// `AbstractEntityAICrafting` registers `IDLE → START_WORKING` at `TICKS_SECOND`
+    /// (`:164`, 20 ticks) and its `IDLE → idle` at the same rate (`:165`);
+    /// `EntityAIWorkBeekeeper` registers it at `1` (`:109`, a constant supplier);
+    /// `EntityAIWorkComposter` at `1` too (`:97`). A nether miner therefore needs four
+    /// AI ticks (`ENTITY_AI_TICKRATE` = 5) before it looks at the hand-over again, the
+    /// two others one.
+    pub fn entry_rate(self) -> u32 {
+        match self {
+            WorkTrade::Nether => TICKS_SECOND, // AbstractEntityAICrafting.java:164
+            WorkTrade::Beekeeper => 1,         // EntityAIWorkBeekeeper.java:109
+            WorkTrade::Composter => 1,         // EntityAIWorkComposter.java:97
         }
     }
 
@@ -277,30 +304,39 @@ pub fn register_handover(machine: &mut Machine<WorkState, WorkScene>, trade: Wor
     // `IDLE` leaves for the trade's entry: every concrete AI registers this line
     // itself, which is why the base class is abstract
     // (`AbstractEntityAIBasic.java:204-260`).
+    //
+    // The rate is the trade's (`EntityAIWorkBeekeeper.java:109` at 1,
+    // `AbstractEntityAICrafting.java:164` at 20). Java's crafting line also carries the
+    // condition `hasWorkToDo()` (`EntityAIWorkNether.java:147-150`); its first half is
+    // `src/crafting`'s and the port cannot ask it, so the hand-over here is
+    // unconditional — `MANQUANT.md` §4 says so.
     machine.add(Transition::goto(
         WorkState::Base(Idle),
         trade.entry(),
         "idleToEntry",
         trade.entry_java(),
-        1,
+        trade.entry_rate(),
     ));
     // `dumpInventory` ends in `IDLE` (or `PAUSED`) — `afterDump`
-    // (`AbstractEntityAIBasic.java:1213-1222`).
+    // (`AbstractEntityAIBasic.java:1213-1222`). The destination is that method's; the
+    // **rate** is the target's, `new AITarget(INVENTORY_FULL, this::dumpInventory, 20)`
+    // (`:226`) — twenty ticks, not `STANDARD_DELAY`.
     machine.add(Transition::goto(
         WorkState::Base(InventoryFull),
         WorkState::Base(Idle),
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:226",
+        TICKS_SECOND,
     ));
-    // `getNeededItem` answers `IDLE` once the stack is in the inventory
-    // (`AbstractEntityAIBasic.java:242`).
+    // `getNeededItem` answers `IDLE` once the stack is in the inventory, on
+    // `new AITarget(GATHERING_REQUIRED_MATERIALS, this::getNeededItem, TICKS_SECOND)`
+    // (`:242`): the rate is `TICKS_SECOND` = 20, not `STANDARD_DELAY` = 5.
     machine.add(Transition::goto(
         WorkState::Base(GatheringRequiredMaterials),
         WorkState::Base(Idle),
         "getNeededItem",
         "AbstractEntityAIBasic.java:242",
-        STANDARD_DELAY,
+        TICKS_SECOND,
     ));
     // The nether miner reaches `INVENTORY_FULL` from two of its own actions
     // (`EntityAIWorkNether.java:294`, `:321`, `:651`, `:712`); `IDLE` is what the base
@@ -531,16 +567,29 @@ impl WorkerAi {
 }
 
 /// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`): the citizen is within
-/// `WOKR_IN_BUILDING_DIST` of its hut.
+/// `BUILDING_REACH_DIST` of its hut, inclusive, as `EntityNavigationUtils
+/// .walkCloseToXNearY` decides it (`:72`).
 ///
 /// Written here rather than reused from `crate::ai_gather`, which restates the same
 /// rule: a module that must keep compiling while another agent edits its folder reads
 /// only `crate::ai`, whose constant is the shared part.
+///
+/// **It is four blocks, not the seven of `WOKR_IN_BUILDING_DIST`.** `crate::ai::worker`
+/// uses the seven for its own `walkToBuilding`-shaped checks (`worker.rs:1116`,
+/// `:1217`); `walkToBuilding` itself passes `BUILDING_REACH_DIST` (`:20`, `:123`), and
+/// that is the line this function follows.
 pub fn at_hut(facts: &WorldFacts) -> bool {
-    facts
-        .worker
-        .at
-        .is_living_at_site(facts.building.position, crate::ai::worker::WOKR_IN_BUILDING_DIST)
+    let reach = BUILDING_REACH_DIST as i64;
+    facts.worker.at.dist_sqr(facts.building.position) <= reach * reach
+}
+
+/// `walkToWorkPos(pos)` (`AbstractEntityAIBasic.java:800-808`): the citizen stands
+/// within `WOKR_IN_BUILDING_DIST` (7, `EntityNavigationUtils.java:25`) of the work
+/// position, **inclusive** (`:72`). The portal of the nether miner (`:343`, `:663`,
+/// `:697`) and the hive of the beekeeper (`:364`) are reached this way.
+pub fn at_work_pos(from: crate::ai::facts::Pos, target: crate::ai::facts::Pos) -> bool {
+    let reach = crate::ai::worker::WOKR_IN_BUILDING_DIST as i64;
+    from.dist_sqr(target) <= reach * reach
 }
 
 /// A one-shot delay, so a trade does not have to reach into `crate::ai::worker` for it:

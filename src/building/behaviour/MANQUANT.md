@@ -1,39 +1,24 @@
 # MANQUANT — ce que `src/building/behaviour` demande et que ce module ne peut pas fournir
 
-Écrit par l'agent qui a porté la pose, l'amélioration, la casse et la table des modules.
-Tout ce qui suit est un manque **mesuré**, pas une supposition : chaque entrée dit ce qui échoue
-aujourd'hui, où, et le changement exact qui le débloque.
+Écrit par l'agent qui a porté la pose, l'amélioration, la casse et la table des modules ;
+mis à jour par l'agent de l'audit de fidélité. Tout ce qui suit est un manque **mesuré**, pas une
+supposition : chaque entrée dit ce qui échoue aujourd'hui, où, et le changement exact qui le débloque.
 
-## 1. La déclaration du module — **bloquant**
+## 1. La déclaration du module — **résolu**
 
-`src/building/mod.rs` déclare `cost`, `instance`, `kind`, `nbt` et `requirements`, mais pas
-`behaviour` :
-
-```rust
-mod cost;
-mod instance;
-mod kind;
-mod nbt;
-mod requirements;
-// manque : pub mod behaviour;
-```
-
-Tant que cette ligne n'existe pas, `src/building/behaviour/` n'est **pas compilé** : les cinq
-fichiers et leurs 52 tests sont invisibles pour `cargo test`, et une erreur dedans ne serait pas
-signalée. L'agent de ce module n'a pas le droit d'écrire dans `src/building/mod.rs` (règle 1), donc
-la ligne est à ajouter par l'orchestrateur.
-
+`src/building/mod.rs` déclare désormais `pub mod behaviour;` (ligne 41) et réexporte les deux refus,
+les trois transitions et la table des modules. Le module est compilé et testé avec le reste du crate.
 Le module n'ajoute **aucune** dépendance et n'appelle **aucune** API du SDK : `mod_api` n'est pas
-même importé. Il ne se sert que de `crate::building` (`Standing`, `Building`, `Footprint`, `Kind`,
+même importé. Il se sert de `crate::building` (`Standing`, `Building`, `Footprint`, `Kind`,
 `Site`, `Rules`, `Refusal`), de `crate::colony` (`Colony`, `WorkType`), de `crate::founding`
-(`plan`, `Ground`, `Rules`, `Refusal`, `Placed`) et de `crate::jobs` (`Job`, `employ`, `EMPLOYMENTS`).
-Aucun type n'est inventé, et les deux seules choses que `src/building` ne savait pas faire et qui
-servent ici — `Standing::check_upgrade` et `Building::parent` — existaient déjà.
+(`plan`, `Ground`, `Rules`, `Refusal`, `Placed`), de `crate::jobs` (`Job`, `employ`, `EMPLOYMENTS`)
+et, depuis l'audit, de `crate::colony_buildings` (`ModuleKey`, `staff_pool`, `StaffPool`) pour ne pas
+écrire une deuxième fois la règle du pool d'embauche.
 
 ## 2. Ce que la casse ne peut pas rendre : l'inventaire plein
 
 `Refusal::InventoryFull` existe et n'est jamais levée. Java refuse le ramassage quand le joueur n'a
-pas de place (`AbstractBuilding.java:855-859`, `WARNING_BUILDING_PICKUP_PLAYER_INVENTORY_FULL`) ;
+pas de place (`AbstractBuilding.java:849-852`, `WARNING_BUILDING_PICKUP_PLAYER_INVENTORY_FULL`) ;
 le port a un `crate::inventory::Inventory`, mais pas le lien entre une `ItemName` et une place
 libre chez un joueur. `casse::pickup` refuse donc **seulement** la hutte imbriquée et laisse le
 plein à l'appelant.
@@ -42,22 +27,24 @@ plein à l'appelant.
 
 `Recalculated::Prestige` nomme l'étape, rien ne la fait : Java lit une note de coût sur le
 blueprint (`SchemAnalyzerUtil.analyzeSchematic(blueprint).costScore`,
-`AbstractBuilding.java:975-990`), c'est-à-dire une analyse de structure que `port-blueprint` sait
+`AbstractBuilding.java:979-991`), c'est-à-dire une analyse de structure que `port-blueprint` sait
 lire mais que `src/building` n'expose pas encore. Tant que ce n'est pas là, `Step` ne porte pas de
 champ prestige.
 
 ## 4. Le recensement des citoyens compte une tête par bâtiment
 
-Java somme `getAllAssignedCitizen().size()` module par module (`CitizenManager.java:133-140`) ;
+Java somme `getAllAssignedCitizen().size()` module par module (`CitizenManager.java:433-438`) ;
 `building::Building` ne tient **qu'un** travailleur pour tout le bâtiment (`instance.rs`, *one
 worker per building*). Conséquence mesurée : une école de niveau 3 avec un professeur et six
-élèves compte 1 tête ici et 7 là-bas, et une caserne de cinq modules de gardes compte 1 au lieu de
-5 × niveau. Ce n'est pas un bug du recensement, c'est la limite du modèle en dessous.
+élèves compte 1 tête ici et 7 là-bas, et une caserne de niveau 3 avec trois gardes compte 1 au lieu
+de 3 — le plafond d'une caserne est le **total du bâtiment**, pas cinq modules fois le niveau
+(`GuardBuildingModule.java:77-80`). Ce n'est pas un bug du recensement, c'est la limite du modèle
+en dessous.
 
 ## 5. Le mode d'embauche n'existe pas sur un bâtiment
 
 Le recensement Java traite une résidence `HiringMode.LOCKED` différemment des autres
-(`CitizenManager.java:145-148` : elle compte ses habitants *assignés*, pas sa capacité).
+(`CitizenManager.java:442-450` : elle compte ses habitants *assignés*, pas sa capacité).
 `network::buildings::HiringMode` existe, mais `building::Building` ne porte pas ce champ, donc
 `amelioration::census` compte toujours la capacité d'un `living`.
 
@@ -85,7 +72,7 @@ ou du blueprint.
 
 ## 9. Le chantier (construction tape) est du contenu absent
 
-`casse::Tape` calcule l'anneau à balayer (`ConstructionTapeHelper.java:66-110`) mais
+`casse::Tape` calcule l'anneau à balayer (`ConstructionTapeHelper.java:192-202`) mais
 `minecolonies:blockconstructiontape` fait partie des 143 items que `MANQUANTS.md` (racine) liste
 comme absents du port. Poser et retirer la bande est donc un appel au monde, pas une écriture de ce
 module.
@@ -99,3 +86,19 @@ nom d'**entrée** (`ModBuildings.BUILDER_ID`, donc `minecolonies:builder`) et qu
 `behaviour::pose` attendent le chemin d'entrée : un enregistrement au nom de bloc est refusé en
 `UnknownKind`. Ce n'est pas corrigé ici (le fichier n'est pas à moi) ; c'est signalé parce qu'un
 test de colonie qui passerait par `hut_of` échouerait pour cette raison.
+
+## 11. Ce qu'une embauche et un renvoi ne font pas
+
+`Building::hire` et `Building::fire` ne touchent qu'un identifiant. Java fait deux chaînes :
+
+- **embaucher** — `assignCitizen` refuse si le citoyen est déjà là, si le module est plein ou s'il
+  est nul, puis crée le métier s'il n'en a pas, demande `job.assignTo(module)` et ajoute au module
+  (`WorkerBuildingModule.java:98-118`, `AbstractAssignedCitizenModule.java:54-73`) ;
+- **renvoyer** — `removeCitizen` retire de la liste, appelle `onRemoval`, qui annule le métier
+  (`WorkerBuildingModule.java:217-226`) et libère le lit pour un travailleur qui dort sur place
+  (`WorkAtHomeBuildingModule.java:78-81`).
+
+Le port n'a ni citoyen, ni métier, ni lit : `hire` dit seulement *cette hutte est libre et
+construite*, `fire` rend l'identifiant. L'appelant doit faire le reste — c'est le prix du modèle
+« un enregistrement, pas une entité ». Le refus nommé, lui, est fidèle : `Occupied` recouvre le
+« déjà assigné » et le « plein » de Java, qui sont le même cas tant qu'une hutte n'a qu'un siège.

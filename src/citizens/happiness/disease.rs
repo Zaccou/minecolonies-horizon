@@ -24,7 +24,7 @@
 //! | catching it from poisoned food | `setDisease(...)` on any poisonous item | `EntityCitizen.java:499` |
 //! | cured by a doctor | 30 progress ticks, then `cure()` | `EntityAIWorkHealer.java:63`, `:434` |
 //! | cured in bed | the cure items, then `cure()` | `EntityAISickTask.java:278-303` |
-//! | cured by sheer time | 1 in 7 200 per 20-tick check while waiting in bed | `:333` |
+//! | cured by sheer time | 1 in 7 200 per 20-tick check while waiting in bed | `EntityAISickTask.java:334` |
 //! | cured by a golden apple | 1 in 3, then `cure()` | `EntityCitizen.java:479-482` |
 //!
 //! **Nothing here draws a random number.** `needs.rs` already made that choice for
@@ -33,7 +33,8 @@
 //! and this module only applies the comparisons Java writes around them.
 //!
 //! **What is not here.** The item stacks behind a cure ([`Cure`] holds the registry
-//! name, not a stack), the hospital bed's bookkeeping (`registerPatient`, `:296`),
+//! name, not a stack), the hospital bed's bookkeeping (`registerPatient`,
+//! `EntityAISickTask.java:298`),
 //! the statistics counter (`CITIZENS_HEALED`, `:253`) and the NBT codec
 //! (`:187-213`). Each needs the game; none of them changes a rule above.
 
@@ -65,7 +66,7 @@ pub const VACCINE_MODIFIER: i32 = 10;
 pub const CONTAGION_IN: i32 = 100;
 
 /// The bedridden self-cure: `nextInt(60 · 60 · 2) < 1` per check
-/// (`EntityAISickTask.java:333`), checked every 20 ticks (`:128`), so one chance
+/// (`EntityAISickTask.java:334`), checked every 20 ticks (`:128`), so one chance
 /// in 7 200 every 20 ticks — about once every two hours of lying there.
 pub const SELF_CURE_IN: i32 = 60 * 60 * 2;
 
@@ -424,7 +425,7 @@ impl Sickness {
     }
 
     /// The bedridden citizen's own cure: `nextInt(SELF_CURE_IN) < 1`
-    /// (`EntityAISickTask.java:333`), checked every 20 ticks (`:128`).
+    /// (`EntityAISickTask.java:334`), checked every 20 ticks (`:128`).
     ///
     /// `roll` is the caller's draw in `0..SELF_CURE_IN`; the function only
     /// applies Java's comparison, so a test can drive both ends of it.
@@ -1104,7 +1105,7 @@ mod tests {
         assert!(Sickness::self_cures(0));
         assert!(!Sickness::self_cures(1));
         assert!(!Sickness::self_cures(SELF_CURE_IN - 1));
-        assert_eq!(SELF_CURE_IN, 7_200, "60 · 60 · 2 at EntityAISickTask.java:333");
+        assert_eq!(SELF_CURE_IN, 7_200, "60 · 60 · 2 at EntityAISickTask.java:334");
         // The doctor's: thirty points of progress, and the thirtieth lands it.
         assert!(!Sickness::doctor_cures(HEALER_TICKS - 1));
         assert!(Sickness::doctor_cures(HEALER_TICKS));

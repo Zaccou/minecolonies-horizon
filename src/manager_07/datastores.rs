@@ -1,11 +1,14 @@
-//! The nine data stores of the request system: what they are keyed by, what a
-//! read tolerates, and the two places the id is written.
+//! The container of the request system's data stores: what they are keyed by, what
+//! a read tolerates, and the two places the id is written.
 //!
 //! Java reference: `core/colony/requestsystem/data/StandardDataStoreManager.java`
-//! (173 lines) — the container, not the six stores it holds
-//! (`api/colony/requestsystem/data/`). Each store is itself a keyed map behind an
-//! id (`IDataStore.java:9-20`), and this file owns the map of maps: **a token, a
-//! store, and the four operations Java offers.**
+//! (173 lines) — the container, not the stores it files.
+//! `api/colony/requestsystem/data/` defines **eight** store interfaces and
+//! `StandardRequestManager.setup` registers **five** of them (`:129-133`); the other
+//! three belong to a building, a crafter job and a deliveryman job. Each store is
+//! itself a keyed map behind an id (`IDataStore.java:9-20`), and this file owns the
+//! map of maps: **a token, a store, and the four operations of `IDataStoreManager`**
+//! (`get` twice, `remove`, `removeAll`, `:40-69`).
 //!
 //! **`get` creates, and that is the whole lazy rule.** `get(id, factory)` answers
 //! the store filed under `id`, and when there is none it builds one, **sets its
@@ -18,8 +21,20 @@
 //!
 //! **A save holds the token twice.** Each entry is `{Token, Value}` (`:101-108`)
 //! and the `Value` is the store's own serialization, which writes its `Token`
-//! again (`StandardRequestIdentitiesDataStore.java:101`). [`Book::write`] writes
+//! again (`StandardRequestIdentitiesDataStore.java:103`). [`Book::write`] writes
 //! both from the one field, so the two cannot drift in a file this port produces.
+//!
+//! **Java's factory controller wraps every value, and this port writes it bare.**
+//! `serialize(CompoundTag)` puts what a factory returned inside
+//! `{NType: <short>, Data: {...}}` (`StandardFactoryController.java:267-268`) and
+//! `deserialize` hands the factory **only the `Data` half** (`:305`, legacy `Type`
+//! branch `:291`). So in a file Java wrote, the entry's `Token`, the store's own
+//! `Token` and the store's fields are all the inside of that envelope.
+//! [`payload`] reads both shapes, which is what makes a Java save readable at all —
+//! without it every token reads as the zero token and the whole system collapses
+//! into one store. [`Book::write`] still produces the bare shape, and that is a gap
+//! with a name: a Java server cannot read it back, because `NType` is a per-factory
+//! id from a registry this crate does not carry (`MANQUANT.md` §11).
 //!
 //! **A read is tolerant, entry by entry.** Java wraps each entry in a
 //! `try`/`catch` and logs what it could not take (`:122-131`): one broken store
@@ -39,11 +54,12 @@
 //! goes on reading a stream that is now out of step — Java answers a book of
 //! garbage rather than an error. There is nothing to port: this crate has no
 //! packet buffer, and the stores' contents cross the wire as opaque bytes
-//! (`src/network/building_modules.rs:592`). `MANQUANT.md` §3 says what a reader
+//! (`src/network/building_modules.rs:592`). `MANQUANT.md` §4 says what a reader
 //! would need to refuse instead.
 //!
 //! **One limit of the port's model, said here rather than hidden.** Java's token
-//! is a `UUID` made of two `i64`s (`api/colony/requestsystem/token/AbstractTokenFactory.java:26-27`).
+//! is a `UUID` made of two `i64`s
+//! (`api/colony/requestsystem/token/AbstractTokenFactory.java:18-19`, `:59-60`).
 //! This port keys everything by the `i32` the rest of `crate::requests` uses
 //! (`src/requests/request.rs:9`), and writes the pair as `{Id_MSB: 0, Id_LSB: n}`.
 //! A token a real Java server wrote — any UUID whose top half is not zero — is
@@ -65,10 +81,16 @@ pub const TAG_LIST: &str = "List";
 pub const TAG_TOKEN: &str = "Token";
 /// `NbtTagConstants.TAG_VALUE` (`:330`).
 pub const TAG_VALUE: &str = "Value";
-/// `AbstractTokenFactory.NBT_MSB` (`:26`).
+/// `AbstractTokenFactory.NBT_MSB` (`:18`).
 pub const NBT_MSB: &str = "Id_MSB";
-/// `AbstractTokenFactory.NBT_LSB` (`:27`).
+/// `AbstractTokenFactory.NBT_LSB` (`:19`).
 pub const NBT_LSB: &str = "Id_LSB";
+/// `StandardFactoryController.NBT_TYPE` (`:29`), the legacy discriminator.
+pub const WRAPPER_LEGACY: &str = "Type";
+/// `StandardFactoryController.NBT_DATA` (`:30`).
+pub const WRAPPER_DATA: &str = "Data";
+/// `StandardFactoryController.NEW_NBT_TYPE` (`:31`), what `serialize` writes now.
+pub const WRAPPER_TYPE: &str = "NType";
 
 /// One store: its id, and everything it wants saved.
 ///
@@ -116,6 +138,13 @@ pub enum SkipReason {
     /// `controller.deserialize` throws on the empty compound and the `catch`
     /// drops the entry.
     NoValue,
+    /// No usable `Token`: an absent key, or one that is not a compound. Java's
+    /// `getCompound(TAG_TOKEN)` answers an **empty** compound for both, and
+    /// `controller.deserialize(empty)` finds neither `NType` nor `Type` and throws
+    /// (`StandardFactoryController.java:291-300`) — the `catch` at `:128-131` drops
+    /// the entry. Filed under the zero token before this was checked: Java does not
+    /// do that, it loses the store.
+    NoToken,
     /// A token this port cannot express: a UUID whose top half is not zero, or a
     /// bottom half outside `i32`. Java keeps it; the port cannot, and says so
     /// instead of truncating it into another token.
@@ -127,6 +156,7 @@ impl SkipReason {
         match self {
             Self::NotACompound => "datastores.skip.not_a_compound",
             Self::NoValue => "datastores.skip.no_value",
+            Self::NoToken => "datastores.skip.no_token",
             Self::NotExpressible { .. } => "datastores.skip.not_expressible",
         }
     }
@@ -134,12 +164,8 @@ impl SkipReason {
 
 /// A repair: the entry was kept, with something Java would have kept differently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: two Java defaults and the one inconsistency the port can see
+// exhaustive: the two inconsistencies the port can see
 pub enum Mend {
-    /// No `Token` on the entry, or a `Token` that is not a compound: Java's
-    /// `getCompound` answers an empty one and `getLong` answers `0`, so the store
-    /// files itself under the zero token (`:124`).
-    DefaultToken { index: usize },
     /// Two entries under one token: Java's `storeMap.put` keeps the last
     /// (`:126`), which the port does too, and says so.
     Duplicate { token: Token },
@@ -152,7 +178,6 @@ pub enum Mend {
 impl Mend {
     pub fn name(self) -> &'static str {
         match self {
-            Self::DefaultToken { .. } => "datastores.mend.default_token",
             Self::Duplicate { .. } => "datastores.mend.duplicate_token",
             Self::InnerIdMismatch { .. } => "datastores.mend.inner_token",
         }
@@ -226,7 +251,12 @@ impl Book {
     ///
     /// The `Value` repeats the token, because Java's `Value` is the store's own
     /// serialization and that serialization starts with its `Token`
-    /// (`StandardRequestIdentitiesDataStore.java:101`).
+    /// (`StandardRequestIdentitiesDataStore.java:103`).
+    ///
+    /// **This port writes the two compounds bare**, where Java's controller puts
+    /// each inside `{NType, Data}`: see the module note and `MANQUANT.md` §11. A
+    /// file written here is therefore readable here and refused by a Java server,
+    /// and [`payload`] is what lets the other direction work.
     pub fn write(&self) -> Compound {
         let entries: Vec<Compound> = self
             .stores
@@ -256,26 +286,40 @@ impl Book {
                 loaded.skipped.push(Skip { index, reason: SkipReason::NotACompound });
                 continue;
             };
-            let Some(value) = nbt::compound(entry, TAG_VALUE) else {
+            // `:125` — the factory is handed `compound.getCompound(NBT_DATA)`
+            // (`StandardFactoryController.java:305`), i.e. the inside of the
+            // envelope; an absent or non-compound `Value` is an empty compound and
+            // the controller refuses it, so both are the same loss.
+            let Some(value) = entry.get(&TAG_VALUE.into()).and_then(payload) else {
                 loaded.skipped.push(Skip { index, reason: SkipReason::NoValue });
                 continue;
             };
-            let token = match entry.get(&TAG_TOKEN.into()) {
-                Some(tag) => match token_of(tag) {
+            // `:124` — same extractor, same refusal: no `Token`, or one that is not
+            // a compound, is an empty compound the controller throws on.
+            let token = match entry.get(&TAG_TOKEN.into()).and_then(payload) {
+                Some(inner) => match token_from(inner) {
                     Ok(token) => token,
-                    Err((msb, lsb)) => {
+                    Err(TokenRefusal::NotExpressible { msb, lsb }) => {
                         loaded
                             .skipped
                             .push(Skip { index, reason: SkipReason::NotExpressible { msb, lsb } });
                         continue;
                     }
+                    Err(TokenRefusal::NotAToken) => {
+                        loaded.skipped.push(Skip { index, reason: SkipReason::NoToken });
+                        continue;
+                    }
                 },
                 None => {
-                    loaded.mends.push(Mend::DefaultToken { index });
-                    0
+                    loaded.skipped.push(Skip { index, reason: SkipReason::NoToken });
+                    continue;
                 }
             };
-            if let Some(inner) = value.get(&TAG_TOKEN.into()).and_then(|tag| token_of(tag).ok()) {
+            if let Some(inner) = value
+                .get(&TAG_TOKEN.into())
+                .and_then(payload)
+                .and_then(|tag| token_from(tag).ok())
+            {
                 if inner != token {
                     loaded.mends.push(Mend::InnerIdMismatch { key: token, inner });
                 }
@@ -290,25 +334,66 @@ impl Book {
     }
 }
 
-/// The token a tag holds, in Java's two halves (`AbstractTokenFactory.java:44-73`),
-/// or the pair this port cannot express. Shared with `recipes`, which saves the
-/// same token shape.
-pub(super) fn token_of(tag: &Tag) -> Result<Token, (i64, i64)> {
-    // `getCompound` answers an empty compound for a key that is absent or holds
-    // something else, and `getLong` then answers 0 (`:66-67`).
-    let empty = Compound::new();
-    let inner = match tag {
-        Tag::Compound(inner) => inner,
-        _ => &empty,
+/// The value a factory saved, out of the envelope Java's controller puts around it.
+///
+/// `StandardFactoryController.serialize(CompoundTag)` writes
+/// `{NType: <short>, Data: <what the factory returned>}` (`:267-268`) and
+/// `deserialize` gives the factory **only** `compound.getCompound(NBT_DATA)`
+/// (`:305`); the older `Type` discriminator goes through the same path
+/// (`:291`). So a compound carrying one of those two keys **and** a `Data` compound
+/// is an envelope, and its payload is the inside of `Data`. Anything else — the bare
+/// shape this port writes — is its own payload.
+///
+/// Returns `None` for a tag that is not a compound at all: `getCompound` answers an
+/// empty compound for a key that holds something else, and every caller here
+/// treats that as a loss, not as a value.
+pub(super) fn payload(tag: &Tag) -> Option<&Compound> {
+    let Tag::Compound(outer) = tag else {
+        return None;
     };
+    let wrapped = outer.contains_key(&WRAPPER_TYPE.into())
+        || outer.contains_key(&WRAPPER_LEGACY.into());
+    if wrapped {
+        if let Some(Tag::Compound(data)) = outer.get(&WRAPPER_DATA.into()) {
+            return Some(data);
+        }
+    }
+    Some(outer)
+}
+
+/// Why a compound is not a token this port can hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TokenRefusal {
+    /// Neither `Id_MSB` nor `Id_LSB`: `AbstractTokenFactory.deserialize` would
+    /// answer the all-zero UUID, but the controller never gets that far — a
+    /// compound with no `NType` and no `Type` is refused before the factory is
+    /// picked (`StandardFactoryController.java:291-300`), so Java loses the entry
+    /// rather than filing it under token zero.
+    NotAToken,
+    /// Two halves that name a UUID this port's `i32` key cannot carry.
+    NotExpressible { msb: i64, lsb: i64 },
+}
+
+/// The token a compound names, in Java's two halves — `getLong(NBT_MSB)` and
+/// `getLong(NBT_LSB)` (`AbstractTokenFactory.java:59-60`); each answers `0` for a
+/// key that is absent or holds something else, which is what `CompoundTag.getLong`
+/// does, so a half that is present but unreadable reads as zero.
+///
+/// Shared with `recipes`, which saves the same token shape.
+pub(super) fn token_from(inner: &Compound) -> Result<Token, TokenRefusal> {
+    let has_msb = nbt::has(inner, NBT_MSB);
+    let has_lsb = nbt::has(inner, NBT_LSB);
+    if !has_msb && !has_lsb {
+        return Err(TokenRefusal::NotAToken);
+    }
     let msb = nbt::long(inner, NBT_MSB).unwrap_or(0);
     let lsb = nbt::long(inner, NBT_LSB).unwrap_or(0);
     if msb != 0 {
-        return Err((msb, lsb));
+        return Err(TokenRefusal::NotExpressible { msb, lsb });
     }
     match Token::try_from(lsb) {
         Ok(token) => Ok(token),
-        Err(_) => Err((msb, lsb)),
+        Err(_) => Err(TokenRefusal::NotExpressible { msb, lsb }),
     }
 }
 
@@ -374,7 +459,7 @@ mod tests {
                 .expect("a value")
                 .get(&TAG_TOKEN.into()),
             Some(&token_tag(4)),
-            "StandardRequestIdentitiesDataStore.java:101"
+            "StandardRequestIdentitiesDataStore.java:103"
         );
         let (read, loaded) = Book::read(&saved);
         assert_eq!(read, book, "a round trip keeps every store and body");
@@ -448,13 +533,71 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_token_files_the_store_under_the_zero_token_as_java_does() {
+    fn a_missing_token_costs_the_entry_as_java_does() {
+        // `StandardDataStoreManager.java:124` reads the token with `getCompound`,
+        // which answers an *empty* compound for an absent key; the controller then
+        // finds neither `NType` nor `Type` and throws
+        // (`StandardFactoryController.java:291-300`), and the `catch` at `:128-131`
+        // drops the entry. Java does not file it under token zero — it loses it.
         let entry = Compound::from([(TAG_VALUE.into(), Tag::Compound(Compound::new()))]);
         let saved = Compound::from([(TAG_LIST.into(), Tag::List(vec![Tag::Compound(entry)]))]);
         let (read, loaded) = Book::read(&saved);
-        assert_eq!(read.get(0).map(Store::id), Some(0), ":124 an empty compound reads as 0");
-        assert_eq!(loaded.mends, vec![Mend::DefaultToken { index: 0 }]);
-        assert!(loaded.skipped.is_empty());
+        assert!(read.is_empty(), ":128-131 the entry is dropped, not refiled");
+        assert_eq!(loaded.skipped, vec![Skip { index: 0, reason: SkipReason::NoToken }]);
+        assert!(loaded.mends.is_empty(), "a loss is not a repair");
+    }
+
+    #[test]
+    fn a_token_with_neither_half_is_not_a_token() {
+        // A `Token` that is a compound but names neither half: the controller picks
+        // a factory by `NType`/`Type` and never reaches
+        // `AbstractTokenFactory.deserialize`, so this is the same loss as an absent
+        // key (`StandardFactoryController.java:291-300`).
+        let entry = Compound::from([
+            (TAG_TOKEN.into(), Tag::compound([("other", Tag::Int(1))])),
+            (TAG_VALUE.into(), Tag::Compound(Compound::new())),
+        ]);
+        let saved = Compound::from([(TAG_LIST.into(), Tag::List(vec![Tag::Compound(entry)]))]);
+        let (read, loaded) = Book::read(&saved);
+        assert!(read.is_empty());
+        assert_eq!(loaded.skipped, vec![Skip { index: 0, reason: SkipReason::NoToken }]);
+    }
+
+    #[test]
+    fn the_controller_envelope_is_unwrapped_on_the_way_in() {
+        // What a Java save really holds: `controller.serialize(...)` wraps the token
+        // (`:104`) and the store (`:105`) in `{NType, Data}`
+        // (`StandardFactoryController.java:267-268`), and `deserialize` hands the
+        // factory only the `Data` half (`:305`).
+        let token = Tag::compound([
+            (WRAPPER_TYPE, Tag::Short(9)),
+            (
+                WRAPPER_DATA,
+                Tag::compound([(NBT_MSB, Tag::Long(0)), (NBT_LSB, Tag::Long(42))]),
+            ),
+        ]);
+        let value = Tag::compound([
+            (WRAPPER_TYPE, Tag::Short(12)),
+            (
+                WRAPPER_DATA,
+                Tag::compound([(TAG_TOKEN, token.clone()), ("kept", Tag::Int(7))]),
+            ),
+        ]);
+        let saved = Compound::from([(
+            TAG_LIST.into(),
+            Tag::List(vec![Tag::Compound(Compound::from([
+                (TAG_TOKEN.into(), token),
+                (TAG_VALUE.into(), value),
+            ]))]),
+        )]);
+        let (read, loaded) = Book::read(&saved);
+        assert_eq!(read.get(42).map(Store::id), Some(42), "the token came out of `Data`");
+        assert_eq!(
+            read.get(42).expect("kept").body().get(&"kept".into()),
+            Some(&Tag::Int(7)),
+            "the store's fields came out of `Data` too"
+        );
+        assert_eq!(loaded, Loaded::default(), "an envelope is not an oddity");
     }
 
     #[test]
@@ -481,8 +624,8 @@ mod tests {
         let names = [
             SkipReason::NotACompound.name(),
             SkipReason::NoValue.name(),
+            SkipReason::NoToken.name(),
             SkipReason::NotExpressible { msb: 1, lsb: 2 }.name(),
-            Mend::DefaultToken { index: 0 }.name(),
             Mend::Duplicate { token: 0 }.name(),
             Mend::InnerIdMismatch { key: 1, inner: 2 }.name(),
         ];

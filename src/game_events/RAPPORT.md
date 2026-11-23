@@ -2,29 +2,33 @@
 
 ## Ce qui est livré
 
-13 fichiers Rust + 2 documents, dans `src/game_events/` seulement. Aucune écriture hors du
+14 fichiers Rust + 3 documents, dans `src/game_events/` seulement. Aucune écriture hors du
 dossier, aucune compilation lancée (règle 2 de la mission).
 
 | fichier | lignes | rôle |
 | --- | ---: | --- |
-| `mod.rs` | 166 | le plan du module, les réexports, le vocabulaire pour `lib.rs` |
-| `table.rs` | 701 | **111 lignes : une par branche du Java**, avec `fichier.java:ligne` |
-| `event_handler.rs` | 895 | les décisions serveur (butin, placement, lit, chunk, spawn, tick) |
-| `colony_story.rs` | 658 | les quatre tables d'histoires, le filtre biome, le coût d'un fichier cassé |
-| `quest_objectives.rs` | 611 | les cinq registres de quêtes, et le `break` de trois d'entre eux |
-| `client_event_handler.rs` | 476 | infobulles, ligne F3, clic de navigation, copies obsolètes |
+| `mod.rs` | 179 | le plan du module, les réexports, le vocabulaire pour `lib.rs` |
+| `table.rs` | 706 | **113 lignes : une par branche du Java**, avec `fichier.java:ligne` |
+| `event_handler.rs` | 1053 | les décisions serveur (butin, placement, lit, chunk, spawn, tick) |
+| `colony_story.rs` | 938 | les quatre tables d'histoires, le filtre biome, le coût d'un fichier cassé |
+| `quest_objectives.rs` | 621 | les cinq registres de quêtes, et le `break` de trois d'entre eux |
+| `client_event_handler.rs` | 531 | infobulles, ligne F3, clic de navigation, copies obsolètes |
 | `data_pack_sync.rs` | 256 | ce qu'un `/reload` reconstruit, qui est prévenu, les quatre ordres documentés |
 | `capability_providers.rs` | 255 | trois capacités et la primitive qui les remplace |
-| `client_registry.rs` | 238 | 94 couches de modèle, 47 renderers, 7 renderers de block entity, 1 touche |
+| `client_registry.rs` | 239 | 94 couches de modèle, 47 renderers, 7 renderers de block entity, 1 touche |
 | `texture_reload.rs` | 194 | quelle arborescence nomme un pack de textures citoyen |
 | `gather_data.rs` | 182 | 41 générateurs qui tournent avant le jar, jamais en jeu |
-| `client_chunk_updated.rs` | 178 | la notification de claim et la file qui la diffère |
+| `client_chunk_updated.rs` | 180 | la notification de claim et la file qui la diffère |
 | `fml_event_handler.rs` | 142 | l'ordre des 9 reload listeners et les trois moments du cycle de vie |
-| `MANQUANT.md` | — | 17 trous, chacun avec la primitive exacte |
-| **total** | **≈ 5 270** | dont ≈ 2 050 lignes de tests (179 tests), ≈ 1 200 de commentaires cités, ≈ 2 000 de code |
+| `attacking_player.rs` | 941 | la valeur PvP que les écoutateurs tiennent (pas un écouteur) |
+| **total Rust** | **6 417** | dont ≈ 2 400 lignes de tests (209 tests), ≈ 1 450 de commentaires cités |
 
-Mesures : `grep -c "#\[test\]"` = 179 (la mission en demandait 40), dont 12 ajoutés par l'audit de fidélité (`RAPPORT_AUDIT.md`) ; `counts()` dans
-`table.rs` rend 111 lignes, 6 `Ported`, 47 `Here`, 40 `Hook`, 17 `Missing`, 1 `Superseded` ; la somme des
+Les trois documents sont `RAPPORT.md` (ce fichier), `RAPPORT_AUDIT.md` (la relecture de
+fidélité du 17/11) et `MANQUANT.md` (358 lignes, 17 trous avec la primitive exacte).
+
+Mesures : `grep -c "#\[test\]"` = 209 (la mission en demandait 40), dont 5 ajoutés par la
+relecture de fidélité du 17/11 (`RAPPORT_AUDIT.md`) ; `counts()` dans `table.rs` rend 113
+lignes, 6 `Ported`, 48 `Here`, 40 `Hook`, 18 `Missing`, 1 `Superseded` ; la somme des
 `Listener::lines()` vaut 2 947 et + `package-info.java` (4) = **2 951**, le total de la
 mission.
 
@@ -35,7 +39,7 @@ mission.
 et `CODE_LINES + PACKAGE_INFO_LINES = 2 951` est un test, pas une note.
 
 **« 700 à 1 000 lignes »** ne tient pas avec « une ligne par branche » : les 13 classes
-prennent **111 décisions distinctes** dans le Java (42 dans `EventHandler` seul), et la
+prennent **113 décisions distinctes** dans le Java (44 dans `EventHandler` seul), et la
 seule table fait 650 lignes une fois compactée à une ligne par branche. Le module livré
 fait ≈ 4 820 lignes, dont **1 812 de tests** et **1 138 de commentaires cités**. Je n'ai
 pas coupé les branches pour rentrer dans le budget : une table qui saute des branches est
@@ -53,14 +57,16 @@ les champs d'un hook rend une décision nommée : `hut_placement(&Placement) -> 
 et sans wasm, et une règle qui a besoin d'une valeur absente de l'API devient une ligne
 `Missing` **visible** au lieu d'un hook qui compile et répond faux.
 
-**Ce qui était déjà porté n'est pas réécrit** (règle 6). Six lignes sont `Ported` :
-le clic sur une hutte et son échelle de placement sont `src/blocks` (`Refusal::LacksAccess`,
-`Refusal::LacksPlaceHuts`, `Refusal::OutsideColony`), les commandes sont `src/commands`
-(`SPECS`), les neuf data listeners sont `src/data_listeners` **dans le même ordre**, et la
-forme qui traverse est `src/network::common::ChunkCap`. La seule règle que `src/blocks`
-n'avait pas — `allowOtherDimColonies` et le passage du créatif — est portée ici
-(`hut_placement`), avec la nuance que le Java sépare : le créatif remplace `canPlaceAt`
-mais **pas** `PLACE_HUTS` (`EventHandler.java:743-751`).
+**Ce qui était déjà porté n'est pas réécrit** (règle 6). Cinq lignes sont `Ported` :
+le clic sur une hutte est `src/blocks` (`Refusal::LacksAccess`), les commandes sont
+`src/commands` (`SPECS`), les neuf data listeners sont `src/data_listeners` (table
+alphabétique `LISTENERS`, l'ordre d'enregistrement restant `fml_event_handler::RELOAD_ORDER`),
+et la forme qui traverse est `src/network::common::ChunkCap`. L'**échelle de placement** n'en
+fait pas partie : `src/blocks::placement` porte `canPaste` et `setPlacedBy`, alors que le
+clic-droit exécute `onBlockHutPlaced` (`EventHandler.java:709-753`), porté ici
+(`event_handler::hut_placement`) avec la nuance que le Java sépare : le créatif remplace
+`canPlaceAt` mais **pas** `PLACE_HUTS` (`:743-751`). La relecture du 17/11 a corrigé cette
+ligne, qui se disait portée dans `src/blocks` sans l'être.
 
 **Les registres de quêtes ne dupliquent pas `src/quests`.** `src/quests/MANQUANT.md` §7
 disait que l'enregistrement était « à la charge de l'appelant » : c'est ce fichier.
@@ -84,9 +90,11 @@ et ce qu'un événement fait au compteur reste `Objective::observe`.
    est passée de `Missing` à `Hook`, et je le signale plutôt que de laisser un trou
    commode.
 3. **`EventHandler.java:387` teste `-1`, un sentinelle que personne n'écrit.**
-   `ChunkCapData` part à `0` (`ChunkCapData.java:35`), `IColonyTagCapability` à
-   `NO_COLONY_ID` = 0 (`:120`, `ColonyManagerConstants.java:56`), et `-1` n'apparaît que
-   dans cette comparaison dans tout l'arbre. La branche « visiteur » tourne donc aussi sur
+   `ChunkCapData` part à `0` (`ChunkCapData.java:39`), `IColonyTagCapability` à
+   `NO_COLONY_ID` = 0 (`:120`, `ColonyManagerConstants.java:56`), et aucun écrivain ne
+   pose `-1` dans un champ « colonie propriétaire » (`setOwningColony(` est appelé avec un
+   id de colonie : `IColonyTagCapability.java:198`, `:265`, `ChunkLoadStorage.java:246`,
+   `ChunkDataHelper.java:394`, `ChunkClientDataHelper.java:71`). La branche « visiteur » tourne donc aussi sur
    un chunk non réclamé (le lookup rend `null`, sans effet). `claim_effects` garde les deux
    tests et le dit.
 4. **`EventHandler.java:499-512` nettoie `playerPositions` à l'intérieur de la boucle sur
@@ -137,8 +145,10 @@ qui a été vérifié à la place :
 - les 94 noms de `client_registry::LAYERS` et les 41 de `gather_data::PROVIDERS` ont été
   extraits mécaniquement des `.java` et comparés (`diff` de listes : identiques, même
   ordre d'`addProvider`) ;
-- les 110 citations `fichier.java:ligne` sont validées par trois tests (format, fichier du
-  listener, borne de fin de fichier) ;
+- les 113 citations `fichier.java:ligne` de `table.rs` sont validées par trois tests
+  (format, fichier du listener, borne de fin de fichier), et la relecture du 17/11 en a
+  vérifié **toutes** les références du dossier par script (297 références, 0 fichier
+  inexistant, 0 ligne hors bornes) ;
 - les 35 hooks cités existent : `grep -c "fn <hook>(" generated/mod_api_generated.rs` = 1
   pour chacun, et `table::hook_exists` le vérifie à l'exécution des tests ;
 - les chemins d'API utilisés ont été lus dans le SDK : `mod_api::{GoalSpec, MobFilter}`

@@ -130,7 +130,7 @@ la comparaison telle quelle.
   une fois dans `crate::ai_build::crafter`, pas ici (`MANQUANT.md` §4).
 - **Les quatorze cibles de base** : `crate::ai::worker::register_base` ; le module ne porte
   que les cinq transitions de relais (`MANQUANT.md` §1).
-- **Les gestes** : les 31 `Effect` sont exécutés par l'appelant, pas par ce module
+- **Les gestes** : les 32 `Effect` sont exécutés par l'appelant, pas par ce module
   (`MANQUANT.md` §5).
 - **La persistance** : `JobEnchanter.posToDrainFrom` (`JobEnchanter.java:66-83`),
   `Patient` (`Patient.java:84-93`), `GraveData` et les dossiers de l'hôpital sont des états

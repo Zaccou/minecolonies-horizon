@@ -3,8 +3,8 @@
 //! Java reference: `api/entity/ai/statemachine/states/CitizenAIState.java:6-17`
 //! (nine states), `api/entity/citizen/VisibleCitizenStatus.java:25-41` (eight
 //! statuses), `core/entity/ai/workers/CitizenAI.java:65-127` (how a decision is
-//! applied) and `core/entity/citizen/EntityCitizen.java:1460-1466` (the one
-//! transition nothing decides).
+//! applied) and `core/entity/citizen/EntityCitizen.java:1440-1465` (the one
+//! transition nothing decides — and the three exits that skip it).
 //!
 //! **Java has three layers of "state" and the brief's nine names sit in all
 //! three. The port keeps them apart instead of flattening them.**
@@ -40,7 +40,8 @@ pub enum CitizenState {
     /// may not work (`CitizenAI.java:240`, `:247`, `:260`).
     Idle,
     /// Running from a monster. Nothing decides it: damage pushes it
-    /// (`EntityCitizen.java:1462`).
+    /// (`EntityCitizen.java:1462`), and only a living attacker against a
+    /// non-guard does — see [`Machine::flee`].
     Flee,
     /// Walking to food, waiting for it, or eating it.
     Eating,
@@ -272,8 +273,10 @@ impl CitizenState {
     ///    and `decideAiTask` answers `null` when the decision repeats
     ///    (`CitizenAI.java:121`), leaving `WORKING` to loop on itself every 5
     ///    ticks (`:92-104`);
-    /// 2. **`FLEE`** — pushed from *any* state by damage, through a one-time
-    ///    event target (`EntityCitizen.java:1462`), never decided;
+    /// 2. **`FLEE`** — pushed by damage, through a one-time event target
+    ///    (`EntityCitizen.java:1462`), never decided. This table answers for the
+    ///    **state** only: whether the push happens at all depends on the job and
+    ///    the attacker, and that gate is [`Machine::flee`]'s (`:1440-1465`);
     /// 3. **`WORK` → `WORKING`** — an `AITarget` of its own, ticked every 10,
     ///    which resets the job AI and returns `WORKING` (`CitizenAI.java:81-90`).
     ///    That is why the decision's `WORK` rung answers `WORK` and not `WORKING`
@@ -333,10 +336,60 @@ impl Decision {
     }
 }
 
+/// What hit the citizen — the first test of `performMoveAway`
+/// (`EntityCitizen.java:1443`: `!(attacker instanceof LivingEntity)`).
+///
+/// The distinction matters because the two answers reach different lines: an
+/// environmental hit (fall, fire, cactus) walks the citizen away **without ever
+/// entering `FLEE`** (`:1446-1447`), while a living attacker adds the one-time
+/// transition (`:1462`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: `instanceof LivingEntity` has two answers
+pub enum Threat {
+    /// A mob or a player: `attacker instanceof LivingEntity`.
+    Living,
+    /// Fall, fire, drowning, cactus — `null` as far as the Java is concerned.
+    Environmental,
+}
+
+/// Why a damage push did not put the citizen in `FLEE`.
+///
+/// Java has no such value: it simply never calls `addTransition`
+/// (`EntityCitizen.java:1440-1465`). The port names the two reasons because a
+/// caller that just took a hit deserves to know whether the citizen ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: this port's own refusal set, closed on purpose
+pub struct NoFlee {
+    pub branch: Branch,
+    pub threat: Threat,
+}
+
+impl NoFlee {
+    /// A stable name, namespaced.
+    pub const NAME: &'static str = "citizens.refusal.no_flee";
+}
+
+impl std::fmt::Display for NoFlee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {} threat, {:?} branch",
+            Self::NAME,
+            match self.threat {
+                Threat::Living => "living",
+                Threat::Environmental => "environmental",
+            },
+            self.branch
+        )
+    }
+}
+
+impl std::error::Error for NoFlee {}
+
 /// The citizen's state machine, as `CitizenAI` runs it.
 ///
 /// Two fields, both Java's: the current state, and `lastState`
-/// (`CitizenAI.java:57`, initialised to `IDLE`), which the decision reads to know
+/// (`CitizenAI.java:54`, initialised to `IDLE`), which the decision reads to know
 /// what it decided last time — `shouldEat` answers `true` outright while
 /// `lastState == EATING` (`:280`), and the sleep branch keeps a sleeper asleep
 /// (`:171`).
@@ -354,7 +407,7 @@ impl Default for Machine {
 }
 
 impl Machine {
-    /// A fresh citizen: `IDLE`, and `lastState` `IDLE` too (`CitizenAI.java:57`).
+    /// A fresh citizen: `IDLE`, and `lastState` `IDLE` too (`CitizenAI.java:54`).
     pub fn new() -> Machine {
         Machine {
             state: CitizenState::Idle,
@@ -401,11 +454,25 @@ impl Machine {
     }
 
     /// The one transition nothing decides: damage pushes `FLEE`
-    /// (`EntityCitizen.java:1460-1466`), from whatever state the citizen is in.
+    /// (`EntityCitizen.java:1462`) — **but only for a living attacker and only
+    /// for a citizen that is not a guard.**
+    ///
+    /// `performMoveAway` (`:1440-1465`) has three exits before the transition:
+    /// an environmental hit walks the citizen five blocks away and returns
+    /// (`:1443-1447`); no attacker at all returns (`:1450-1453`); and a guard
+    /// calls for help and returns (`:1455-1459`). So `FLEE` is written by one
+    /// line and reached by one combination.
+    ///
     /// `lastState` is untouched, exactly as in Java — the push goes through a
     /// one-time event target, not through `decideAiTask`.
-    pub fn flee(&mut self) -> Result<CitizenState, IllegalTransition> {
-        self.state.may_become(CitizenState::Flee, Branch::Ordinary)?;
+    ///
+    /// [`CitizenState::may_become`] still answers `Ok` for `FLEE` from every
+    /// state: that table is about states, and this gate is about the job and the
+    /// attacker, which are not state facts.
+    pub fn flee(&mut self, branch: Branch, threat: Threat) -> Result<CitizenState, NoFlee> {
+        if threat == Threat::Environmental || branch == Branch::Guard {
+            return Err(NoFlee { branch, threat });
+        }
         self.state = CitizenState::Flee;
         Ok(self.state)
     }
@@ -492,7 +559,8 @@ mod tests {
                 assert_eq!(
                     from.may_become(CitizenState::Flee, branch),
                     Ok(()),
-                    "the damage push at EntityCitizen.java:1462 asks nothing"
+                    "the state table knows nothing of the job: EntityCitizen.java:1462 \
+                     is gated in Machine::flee, not here"
                 );
             }
         }
@@ -503,6 +571,48 @@ mod tests {
             }
             .to_string(),
             "citizens.refusal.illegal_transition: EATING -> WORKING"
+        );
+    }
+
+    #[test]
+    fn only_a_living_attacker_frightens_a_citizen_that_is_not_a_guard() {
+        // `performMoveAway`, EntityCitizen.java:1440-1465.
+        let mut machine = Machine::new();
+        assert_eq!(machine.flee(Branch::Ordinary, Threat::Living), Ok(CitizenState::Flee));
+        assert_eq!(machine.state(), CitizenState::Flee);
+
+        // :1443-1447 — an environmental hit walks away five blocks, no state.
+        let mut burned = Machine::new();
+        assert_eq!(
+            burned.flee(Branch::Ordinary, Threat::Environmental),
+            Err(NoFlee {
+                branch: Branch::Ordinary,
+                threat: Threat::Environmental
+            })
+        );
+        assert_eq!(burned.state(), CitizenState::Idle);
+
+        // :1455-1459 — a guard calls for help and returns; it never runs.
+        let mut guard = Machine::new();
+        assert_eq!(
+            guard.flee(Branch::Guard, Threat::Living),
+            Err(NoFlee {
+                branch: Branch::Guard,
+                threat: Threat::Living
+            })
+        );
+        assert_eq!(guard.state(), CitizenState::Idle);
+        // A guard hit by fire is the `attacker == null` arm at :1450.
+        assert!(guard.flee(Branch::Guard, Threat::Environmental).is_err());
+        assert_eq!(
+            NoFlee {
+                branch: Branch::Guard,
+                threat: Threat::Environmental
+            }
+            .to_string()
+            .split(':')
+            .next(),
+            Some(NoFlee::NAME)
         );
     }
 
@@ -573,7 +683,7 @@ mod tests {
             .unwrap();
         assert_eq!(seen, Some(Decision::with(CitizenState::Idle, Status::House)));
 
-        assert_eq!(machine.flee(), Ok(CitizenState::Flee));
+        assert_eq!(machine.flee(Branch::Ordinary, Threat::Living), Ok(CitizenState::Flee));
         assert_eq!(machine.state(), CitizenState::Flee);
         assert_eq!(
             machine.last(),

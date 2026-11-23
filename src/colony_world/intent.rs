@@ -1,37 +1,51 @@
 //! The four operations, the batch, and the order it is handed over in.
 //!
-//! **Four operations, and Java has three.** A placement in Java is one call,
-//! `BlockPosUtil.setBlock` (`api/util/BlockPosUtil.java:664-667`, straight to
-//! `Level.setBlock`), and whether it *overwrites* something is not the call's business:
-//! `BlockState.canBeReplaced()` decides, and every handler that cares asks it first
-//! (`DirectPlaceMessage.java:117` asks the narrow air form). The port names the
-//! distinction, because the two cases have different refusals and different costs.
+//! **Four operations, and Java has three.** A placement in Java is one call —
+//! `world.setBlock(pos, state, UPDATE_FLAG)` (`RackPlacementHandler.java:42`), or
+//! `setBlockAndUpdate` where a handler has no flag to choose (`DirectPlaceMessage.java:137`)
+//! — and whether it *overwrites* something is not the call's business:
+//! `BlockState.canBeReplaced()` decides, and the handler that cares asks first
+//! (`DirectPlaceMessage.java:117` asks the narrow air form). `BlockPosUtil.setBlock`
+//! (`api/util/BlockPosUtil.java:664-667`) is the same call with the flag as a parameter and
+//! **has no caller in this tree**. The port names the distinction, because the two cases
+//! have different refusals and different costs.
 //!
 //! | Operation | Java | What it costs |
 //! | --- | --- | --- |
 //! | [`Change::Place`] | `setBlock` into a replaceable cell | the block named is written |
 //! | [`Change::Replace`] | `setBlock` over a solid cell | the block that stood there is gone |
 //! | [`Change::Keep`] | nothing — the handler returns without writing | nothing, and the data survives |
-//! | [`Change::Break`] | `setBlock(pos, air, UPDATE_FLAG)` (`PathingStuckHandler.java:506`) | the block is gone, and **its drops are not produced** |
+//! | [`Change::Break`] | `setBlockAndUpdate(pos, air)` (`PathingStuckHandler.java:506`), or `destroyBlock(pos, false)` (`AbstractBuilding.java:893`) | the block is gone, and **its drops are not produced** |
 //!
 //! **`Keep` is the one Java spells as an absence**: a handler that decides a cell is
 //! already right simply returns, and one that must keep a container's data rewrites the
-//! block and restores it (`RackPlacementHandler.java:46-52`). The port asks for the
+//! block and restores it (`RackPlacementHandler.java:42-46`). The port asks for the
 //! decision explicitly, so a batch can say "leave this cell alone" and a test can prove
 //! nothing was written.
 //!
-//! **A drop is not a write.** Java's break path is `Level.destroyBlock`, which spawns the
-//! drops; `setBlock(pos, air)` does not, and neither does `edit_blocks`. A colony that
-//! "breaks" a block in this bridge destroys it, which is why [`Change::Break`] refuses a
-//! container.
+//! **A drop is not a write, and Java writes both branches.** Its deconstruction destroys the
+//! building's box with `destroyBlock(pos, false)` — `false` is "no drops"
+//! (`AbstractBuilding.java:884-897`, `:847`) — the same outcome as the pathing fix's
+//! `setBlockAndUpdate(pos, air)` (`PathingStuckHandler.java:506`). Where Java *does* want
+//! the drops it asks for them: `destroyBlock(pos, true)` before a hut anchor goes down
+//! (`AbstractBlockHut.java:235`, `SurvivalHandler.java:168`). `edit_blocks` can only write
+//! a state, so this bridge is the `false` branch and nothing else — which is why
+//! [`Change::Break`] refuses a container.
 //!
 //! **The batch, and its two guarantees.** [`Intent::plan`] answers every change before
 //! any is emitted, and [`Intent`] has no other constructor: a refusal means no write,
 //! proven by construction. And the accepted batch is put in a **canonical order**, `y`
-//! then `x` then `z` — the order `structure_template` reports a template in
-//! (`host/world_edit.rs:74-79`) — so two calls naming the same cells hand the engine the
-//! same sequence. Java has no such rule; a paste there follows the blueprint's own
-//! iteration.
+//! then `x` then `z`, so two calls naming the same cells hand the engine the same
+//! sequence.
+//!
+//! That order is `structure_template`'s **tail**, not its whole rule: the snapshot groups
+//! by kind first — full blocks, then the others, then those with a block entity — and
+//! orders each group by `y, x, z` (`host/world_edit.rs:77-78`). A [`Change`] carries no
+//! kind, so the grouping is not reproduced: a batch mixing the three reaches the engine in
+//! one pass. Java's own paste iterates the blueprint `y`, then `z`, then `x` (Structurize,
+//! `blueprints/v1/Blueprint.java:543-547`), a third order again; the port follows the SDK's
+//! because a write here is a complete state and tells no neighbour (`host/world_edit.rs:11`),
+//! so the two orders leave the same final states.
 
 use crate::colony::Colony;
 
@@ -48,18 +62,25 @@ pub enum Change {
     /// `block` is a registry name `/setblock` reads, properties included —
     /// `minecraft:oak_stairs[facing=east]` — because the caller resolves it with
     /// `block_state_id` (`host/block_states.rs:16-25`). A `String`, **not** a
-    /// `BlockState`: the ordinal of one is the host's and a test cannot fabricate it
-    /// (`block/block_state.rs:5-9`).
+    /// `BlockState`: its ordinal is process-local and not persisted
+    /// (`block/block_state.rs:4`, `:18-21`), so a test cannot fabricate one.
     Place { at: [i32; 3], block: String },
     /// Write `block` over a cell that already holds something a placement would not
     /// replace. The same Java call; a different decision here, because the block that
     /// stood there is lost.
     Replace { at: [i32; 3], block: String },
-    /// Leave the cell exactly as the world holds it. No engine call, whatever the cell
-    /// holds — this is the operation a container needs.
+    /// Leave the cell exactly as the world holds it. No engine call — this is the
+    /// operation a container needs.
+    ///
+    /// **A keep still goes through the guard**, so a cell outside the colony, in an
+    /// unloaded chunk, or one of [`super::guard::Protection`]'s kinds is refused rather
+    /// than quietly kept. Java *skips* such a cell instead of refusing anything
+    /// (`AbstractEntityAIStructure.java:643-647`); the divergence and its cost are in
+    /// `MANQUANT.md` §9.
     Keep { at: [i32; 3] },
-    /// Clear the cell: `minecraft:air`, and no drops
-    /// (`PathingStuckHandler.java:506`).
+    /// Clear the cell: `minecraft:air`, and no drops — Java's `deconstruct`
+    /// (`AbstractBuilding.java:884-897`, `destroyBlock(pos, false)`), not its hut
+    /// placement (`AbstractBlockHut.java:235`, `destroyBlock(pos, true)`).
     Break { at: [i32; 3] },
 }
 
@@ -112,7 +133,7 @@ pub struct Intent {
 }
 
 /// The three numbers of the canonical order, in the order they count: `y`, then `x`,
-/// then `z` (`host/world_edit.rs:74-79`, "each by y, x, z").
+/// then `z` (`host/world_edit.rs:78`, "each by y, x, z").
 pub fn key(at: [i32; 3]) -> (i32, i32, i32) {
     (at[1], at[0], at[2])
 }
@@ -129,7 +150,7 @@ impl Intent {
     ///
     /// 1. the cell is not already named by an earlier change — one cell, one change
     ///    ([`Refusal::ConflictingWrite`]), because `edit_blocks` runs a batch in one go
-    ///    (`host/world_edit.rs:10-16`) and the second write would describe a world the
+    ///    (`host/world_edit.rs:8-17`) and the second write would describe a world the
     ///    first one made;
     /// 2. the five questions of [`Guard::may_write`], in their order;
     /// 3. the operation's own precondition, against the [`Occupant`] the guard already
@@ -337,6 +358,92 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(refusal.name(), "manager.refusal.no_colony_at");
+    }
+
+    /// The guard's fifth question is asked **before** the sixth: a hut is a solid cell, so
+    /// `preconditions` alone would answer `Occupied` — the refusal that arrives is
+    /// `Protected`, which is Java's `DONT_TOUCH_PREDICATE`
+    /// (`AbstractEntityAIStructure.java:118-129`).
+    #[test]
+    fn a_protected_cell_is_refused_before_the_operation_is_looked_at() {
+        let world = Cells::with_huts(&[[8, 70, 8]]);
+        let guard = Guard::new(OVERWORLD, &OWNED, &world);
+        let refusal = Intent::plan(
+            &colony(),
+            &guard,
+            State::Active,
+            vec![place([8, 70, 8], "minecraft:stone")],
+        )
+        .unwrap_err();
+        assert_eq!(refusal.name(), "colony_world.refusal.protected");
+        assert_eq!(refusal.at, [8, 70, 8]);
+    }
+
+    /// `worldState.getBlock() == Blocks.BEDROCK` (`AbstractEntityAIStructure.java:126`):
+    /// the cell is solid, so a break would be accepted by `preconditions`, and the guard
+    /// stops it first.
+    #[test]
+    fn a_break_on_bedrock_is_refused() {
+        let world = Cells::with_bedrock(&[[8, 70, 8]]);
+        let guard = Guard::new(OVERWORLD, &OWNED, &world);
+        let refusal = Intent::plan(
+            &colony(),
+            &guard,
+            State::Active,
+            vec![Change::Break { at: [8, 70, 8] }],
+        )
+        .unwrap_err();
+        assert_eq!(
+            refusal.refusal,
+            Refusal::Protected {
+                at: [8, 70, 8],
+                protection: crate::colony_world::guard::Protection::Bedrock { at: [8, 70, 8] },
+            }
+        );
+    }
+
+    /// **Une divergence, gardée et nommée.** Java *saute* une cellule protégée au lieu de
+    /// refuser quoi que ce soit (`AbstractEntityAIStructure.java:643-647`), et « sauter »
+    /// est exactement ce qu'un `Keep` demande. Le garde du port tourne pour les quatre
+    /// opérations, donc un `Keep` sur une hutte est refusé : `MANQUANT.md` §9 dit ce que
+    /// cela coûte à un collage qui veut conserver les bâtiments en place.
+    #[test]
+    fn a_keep_on_a_hut_is_refused_rather_than_kept_silently() {
+        let world = Cells::with_huts(&[[8, 70, 8]]);
+        let guard = Guard::new(OVERWORLD, &OWNED, &world);
+        let refusal =
+            Intent::plan(&colony(), &guard, State::Active, vec![Change::Keep { at: [8, 70, 8] }])
+                .unwrap_err();
+        assert_eq!(refusal.name(), "colony_world.refusal.protected");
+    }
+
+    /// The order is the cell's, not the operation's: a lower `y` goes first whichever of the
+    /// four operations it carries (`host/world_edit.rs:78`).
+    #[test]
+    fn the_canonical_order_is_by_cell_and_ignores_the_operation() {
+        let world = Mixed::new(&[([8, 70, 8], Occupant::Solid)]);
+        let guard = Guard::new(OVERWORLD, &OWNED, &world);
+        let intent = Intent::plan(
+            &colony(),
+            &guard,
+            State::Active,
+            vec![
+                Change::Break { at: [8, 70, 8] },
+                place([9, 71, 8], "minecraft:dirt"),
+                place([7, 70, 8], "minecraft:sand"),
+            ],
+        )
+        .expect("a break on the block, two placements on air");
+        let mut sink = Recorder::default();
+        intent.emit(&mut sink);
+        assert_eq!(
+            sink.writes,
+            vec![
+                ([7, 70, 8], "minecraft:sand".to_owned()),
+                ([8, 70, 8], "minecraft:air".to_owned()),
+                ([9, 71, 8], "minecraft:dirt".to_owned()),
+            ]
+        );
     }
 
     #[test]

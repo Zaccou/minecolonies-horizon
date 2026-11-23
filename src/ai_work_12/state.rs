@@ -297,8 +297,10 @@ pub enum ServiceRefusal {
     ShovelMissing,
     /// `building.getGraveToWorkOn() == null` (`:180-183`, `:237-240`).
     NoGraveToWorkOn,
-    /// Le bloc de la tombe n'est pas un `TileEntityGrave` (`:225`, `:276`) : la tombe
-    /// courante est oubliée.
+    /// Le bloc de la tombe n'est pas un `TileEntityGrave`, **ou** le transfert de son
+    /// contenu a échoué : `emptyGrave` tombe sur le même `return IDLE` (`:225`), et
+    /// `digGrave` sur le sien (`:276`). Java ne distingue pas les deux branches ; le port
+    /// non plus, mais ce nom ne décrit que la première.
     NotAGrave,
     /// `walkWithProxy(gravePos, 3)` a rendu vrai (`:192-195`, `:253-256`, `:329-332`) :
     /// le citoyen marche encore.

@@ -2,33 +2,34 @@
 //! level can ask for that the table does not have.
 //!
 //! Java reference: `core/datalistener/RecruitmentItemsListener.java` (172 lines),
-//! its one caller `core/colony/buildings/modules/TavernBuildingModule.java:194-206`,
+//! its one caller `core/colony/buildings/modules/TavernBuildingModule.java:193-210`,
 //! and the 52 shipped files. Three constants rule the whole file:
-//! `BASE_RECRUIT_LEVEL = 15` (`:41`), `MAX_RARITY = 9` (`:46`),
-//! `BASE_ITEM_COUNT = 5` (`:51`).
+//! `BASE_RECRUIT_LEVEL = 15` (`:35`), `MAX_RARITY = 9` (`:40`),
+//! `BASE_ITEM_COUNT = 5` (`:45`).
 //!
 //! **Two formulas, and the nine boot rungs.**
 //!
 //! | Quantity | Formula | Line |
 //! | --- | --- | --- |
-//! | how many items | `5 · (10 − rarity)` — 45 at tier 1, 5 at tier 9 | `:158` |
-//! | the visitor's starting job level | `15 + rarity² / 2` — 15 at tier 1, 55 at tier 9 | `:159` |
-//! | the boots it wears | leather 1-2, gold 3-4, iron 5-6, diamond 7-8, netherite 9 | `:72-82` |
+//! | how many items | `5 · (10 − rarity)` — 45 at tier 1, 5 at tier 9 | `:144` |
+//! | the visitor's starting job level | `15 + rarity² / 2` — 15 at tier 1, 55 at tier 9 | `:145` |
+//! | the boots it wears | leather 1-2, gold 3-4, iron 5-6, diamond 7-8, netherite 9 | `:66-76` |
 //!
 //! **The refusal Java performs, and the one it forgets.** Two row-level checks are
-//! explicit and named in the log: `Items.AIR` is refused (`:146-150`) and a rarity
-//! outside 1..=9 is refused (`:152-156`). Both `continue`, so the table is built
+//! explicit and named in the log: `Items.AIR` is refused (`:132-136`) and a rarity
+//! outside 1..=9 is refused (`:138-142`). Both `continue`, so the table is built
 //! without them. A whole empty pack is refused too, with the previous table kept
-//! (`:134-138` — the only `return` that reads like a deliberate one).
+//! (`:115-119` — the only `return` that reads like a deliberate one; the other one,
+//! at `:123-126`, is the non-object case the three swapping listeners share).
 //!
 //! What is missing is the other direction: [`band`]. `getRandomRecruitCost` draws
 //! a rarity from a gaussian around `limit/2` and clamps it to `limit − 1`, where
-//! `limit = 3 · buildingLevel + 1` (`:96-104`). At tavern level 1 the band is
+//! `limit = 3 · buildingLevel + 1` (`:96-105`). At tavern level 1 the band is
 //! `1..=3`, at level 3 it is `1..=9` — exactly the table — and at level **4** it is
-//! `1..=12`. `RECRUIT_COSTS.get(rarity)` is then `null` and the next call
-//! (`recruitCostsAtTier.get(...)`, `:101`) throws a `NullPointerException`.
+//! `1..=12`. `RECRUIT_COSTS.get(rarity)` is then `null` (`:106`) and the next call
+//! (`recruitCostsAtTier.get(...)`, `:107`) throws a `NullPointerException`.
 //!
-//! **The null check that proves the intent.** `TavernBuildingModule.java:197-201`
+//! **The null check that proves the intent.** `TavernBuildingModule.java:197-200`
 //! writes `if (cost == null) return null;` — a guard for exactly this case, placed
 //! where it can never trigger, because the callee throws before returning. So the
 //! behaviour Java *meant* is "no tier, no visitor", and [`pick`] returns that as a
@@ -37,28 +38,28 @@
 //! sometimes, which is worse to diagnose.
 //!
 //! **What is not here**: the max-stack clamp, which is the caller's
-//! (`TavernBuildingModule.java:205`: `min(maxStackSize, count + nextInt(3))`), and
+//! (`TavernBuildingModule.java:208`: `min(maxStackSize, count + nextInt(3))`), and
 //! `ColonyConstants.rand`, because the port takes the draw instead of making it.
 
 use super::Refused;
 
-/// `BASE_RECRUIT_LEVEL` (`:41`).
+/// `BASE_RECRUIT_LEVEL` (`:35`).
 pub const BASE_RECRUIT_LEVEL: i32 = 15;
 /// Its source, for the one constant a reader will want to move.
-pub const BASE_RECRUIT_LEVEL_SOURCE: &str = "RecruitmentItemsListener.java:41";
-/// `MAX_RARITY` (`:46`): the table has nine tiers, no more.
+pub const BASE_RECRUIT_LEVEL_SOURCE: &str = "RecruitmentItemsListener.java:35";
+/// `MAX_RARITY` (`:40`): the table has nine tiers, no more.
 pub const MAX_RARITY: i32 = 9;
 /// `MAX_RARITY_SOURCE`.
-pub const MAX_RARITY_SOURCE: &str = "RecruitmentItemsListener.java:46";
-/// `BASE_ITEM_COUNT` (`:51`).
+pub const MAX_RARITY_SOURCE: &str = "RecruitmentItemsListener.java:40";
+/// `BASE_ITEM_COUNT` (`:45`).
 pub const BASE_ITEM_COUNT: i32 = 5;
 /// `BASE_ITEM_COUNT_SOURCE`.
-pub const BASE_ITEM_COUNT_SOURCE: &str = "RecruitmentItemsListener.java:51";
+pub const BASE_ITEM_COUNT_SOURCE: &str = "RecruitmentItemsListener.java:45";
 
 /// One accepted row: a tier's item, how many, the level it starts the visitor at,
 /// and the boots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the four fields of `RecruitCost` (`:167-172`) plus the tier
+// exhaustive: the three fields of `RecruitCost` (`:167-171`) plus the tier
 pub struct Cost {
     pub rarity: i32,
     pub item: &'static str,
@@ -71,15 +72,15 @@ pub struct Cost {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: this port's own refusal set, closed on purpose
 pub enum Refusal {
-    /// `Items.AIR` — an id no item registry knows (`:146-150`).
+    /// `Items.AIR` — an id no item registry knows (`:132-136`).
     AirItem { id: &'static str },
-    /// A rarity outside `1..=9` (`:152-156`).
+    /// A rarity outside `1..=9` (`:138-142`).
     RarityOutOfRange { id: &'static str, rarity: i32 },
     /// The pack is empty. Java refuses it and keeps the previous table
-    /// (`:134-138`); a visitor needs at least one row to be spawned at all.
+    /// (`:115-119`); a visitor needs at least one row to be spawned at all.
     EmptyPack,
     /// A tier the table does not contain, asked for by `getRandomRecruitCost`
-    /// (`:100-101`). Java throws; `TavernBuildingModule.java:197` shows the guard
+    /// (`:106-107`). Java throws; `TavernBuildingModule.java:197` shows the guard
     /// it meant to hit.
     TierAbsent { rarity: i32 },
 }
@@ -101,19 +102,22 @@ impl Refused for Refusal {
     }
 }
 
-/// How many items a tier asks for: `5 · (10 − rarity)` (`:158`).
+/// How many items a tier asks for: `5 · (10 − rarity)` (`:144`).
 pub fn count(rarity: i32) -> i32 {
     BASE_ITEM_COUNT * (MAX_RARITY + 1 - rarity)
 }
 
-/// The job level a recruit of this tier starts at: `15 + rarity² / 2` (`:159`,
+/// The job level a recruit of this tier starts at: `15 + rarity² / 2` (`:145`,
 /// integer division, so tier 2 gives 17 and not 17.5).
 pub fn recruit_level(rarity: i32) -> i32 {
     BASE_RECRUIT_LEVEL + rarity * rarity / 2
 }
 
-/// The boots of a tier, from `RARITY_TO_BOOT_MAP` (`:72-82`): two rungs each for
+/// The boots of a tier, from `RARITY_TO_BOOT_MAP` (`:66-76`): two rungs each for
 /// leather, gold, iron and diamond, then netherite alone.
+///
+/// Only `1..=9` is a question Java can ask: the map has nine keys, and `cost`
+/// refuses everything else before this is reached (`:138-142`).
 pub fn boots(rarity: i32) -> &'static str {
     match rarity {
         1 | 2 => "minecraft:leather_boots",
@@ -142,7 +146,7 @@ pub fn cost(id: &'static str, item: &'static str, rarity: i32, known_item: &dyn 
 }
 
 /// The rarity band a tavern level can draw from: `1 ..= 3 · buildingLevel`
-/// (`:96-104`, where `limit = 3 · level + 1` and the clamp is `limit − 1`).
+/// (`:96-105`, where `limit = 3 · level + 1` and the clamp is `limit − 1`).
 ///
 /// **This is where a global table meets a per-colony number.** The nine tiers are
 /// the same in every colony; how many of them a tavern can *reach* is not, and at

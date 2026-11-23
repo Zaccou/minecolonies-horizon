@@ -174,7 +174,7 @@ impl Cell {
     /// | --- | --- | --- | --- |
     /// | remplaçable | — | `Place` | `BlockState.canBeReplaced()` (`colony_world::guard::Occupant`) |
     /// | plein | — | `Replace` | le bloc en place est perdu, et `plan` le sait |
-    /// | conteneur | `Data`, même bloc | `Keep` | Java réécrit le bloc pour reposer sa donnée (`RackPlacementHandler.java:42-46`) : rien à écrire |
+    /// | conteneur | `Data`, même bloc | `Keep` | Java réécrit le bloc **et** y repose la donnée du blueprint (`RackPlacementHandler.java:42-46`) ; le port ne sait pas écrire la donnée (`Follow::Data`), donc il garde la cellule telle quelle plutôt que de détruire l'inventaire en place |
     /// | conteneur | autre | `Replace` | `plan` refuse alors `WouldDropContents` |
     fn change(&self, here: &Here<'_>) -> Change {
         let block = self.state.to_string();
@@ -207,9 +207,14 @@ impl Cell {
 pub enum Follow {
     /// Le blueprint ne porte aucune entité de bloc pour cette cellule.
     None,
-    /// La donnée du blueprint s'écrit dans l'entité de bloc de la cellule
-    /// (`PlacementHandlers.java:1344-1350`, `handleTileEntityPlacement`), tournée et
-    /// mirroitée par la pose.
+    /// Le blueprint porte une entité de bloc pour cette cellule.
+    ///
+    /// Java applique cette donnée juste après l'écriture du bloc
+    /// (`handleTileEntityPlacement`, `PlacementHandlers.java:1370-1397`, appelé depuis
+    /// `:1344-1347`), tournée et mirroitée. **Le port ne l'écrit pas** : `edit_blocks` ne
+    /// prend aucune donnée de bloc (cf. `MANQUANT.md` §3, la perte la plus lourde du port).
+    /// Ce que `Data` décide ici est donc uniquement la traduction en [`Change`] — garder un
+    /// conteneur qui tient déjà le bon bloc plutôt que le remplacer — et non une écriture.
     Data,
 }
 

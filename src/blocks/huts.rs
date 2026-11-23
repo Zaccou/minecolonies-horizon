@@ -18,15 +18,17 @@
 //! | the break | `:105-115` — `(pvp ? 1/40 : 1/10) / 30`, plus the child warning | [`crate::blocks::break_progress`] |
 //! | the removal | `:148-156` — the inventory drops | [`crate::blocks::Block::contents`] |
 //!
-//! **Ten of the 54 change one of those, and nothing else changes anything.** The
-//! town hall, the gate house, the stash and the post box have their own click or
-//! break (the table below); the warehouse and the enchanter create a block entity
-//! type of their own (`BlockHutWareHouse.java:35-41`,
-//! `BlockHutEnchanter.java:30-35`); the barracks tower is never drawn
-//! (`BlockHutBarracksTower.java:25-27`); the graveyard is 1.9 high
-//! (`BlockHutGraveyard.java:22`); the tavern refuses a second copy
-//! (`BlockHutTavern.java:50-65`); the town hall refuses a second copy too
-//! (`BlockHutTownHall.java:219-234`). Everything else is the parent's.
+//! **Nine of the 54 change one of those, and nothing else changes anything.**
+//! The town hall, the gate house, the stash and the post box have their own
+//! click or break (the table below); the warehouse and the enchanter create a
+//! block entity type of their own (`BlockHutWareHouse.java:33-40`,
+//! `BlockHutEnchanter.java:28-35`); the barracks tower is never drawn
+//! (`BlockHutBarracksTower.java:24-28`); the graveyard is 1.9 high
+//! (`BlockHutGraveyard.java:23`); the tavern refuses a second copy
+//! (`BlockHutTavern.java:49-64`); the town hall refuses a second copy too
+//! (`BlockHutTownHall.java:218-234`) *and* breaks twelve times slower in pvp
+//! (`:129-130`). The town hall is the one block that appears twice in that list —
+//! two differences on one block, nine blocks in all.
 //!
 //! **What a hut does *not* do here.** No tick: `AbstractColonyBlock` implements
 //! `ITickableBlockMinecolonies` (`:54`), whose tick is the block entity's, and the
@@ -455,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ten_that_differ_from_the_parent_differ_where_java_says() {
+    fn the_nine_that_differ_from_the_parent_differ_where_java_says() {
         // Four have their own click.
         assert_eq!(hut("blockhuttownhall").click, Click::TownHall);
         assert_eq!(hut("blockhutgatehouse").click, Click::GateHouse);

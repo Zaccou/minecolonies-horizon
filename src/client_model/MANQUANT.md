@@ -11,13 +11,15 @@ Les références SDK sont relatives à
 
 ## 1. `ModelData` : le rack retexture son modèle à l'exécution
 
-**Ce que Java fait.** `TileEntityRack.getModelData` (`core/tileentities/TileEntityRack.java:756`,
-`:766-774`) renvoie un `ModelData` portant `MATERIAL_TEXTURE_PROPERTY` et un
-`MaterialTextureData` recalculé quand le contenu du rack change (`refreshTextureCache`).
+**Ce que Java fait.** `TileEntityRack.getModelData` (`core/tileentities/TileEntityRack.java:766`,
+`return` à `:774-776`) renvoie un `ModelData` portant `MATERIAL_TEXTURE_PROPERTY` et un
+`MaterialTextureData` recalculé quand le contenu du rack change (`refreshTextureCache`,
+`:625`, appelé depuis `:756`).
 `BlockMinecoloniesRack implements IMateriallyTexturedBlock`
 (`core/blocks/BlockMinecoloniesRack.java:50`) : le modèle `blockrackfull` **échange ses
-textures de planches** selon ce que le rack contient. C'est le seul `ModelData` de tout
-le mod (3 occurrences dans `src/main/java`, aucune dans `client/model/`).
+textures de planches** selon ce que le rack contient. C'est le seul bloc qui retexture son
+modèle : 9 lignes nomment `ModelData` dans `src/main/java` (3 fichiers : le rack, son
+rendu de signe et l'aide JEI), et **aucune** dans `core/client/model/`.
 
 **Ce que l'API offre.** `host/client_render.rs` donne des handles de modèle
 (`ModelRef`, résolus par `model_baking_completed`) et `BlockEntityDrawContext::model(model, tint)`
@@ -28,9 +30,9 @@ ces textures remplacées pour cette entité de bloc » : un `ModelRef` est immua
 **Ce que j'aurais écrit.** Un `register_runtime_sprites` pour chaque variante de planches du
 rack, puis, dans `block_entity_submit`, un choix de `ModelRef` parmi les modèles déjà cuits
 selon le `variant` **et** le contenu (`RackType` porte déjà `emptysingle` / `fullsingle` /
-`empty` / `full` / `dontrender`, `api/blocks/types/RackType.java:11-15`) : le port couvre
+`empty` / `full` / `dontrender`, `api/blocks/types/RackType.java:12-16`) : le port couvre
 les cinq modèles pilotés par l'état (`variants.rs`, `blockminecoloniesrack`, 20 sélecteurs,
-poids 40/30/30) et **pas** le retexturage par le contenu.
+poids 40/30/30 sur les deux variantes pleines) et **pas** le retexturage par le contenu.
 
 **Ce que ça coûte.** Un rack plein de planches de chêne garde le modèle « plein » générique :
 la silhouette est juste, la matière ne l'est pas.
@@ -60,8 +62,10 @@ l'exerce et une table non exercée est une table qui ment sans que personne ne l
 pour qu'il reste dans le cube de la blockbench, avec un facteur calculé par le *baker*.
 
 **Ce que j'ai écrit.** `transforms::ElementRotation::rescale` **enregistre** le drapeau et
-`is_noop` dit qu'il ne change rien seul. Un seul élément du mod le pose (`y: 45`, 22
-occurrences, le même élément recopié dans les huttes).
+`is_noop` dit qu'il ne change rien seul. Sept fichiers le posent, pas un élément :
+`models/block/crops/rice/stage0..6.json`, 22 rotations
+`axis: y, angle: 45, origin: [8, 7, 8], rescale: true` (recompté par
+`generer_table.py --audit-modeles`, qui les imprime désormais).
 
 **Ce que j'aurais écrit.** Le facteur, si sa formule était dans la source du mod : elle est
 dans le jeu. Le deviner produirait une échelle plausible et fausse.
@@ -128,17 +132,24 @@ l'orchestrateur n'ait pas à les chercher.
 
 ---
 
-## 7. Les 91 modèles d'entité de `client/model/`
+## 7. Les 94 modèles d'entité de `client/model/`
 
-Le dossier source de la commande (95 fichiers, 9 168 lignes) est fait de
-82 modèles de citoyens (`CitizenModel`), du mercenaire, de l'épouvantail, de la lance et
-des 9 raiders : des squelettes animés, pas des modèles de blocs. Ils ne sont pas portés ici
+Le dossier source de la commande (95 fichiers, 9 168 lignes, dont `package-info.java`) est
+fait de 82 modèles de citoyens (`CitizenModel`), du mercenaire, de l'épouvantail, de la lance
+et des 9 raiders : des squelettes animés, pas des modèles de blocs. Ils ne sont pas portés ici
 et ne doivent pas l'être : `crate::render` porte déjà les **types** de modèle, leurs
 textures et les marques d'état (`src/render/models.rs`, `states.rs`), et l'animation d'un
 squelette appartient au moteur (`EntityRenderState`), pas à une règle testable.
 
 Deux fichiers de ce dossier ne sont référencés par aucun blockstate ni aucun item :
-`ScarecrowModel.java` (le bloc `blockScarecrow` est enregistré,
-`ModBlocksInitializer.java:66`, **sans** `blockstates/scarecrow.json`) et `SpearModel.java`
-(la lance est un item, son modèle est `models/item/spear.json`, §5). Mesuré : 95 fichiers
-de blockstates, aucun ne s'appelle `scarecrow`.
+`ScarecrowModel.java` et `SpearModel.java` (la lance est un item, son modèle est
+`models/item/spear.json`, §5). Pour l'épouvantail c'est plus tordu qu'un fichier manquant :
+`BlockScarecrow` **prend son nom d'enregistrement dans sa classe mère**
+(`api/blocks/huts/AbstractBlockMinecoloniesDefault.java:44`, `REGISTRY_NAME =
+"blockhutfield"`), donc son blockstate s'appelle `blockhutfield.json` — il existe, et il
+couvre les 16 états du bloc, mais il ne nomme que `facing` : `HALF` et `LANTERN`
+(`core/blocks/BlockScarecrow.java:256`) sont des jokers, donc le modèle ne dépend ni de la
+moitié (le haut du scarecrow dessine le modèle du bas) ni de la lanterne (une lanterne
+allumée ne se voit pas). Mesuré : 95 fichiers de blockstates, aucun ne s'appelle
+`scarecrow`, et aucun état de bloc ne reste sans modèle (voir `variants.rs`,
+`Family::uncovered` et `Family::wildcards`).

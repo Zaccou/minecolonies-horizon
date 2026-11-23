@@ -294,7 +294,7 @@ fn a_milk_that_cannot_start_leaves_the_cowboy_on_the_parent_state() {
 
 #[test]
 fn no_trade_ever_falls_into_a_trap() {
-    // `BasicStateMachine.java:220-228` : un état qu'aucune transition ne nomme est un
+    // `BasicStateMachine.java:224-228` : un état qu'aucune transition ne nomme est un
     // piège, signalé puis remis à `INIT`. Une table qui en contient un se voit ici.
     for trade in WorkTrade::ALL {
         let mut ai = WorkAi::new(trade);

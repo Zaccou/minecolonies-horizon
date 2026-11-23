@@ -85,6 +85,11 @@ pub const NO_FLOWERS_DELAY: u32 = 100;
 /// `BREEDING_DELAY` (`:93`): the wait after a breeding attempt.
 pub const BREEDING_DELAY: u32 = 40;
 
+/// `setDelay(2)` while `startWorkingAtOwnBuilding` walks home (`:189`). The only
+/// two-tick wait of these three trades: the nether miner has none (its `walkTo` checks
+/// answer `getState()` bare, `EntityAIWorkNether.java:288-291`).
+pub const START_WALK_DELAY: u32 = 2;
+
 /// `getActionsDoneUntilDumping` (`:118-122`): five harvests or breedings, then a dump.
 pub const ACTIONS_UNTIL_DUMPING: u32 = 5;
 
@@ -188,14 +193,22 @@ pub enum HarvestProducts {
 
 /// `decideWhatToDo`'s delay: `DECIDING_DELAY + (99 / secondarySkill - 1)` (`:202`).
 ///
-/// The divisor is floored at one. Java would throw `ArithmeticException` on a level of
-/// zero, which `CitizenSkillHandler` allows for a skill that has no entry
-/// (`core/colony/citizens/CitizenSkillHandler.java:182`); a mod must not.
+/// Java's integer division then minus one, so a skill of 99 gives exactly
+/// `DECIDING_DELAY` and a skill above 99 (which `MAX_CITIZEN_LEVEL` makes unreachable,
+/// `api/util/constant/CitizenConstants.java:181`) would give 39.
+///
+/// The divisor is floored at one. Java would throw `ArithmeticException` (a zero
+/// divisor) or `NullPointerException` (a skill absent from the map, `getLevel` at
+/// `core/entity/citizen/citizenhandlers/CitizenSkillHandler.java:167-170`) on a level of
+/// zero; neither is reachable — the constructor fills every skill with level 1
+/// (`:40-47`) and `init` with at least 1 (`:50-65`) — so the floor is a guard, not a
+/// rule.
 pub fn decide_delay(secondary_skill: i32) -> u32 {
-    let skill = secondary_skill.max(1) as u32;
-    // `99 / skill - 1` is Java's integer division; `saturating_sub` because a skill of
-    // 99 makes it exactly zero and a skill above 99 would make it negative.
-    DECIDING_DELAY + (99 / skill).saturating_sub(1)
+    let skill = secondary_skill.max(1);
+    // `99 / skill - 1` is Java's integer division followed by a subtraction; keeping
+    // the sign matters, `saturating_sub` would turn Java's 39 into 40.
+    let extra = (99 / skill) - 1;
+    (DECIDING_DELAY as i32 + extra) as u32
 }
 
 /// `hasMaxAnimals(allBees)` (`:130-137`): `(bees + beesInHives) >= buildingLevel *
@@ -245,6 +258,16 @@ pub fn breeding_pair(bees: &[Bee]) -> Option<(Bee, Bee)> {
 }
 
 /// `isReadyForBreeding()` (`:441-475`).
+///
+/// Java computes **one** boolean — `canBreed = !hasMaxAnimals(bees) &&
+/// breedableAnimals >= NUM_OF_ANIMALS_TO_BREED` (`:453`) — so when both halves are false
+/// it answers a bare `false` with no reason; the two names this port gives
+/// ([`Breeding::Full`], [`Breeding::FewBees`]) are therefore reported in the order Java
+/// evaluates them, `Full` first. That is a label, not a rule: both are `false`.
+///
+/// Java also calls `searchForAnimals` a second time here (`:449`), a fresh world scan
+/// that may differ from the one `decideWhatToDo` made at `:228`; the port reuses the one
+/// list the caller observed ([`BeekeeperFacts::bees`]).
 pub fn is_ready_for_breeding(facts: &BeekeeperFacts) -> Breeding {
     if !facts.breeding_enabled {
         return Breeding::Off; // :443-446
@@ -334,9 +357,13 @@ pub fn check_bee_interaction(counter: i32) -> bool {
 }
 
 /// `startWorkingAtOwnBuilding()` (`:185-193`).
-pub fn start_working(facts: &WorldFacts) -> Decision {
+///
+/// A citizen still walking answers `getState()` **and** `setDelay(2)` (`:189-190`): the
+/// two-tick wait is the beekeeper's, no other trade of this slice has one.
+pub fn start_working(facts: &WorldFacts, memory: &mut WorkMemory) -> Decision {
     if !at_hut(facts) {
-        return Decision::refuse(WorkRefusal::NotAtHut); // :189-190
+        memory.base.delay = START_WALK_DELAY as i32; // :189
+        return Decision::refuse(WorkRefusal::NotAtHut); // :190
     }
     Decision::go(WorkState::Base(WorkerState::Preparing)) // :192
 }
@@ -460,11 +487,8 @@ pub fn harvest_honey(
     let Some(hive) = hive_to_harvest(&facts.hives) else {
         return Decision::go(Base(WorkerState::Decide)).because(WorkRefusal::NoHiveReady);
     };
-    // :364-367 — `!walkToWorkPos(hive)`.
-    if !facts
-        .at
-        .is_living_at_site(hive, crate::ai::worker::WOKR_IN_BUILDING_DIST)
-    {
+    // :364-367 — `!walkToWorkPos(hive)`, i.e. `dist <= WOKR_IN_BUILDING_DIST`.
+    if !super::at_work_pos(facts.at, hive) {
         return Decision::stay();
     }
     // :369-397 — the products, and which tool the next harvest will use.
@@ -480,17 +504,20 @@ pub fn harvest_honey(
     Decision::go(Base(WorkerState::StartWorking)) // :415
 }
 
-/// `startWorkingAtOwnBuilding` (`:185-193`) reads the **base** facts only, which is why it
-/// gets its own adapter instead of a macro.
+/// `startWorkingAtOwnBuilding` (`:185-193`) reads the **base** facts and the delay, which
+/// is why it gets its own adapter instead of a macro.
 fn start_action(scene: &mut super::WorkScene, state: WorkState) -> Option<WorkState> {
     let super::WorkScene {
-        facts, job, refusal, ..
+        facts,
+        job,
+        memory,
+        refusal,
     } = scene;
     if job.beekeeper().is_none() {
         *refusal = Some(WorkRefusal::NotThisTrade);
         return Some(state);
     }
-    let decision = start_working(facts);
+    let decision = start_working(facts, memory);
     *refusal = decision.refusal;
     decision.next.or(Some(state))
 }
@@ -634,13 +661,29 @@ mod tests {
 
     #[test]
     fn the_decision_delay_shrinks_with_the_secondary_skill_and_never_divides_by_zero() {
-        // `:202` — `40 + (99 / skill - 1)`, with the divisor floored at one.
+        // `:202` — `40 + (99 / skill - 1)`, Java's integer division then minus one, with
+        // the divisor floored at one.
         assert_eq!(decide_delay(1), 40 + 98);
         assert_eq!(decide_delay(10), 40 + 8);
         assert_eq!(decide_delay(99), 40);
-        assert_eq!(decide_delay(200), 40, "Java's negative `- 1` saturates");
-        // Java would throw here; the port answers the base delay instead.
+        // `99 / 200` is 0 and `0 - 1` is `-1`, so Java sets 39 — not 40. This value is
+        // unreachable (`MAX_CITIZEN_LEVEL = 99`, `CitizenConstants.java:181`) but the
+        // formula is the formula.
+        assert_eq!(decide_delay(200), 39, "Java's `- 1` is not clamped");
+        // Java would throw here (a zero divisor); the port answers the floor's value.
         assert_eq!(decide_delay(0), 40 + 98);
+    }
+
+    #[test]
+    fn walking_home_waits_two_ticks_before_trying_again() {
+        // `:185-193` — `if (!walkToBuilding()) { setDelay(2); return getState(); }`.
+        let mut scene = new_scene();
+        scene.facts.worker.at = Pos::new(40, 64, 40);
+        let decision = start_working(&scene.facts, &mut scene.memory);
+        assert_eq!(decision.next, None, "getState()");
+        assert_eq!(decision.refusal, Some(WorkRefusal::NotAtHut));
+        assert_eq!(scene.memory.base.delay, START_WALK_DELAY as i32);
+        assert_eq!(scene.memory.base.delay, 2);
     }
 
     #[test]
@@ -831,6 +874,49 @@ mod tests {
         );
         assert_eq!(decision.refusal, Some(WorkRefusal::NoBreedItem));
         assert_eq!(scene.memory.base.delay, BREEDING_DELAY as i32);
+    }
+
+    #[test]
+    fn the_flower_held_for_breeding_is_a_stack_of_two_not_one() {
+        // `:296` → `equipBreedItem` (`:559-569`) opens with
+        // `checkIfRequestForTagExistOrCreateAsync(ItemTags.FLOWERS, NUM_OF_FLOWERS_TO_BREED)`
+        // (`:561`), whose rule is
+        // `hasItemInItemHandler(inv, stack -> stack.is(tag) && stack.getCount() >= count)`
+        // (`AbstractEntityAIBasic.java:1764-1772`). One flower in the bag does **not**
+        // satisfy it: the beekeeper answers `START_WORKING` and asks for more. This is
+        // what `BeekeeperFacts::has_flower` has to mean — a stack of two.
+        assert_eq!(NUM_OF_FLOWERS_TO_BREED, 2, "Java passes two, not one");
+
+        // One flower: `has_flower` is false, so the pair is not bred.
+        let mut scene = new_scene();
+        let facts = beekeeper(&mut scene);
+        facts.bees = vec![
+            Bee::grown(Pos::new(1, 64, 0)),
+            Bee::grown(Pos::new(2, 64, 0)),
+        ];
+        facts.breeding_enabled = true;
+        facts.flowers_in_inventory = 1;
+        facts.has_flower = false;
+        let decision = breed(&mut scene);
+        assert_eq!(
+            decision.next,
+            Some(WorkState::Base(WorkerState::StartWorking))
+        );
+        assert_eq!(decision.refusal, Some(WorkRefusal::NoBreedItem));
+
+        // A stack of two: the same scene breeds.
+        let mut scene = new_scene();
+        let facts = beekeeper(&mut scene);
+        facts.bees = vec![
+            Bee::grown(Pos::new(1, 64, 0)),
+            Bee::grown(Pos::new(2, 64, 0)),
+        ];
+        facts.breeding_enabled = true;
+        facts.flowers_in_inventory = NUM_OF_FLOWERS_TO_BREED;
+        facts.has_flower = true;
+        let decision = breed(&mut scene);
+        assert_eq!(decision.next, Some(WorkState::Base(WorkerState::Decide)));
+        assert_eq!(decision.refusal, None);
     }
 
     #[test]

@@ -1,0 +1,42 @@
+{
+  "template": "minecraft:oak_planks",
+  "properties": {
+    "hardness": 5.0,
+    "explosion_resistance": 1.0,
+    "requires_tool": false,
+    "sounds": "minecraft:oak_planks",
+    "map_color": 13,
+    "render_shape": "INVISIBLE"
+  },
+  "state_properties": {
+    "facing": {
+      "type": "enum",
+      "values": ["down", "up", "north", "south", "west", "east"]
+    },
+    "mirror": {
+      "type": "boolean"
+    },
+    "waterlogged": {
+      "type": "boolean"
+    }
+  },
+  "default_state": {
+    "facing": "north",
+    "mirror": "false",
+    "waterlogged": "false"
+  },
+  "shapes": {
+    "properties": ["facing"],
+    "values": {
+      "north": [[0.25, 0.314, 0.0, 0.75, 0.86, 0.3]],
+      "south": [[0.25, 0.314, 0.7, 0.75, 0.86, 1.0]],
+      "east": [[0.7, 0.314, 0.25, 1.0, 0.86, 0.75]],
+      "west": [[0.0, 0.314, 0.25, 0.3, 0.86, 0.75]],
+      "up": [[0.25, 0.7, 0.14, 0.75, 1.0, 0.686]],
+      "down": [[0.25, 0.0, 0.314, 0.75, 0.3, 0.86]]
+    }
+  },
+  "collision_shapes": {
+    "default": []
+  }
+}

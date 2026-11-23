@@ -198,7 +198,8 @@ pub const RULES: &[JobRules] = &[
     // Mining a block costs half the usual time (`EntityAIStructureBuilder.java:279-282`).
     // It stands **four blocks** from the block it works on (`:220-224`) and must be
     // within ten of the previous one (`:241`). It keeps **five slots open** so a
-    // delivery can land (`:251`, `MIN_OPEN_SLOTS`) and dumps after 4 096 actions
+    // delivery can land (`AbstractEntityAIStructure.java:251`, `MIN_OPEN_SLOTS`)
+    // and dumps after 4 096 actions
     // (`:290-293`). It states **five tools** at the floor level, `BuildingBuilder.java:66-70`.
     rules!(
         Builder,
@@ -261,7 +262,11 @@ pub const RULES: &[JobRules] = &[
     // (`:463`); a distant citizen, one below **10 HP** and within `level × 40`
     // blocks, is healed the same way (`:226-232`, up to 200 blocks at level 5). A
     // cure costs sixteen items per request (`:48`, `:296`), and a free cure needs
-    // `30 × 20 = 600 ticks` (`:63`, `:412-437`). The free cure *roll* is
+    // `30 × 20 = 600 ticks` (`:63`, `:412-437`). The seven cure **items** are not in
+    // code: they are the `items` of the three disease files
+    // (`data/minecolonies/colony/diseases/{influenza,measles,smallpox}.json`, read
+    // through `Disease.cureItems()`), and `:296` is the request that asks for
+    // sixteen of whichever one the patient needs. The free cure *roll* is
     // `1 / 3600` per decision, improved by Mana (`:513-516`). It **never falls ill**
     // itself (`JobHealer.java:73-77`).
     rules!(

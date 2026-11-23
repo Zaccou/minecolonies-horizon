@@ -1,8 +1,8 @@
 //! Ce que les trois buts de `production/agriculture/` demandent au monde, et ce qu'ils
 //! gardent d'un tick à l'autre.
 //!
-//! Java référence : `EntityAIWorkFlorist.java` (`harvestPosition` `:111`,
-//! `compostPosition` `:116`, `building.getPlantGround()` `:154`, `getFlowerToGrow()`
+//! Java référence : `EntityAIWorkFlorist.java` (`harvestPosition` `:106`,
+//! `compostPosition` `:111`, `building.getPlantGround()` `:154`, `getFlowerToGrow()`
 //! `:231`), `EntityAIWorkFarmer.java` (`FarmerFacts`, déjà dans `crate::ai_gather`) et
 //! `EntityAIWorkFisherman.java` (`FishermanFacts`, idem).
 //!
@@ -38,8 +38,10 @@ use super::state::{AgriRefusal, AgriWork};
 pub struct PlantGround {
     /// La terre elle-même ; la fleur est au-dessus, `pos.above()` (`:354`).
     pub pos: Pos,
-    /// `WorldUtil.isEntityBlockLoaded(world, pos)` (`:369`) et `WorkerUtil.java:314` :
-    /// une terre dans un chunk déchargé n'est ni lue ni retirée.
+    /// `WorldUtil.isEntityBlockLoaded(world, pos)` (`:369`) — et `isBlockLoaded` pour
+    /// l'autre parcours (`WorkerUtil.java:314`) : deux prédicats distincts (`:113-116`
+    /// contre `:50-53`), que le port replie en un seul fait. Une terre dans un chunk
+    /// déchargé n'est ni lue ni retirée.
     pub loaded: bool,
     /// `world.getBlockEntity(pos) instanceof TileEntityCompostedDirt` (`:372`).
     pub is_composted_dirt: bool,
@@ -120,7 +122,10 @@ pub struct FloristFacts {
     /// ciseaux utilisables.
     pub tool_requested: bool,
     /// `getFirstSlotOfItemHandlerContainingEquipment(…, shears, 0, maxEquipmentLevel)`
-    /// (`:314`), `None` quand la réponse est `-1`.
+    /// (`:314`), `None` quand la réponse est `-1`. Le port reçoit le
+    /// slot déjà cherché : `max_equipment_level` est l'entrée de cette recherche, pas un
+    /// fait que la décision relit — mais il reste nommé, pour que la borne `0..niveau` de
+    /// la ligne Java soit visible quelque part.
     pub shears_slot: Option<usize>,
     /// `getItemCountInItemHandler(worker.getInventoryCitizen(), IS_COMPOST)` (`:172`).
     pub compost_in_inventory: u32,
@@ -129,6 +134,12 @@ pub struct FloristFacts {
     pub compost_in_building: u32,
     /// `building.getFlowerToGrow()` (`:231`) : l'identifiant de la fleur à faire
     /// pousser, `None` quand le joueur n'en a pas choisi.
+    ///
+    /// Java l'appelle **deux fois** dans le même tick — une fois pour le test de nullité
+    /// (`:231`), une fois en argument de `compost(...)` (`:236`) — et `BuildingFlorist`
+    /// tire une fleur au hasard à chaque appel (`:149-157`). Le port ne tire qu'une fois :
+    /// une décision rejouable ne peut pas dépendre d'un second tirage que l'appelant n'a
+    /// pas donné. `None` couvre le cas « la liste des plantables du niveau est vide ».
     pub flower_to_grow: Option<String>,
     /// `getPrimarySkillLevel()` (`:234`).
     pub primary_skill: u32,
@@ -197,10 +208,10 @@ impl FloristFacts {
 ///
 /// | Champ | Ce que Java appelle | Ligne |
 /// | --- | --- | --- |
-/// | [`GoalAnswers::at_target`] | `walkToWorkPos` / `walkToSafePos` | `EntityAIWorkFlorist.java:223`, `:265` ; `EntityAIWorkFarmer.java:529` ; `EntityAIWorkFisherman.java:317` |
+/// | [`GoalAnswers::at_target`] | `walkToWorkPos` / `walkToSafePos` | `EntityAIWorkFlorist.java:223`, `:265` ; `EntityAIWorkFarmer.java:530` ; `EntityAIWorkFisherman.java:317` |
 /// | [`GoalAnswers::at_building`] | `walkToBuilding()` | `EntityAIWorkFlorist.java:167` |
-/// | [`GoalAnswers::mined`] | `mineBlock(...)` | `EntityAIWorkFlorist.java:272` ; `AbstractEntityAIInteract.java:135-138` |
-/// | [`GoalAnswers::transferred`] | la fin de `dumpInventory` / `getNeededItem` | `AbstractEntityAIBasic.java:1213-1222`, `:323-326` |
+/// | [`GoalAnswers::mined`] | `mineBlock(...)` | `EntityAIWorkFlorist.java:272` ; `AbstractEntityAIInteract.java:116-121`, `:172-175` |
+/// | [`GoalAnswers::transferred`] | la fin de `dumpInventory` / `getNeededItem` | `AbstractEntityAIBasic.java:1189-1206`, `:282-316` |
 /// | [`GoalAnswers::tool_broken`] | **rien** : Java ne le distingue pas | voir le champ |
 ///
 /// Le port ne peut pas marcher ni miner : il reçoit la réponse et décide avec elle.
@@ -270,15 +281,16 @@ impl GoalAnswers {
 
 /// Ce que le fleuriste garde d'un tick à l'autre — **pas** un fait sur le monde.
 ///
-/// Java référence : `harvestPosition` (`EntityAIWorkFlorist.java:111`) et
-/// `compostPosition` (`:116`). Les deux valent `null` après l'action (`:247`, `:286`),
+/// Java référence : `harvestPosition` (`EntityAIWorkFlorist.java:106`) et
+/// `compostPosition` (`:111`). Les deux valent `null` après l'action (`:247`, `:286`),
 /// et c'est le `null` que `compost` (`:216-219`) et `harvest` (`:258-261`) testent en
 /// premier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AgriMemory {
-    /// `harvestPosition` (`:111`) : la fleur que `decide` a choisie (`:187`).
+    /// `harvestPosition` (`:106`) : la fleur que `decide` a choisie (`:187`, affectation
+    /// inconditionnelle — une cueillette sans fleur la remet à `null`).
     pub harvest_position: Option<Pos>,
-    /// `compostPosition` (`:116`) : la terre que `decide` a choisie (`:204`).
+    /// `compostPosition` (`:111`) : la terre que `decide` a choisie (`:204`).
     pub compost_position: Option<Pos>,
 }
 

@@ -7,7 +7,7 @@
 //!
 //! **This is the layer `src/crafting/` names as missing, and it does not re-port
 //! the model.** `CrafterRecipe` already holds one `crafterrecipes/` file
-//! (`src/crafting/crafter.rs:128-360`); this file holds *many* of them, in the two
+//! (`src/crafting/crafter.rs:143-425`); this file holds *many* of them, in the two
 //! indexes Java keeps (`:46`, `:51`), plus the three side tables the same class
 //! owns: the removals waiting to be applied (`:57`), the loot drops per table
 //! (`:62`) and the templates waiting for the item tags (`:67`).
@@ -25,7 +25,7 @@
 //! | `buildLootData` (`:306-366`), `getLootDrops` (`:242-247`) | [`Store::loot_ids`], [`Store::replace_loot`], [`Store::drops`] |
 //! | `handleCustomRecipeManagerMessage` (`:412-444`) | [`Store::ingest`] |
 //!
-//! **Four behaviours of this class are surprising, and all four are kept.**
+//! **Five behaviours of this class are surprising, and all five are kept.**
 //!
 //! 1. **A removal is lazy, and only one accessor applies it.** `removeRecipe`
 //!    appends to a list; `removeRecipes` runs from `getRecipes` and from nowhere
@@ -37,15 +37,26 @@
 //!    under two crafters is removed from one. Java's `HashMap` makes "which one"
 //!    unspecified; here the maps are a `BTreeMap` and it is the alphabetically
 //!    first crafter. Pinned, not fixed.
-//! 3. **Re-adding an id duplicates the output index.** `addRecipe` overwrites the
+//! 3. **A recipe id is not a recipe's identity.** `CustomRecipe` declares
+//!    `equals`/`hashCode` (`:828-855`) over the output stack (tags, not count), the
+//!    two research **sets**, the loot table, the required tool and the input **list**
+//!    — never the id, the counts, the alternate outputs or the building levels. The
+//!    consequence that changes a value is `List.remove(Object)` in `removeRecipes`
+//!    (`:264`, `:267`): it removes the first *equal* element, which need not be the
+//!    recipe whose id was queued. `getRecipes`' `HashSet` (`:156`) looks like the
+//!    other consequence and is **not** one — its `hashCode` hashes an `ItemStack`,
+//!    which overrides neither `equals` nor `hashCode`, so equal entries do not
+//!    collide and both stay; see [`Store::recipes`]. [`custom_recipe_equals`] is that
+//!    comparison.
+//! 4. **Re-adding an id duplicates the output index.** `addRecipe` overwrites the
 //!    crafter's entry (`:94`) and *then appends* to the output list without
 //!    consulting it (`:100`), so a recipe registered twice appears once per
 //!    crafter and twice per output — and a later removal takes one copy out, as
 //!    `List.remove(Object)` removes the first equal element. [`Store::add`] returns
 //!    the entry it replaced so a caller can see it happen.
-//! 4. **An absent `result` is indexed under air.** `CustomRecipe.parse` sets
+//! 5. **An absent `result` is indexed under air.** `CustomRecipe.parse` sets
 //!    `result = ItemStack.EMPTY` when the file has no `result`
-//!    (`CustomRecipe.java:278-283`), and the manager keys the output map by
+//!    (`CustomRecipe.java:278-285`), and the manager keys the output map by
 //!    `getPrimaryOutput().getItem()` (`:96-100`) — which for `EMPTY` is
 //!    `minecraft:air`. Those recipes are in the index and match no stack query.
 //!
@@ -60,12 +71,12 @@
 //!
 //! **What is not here**: `sendCustomRecipeManagerPackets`/`serializeNetworkData`
 //! (`:372-406`), because the message has no port layout yet
-//! (`src/channel/registry.rs:313` declares id 129 with none) and `CustomRecipe`'s
+//! (`src/channel/registry.rs:349` declares id 129 with none) and `CustomRecipe`'s
 //! 35-field serializer (`CustomRecipe.java:886-969`) is `src/crafting/`'s gap, not this
 //! one — `MANQUANT.md` §4.
-//! `buildLootData`'s *analysis* (`LootTableAnalyzer.toDrops`, 468 lines of loot-table
-//! walking) is §5: this file keeps the *set of tables* it is built from and the
-//! shape of one drop, and nothing of the JSON walking.
+//! `buildLootData`'s *analysis* (`LootTableAnalyzer.toDrops`, 371 lines of loot-table
+//! walking, `LootTableAnalyzer.java:93-463`) is §5: this file keeps the *set of tables*
+//! it is built from and the shape of one drop, and nothing of the JSON walking.
 //!
 //! **Two maps, one copy per recipe.** Java holds the same object in both indexes;
 //! a `BTreeMap` keyed by id cannot hold a value of the key's own type without a
@@ -91,7 +102,7 @@ use mod_api::Identifier;
 /// `PartialEq` here is for tests and round trips only; it is *not* Java's identity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LootDrop {
-    /// `getItemStacks()`: the alternatives, each an item and a count (`:470`).
+    /// `getItemStacks()`: the alternatives, each an item and a count (`:492`).
     pub stacks: Vec<(ItemId, u32)>,
     /// `getProbability()` (`:494`).
     pub probability: f32,
@@ -119,7 +130,7 @@ impl LootDrop {
 ///
 /// Java logs and moves on, so a bad template costs its own recipes and nothing
 /// else. The cause is a `String` because the parser is outside this module —
-/// `CustomRecipe.parseTemplate` is not ported (`MANQUANT.md` §3) and its error type
+/// `CustomRecipe.parseTemplate` is not ported (`MANQUANT.md` §1) and its error type
 /// is `src/crafting`'s.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateFailure {
@@ -180,7 +191,7 @@ pub struct Store {
     /// `recipeMap` (`:46`): crafter → id → recipe.
     by_crafter: BTreeMap<String, BTreeMap<Identifier, CrafterRecipe>>,
     /// `recipeOutputMap` (`:51`): item → the recipes that output it, **in
-    /// insertion order and with duplicates** (behaviour 3 of the module note).
+    /// insertion order and with duplicates** (behaviour 4 of the module note).
     by_output: BTreeMap<ItemName, Vec<CrafterRecipe>>,
     /// `removedRecipes` (`:57`): ids queued by [`Store::remove`].
     pending: Vec<Identifier>,
@@ -251,7 +262,11 @@ impl Store {
     /// For each id it finds the **first** crafter map holding it and removes it
     /// there only (`:255-258`), then removes the recipe from the output list of its
     /// primary item and of each alternate — `List.remove(Object)`, so **one** equal
-    /// element, not every one (`:264-268`).
+    /// element, not every one (`:264-268`). Since `Object.equals` here is
+    /// `CustomRecipe.equals` and not the id (`:834-855`), the element that leaves
+    /// the list is the first one *equal* to the removed recipe, which need not be
+    /// the recipe whose id was queued — [`custom_recipe_equals`], and the test that
+    /// holds both halves.
     pub fn flush(&mut self) {
         let queued = std::mem::take(&mut self.pending);
         for id in queued {
@@ -273,20 +288,33 @@ impl Store {
                 let Some(held) = self.by_output.get_mut(&item) else {
                     continue;
                 };
-                if let Some(position) = held.iter().position(|stored| stored == &recipe) {
+                if let Some(position) = held
+                    .iter()
+                    .position(|stored| custom_recipe_equals(stored, &recipe))
+                {
                     held.remove(position);
                 }
             }
         }
     }
 
-    /// Java's `getRecipes` (`:152-157`): **flush first**, then the crafter's set,
+    /// Java's `getRecipes` (`:152-157`): **flush first**, then the crafter's values,
     /// sorted by id.
     ///
-    /// Java returns a `HashSet` of the map's values, so its order is unspecified;
-    /// the map is a `BTreeMap` here and the order is the id's. A crafter nobody
-    /// registered answers an empty list, which is what `getOrDefault(new HashMap<>())`
-    /// does (`:156`).
+    /// Java answers `Collections.unmodifiableSet(new HashSet<>(values()))`; the map
+    /// is a `BTreeMap` here, so the order is the id's where Java's is a hash order.
+    /// **The `Set` does not merge anything observable**, and this port must not
+    /// "help" it: `HashSet` compares by `hashCode` first, `CustomRecipe.hashCode`
+    /// (`:828-832`) hashes `result` — an `ItemStack` — and `ItemStack` overrides
+    /// neither `equals` nor `hashCode` (the manager itself says so at `:191`), so
+    /// two equal recipes from two files land in different buckets and **both stay**.
+    /// Only two recipes holding the *same* stack instance would hash alike, and
+    /// `parse`/`deserialize` build a fresh stack per file. So [`custom_recipe_equals`]
+    /// is deliberately **not** used here; it is used by [`Store::flush`], where
+    /// `List.remove(Object)` compares with `equals` and nothing else.
+    ///
+    /// A crafter nobody registered answers an empty list, which is what
+    /// `getOrDefault(new HashMap<>())` does (`:156`).
     pub fn recipes(&mut self, crafter: &str) -> Vec<&CrafterRecipe> {
         self.flush();
         self.by_crafter
@@ -364,7 +392,7 @@ impl Store {
     /// Java's `resolveTemplates` (`:282-300`), with the expansion handed in.
     ///
     /// `expand` is `CustomRecipe.parseTemplate` — one file, one recipe per member
-    /// of the named tag — which this port does not have (`MANQUANT.md` §3), so it
+    /// of the named tag — which this port does not have (`MANQUANT.md` §1), so it
     /// is a parameter and not an invented implementation.
     ///
     /// Three of Java's rules, in its order: each template is expanded and its
@@ -549,12 +577,83 @@ fn primary_matches(recipe: &CrafterRecipe, item: &ItemId, count: u32) -> bool {
 }
 
 /// `new ItemStorage(primary).equals(storage)`: the item and the tags, **not** the
-/// count (`ItemStorage.java:255-267`).
+/// count (`ItemStorage.java:254-267`).
 fn primary_matches_storage(recipe: &CrafterRecipe, item: &ItemId, ignore_nbt: bool) -> bool {
     match &recipe.result {
         Some(result) => result.same_item(item, ignore_nbt),
         None => item.name() == &air(),
     }
+}
+
+/// Whether two recipes are the same **for Java's `equals`**, which is not the same
+/// question as "same id" and not the same question as
+/// [`CrafterRecipe::same_recipe`](crate::crafting::CrafterRecipe::same_recipe).
+///
+/// `CustomRecipe.equals` (`core/colony/crafting/CustomRecipe.java:834-855`) compares
+/// exactly six things, and **one** site of the manager depends on it:
+/// `removeRecipes` calls `List.remove(Object)` (`:264-268`), which compares with
+/// `equals` and nothing else. (The `HashSet` in `getRecipes`, `:156`, is gated by a
+/// `hashCode` at `:828-832` that hashes an `ItemStack`; it therefore does *not* merge
+/// equal entries, and [`Store::recipes`] says why.) The six:
+///
+/// ```text
+/// :849  compareItemStacksIgnoreStackSize(result, that.result)   output item + tags, not count
+/// :850  researchIds.equals(that.researchIds)                    Set, so order-free
+/// :851  excludedResearchIds.equals(that.excludedResearchIds)     Set, so order-free
+/// :852  Objects.equals(lootTable, that.lootTable)
+/// :853  Objects.equals(requiredTool, that.requiredTool)
+/// :854  inputs.equals(that.inputs)                               List, so order counts
+/// ```
+///
+/// Nothing else: not the id, not the counts, not the alternate or additional
+/// outputs, not the building levels, not `must-exist`, not `show-tooltip`, not the
+/// intermediate block — so two files that say the same thing about those six say
+/// the same "recipe" to Java whichever files they are.
+///
+/// **Not `same_recipe`.** That one (`src/crafting/crafter.rs:340-350`) answers
+/// `isPrecursorRecipeMissing` (`:771-796`): it matches the file id first, builds the
+/// inputs as **sets** (`containsAll` both ways) and ignores the output's tags. The
+/// two rules disagree on purpose, and a store that used one for the other would
+/// merge recipes Java keeps apart.
+fn custom_recipe_equals(one: &CrafterRecipe, other: &CrafterRecipe) -> bool {
+    same_output_item(one, other)
+        && same_research(&one.research_ids, &other.research_ids)
+        && same_research(&one.excluded_research_ids, &other.excluded_research_ids)
+        && one.loot_table == other.loot_table
+        && one.tool == other.tool
+        // `:854`, `List.equals`: the length, the order, and each `ItemStorage.equals`
+        // — which is the item plus the tags, with `matchType` honoured on either
+        // side (`ItemStorage.java:266`), and the amount never read.
+        && one.inputs.len() == other.inputs.len()
+        && one.inputs.iter().zip(&other.inputs).all(|(mine, theirs)| {
+            mine.item.name() == theirs.item.name()
+                && (mine.ignore_nbt || theirs.ignore_nbt || mine.item.nbt() == theirs.item.nbt())
+        })
+}
+
+/// `:849`: the two outputs as stacks, tags included and count excluded.
+fn same_output_item(one: &CrafterRecipe, other: &CrafterRecipe) -> bool {
+    match (one.result.as_ref(), other.result.as_ref()) {
+        (Some(mine), Some(theirs)) => mine.name() == theirs.name() && mine.nbt() == theirs.nbt(),
+        // `EMPTY` is air with no tag, and `ItemStackUtils.idToItemStack` resolves
+        // `minecraft:air` to `EMPTY` (`ItemStackUtils.java:824-827`), so a file with
+        // no `result` and a file whose `result` is air are one stack to Java.
+        (None, Some(theirs)) | (Some(theirs), None) => {
+            theirs.name() == &air() && theirs.nbt().is_none()
+        }
+        (None, None) => true,
+    }
+}
+
+/// `Set.equals` (`:850-851`): order and repetition carry no meaning.
+fn same_research(one: &[Identifier], other: &[Identifier]) -> bool {
+    let mut mine: Vec<&Identifier> = one.iter().collect();
+    let mut theirs: Vec<&Identifier> = other.iter().collect();
+    mine.sort_unstable();
+    mine.dedup();
+    theirs.sort_unstable();
+    theirs.dedup();
+    mine == theirs
 }
 
 #[cfg(test)]
@@ -643,7 +742,7 @@ mod tests {
 
     #[test]
     fn re_adding_one_id_replaces_the_crafter_entry_and_duplicates_the_output_list() {
-        // `:94` puts, `:100` appends: behaviour 3 of the module note.
+        // `:94` puts, `:100` appends: behaviour 4 of the module note.
         let mut store = Store::new();
         assert_eq!(store.add(bread()).expect("an id is set"), None);
         let replaced = store.add(bread()).expect("an id is set");
@@ -739,7 +838,7 @@ mod tests {
     #[test]
     fn a_removal_takes_one_equal_copy_out_of_the_output_index() {
         // `List.remove(Object)` on a doubled list (`:264-268`), with a doubled
-        // recipe from behaviour 3.
+        // recipe from behaviour 4.
         let mut store = Store::new();
         store.add(bread()).expect("an id is set");
         store.add(bread()).expect("an id is set");
@@ -804,7 +903,7 @@ mod tests {
 
     #[test]
     fn an_alternate_output_that_matches_the_query_adds_the_recipe_again_and_again() {
-        // `:190-202` plus behaviour 3, and the two multiply: the recipe is indexed
+        // `:190-202` plus behaviour 4, and the two multiply: the recipe is indexed
         // **twice** under bread (once as the primary, once as the alternate,
         // `:96-108`), and each of those two passes adds it for its primary match
         // *and* for its alternate match. Four answers for one recipe.
@@ -1009,6 +1108,122 @@ mod tests {
         assert!(
             store.drops(None).is_empty(),
             "a null id is an empty list, not every table"
+        );
+    }
+
+    /// Two recipes through the real parser, differing only in their `research-id`
+    /// list, so the `Set` semantics of `:850-851` can be exercised.
+    fn researched(id: &str, first: &str, second: &str) -> CrafterRecipe {
+        let json = format!(
+            r#"{{"type": "recipe", "crafter": "baker_crafting", "result": "minecraft:bread",
+                 "research-id": ["{first}", "{second}"]}}"#
+        );
+        let value: Value = mod_api::serde_json::from_str(&json).expect("JSON");
+        CrafterRecipe::parse(&value)
+            .expect("a recipe with research parses")
+            .with_id(ident(id))
+    }
+
+    #[test]
+    fn a_removal_ignores_the_research_order_because_the_two_lists_are_sets() {
+        // `:850-851` compares `researchIds` and `excludedResearchIds` with
+        // `Set.equals`, so the order two files list them in is not part of a
+        // recipe's identity. The proof is `List.remove(Object)` at `:264`, which
+        // compares with `equals` only — no hash is involved here.
+        let mut store = Store::new();
+        // `zulu` is first in the output list, `alpha` sorts first in the map.
+        store
+            .add(researched(
+                "minecolonies:baker/zulu",
+                "minecolonies:r1",
+                "minecolonies:r2",
+            ))
+            .expect("an id is set");
+        store
+            .add(researched(
+                "minecolonies:baker/alpha",
+                "minecolonies:r2",
+                "minecolonies:r1",
+            ))
+            .expect("an id is set");
+        assert_eq!(store.recipes_for_item(&name("minecraft:bread")).len(), 2);
+
+        store.remove(ident("minecolonies:baker/alpha"));
+        store.flush();
+
+        // Same set, so the same recipe: the list lost `zulu` and the map kept it.
+        let left = store.recipes_for_item(&name("minecraft:bread"));
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id.as_ref().expect("an id").path(), "baker/alpha");
+        assert!(store.all()["baker_crafting"].contains_key(&ident("minecolonies:baker/zulu")));
+    }
+
+    #[test]
+    fn a_removal_of_a_recipe_whose_research_differs_takes_only_itself() {
+        // The other half of `:850-851`: a different member is a different recipe, so
+        // the *other* entry does not match — but `List.remove(Object)` (`:264`) is
+        // handed the queued recipe itself, which `equals` matches by reflexivity, so
+        // the list loses exactly that one and keeps the other.
+        let mut store = Store::new();
+        store
+            .add(researched(
+                "minecolonies:baker/zulu",
+                "minecolonies:r1",
+                "minecolonies:r2",
+            ))
+            .expect("an id is set");
+        store
+            .add(researched(
+                "minecolonies:baker/alpha",
+                "minecolonies:r1",
+                "minecolonies:r3",
+            ))
+            .expect("an id is set");
+
+        store.remove(ident("minecolonies:baker/alpha"));
+        store.flush();
+
+        assert!(!store.all()["baker_crafting"].contains_key(&ident("minecolonies:baker/alpha")));
+        assert!(store.all()["baker_crafting"].contains_key(&ident("minecolonies:baker/zulu")));
+        // One entry leaves: the removed recipe matched itself (`equals` is reflexive,
+        // `:849-855`), never `zulu` whose research set differs. Java answers the same
+        // — `recipeOutputMap.get(...).remove(recipe)` at `:264`.
+        let left = store.recipes_for_item(&name("minecraft:bread"));
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id.as_ref().expect("an id").path(), "baker/zulu");
+    }
+
+    #[test]
+    fn a_removal_takes_the_first_recipe_java_calls_equal_not_the_one_with_the_id() {
+        // `:261` removes the queued id's entry from the crafter map, then `:264` and
+        // `:267` call `List.remove(Object)` on the output list — and the `Object` is
+        // a `CustomRecipe`, whose `equals` (`:834-855`) ignores the id. So the
+        // element that leaves the list is the first one **equal** to the removed
+        // recipe, which can be a different id entirely.
+        let mut store = Store::new();
+        // Added in this order, so the output list is [zulu, alpha]; the ids sort the
+        // other way, so the crafter map is not what decides.
+        store
+            .add(recipe("minecolonies:baker/zulu", "baker_crafting", "minecraft:bread", 4))
+            .expect("an id is set");
+        store
+            .add(recipe("minecolonies:baker/alpha", "baker_crafting", "minecraft:bread", 1))
+            .expect("an id is set");
+        assert_eq!(store.recipes_for_item(&name("minecraft:bread")).len(), 2);
+
+        store.remove(ident("minecolonies:baker/alpha"));
+        store.flush();
+
+        // The crafter map lost `alpha`, as Java's `crafterRecipeMap.remove(toRemove)`
+        // does — and the output list lost `zulu`, the first element equal to it.
+        assert!(store.all()["baker_crafting"].contains_key(&ident("minecolonies:baker/zulu")));
+        assert!(!store.all()["baker_crafting"].contains_key(&ident("minecolonies:baker/alpha")));
+        let left = store.recipes_for_item(&name("minecraft:bread"));
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            left[0].id.as_ref().expect("an id").path(),
+            "baker/alpha",
+            "the entry the map still holds, left in the output index"
         );
     }
 }

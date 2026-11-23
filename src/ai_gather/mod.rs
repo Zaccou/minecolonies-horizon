@@ -96,6 +96,11 @@ pub const TICKS_SECOND: u32 = 20;
 /// `startWorkingAtOwnBuilding` and the miner's structure steps run at.
 pub const STANDARD_DELAY: u32 = crate::ai::worker::STANDARD_DELAY;
 
+/// The rate `waitForRequests` runs at: `new AITarget(NEEDS_ITEM, this::waitForRequests,
+/// 40)` (`AbstractEntityAIBasic.java:238`). Not `STANDARD_DELAY` (5, `:100`): waiting for a
+/// requested item is checked eight times slower than a work step.
+pub const WAIT_FOR_REQUESTS_DELAY: u32 = 40;
+
 /// The four trades whose harvest goals this module carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 // exhaustive: the four harvest trades of this slice
@@ -168,6 +173,20 @@ impl GatherTrade {
             GatherTrade::Lumberjack | GatherTrade::Farmer => "AbstractEntityAICrafting.java:164",
             GatherTrade::Miner => "AbstractEntityAIStructure.java:186",
             GatherTrade::Fisherman => "EntityAIWorkFisherman.java:169",
+        }
+    }
+
+    /// The rate that same `AITarget` runs at, which Java does **not** make uniform:
+    /// `TICKS_SECOND` for the two crafting trades, `10` for the structure AI and `1`
+    /// for the fisherman's own constructor.
+    pub fn entry_rate(self) -> u32 {
+        match self {
+            // `new AITarget(IDLE, this::hasWorkToDo, () -> START_WORKING, TICKS_SECOND)`.
+            GatherTrade::Lumberjack | GatherTrade::Farmer => TICKS_SECOND,
+            // `new AITarget(IDLE, START_WORKING, 10)`.
+            GatherTrade::Miner => 10,
+            // `new AITarget(IDLE, START_WORKING, 1)`.
+            GatherTrade::Fisherman => 1,
         }
     }
 
@@ -262,73 +281,80 @@ fn handover_states(trade: GatherTrade) -> Vec<WorkerState> {
 /// for the miner's three structure states, to the shaft check.
 pub fn register_handover(machine: &mut Machine<GatherState, GatherScene>, trade: GatherTrade) {
     use WorkerState::*;
-    // `dumpInventory` ends in `IDLE` (or `PAUSED`) — `afterDump`
-    // (`AbstractEntityAIBasic.java:1213-1222`).
-    machine.add(Transition::goto(
+    // `dumpInventory` ends in `IDLE`, or in `PAUSED` when the worker is paused —
+    // `afterDump` (`AbstractEntityAIBasic.java:1213-1222`). The rate is the one its own
+    // target runs at, `new AITarget(INVENTORY_FULL, this::dumpInventory, 20)` (`:226`).
+    machine.add(Transition::target(
         GatherState::Base(InventoryFull),
-        GatherState::Base(Idle),
         "afterDump",
         "AbstractEntityAIBasic.java:1213-1222",
-        STANDARD_DELAY,
+        TICKS_SECOND,
+        Action::Run(after_dump),
     ));
-    // `waitForRequests` answers `IDLE` once the request is served
-    // (`AbstractEntityAIBasic.java:238`, `:605-640`).
+    // `waitForRequests` answers `IDLE` once the request is served, on its own rate:
+    // `new AITarget(NEEDS_ITEM, this::waitForRequests, 40)` (`AbstractEntityAIBasic.java:238`).
     machine.add(Transition::goto(
         GatherState::Base(NeedsItem),
         GatherState::Base(Idle),
         "waitForRequests",
         "AbstractEntityAIBasic.java:238",
-        STANDARD_DELAY,
+        WAIT_FOR_REQUESTS_DELAY,
     ));
-    // `PAUSED` → `IDLE` when the player unpauses (`AbstractEntityAIBasic.java:251`).
-    machine.add(Transition::goto(
+    // `PAUSED` → `IDLE` when the player unpauses: `new AITarget(PAUSED, () -> !this.isPaused(),
+    // () -> IDLE, TICKS_SECOND)` (`AbstractEntityAIBasic.java:251`). The condition is the
+    // rule — without it a paused worker walks out of `PAUSED` on the next tick.
+    machine.add(Transition::target_when(
         GatherState::Base(Paused),
-        GatherState::Base(Idle),
-        "bePaused",
+        "pausedToIdle",
         "AbstractEntityAIBasic.java:251",
         TICKS_SECOND,
+        |scene: &GatherScene, _: GatherState| !scene.facts.worker.paused,
+        Action::Fixed(Some(GatherState::Base(Idle))),
     ));
     // `GATHERING_REQUIRED_MATERIALS` → `IDLE` once the stack is in the inventory
-    // (`AbstractEntityAIBasic.java:242`, `:323-326`).
+    // (`AbstractEntityAIBasic.java:242`, `:323-326`), `getNeededItem` at TICKS_SECOND.
     machine.add(Transition::goto(
         GatherState::Base(GatheringRequiredMaterials),
         GatherState::Base(Idle),
         "getNeededItem",
         "AbstractEntityAIBasic.java:242",
-        STANDARD_DELAY,
+        TICKS_SECOND,
     ));
     // `IDLE` leaves for the trade's entry: every concrete AI registers this, which is
-    // why the base class is abstract (`AbstractEntityAIBasic.java:204-260`).
+    // why the base class is abstract (`AbstractEntityAIBasic.java:204-260`). The rate is
+    // the trade's own, not a shared constant — see `GatherTrade::entry_rate`.
     machine.add(Transition::goto(
         GatherState::Base(Idle),
         trade.entry(),
         "idleToEntry",
         trade.entry_java(),
-        1,
+        trade.entry_rate(),
     ));
     // The structure half of the miner. `crate::ai::builder` carries those steps over
-    // `WorkerState`; here they only say where the shaft check resumes.
+    // `WorkerState`; here they only say what the miner's own override answers and where
+    // the shaft check resumes.
     if trade == GatherTrade::Miner {
-        for (state, rule, java) in [
-            (
-                LoadStructure,
-                "afterStructureLoading",
-                "EntityAIStructureMiner.java:828-832",
-            ),
-            (
-                BuildingStep,
-                "afterStructureLoading",
-                "EntityAIStructureMiner.java:828-832",
-            ),
-        ] {
-            machine.add(Transition::goto(
-                GatherState::Base(state),
-                GatherState::MinerCheckMineshaft,
-                rule,
-                java,
-                STANDARD_DELAY,
-            ));
-        }
+        // `EntityAIStructureMiner.afterStructureLoading` (`:828-832`) answers
+        // `BUILDING_STEP`, where the base class answers `START_BUILDING`
+        // (`AbstractEntityAIStructure.java:318-321`).
+        machine.add(Transition::goto(
+            GatherState::Base(LoadStructure),
+            GatherState::Base(BuildingStep),
+            "afterStructureLoading",
+            "EntityAIStructureMiner.java:828-832",
+            STANDARD_DELAY,
+        ));
+        // The steps that place the shaft's blocks are the structure table's
+        // (`AbstractEntityAIStructure.java:194`, `structureStep`), which
+        // `crate::ai::builder` already ports. This machine cannot tick them, so it resumes
+        // at the shaft check the moment the step lets go — a seam, not a Java line.
+        machine.add(Transition::goto(
+            GatherState::Base(BuildingStep),
+            GatherState::MinerCheckMineshaft,
+            "structureStep",
+            "port: crate::ai::builder owns the step (AbstractEntityAIStructure.java:194)",
+            STANDARD_DELAY,
+        ));
     }
 }
 
@@ -515,16 +541,43 @@ pub fn at_hut(facts: &WorldFacts) -> bool {
 /// `inventoryNeedsDump` (`AbstractEntityAIBasic.java:409-416`) for a harvest scene.
 ///
 /// **Restated, because it is not reachable.** The AI module has this rule as a private
-/// function over its own `Scene` (`crate::ai::worker::inventory_needs_dump`). The
-/// three conditions are the same three, plus the farmer's own `wantInventoryDumped`
-/// (`EntityAIWorkFarmer.java:156-165`), which is a mutable flag and not the
-/// `JobProfile::want_dump` constant.
-pub fn dump_due(trade: GatherTrade, scene: &GatherScene) -> bool {
+/// function over its own `Scene` (`crate::ai::worker::inventory_needs_dump`). The four
+/// conditions are Java's four, in Java's order: never dump *from* `INVENTORY_FULL`
+/// (`:411`), never while the current state is not interruptible (`:411`, `canBeInterrupted`
+/// = `getState().isOkayToEat()`, `AbstractAISkeleton.java:126-131` — a forester in
+/// `LUMBERJACK_CHOP_TREE` and a fisherman with a line out are the two that refuse), then
+/// a full inventory (`:412`), the trade's action count (`:413`) and the trade's own
+/// `wantInventoryDumped` (`:414`, the farmer's flag at `EntityAIWorkFarmer.java:156-165`).
+///
+/// Java's fifth test — `!(job instanceof JobDeliveryman)` (`:415`) — is not restated: no
+/// harvest trade is the courier.
+pub fn dump_due(trade: GatherTrade, scene: &GatherScene, state: GatherState) -> bool {
+    // :411 — `getState() != INVENTORY_FULL`.
+    if state == GatherState::Base(WorkerState::InventoryFull) {
+        return false;
+    }
+    // :411 — `canBeInterrupted()`.
+    if !state.okay_to_eat() {
+        return false;
+    }
     let farmer_wants =
         matches!(&scene.job, GatherJob::Farmer(_)) && scene.memory.farmer.should_dump_inventory;
     scene.facts.inventory.full // :412
         || scene.facts.inventory.actions_done >= trade.actions_until_dumping(scene) // :413
-        || farmer_wants // `EntityAIWorkFarmer.java:159`
+        || farmer_wants // :414, `EntityAIWorkFarmer.java:159`
+}
+
+/// `afterDump` (`AbstractEntityAIBasic.java:1213-1222`): `PAUSED` when the player paused
+/// the worker, `IDLE` otherwise. Written here rather than reused because
+/// `crate::ai::worker::after_dump` reads `crate::ai::worker::Scene`, and a gather machine
+/// holds a [`GatherScene`].
+fn after_dump(scene: &mut GatherScene, _state: GatherState) -> Option<GatherState> {
+    let next = if scene.facts.worker.paused {
+        WorkerState::Paused // :1215-1219
+    } else {
+        WorkerState::Idle // :1221
+    };
+    Some(GatherState::Base(next))
 }
 
 /// A one-shot delay, so a trade does not have to reach into `crate::ai::worker` for

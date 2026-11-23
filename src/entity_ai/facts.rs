@@ -321,8 +321,12 @@ pub const RANGE_TO_BE_HOME: Tuned =
 /// `CitizenConstants.MAX_GUARD_CALL_RANGE` (`:133`).
 pub const MAX_GUARD_CALL_RANGE: Tuned =
     Tuned::new(90000, "api/util/constant/CitizenConstants.java:133");
-/// `Constants.DEFAULT_SPEED` (`:63`).
-pub const DEFAULT_SPEED: Tuned = Tuned::new(60, "api/util/constant/Constants.java:63");
+/// `Constants.DEFAULT_SPEED` (`:63`): `0.6D`, **a fraction of the vanilla walk
+/// speed**, not a percentage. Declared as `Tuned::new(60, …)` — ten times the Java
+/// value — and read nowhere (`idle.rs` only mentions it), so it changed no
+/// behaviour; it is now a [`TunedF`] at the Java value.
+pub const DEFAULT_SPEED: TunedF =
+    TunedF::new(0.6, "api/util/constant/Constants.java:63");
 
 /// The home building and the bed inside it.
 #[derive(Clone, Debug, PartialEq)]
@@ -846,6 +850,10 @@ pub struct CombatFacts {
     pub threat_target: Option<Threat>,
     /// The target the AI currently holds (`target`), with its position.
     pub target: Option<Pos>,
+    /// `target == null || target.isAlive()` — the *held* target's liveness, the one
+    /// `checkForTarget` asks at `TargetAI.java:56` before calling `onTargetDied`.
+    /// Unrelated to the table entry's `alive`, which answers a different question.
+    pub target_alive: bool,
     /// `user.distanceTo(target)`.
     pub distance: f64,
     /// `user.getSensing().hasLineOfSight(target)`.
@@ -880,9 +888,11 @@ pub struct CombatFacts {
     pub can_attack: bool,
     /// The search area's `getEntitiesOfClass` result count.
     pub entities: usize,
-    /// The first entity of that scan that passed every test — the one
-    /// `searchNearbyTarget` adds to the threat table (`TargetAI.java:162-166`).
-    pub nearest_valid: Option<Pos>,
+    /// **Every** entity of that scan that passed `isEntityValidTarget(entity)` and
+    /// `hasLineOfSight(entity)`, in the order `getEntitiesOfClass` returned them
+    /// (`TargetAI.java:150-166`). Java adds threat to all of them, one by one; it
+    /// does not keep "the nearest" and it does not stop at the first.
+    pub valid_seen: Vec<Pos>,
     /// `user.getRandom().nextInt(4) + 2` for `Direction.from3DDataValue`
     /// (`TargetAI.java:191`).
     pub direction_roll: i32,
@@ -899,6 +909,7 @@ impl Default for CombatFacts {
             game_time: 0,
             threat_target: None,
             target: None,
+            target_alive: true,
             distance: 0.0,
             line_of_sight: false,
             y_vision: 3,
@@ -914,7 +925,7 @@ impl Default for CombatFacts {
             within_persecution: true,
             can_attack: true,
             entities: 0,
-            nearest_valid: None,
+            valid_seen: Vec::new(),
             direction_roll: 0,
             flee_roll: 1,
             double_arrow_roll: 1.0,

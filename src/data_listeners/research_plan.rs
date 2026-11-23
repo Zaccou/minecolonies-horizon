@@ -111,7 +111,9 @@ impl Markers {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the shapes the branches of `:496-546` distinguish
 pub enum RemoveValue {
-    /// An array of ids; non-string elements are skipped in silence (`:500-504`).
+    /// An array of ids; non-string elements are skipped in silence. The array shape
+    /// is read at **two** sites — branch ids at `:496-505`, research ids at
+    /// `:526-535`.
     Array(&'static [&'static str]),
     /// One id (`:511-513`, `:537-540`).
     One(&'static str),
@@ -324,6 +326,10 @@ mod tests {
             "data_listeners.refusal.malformed_research_remove(researches/x)"
         );
         assert!(read_remove("researches/x", false, RemoveValue::Other).is_err());
+        // `:548-552` is reached whatever the file also declared: the branch marker
+        // changes which set the ids land in, not whether a bad value is an error.
+        assert!(read_remove("researches/branch/x", true, RemoveValue::False).is_err());
+        assert!(read_remove("researches/branch/x", true, RemoveValue::Other).is_err());
     }
 
     #[test]

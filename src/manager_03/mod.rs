@@ -38,17 +38,20 @@
 //!    for [`animal`] except one thing: registration compares *object identity*
 //!    (`AnimalManager.java:111`), which a value cannot, so [`animal::Managed`]
 //!    carries `same_as_bound` and the caller says so.
-//! 2. **"The order of the writes" is a rule, and one place breaks it.** The four
-//!    pre-write refusals of `raiderEvent` are pinned by a test; the fifth
+//! 2. **"The order of the writes" is a rule, and one place breaks it.** The
+//!    three refusals that come first in `raiderEvent` (`:256`, `:260`, `:275`)
+//!    are pinned by a test, and so is the fourth (`:317`), which happens **after**
+//!    `spawnCountAdjustedDifficulty` was set (`:280-285`); the fifth
 //!    (`:442-445`) happens **after** the history entry and the night reset,
 //!    because Java's does, and that is tested too rather than tidied away.
-//! 3. **"The AnimalManager save works" is false.** `Colony.write:940-942` wraps
-//!    the manager's own `animalManager` key in a second one, and
-//!    `Colony.read:772` hands `read` the inner compound, whose `:280` then looks
-//!    for `animalManager` inside it and returns: **no animal survives a restart
-//!    in Java**, silently. [`animal::Registry`] writes and reads the level
-//!    `AnimalManager.read` was written for, and a test round-trips it. Details in
-//!    the module note.
+//! 3. **"The AnimalManager save works" — true, and an earlier version of this
+//!    note said the opposite.** `Colony.write:940-942` wraps the manager's own
+//!    `animalManager` key in a second one, and `Colony.read:772` hands `read`
+//!    that inner compound — which is exactly the compound the writer filled, so
+//!    `:285` finds `animalManager` in it and the animals come back. The two nests
+//!    cancel; [`animal::Registry`] writes and reads that same level, and two tests
+//!    round-trip it (flat, and through the colony wrap). Details in the module
+//!    note.
 //!
 //! **Pure data, pure rules, the same bargain as `crate::manager`, `crate::colony`
 //! and `crate::events`**: no host call, no clock, no thread, no file. A raid's

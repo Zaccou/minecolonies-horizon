@@ -21,6 +21,13 @@
 //! per-citizen decisions. [`Head`] is the five fields those decisions read and nothing
 //! else — not a second `CitizenData`.
 //!
+//! **Two facts of that walk are not faithful, and they are not this file's to fix**
+//! ([`MANQUANT.md`](MANQUANT) §14): the `HiringMode.LOCKED` arm of the residence branch
+//! (`:442-445`, where Java counts the *assigned* citizens instead of `getModuleMax()`)
+//! is absent, and `spare` is clamped at zero where Java subtracts outright
+//! (`:437`). A locked residence therefore over-counts the ceiling by its empty beds.
+//! Both live in `crate::building::behaviour`, whose owner is another module.
+//!
 //! **Two facts of this file are Java's, and neither is obvious.**
 //!
 //! 1. **`getMaxCitizens()` clamps three times, and the stored value does not follow.**
@@ -41,7 +48,15 @@
 //! `:123-160`), the packet (`sendPackets`, `:207-228` — its recipients are
 //! [`crate::manager_04::subscribers`]), the event bus (`CitizenAddedModEvent`), the quest
 //! injection (`tutorial/welcome`, `:611`) and the happiness handler (`:552-567`). Each is
-//! a call this file answers as data, and [`MANQUANT.md`](MANQUANT) §4 lists them.
+//! a call this file answers as data, and [`MANQUANT.md`](MANQUANT) §8 (the entity), §9
+//! (the bus and the quest), §11 (the packet) and §12 (the packet families) say what it
+//! costs.
+//!
+//! **The save is not here either, and its names are verified.** `read`/`write`
+//! (`:173-204`) put one `citizens` list (`TAG_CITIZENS`, `NbtTagConstants.java:19`) inside
+//! the colony's `citizenManager` compound (`TAG_CITIZEN_MANAGER`, `:57`, `Colony.java:770`,
+//! `:936`); that is `crate::persistence::format` (`KEY_CITIZEN_MANAGER`,
+//! `KEY_CITIZENS`), which owes nothing to this file except the ids it hands back.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -413,14 +428,29 @@ impl Manager {
     }
 
     /// `unregisterCivilian` (`:162-170`): the citizen survives, its entity does not.
-    pub fn unregister(&mut self, id: i32) {
+    ///
+    /// Java clears the record only when the entity that leaves **is the one attached**
+    /// (`data.getEntity().get() == entity`, `:166`); a stale entity of an older spawn
+    /// names the citizen and changes nothing. [`register`](Self::register) only ever
+    /// attaches an entity whose uuid equals the record's (`:137`), so comparing the uuid
+    /// is that test.
+    pub fn unregister(&mut self, id: i32, uuid: u128) {
         if let Some(head) = self.heads.get_mut(&id) {
-            head.attached = false;
+            if head.attached && head.uuid == uuid {
+                head.attached = false;
+            }
         }
     }
 
     /// `removeCivilian` (`:377-407`), in Java's order — and the refusal comes first, so a
     /// removal that names nobody writes nothing.
+    ///
+    /// **The packet Java sends between the work orders and the recount is not here.**
+    /// `:399-402` sends `ColonyViewRemoveCitizenMessage(colony, id)` to every close
+    /// subscriber; the payload is `crate::network::views::ColonyViewRemoveCitizen` and the
+    /// recipients are [`crate::manager_04::subscribers::Subscribers::close`], which this
+    /// module does not own. Returning at all *is* the signal: a caller that gets a
+    /// [`Departure`] sends that message to `close()` before it recounts anything.
     pub fn remove(&mut self, id: i32, standing: &Standing) -> Result<Departure, Refusal> {
         if self.heads.remove(&id).is_none() {
             return Err(Refusal::UnknownCitizen { id });
@@ -444,6 +474,13 @@ impl Manager {
     /// The walk itself is `crate::building::behaviour::census`; what this does is compare
     /// the *clamped* old ceiling to the *raw* new one and, only on a difference, store the
     /// raw numbers. Returns whether Java would have called `colony.markDirty()`.
+    ///
+    /// **It does not set [`dirty`](Self::dirty).** `:457` calls `colony.markDirty()` —
+    /// the colony's save — where `markDirty()` (`:476-481`) is the pair
+    /// `colony.markDirty()` + `isCitizensDirty = true`. A recount alone therefore sends
+    /// no citizen packet in Java; a caller that wants one calls
+    /// [`mark_dirty`](Self::mark_dirty), which [`remove`](Self::remove) does because
+    /// `:405` is the pair.
     pub fn recalculate(&mut self, standing: &Standing) -> bool {
         let counted = census(standing);
         let spare = (counted.potential - counted.max).max(0);
@@ -454,7 +491,6 @@ impl Manager {
                 spare,
                 ..self.ceiling
             };
-            self.mark_dirty();
         }
         changed
     }
@@ -508,18 +544,26 @@ impl Manager {
 
     /// `updateCitizenMourn` (`:639-657`): who records the name, and who is told anyway.
     ///
-    /// `related` is the set of citizens that are family of, or live with, the deceased —
-    /// facts this port keeps in `crate::citizens::happiness` and nowhere else, so the
-    /// caller says which they are. **One line of this port's own**: the deceased is never
-    /// in its own list, where Java leans on `isRelatedTo(self)` answering false.
-    pub fn mourn(&self, deceased: i32, mourn: bool, related: &BTreeSet<i32>) -> Mourning {
+    /// `related` is the set of citizens for which `isRelatedTo(deceased) ||
+    /// doesLiveWith(deceased)` is true — facts this port keeps in
+    /// `crate::citizens::happiness` and nowhere else, so the caller says which they are.
+    ///
+    /// **`related` must be evaluated for the deceased too, and that is not a mistake.**
+    /// `doesLiveWith(self)` is `data.getHomeBuilding() != null && getHomeBuilding() !=
+    /// null && same position` (`CitizenData.java:798-801`), which is **true for every
+    /// housed citizen**, so Java's `:646` puts the dead citizen's own name into its own
+    /// mourn handler. An earlier version of this port excluded the deceased on the
+    /// grounds that `isRelatedTo(self)` answers false — true, but it is only half of the
+    /// `||`. Removed: Java's line has no such test, and a port that repairs it becomes a
+    /// second behaviour to debug.
+    pub fn mourn(&self, mourn: bool, related: &BTreeSet<i32>) -> Mourning {
         let mut mourning = Mourning::default();
         for head in self.heads.values() {
             mourning.notified.push(head.id);
             if !mourn {
                 continue;
             }
-            if mourns(head.job, related.contains(&head.id)) && head.id != deceased {
+            if mourns(head.job, related.contains(&head.id)) {
                 mourning.recorded.push(head.id);
             }
         }
@@ -637,7 +681,14 @@ mod tests {
             "one citizen, one entity, :149-159"
         );
         assert!(manager.head(4).map(|head| head.attached).unwrap_or(false));
-        manager.unregister(4);
+        // `:166` clears only when the entity that leaves is the one attached: a stale
+        // entity of an older spawn names the citizen and changes nothing.
+        manager.unregister(4, 99);
+        assert!(
+            manager.head(4).map(|head| head.attached).unwrap_or(false),
+            ":166 compares the entity, not just the id"
+        );
+        manager.unregister(4, 4);
         assert!(!manager.head(4).map(|head| head.attached).unwrap_or(true));
         assert_eq!(manager.register(4, 4), Admission::Attached, "and it may come back");
         assert_eq!(
@@ -658,6 +709,10 @@ mod tests {
         // because 1 (clamped) never equals 0 (raw).
         assert!(manager.recalculate(&Standing::new()));
         assert_eq!(manager.ceiling().beds, 0);
+        assert!(
+            !manager.dirty(),
+            ":457 calls colony.markDirty(), not markDirty() — a recount sends no citizen packet"
+        );
 
         // The first bed a colony ever builds changes nothing: 1 == 1 both ways, so the
         // setters do not run and the stored count stays 0 (`:453-458`).
@@ -674,10 +729,11 @@ mod tests {
         assert_eq!(manager.ceiling().beds, expected.max);
         assert_eq!(manager.ceiling().max(), expected.max);
 
-        // Nothing changed: the next pass is not a change and does not mark dirty.
+        // Nothing changed: the next pass is not a change, and no count ever sets the
+        // citizen flag — `:457` marks the colony, not `isCitizensDirty`.
         manager.clear_dirty();
         assert!(!manager.recalculate(&three));
-        assert!(!manager.dirty(), "an unchanged count never marks the colony");
+        assert!(!manager.dirty(), "a recount does not set isCitizensDirty");
     }
 
     #[test]
@@ -885,11 +941,13 @@ mod tests {
             (5, Some(Job::Baker)),
         ]);
         let related: BTreeSet<i32> = vec![1, 2, 3, 5].into_iter().collect();
-        let mourning = manager.mourn(5, true, &related);
+        let mourning = manager.mourn(true, &related);
         assert_eq!(
             mourning.recorded,
-            vec![1],
-            ":646 spares the guards, the undertaker and the stranger"
+            vec![1, 5],
+            ":646 spares the guards, the undertaker and the stranger — and does **not** \
+             spare the deceased, because `doesLiveWith(self)` is true for a housed \
+             citizen (CitizenData.java:798-801)"
         );
         assert_eq!(
             mourning.notified,
@@ -897,7 +955,7 @@ mod tests {
             "every citizen runs onDeath, the deceased included"
         );
         // Un-mourning touches nobody's record list, and still tells everyone.
-        let mourning = manager.mourn(5, false, &related);
+        let mourning = manager.mourn(false, &related);
         assert!(mourning.recorded.is_empty());
         assert_eq!(mourning.notified.len(), 5);
     }
@@ -932,6 +990,10 @@ mod tests {
         let mut manager = staffed(&[(7, Some(Job::Farmer))]);
         let departure = manager.remove(7, &standing).expect("a citizen");
         assert_eq!(departure.released, vec![[20, 70, 20]]);
+        assert!(
+            manager.dirty(),
+            ":405 is the pair colony.markDirty() + isCitizensDirty, unlike :457"
+        );
         assert!(manager.heads().is_empty());
         let spawn = spawn_point([1, 64, 2]);
         assert_eq!([spawn[0], spawn[2]], [1.5, 2.5], "half a block, Constants.java:48");

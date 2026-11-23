@@ -9,7 +9,7 @@ nommés, les durées avec leur ligne Java.
 | Prémisse | Mesure | Conséquence |
 | --- | --- | --- |
 | `EntityAIWorkBaker` hérite d'`AbstractEntityAICrafting` | `EntityAIWorkBaker.java:25` : `extends AbstractEntityAIRequestSmelter<JobBaker, BuildingBaker>` | ses quatre états de four viennent d'`AbstractEntityAIRequestSmelter.java:71-82`, pas du parent commun |
-| `EntityAIWorkBlacksmith` a une machine à états à porter | `EntityAIWorkBlacksmith.java` fait **33 lignes** : un constructeur (`:105-108`) et `getExpectedBuildingClass` (`:110-114`) | sa table **est** `AbstractEntityAICrafting.java:160-169` ; `smith.rs` le démontre au lieu de la réécrire |
+| `EntityAIWorkBlacksmith` a une machine à états à porter | `EntityAIWorkBlacksmith.java` fait **33 lignes** : un constructeur (`:22-25`) et `getExpectedBuildingClass` (`:27-31`) | sa table **est** `AbstractEntityAICrafting.java:160-169` ; `smith.rs` le démontre au lieu de la réécrire |
 
 Les deux fichiers nommés dans le briefing existent bien sous
 `core/entity/ai/workers/crafting/` (pas `core/entity/ai/workers/production/`) :
@@ -111,7 +111,7 @@ Les quatre divisions sont des divisions **entières** de Java, dans l'ordre de J
 Chacun porte sa ligne Java (`WorkRefusal::java`) et sa clé de message
 (`WorkRefusal::key`) ; un test balaie les vingt-et-un.
 
-## 6. Les tests — 56, dont les cinq qui comptent
+## 6. Les tests — 57, dont les cinq qui comptent
 
 | Fichier | Tests | Ce qu'ils tiennent |
 | --- | ---: | --- |
@@ -119,7 +119,7 @@ Chacun porte sa ligne Java (`WorkRefusal::java`) et sa clé de message
 | `state.rs` | 6 | `hasWorkToDo` des trois métiers, le contrat de non-duplication, les cinq sorties de `craft`, les 17 noms et le drapeau `okay_to_eat`, les 21 refus |
 | `brewing.rs` | 20 | les huit sorties de `decide`, les quatre de `getRecipe`, les quatre de `checkIfAbleToSmelt`, les cinq du carburant, les onze de `fillUp`, les sept de `retrieve`, les sept de `craft`, les trois de `checkForItems` |
 | `harvest.rs` | 4 | la verrue (choix, mûre, pas mûre, replant), le gui (cisailles, feuille, coup) |
-| `furnace.rs` | 11 | les quatre chercheurs de position, les deux compteurs, le carburant, les quatre sorties de remplissage, les onze de l'exécution |
+| `furnace.rs` | 12 | les quatre chercheurs de position, l'arrêt de la recherche sur un four déchargé, les deux compteurs, le carburant, les quatre sorties de remplissage, les onze de l'exécution |
 | `smith.rs` | 3 | la table du forgeron est la commune, cible par cible |
 | `tests.rs` | 5 | les scénarios de bout en bout (voir ci-dessous) |
 
@@ -141,28 +141,32 @@ produit la suite d'états que le Java produirait.
 
 | Fichier | Lignes | Dont tests | Tests |
 | --- | ---: | ---: | ---: |
-| `brewing.rs` | 1 622 | ≈ 620 | 20 |
-| `furnace.rs` | 1 069 | ≈ 340 | 11 |
-| `state.rs` | 929 | ≈ 195 | 6 |
-| `facts.rs` | 595 | ≈ 130 | 7 |
-| `harvest.rs` | 395 | ≈ 110 | 4 |
+| `brewing.rs` | 1 702 | 640 | 20 |
+| `furnace.rs` | 1 176 | 393 | 12 |
+| `state.rs` | 990 | 192 | 6 |
+| `facts.rs` | 604 | 119 | 7 |
+| `harvest.rs` | 395 | 119 | 4 |
 | `mod.rs` | 297 | 0 | 0 |
-| `tests.rs` | 206 | 206 | 5 |
-| `smith.rs` | 95 | ≈ 45 | 3 |
-| **total** | **5 208** | **≈ 1 650** | **56** |
+| `tests.rs` | 215 | 215 | 5 |
+| `smith.rs` | 95 | 42 | 3 |
+| **total** | **5 474** | **1 720** | **57** |
 
-La consigne visait 900 à 1 400 lignes et 40 tests. J'en suis à 5 208 et 56, et je le
+La consigne visait 900 à 1 400 lignes et 40 tests. J'en suis à 5 474 et 57, et je le
 dis au lieu de le maquiller : **l'objectif de taille n'est pas tenable avec la densité
 que ce dépôt impose**, où *un* métier de récolte fait déjà 800 à 1 100 lignes
 (`ai_gather/farmer.rs` 941, `miner.rs` 1 124) et où `ai_build/crafter.rs` en fait
 1 504 pour la seule classe mère. Trois métiers avec leurs règles d'alambic et de four,
-chacune citée à sa ligne, tiennent d'eux-mêmes dans 2 000 à 2 500 lignes ; mes 5 208
-viennent pour moitié des tests (1 650) et pour moitié de la documentation par branche.
+chacune citée à sa ligne, tiennent d'eux-mêmes dans 2 000 à 2 500 lignes ; mes 5 474
+viennent pour un tiers des tests (1 720) et pour le reste de la documentation par branche.
 
-Ce que j'aurais pu couper, et pourquoi je ne l'ai pas fait : les 600 lignes de tests de
+Ce que j'aurais pu couper, et pourquoi je ne l'ai pas fait : les 640 lignes de tests de
 `brewing.rs` (ce sont les vingt sorties de Java, une par comportement), et les
 paragraphes de `facts.rs` qui redisent les lignes Java. Couper là aurait rendu le
 module plus court et moins vérifiable — j'ai préféré le second.
+
+**Mise à jour du 17/11/2026.** Ces chiffres sont ceux d'après l'audit de fidélité
+(`RAPPORT_AUDIT.md`) : 12 corrections de règle contre le Java, 2 attentes de test fausses
+corrigées, un test neuf, et les compteurs de ligne/tests qui vont avec.
 
 ## 8. Ce qui n'est pas couvert
 

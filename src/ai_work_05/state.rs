@@ -4,7 +4,9 @@
 //! enum pour **tous** les métiers (127 valeurs). Trois états de ce fichier y sont
 //! déjà : `IDLE` (`:15`), `START_WORKING` (`:31`) et `DECIDE` (`:59`) ; l'écolier en
 //! ajoute deux, `STUDY` (`:439`) et `RECESS` (`:624`), et `EntityAIWorkPupil.java:
-//! 72-78` est le seul endroit qui les nomme.
+//! 72-78` est le seul endroit qui les nomme **dans ce module** — `STUDY` est aussi
+//! enregistré par `EntityAIWorkResearcher.java:52` et `EntityAIStudy.java:77`, qui ne
+//! sont pas ces métiers.
 //!
 //! **Pourquoi `Base(...)` et pas une copie.** `crate::ai::state::WorkerState` nomme
 //! déjà les dix-huit états de base que ce port donne à une table, et cet enum
@@ -29,11 +31,13 @@ use crate::ai::state::WorkerState;
 /// Référence Java : `AIWorkerState.java` — la ligne entre parenthèses est la
 /// déclaration de la constante, et c'est cette ligne que [`PupilState::java`] rend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-// exhaustive : les sept états de base que cette table touche plus les deux qu'elle crée
+// exhaustive : les six états de base que cette table touche plus les deux qu'elle crée
 pub enum PupilState {
     /// Un état de `crate::ai::state::WorkerState` : `IDLE`, `START_WORKING`,
-    /// `DECIDE`, `INVENTORY_FULL`, `NEEDS_ITEM`, `PAUSED` et
-    /// `GATHERING_REQUIRED_MATERIALS`.
+    /// `INVENTORY_FULL`, `NEEDS_ITEM`, `DECIDE` et `PAUSED`. Ce sont les six que
+    /// [`PupilState::ALL`] liste ; `GATHERING_REQUIRED_MATERIALS` a bien une ligne
+    /// dans `AIWorkerState.java` (`:310`), mais aucune règle de ce métier ne l'atteint
+    /// (voir [`PupilState::java_line`]).
     Base(WorkerState),
     /// `STUDY` (`AIWorkerState.java:439`) — s'asseoir sur un siège de l'école et
     /// étudier le temps d'une leçon (`EntityAIWorkPupil.java:127-203`).
@@ -44,7 +48,8 @@ pub enum PupilState {
 }
 
 impl PupilState {
-    /// Les huit états que cette table peut avoir en force.
+    /// Les six états de base et les deux du métier, soit huit états que cette table
+    /// peut avoir en force.
     ///
     /// L'ordre est celui de `AIWorkerState` pour les états de base, puis celui des
     /// deux états du métier. Les autres états de base
@@ -55,6 +60,16 @@ impl PupilState {
     /// ne remplit pas de tonneau et ne va jamais chercher de pile, puisqu'il ne crée
     /// aucune requête (`EntityAIWorkPupil.java` ne touche ni `needsCurrently` ni le
     /// système de requêtes).
+    ///
+    /// `GATHERING_REQUIRED_MATERIALS` mérite sa phrase : la table de base l'enregistre
+    /// pour tout travailleur (`AbstractEntityAIBasic.java:242`), et
+    /// `waitForRequests` (`:238`) peut y renvoyer — mais uniquement les métiers qui
+    /// la rendent eux-mêmes, et aucun de ceux de ce module ne le fait (les
+    /// `return GATHERING_REQUIRED_MATERIALS` de l'arbre sont dans
+    /// `AbstractEntityAIStructure`, `AbstractEntityAICrafting`, les quatre métiers de
+    /// four et une dizaine d'autres ; `EntityAIWorkPupil` n'en a aucun). Pour
+    /// l'écolier, `lookForRequests` ne répond que `NEEDS_ITEM` (`:585`, `:590`,
+    /// `:620`) ou `afterRequestPickUp()` (`:551`, `:736-739`, donc `IDLE`).
     pub const ALL: [PupilState; 8] = [
         PupilState::Base(WorkerState::Idle),
         PupilState::Base(WorkerState::StartWorking),
@@ -78,9 +93,13 @@ impl PupilState {
 
     /// La ligne de `AIWorkerState.java` qui déclare l'état.
     ///
-    /// Chacun des états de base que cette table touche a la sienne ; un état que ce
-    /// métier ne visite pas n'a pas de ligne ici, seulement le fichier — c'est
-    /// [`PupilState::ALL`] qui dit lequel des deux cas s'applique.
+    /// Chacun des six états de base que cette table touche a la sienne. Une ligne de
+    /// plus est donnée à `GATHERING_REQUIRED_MATERIALS` (`:310`) : c'est un bras
+    /// **mort** pour ce métier — [`PupilState::ALL`] ne le liste pas, aucune règle ne
+    /// l'atteint — mais la ligne est exacte et un état de `WorkerState` ne coûte rien
+    /// à citer. Ce qui compte est qu'il ne soit pas dans `ALL` : une table qui
+    /// annoncerait un état sans sortie serait un piège
+    /// (`BasicStateMachine.java:220-228`).
     pub fn java_line(self) -> &'static str {
         match self {
             PupilState::Base(WorkerState::Idle) => "AIWorkerState.java:15",
@@ -111,7 +130,7 @@ impl PupilState {
     /// `STUDY(true)` (`:439`) et `RECESS(true)` (`:624`) : une leçon et une
     /// récréation sont interrompables, exactement comme les états d'attente de la
     /// classe de base. Aucun des deux n'est un état « il faut finir » comme
-    /// `INVENTORY_FULL` (`:23`) ou `MINING` (`:43`).
+    /// `INVENTORY_FULL` (`:23`) ou `MINE_BLOCK` (`:43`).
     pub fn okay_to_eat(self) -> bool {
         match self {
             PupilState::Base(state) => state.okay_to_eat(),
@@ -285,6 +304,30 @@ mod tests {
             "DECIDE",
             "DECIDE n'est pas réinventé : il vient de WorkerState"
         );
+    }
+
+    #[test]
+    fn the_table_names_six_base_states_and_two_of_its_own() {
+        // La mesure que le commentaire d'`ALL` affirme : six états de base plus les
+        // deux du métier, pas sept (le « sept » comptait
+        // `GATHERING_REQUIRED_MATERIALS`, qui a une ligne mais n'est jamais en force).
+        let base = PupilState::ALL
+            .iter()
+            .filter(|state| state.worker().is_some())
+            .count();
+        let own = PupilState::ALL
+            .iter()
+            .filter(|state| state.worker().is_none())
+            .count();
+        assert_eq!((base, own), (6, 2), "`ALL` vaut 8 = 6 + 2");
+        // Le bras mort, nommé pour ce qu'il est : une ligne exacte
+        // (`AIWorkerState.java:310`) sur un état qu'aucune règle du métier ne rend.
+        // `AbstractEntityAIBasic.java:242` l'enregistre pour tout travailleur, mais
+        // c'est le métier qui décide de l'atteindre, et `EntityAIWorkPupil` n'a aucun
+        // `return GATHERING_REQUIRED_MATERIALS`.
+        let gathering = PupilState::Base(WorkerState::GatheringRequiredMaterials);
+        assert!(!PupilState::ALL.contains(&gathering), "hors de la table");
+        assert_eq!(gathering.java_line(), "AIWorkerState.java:310", "la ligne est juste");
     }
 
     #[test]

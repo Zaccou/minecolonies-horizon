@@ -28,7 +28,7 @@
 
 use core::fmt;
 
-use crate::ai::{Action, Fired, Machine, Transition, ENTITY_AI_TICKRATE};
+use crate::ai::{Action, ENTITY_AI_TICKRATE, Fired, Machine, Transition};
 use crate::ai_build::crafter::{self, CraftFacts, CraftState};
 
 use super::brewing;
@@ -156,6 +156,19 @@ pub fn craft_state(state: CraftState) -> WorkState {
     WorkState::Base(state)
 }
 
+/// `AbstractEntityAICrafting.resetValues` (`:668-676`) : les quatre compteurs que Java
+/// remet à zéro chaque fois qu'une demande se termine ou qu'on l'abandonne.
+///
+/// Java écrit aussi `worker.setItemInHand(MAIN_HAND/OFF_HAND, EMPTY)` (`:673-674`) :
+/// la main du citoyen est un effet d'hôte, pas un fait de cette scène (`MANQUANT.md`
+/// §6). Les quatre champs de `job` sont, eux, exactement ce que ce module mémoire.
+pub fn reset_values(base: &mut CraftFacts) {
+    base.max_crafting_count = 0; // `:670`
+    base.progress = 0; // `:671`
+    base.craft_counter = 0; // `:672`
+    base.dumped = false; // `:675`
+}
+
 /// Pourquoi une de ces IA ne peut pas avancer, nommé.
 ///
 /// Java n'a pas de tel type : la branche qui ne peut pas continuer fait
@@ -222,7 +235,7 @@ impl WorkRefusal {
     pub fn java(self) -> &'static str {
         match self {
             WorkRefusal::NoFactsForTrade => "voir src/ai_work_01/RAPPORT.md",
-            WorkRefusal::NothingToDo => "EntityAIWorkAlchemist.java:583,:884",
+            WorkRefusal::NothingToDo => "EntityAIWorkAlchemist.java:342-346,:583,:884",
             WorkRefusal::NoBrewingStand => "EntityAIWorkAlchemist.java:894-902,:1077-1085",
             WorkRefusal::StandGone => "EntityAIWorkAlchemist.java:740-745,:814-819,:904-909",
             WorkRefusal::NotAtWorkPos => "EntityAIWorkAlchemist.java:162-165,:747-750",
@@ -436,8 +449,8 @@ impl Scene {
 /// toujours de quoi brasser ou aller récolter.
 pub fn has_work_to_do(scene: &Scene) -> bool {
     match &scene.job {
-        TradeFacts::Alchemist(_) => true,             // `:1117-1121`
-        _ => crafter::has_work_to_do(&scene.base),    // `:261-264`
+        TradeFacts::Alchemist(_) => true,          // `:1117-1121`
+        _ => crafter::has_work_to_do(&scene.base), // `:261-264`
     }
 }
 
@@ -491,12 +504,18 @@ fn query_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
     let decision = match answer {
         None => base_query(scene),
         Some(brewing::BrewItems::NoRecipe) => base_query(scene), // `:690-693`
-        Some(brewing::BrewItems::Gather { .. }) => {
+        Some(brewing::BrewItems::Gather { remaining, .. }) => {
+            // `EntityAIWorkAlchemist.java:710-711` : `needsCurrently = new Tuple<>(
+            // predicate, inputStorage.getAmount() * (maxCraftingCount - countInStand -
+            // inputInStand))` — la quantité est celle de cette sortie, pas `STACKSIZE`.
+            scene.memory.need = Some(remaining);
             Decision::go(craft_state(CraftState::GatheringRequiredMaterials)) // `:711`
         }
         Some(brewing::BrewItems::Craft { cancelled }) => {
-            // `:719-720` annule la requête, puis `:724` rend `CRAFT` quand même.
+            // `:719-720` annule la requête et remet les compteurs à zéro, puis `:724`
+            // rend `CRAFT` quand même.
             if cancelled {
+                reset_values(&mut scene.base); // `:720`
                 Decision {
                     next: Some(craft_state(CraftState::Craft)),
                     refusal: Some(WorkRefusal::BrewingOutOfSync),
@@ -513,7 +532,9 @@ fn query_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
 fn base_query(scene: &mut Scene) -> Decision {
     match crafter::check_for_items(&scene.base) {
         crafter::Items::NoRecipe => Decision::go(craft_state(CraftState::StartWorking)), // `:450`
-        crafter::Items::Gather { .. } => {
+        crafter::Items::Gather { remaining, .. } => {
+            // `:492-496` : `needsCurrently = new Tuple<>(predicate, remaining)`.
+            scene.memory.need = Some(remaining);
             Decision::go(craft_state(CraftState::GatheringRequiredMaterials)) // `:495`
         }
         crafter::Items::ReRead => {
@@ -537,14 +558,25 @@ fn recipe_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
         Some(brewing::BrewRecipe::NoTask) => {
             Decision::go(craft_state(CraftState::StartWorking)) // `:399-403`
         }
-        Some(brewing::BrewRecipe::Retrieve { at, max }) => {
-            scene.base.max_crafting_count = max; // `:405`
-            scene.base.has_request = true; // `:410`
-            scene.memory.walk_to = Some(at); // `:411`
-            Decision::go(WorkState::RetrieveBrewed) // `:412`
+        Some(answer) => {
+            // `:405` : `job.setMaxCraftingCount(currentTask.getRequest().getCount())`
+            // est posé **avant** la recherche d'alambic, donc aussi pour les deux
+            // sorties qui repartent sans récolter (`:425`, `:434`).
+            let max = match answer {
+                brewing::BrewRecipe::Retrieve { max, .. } => max,
+                _ => scene.base.request_count,
+            };
+            scene.base.max_crafting_count = max;
+            match answer {
+                brewing::BrewRecipe::Retrieve { at, .. } => {
+                    scene.base.has_request = true; // `:410`
+                    scene.memory.walk_to = Some(at); // `:411`
+                    Decision::go(WorkState::RetrieveBrewed) // `:412`
+                }
+                brewing::BrewRecipe::Brew => Decision::go(craft_state(CraftState::Craft)), // `:425`
+                _ => base_get_recipe(scene),                                               // `:434`
+            }
         }
-        Some(brewing::BrewRecipe::Brew) => Decision::go(craft_state(CraftState::Craft)), // `:415-426`
-        Some(brewing::BrewRecipe::Base) => base_get_recipe(scene), // `:434`
     };
     apply(scene, state, decision)
 }
@@ -577,8 +609,22 @@ fn craft_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
             scene.memory.walk_to = Some(at); // `:1090`
             Decision::go(WorkState::RetrieveBrewed) // `:1091`
         }
-        brewing::BrewCraft::Finished => Decision::go(craft_state(CraftState::InventoryFull)), // `:1101`
-        brewing::BrewCraft::Cancelled => Decision::go(craft_state(CraftState::StartWorking)), // `:1110`
+        brewing::BrewCraft::Finished => {
+            // `:1097-1101` : `finishRequest(true)`, `currentRecipeStorage = null`,
+            // `currentRequest = null`, `resetValues()`.
+            scene.base.has_recipe = false;
+            scene.base.has_request = false;
+            reset_values(&mut scene.base);
+            Decision::go(craft_state(CraftState::InventoryFull)) // `:1101`
+        }
+        brewing::BrewCraft::Cancelled => {
+            // `:1106-1110` : la même remise à zéro, et la main revient à
+            // `START_WORKING`.
+            scene.base.has_recipe = false;
+            scene.base.has_request = false;
+            reset_values(&mut scene.base);
+            Decision::go(craft_state(CraftState::StartWorking)) // `:1110`
+        }
         brewing::BrewCraft::Able(able) => brewing::apply_able(scene, able),
     };
     apply(scene, state, decision)
@@ -602,9 +648,7 @@ fn base_get_recipe(scene: &mut Scene) -> Decision {
             scene.base.has_recipe = false; // `:351`
             Decision::go(craft_state(CraftState::InventoryFull)) // `:352`
         }
-        crafter::Recipe::DegenerateOutput => {
-            Decision::refuse(WorkRefusal::DegenerateOutput)
-        }
+        crafter::Recipe::DegenerateOutput => Decision::refuse(WorkRefusal::DegenerateOutput),
         crafter::Recipe::NoTask
         | crafter::Recipe::NoModule
         | crafter::Recipe::NoRecipe
@@ -618,9 +662,26 @@ fn base_get_recipe(scene: &mut Scene) -> Decision {
 /// `executeCraftingAction` de la classe de base (`:579-637`).
 pub fn base_execute(scene: &mut Scene) -> Decision {
     match crafter::execute(&scene.base) {
-        crafter::Execution::RecipeFailed => Decision::go(craft_state(CraftState::StartWorking)), // `:588`
-        crafter::Execution::Finalized => Decision::go(craft_state(CraftState::InventoryFull)),   // `:646`
-        crafter::Execution::ToolBroke => Decision::go(craft_state(CraftState::StartWorking)), // `:628`
+        crafter::Execution::RecipeFailed => {
+            // `:584-587` : `currentRequest = null` puis `resetValues()`.
+            scene.base.has_request = false;
+            reset_values(&mut scene.base);
+            Decision::go(craft_state(CraftState::StartWorking)) // `:588`
+        }
+        crafter::Execution::Finalized => {
+            // `:618` → `finalizeCraftingTask()` (`:636-646`) : la recette est lâchée
+            // et les compteurs remis à zéro avant `INVENTORY_FULL`.
+            scene.base.has_recipe = false; // `:638`
+            reset_values(&mut scene.base); // `:639`
+            Decision::go(craft_state(CraftState::InventoryFull)) // `:645`
+        }
+        crafter::Execution::ToolBroke => {
+            // `:620-627` : `currentRequest = null`, `finishRequest(false)`,
+            // `resetValues()`.
+            scene.base.has_request = false;
+            reset_values(&mut scene.base);
+            Decision::go(craft_state(CraftState::StartWorking)) // `:627`
+        }
         crafter::Execution::Again => {
             scene.base.progress = 0; // `:635`
             Decision::go(craft_state(CraftState::GetRecipe)) // `:636`
@@ -642,12 +703,10 @@ fn base_craft_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
         // `AbstractEntityAIRequestSmelter.java:427` remplace l'exécution : c'est le
         // four qui décide, et il délègue à la classe de base si la recette n'est pas
         // une cuisson (`:434-437`).
-        crafter::Craft::Execute if is_baker => {
-            match furnace::execute_crafting_action(scene) {
-                Some(next) => Decision::go(next),
-                None => Decision::stay(),
-            }
-        }
+        crafter::Craft::Execute if is_baker => match furnace::execute_crafting_action(scene) {
+            Some(next) => Decision::go(next),
+            None => Decision::stay(),
+        },
         crafter::Craft::Execute => base_execute(scene),
     };
     apply(scene, state, decision)
@@ -714,22 +773,29 @@ pub fn register_shared(machine: &mut Machine<WorkState, Scene>) {
         crate::ai_build::work_time::CRAFT_HIT_DELAY,
         Action::Run(craft_action),
     ));
-    // Le vidage de l'inventaire rend la main à `IDLE`
-    // (`AbstractEntityAIBasic.java:1213-1222`).
+    // Le vidage de l'inventaire rend la main à `IDLE` (`afterDump`,
+    // `AbstractEntityAIBasic.java:1213-1222`) — mais la cadence vient de la **cible**
+    // qui l'appelle : `new AITarget(INVENTORY_FULL, this::dumpInventory, 20)`
+    // (`:226`). `:1213-1222` ne porte aucun nombre ; y lire `STANDARD_DELAY` (5)
+    // faisait vider l'inventaire quatre fois plus vite que Java.
     machine.add(Transition::goto(
         craft_state(CraftState::InventoryFull),
         craft_state(CraftState::Idle),
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:226",
+        TICKS_SECOND,
     ));
-    // `getStateAfterPickUp()` (`AbstractEntityAICrafting.java:436-439`).
+    // `getStateAfterPickUp()` (`AbstractEntityAICrafting.java:436-439`) est la valeur
+    // de retour de `getNeededItem`, dont la cible tourne à `TICKS_SECOND`
+    // (`new AITarget(GATHERING_REQUIRED_MATERIALS, this::getNeededItem, TICKS_SECOND)`,
+    // `AbstractEntityAIBasic.java:242`) : la cueillette se relit toutes les 20 ticks,
+    // pas toutes les 5.
     machine.add(Transition::goto(
         craft_state(CraftState::GatheringRequiredMaterials),
         craft_state(CraftState::StartWorking),
         "getStateAfterPickUp",
-        "AbstractEntityAICrafting.java:436-439",
-        STANDARD_DELAY,
+        "AbstractEntityAIBasic.java:242 · AbstractEntityAICrafting.java:436-439",
+        TICKS_SECOND,
     ));
 }
 

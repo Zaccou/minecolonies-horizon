@@ -3,10 +3,19 @@
 //! the refusals they name, and how long each step takes.
 //!
 //! Java reference: `core/entity/ai/workers/education/EntityAIWorkResearcher.java` (126
-//! lines) and `.../EntityAIWorkTeacher.java` (237), plus the four classes they read —
-//! `colony/buildings/workerbuildings/BuildingUniversity.java` (`getRandomBookShelf`),
-//! `.../BuildingSchool.java` (`getRandomPlaceToSit`), `colony/jobs/JobResearch.java`
-//! (the mana) and `core/entity/other/SittingEntity.java` (the seat).
+//! lines) and `.../EntityAIWorkTeacher.java` (237), plus the three classes they read —
+//! `colony/buildings/workerbuildings/BuildingUniversity.java` (`getRandomBookShelf`
+//! `:115-128`, and `onColonyTick` `:131-156` which advances a research on its own),
+//! `colony/jobs/JobResearch.java` (the mana) and
+//! `core/entity/other/SittingEntity.java` (the seat).
+//!
+//! **A note on `BuildingSchool`.** It is the teacher's hut (`getExpectedBuildingClass`,
+//! `EntityAIWorkTeacher.java:218-222`) and the source of the *paper stock*
+//! (`hasBuildingEnoughElseCount` walks its racks), but the teacher calls **no method of
+//! it**. Its `getRandomPlaceToSit` (`BuildingSchool.java:124-144`) is the *pupil's*
+//! (`EntityAIWorkPupil.java:95`) and the `PUPIL_NO_CARPET` validation
+//! (`InteractionValidatorInitializer.java:177-179`) — the teacher only ever sees the
+//! consequence: a school with no carpet seats nobody, so `decide` finds no pupil.
 //!
 //! ## The brief named three files; one of them was already done
 //!
@@ -25,7 +34,7 @@
 //! | File | Question it answers | Java |
 //! | --- | --- | --- |
 //! | [`state`] | the two states these trades own, and the sixteen refusals they name | `AIWorkerState.java:439`, `:622` |
-//! | [`facts`] | what a university pass and a lesson may read, as observations | the two AI files, `BuildingUniversity`, `BuildingSchool` |
+//! | [`facts`] | what a university pass and a lesson may read, as observations | the two AI files, `BuildingUniversity`, `InventoryUtils` |
 //! | [`researcher`] | walk to a bookshelf, study one pass, decide whether it advanced anything | `EntityAIWorkResearcher.java:68-125` |
 //! | [`teacher`] | check the paper, pick a seated pupil, sit, teach, hand a sheet over | `EntityAIWorkTeacher.java:89-236` |
 //!
@@ -64,7 +73,7 @@
 //! 1. `Machine<S, F>` is monomorphic in `S` and `F`, so an education machine cannot
 //!    *contain* the base machine. A caller ticks one, then the other; the base states
 //!    ([`EduState::Base`]) are the seam.
-//! 2. The base class's `waitingForSomething` (`AbstractEntityAIBasic.java:496-517`) is
+//! 2. The base class's `waitingForSomething` (`AbstractEntityAIBasic.java:497-517`) is
 //!    what makes `setDelay(1200)` mean "one pass per minute". It belongs to the base
 //!    table, so an education machine *records* `memory.base.delay` and does not spend
 //!    it — a caller that wants the minute to pass ticks `JobAi` too.
@@ -92,7 +101,7 @@ use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::{
     Action, Fired, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE,
 };
-use crate::ai::worker::{STANDARD_DELAY as BASE_STANDARD_DELAY, WOKR_IN_BUILDING_DIST};
+use crate::ai::worker::STANDARD_DELAY as BASE_STANDARD_DELAY;
 use crate::jobs::job::Job;
 
 pub use facts::{
@@ -105,6 +114,21 @@ pub use state::{EduRefusal, EduState};
 /// trade constructors pass to `registerTargets`, and the unit `walkDelay` and
 /// `sittingTicks` are counted in.
 pub const TICKS_SECOND: u32 = 20;
+
+/// `EntityNavigationUtils.BUILDING_REACH_DIST` (`EntityNavigationUtils.java:20`): how
+/// close the citizen counts as **at its hut**.
+///
+/// This is the distance `walkToBuilding()` ends on, and it is **not** the 7 of
+/// `WOKR_IN_BUILDING_DIST`: `AbstractEntityAIBasic.walkToBuilding`
+/// (`AbstractEntityAIBasic.java:757-766`) calls
+/// `EntityNavigationUtils.walkToBuilding` (`EntityNavigationUtils.java:115-124`), which
+/// passes `BUILDING_REACH_DIST` (`EntityNavigationUtils.java:123`), and the arrival test
+/// is `BlockPosUtil.dist(entity.blockPosition(), desiredPosition) <= distToDesired`
+/// (`EntityNavigationUtils.java:72`, euclidean, `BlockPosUtil.java:563-569`). The 7
+/// belongs to `walkToWorkPos` (`AbstractEntityAIBasic.java:800-808` →
+/// `EntityNavigationUtils.java:25`), a different call: walking to a block *inside* the
+/// hut is allowed to stop further away than "standing at the hut" is.
+pub const BUILDING_REACH_DIST: i32 = 4;
 
 /// `AbstractEntityAIBasic.STANDARD_DELAY` (`:100`), as `crate::ai::worker` fixed it: the
 /// rate the base table's dump and pickup rules run at, used here for the hand-over.
@@ -177,8 +201,9 @@ impl EducationTrade {
     /// `AbstractEntityAIBasic.inventoryNeedsDump` reads (`:413`).
     pub fn actions_until_dumping(self) -> u32 {
         match self {
-            // The base class's answer: the researcher does not override it
-            // (`AbstractEntityAIBasic.java:425-428`).
+            // The base class's answer: the researcher does not override it, so the value
+            // is `CitizenConstants.ACTIONS_UNTIL_DUMP = 32` (`CitizenConstants.java:166`)
+            // returned by the getter at `AbstractEntityAIBasic.java:425-428`.
             EducationTrade::Researcher => crate::ai::worker::ACTIONS_UNTIL_DUMP,
             // `return 50;` (`EntityAIWorkTeacher.java:200-204`).
             EducationTrade::Teacher => teacher::ACTIONS_UNTIL_DUMPING,
@@ -232,8 +257,19 @@ pub fn states_of(trade: EducationTrade) -> Vec<EduState> {
 /// (different state type). What is registered here is only the way *back*.
 pub fn register_handover(machine: &mut Machine<EduState, EduScene>, trade: EducationTrade) {
     use WorkerState::*;
-    // `dumpInventory` ends in `IDLE` (or `PAUSED`) — `afterDump`
-    // (`AbstractEntityAIBasic.java:1213-1222`).
+    // `afterDump` answers `PAUSED` when the citizen is paused and `IDLE` otherwise
+    // (`AbstractEntityAIBasic.java:1213-1222`, `:1215-1220`). Both ends are here, in
+    // Java's order: the paused branch is tested first (`:1215`), and `Machine` walks a
+    // state's list in registration order.
+    machine.add(Transition::target_when(
+        EduState::Base(InventoryFull),
+        "afterDumpPaused",
+        "AbstractEntityAIBasic.java:1215-1220",
+        STANDARD_DELAY,
+        after_dump_paused,
+        Action::Fixed(Some(EduState::Base(Paused))),
+    ));
+    // `return IDLE;` (`:1221`).
     machine.add(Transition::goto(
         EduState::Base(InventoryFull),
         EduState::Base(Idle),
@@ -278,6 +314,13 @@ pub fn register_handover(machine: &mut Machine<EduState, EduScene>, trade: Educa
     ));
 }
 
+/// `afterDump`'s first branch: `if (isPaused()) … return PAUSED;`
+/// (`AbstractEntityAIBasic.java:1215-1219`), where `isPaused` is
+/// `worker.getCitizenData().isPaused()` (`:1833`).
+fn after_dump_paused(scene: &EduScene, _state: EduState) -> bool {
+    scene.facts.worker.paused
+}
+
 /// What one pass asks the caller to do — an order, not a fact and not a memory.
 ///
 /// Java performs these in place, with the citizen, the level and the colony in hand:
@@ -286,6 +329,22 @@ pub fn register_handover(machine: &mut Machine<EduState, EduScene>, trade: Educa
 /// inventories (`EntityAIWorkTeacher.java:155-159`) and it adds experience to a second
 /// citizen (`:184-198`). None of that is a decision, so each one leaves the machine as an
 /// [`Effect`] and the caller either carries it out or drops it.
+///
+/// **The orders Java writes that have no variant here**, and where the caller must put
+/// them instead — each is a write, none of them is a branch, so none can change what
+/// the machine decides:
+///
+/// | Java | Where it belongs |
+/// | --- | --- |
+/// | `worker.decreaseSaturationForContinuousAction()` (`EntityAIWorkResearcher.java:99`, `EntityAIWorkTeacher.java:170`) | with the citizen that applies [`Effect::Studied`] / [`Effect::Taught`] |
+/// | `worker.queueSound(BOOK_PAGE_TURN, …)` (`EntityAIWorkResearcher.java:102`) | the client side, on [`Effect::Studied`] |
+/// | `worker.getCitizenData().setVisibleStatus(TEACHING_ICON)` (`EntityAIWorkTeacher.java:123`) | the citizen, on entering `TEACH` |
+/// | `worker.stopRiding(); worker.setPos(y + 1)` (`EntityAIWorkTeacher.java:145-149`) | the citizen, on [`Effect::Taught`]: the seat has expired, the teacher stands up |
+/// | `incrementActionsDone()` (`EntityAIWorkTeacher.java:171`) | the job's counter — **it is what makes [`EducationTrade::actions_until_dumping`] = 50 meaningful**, so a caller that never increments on [`Effect::Taught`] never sees the teacher dump |
+///
+/// `worker.setCanPickUpLoot(true)` (`EntityAIWorkResearcher.java:54`,
+/// `EntityAIWorkTeacher.java:81`) is set once in the constructor, not per pass, and has
+/// no decision in it either.
 #[derive(Clone, Debug, PartialEq)]
 // exhaustive: the six orders these two trades can give
 pub enum Effect {
@@ -349,7 +408,7 @@ pub enum Effect {
 pub struct ResearchAdvance {
     /// `research.getId()`, the key `Progress::advance` takes.
     pub id: String,
-    /// `LocalResearch.research(...)` would answer `true` (`LocalResearch.java:56-75`).
+    /// `LocalResearch.research(...)` would answer `true` (`LocalResearch.java:55-73`).
     pub concludes: bool,
 }
 
@@ -500,7 +559,7 @@ impl EduAi {
         self.trade
     }
 
-    /// The state the machine is in (`AbstractAISkeleton.getState`, `:120-126`).
+    /// The state the machine is in (`AbstractAISkeleton.getState`, `:106-109`).
     pub fn state(&self) -> EduState {
         self.machine.state()
     }
@@ -510,7 +569,7 @@ impl EduAi {
         self.machine.missing()
     }
 
-    /// `AbstractAISkeleton.resetAI` (`:145-152`).
+    /// `AbstractAISkeleton.resetAI` (`:134-138`).
     pub fn reset(&mut self) {
         self.machine.reset();
     }
@@ -520,7 +579,7 @@ impl EduAi {
         &self.machine
     }
 
-    /// One AI tick (`AbstractAISkeleton.tick`, `:63-66`).
+    /// One AI tick (`AbstractAISkeleton.tick`, `:61-65`).
     pub fn tick(&mut self, scene: &mut EduScene) -> EduOutcome {
         scene.refusal = None;
         scene.effects.clear();
@@ -535,24 +594,44 @@ impl EduAi {
 }
 
 /// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`): the citizen is within
-/// `WOKR_IN_BUILDING_DIST` of its hut, the same test `crate::ai::worker` makes.
+/// [`BUILDING_REACH_DIST`] of its hut.
+///
+/// Java's test is `BlockPosUtil.dist(worker.blockPosition(), building.getPosition())
+/// <= 4` — euclidean, **non-strict**, and measured from the hut's own block
+/// (`EntityNavigationUtils.java:72`, `:123`, `BlockPosUtil.java:563-569`). Comparing
+/// the squared distance with `<= range²` is the same test on integer coordinates, so a
+/// citizen exactly four blocks away counts as arrived, as it does in Java.
 pub fn at_hut(facts: &WorldFacts) -> bool {
+    let reach = i64::from(BUILDING_REACH_DIST);
     facts
         .worker
         .at
-        .is_living_at_site(facts.building.position, WOKR_IN_BUILDING_DIST)
+        .dist_sqr(facts.building.position)
+        <= reach * reach
 }
 
 /// `inventoryNeedsDump` (`AbstractEntityAIBasic.java:409-416`) for an education scene.
 ///
 /// **Restated, because it is not reachable.** The AI module has this rule as a private
-/// function over its own `Scene` (`crate::ai::worker::inventory_needs_dump`). The
-/// conditions are the same ones, minus the two that never apply here: neither trade is a
-/// `JobDeliveryman` (`:415`), and both education states answer `isOkayToEat = true`
-/// (`AIWorkerState.java:439`, `:622`), so `canBeInterrupted()` never refuses the dump.
-pub fn dump_due(trade: EducationTrade, scene: &EduScene) -> bool {
-    scene.facts.inventory.full // :412
-        || scene.facts.inventory.actions_done >= trade.actions_until_dumping() // :413
+/// function over its own `Scene` (`crate::ai::worker::inventory_needs_dump`). Java's
+/// four conditions, in its order (`&&`, so the first false one decides):
+///
+/// 1. `getState() != INVENTORY_FULL && canBeInterrupted()` (`:411`) — `canBeInterrupted`
+///    is `getState().isOkayToEat()` (`AbstractAISkeleton.java:126-129`), and both
+///    education states answer `true` (`AIWorkerState.java:439`, `:622`); only
+///    `INVENTORY_FULL` (`:23`) is a state that may not be interrupted *from*, so it is
+///    the one thing this function must test besides the flag. Both come from `state`.
+/// 2. `isInventoryFull() || getActionsDone() >= getActionsDoneUntilDumping()
+///    || wantInventoryDumped()` (`:412-414`) — the third disjunct is the base class's
+///    `false` (`:435-438`) and neither trade overrides it, so it is omitted here rather
+///    than carried as a constant `false`.
+/// 3. `!(job instanceof JobDeliveryman)` (`:415`) — unreachable: neither trade is a
+///    courier, so the condition is always true.
+pub fn dump_due(trade: EducationTrade, scene: &EduScene, state: EduState) -> bool {
+    state != EduState::Base(WorkerState::InventoryFull) // :411
+        && state.okay_to_eat() // :411, `AbstractAISkeleton.java:126-129`
+        && (scene.facts.inventory.full // :412
+            || scene.facts.inventory.actions_done >= trade.actions_until_dumping()) // :413
 }
 
 /// `new AITarget(state, action, tickRate)` — the shape both trade constructors use
@@ -644,17 +723,23 @@ mod trade_tests {
 
     #[test]
     fn the_dump_threshold_is_the_base_thirty_two_for_the_researcher_and_fifty_for_the_teacher() {
-        // `AbstractEntityAIBasic.java:425-428` versus `EntityAIWorkTeacher.java:200-204`.
+        // The value 32 is `CitizenConstants.java:166`, returned by the getter at
+        // `AbstractEntityAIBasic.java:425-428`; the teacher overrides the getter at
+        // `EntityAIWorkTeacher.java:200-204`.
         assert_eq!(EducationTrade::Researcher.actions_until_dumping(), 32);
         assert_eq!(EducationTrade::Teacher.actions_until_dumping(), 50);
         assert_eq!(teacher::ACTIONS_UNTIL_DUMPING, 50);
 
+        let idle = EduState::Base(WorkerState::Idle);
         let mut scene = EduScene::new(WorldFacts::new(), EduJob::Teacher(TeacherFacts::default()));
-        assert!(!dump_due(EducationTrade::Teacher, &scene), "nothing done yet");
+        assert!(
+            !dump_due(EducationTrade::Teacher, &scene, idle),
+            "nothing done yet"
+        );
         scene.facts.inventory.actions_done = 49;
-        assert!(!dump_due(EducationTrade::Teacher, &scene));
+        assert!(!dump_due(EducationTrade::Teacher, &scene, idle));
         scene.facts.inventory.actions_done = 50;
-        assert!(dump_due(EducationTrade::Teacher, &scene));
+        assert!(dump_due(EducationTrade::Teacher, &scene, idle));
         // Forty actions is **over** the base threshold and **under** the teacher's: the
         // same counter answers differently for the two trades (`:413` is a `>=`).
         let scene = EduScene::new(
@@ -667,17 +752,37 @@ mod trade_tests {
             },
             EduJob::Researcher(ResearcherFacts::default()),
         );
-        assert!(dump_due(EducationTrade::Researcher, &scene), "40 >= 32");
-        assert!(!dump_due(EducationTrade::Teacher, &scene), "40 < 50");
+        assert!(dump_due(EducationTrade::Researcher, &scene, idle), "40 >= 32");
+        assert!(
+            !dump_due(EducationTrade::Teacher, &scene, idle),
+            "40 < 50"
+        );
         // A full inventory dumps whatever the counter says (`:412`).
         let mut full = scene.clone();
         full.facts.inventory.full = true;
-        assert!(dump_due(EducationTrade::Researcher, &full));
+        assert!(dump_due(EducationTrade::Researcher, &full, idle));
+    }
+
+    #[test]
+    fn nothing_dumps_from_inventory_full_itself() {
+        // `:411` — `getState() != INVENTORY_FULL` comes first, so a full inventory in
+        // that very state answers false: dumping again from the dump is what the
+        // guard exists to stop.
+        let full = EduState::Base(WorkerState::InventoryFull);
+        let mut scene = EduScene::new(WorldFacts::new(), EduJob::Teacher(TeacherFacts::default()));
+        scene.facts.inventory.full = true;
+        scene.facts.inventory.actions_done = 500;
+        assert!(!dump_due(EducationTrade::Researcher, &scene, full));
+        assert!(!dump_due(EducationTrade::Teacher, &scene, full));
+        // Every other state of the two tables is interruptible, so both of the
+        // education states answer true on a full inventory.
+        assert!(dump_due(EducationTrade::Researcher, &scene, EduState::Study));
+        assert!(dump_due(EducationTrade::Teacher, &scene, EduState::Teach));
     }
 
     #[test]
     fn the_hand_over_gives_idle_one_transition_and_the_trade_entry_another() {
-        // Five hand-over rules plus the trade's own targets, and `IDLE` must leave only
+        // Six hand-over rules plus the trade's own targets, and `IDLE` must leave only
         // for the entry.
         for trade in EducationTrade::ALL {
             let ai = EduAi::new(trade);
@@ -693,18 +798,54 @@ mod trade_tests {
                 machine.can_leave(EduState::Base(WorkerState::GatheringRequiredMaterials)),
                 "the teacher's paper fetch must come back"
             );
-            // Five hand-over transitions, and the trade's own on top.
+            // `IDLE` has one rule: the hand-over to the trade.
             let handover = machine
                 .transitions()
                 .iter()
                 .filter(|transition| transition.state == Some(EduState::Base(WorkerState::Idle)))
                 .count();
             assert_eq!(handover, 1, "{trade}");
+            // `afterDump` has two ends (`:1215-1220` and `:1221`), paused first.
+            let after_dump: Vec<&'static str> = machine
+                .transitions()
+                .iter()
+                .filter(|transition| {
+                    transition.state == Some(EduState::Base(WorkerState::InventoryFull))
+                })
+                .map(|transition| transition.rule)
+                .collect();
+            assert_eq!(after_dump, vec!["afterDumpPaused", "afterDump"], "{trade}");
         }
         let researcher = EduAi::new(EducationTrade::Researcher);
-        assert_eq!(researcher.machine().transitions().len(), 5 + 2);
+        assert_eq!(researcher.machine().transitions().len(), 6 + 2);
         let teacher = EduAi::new(EducationTrade::Teacher);
-        assert_eq!(teacher.machine().transitions().len(), 5 + 3);
+        assert_eq!(teacher.machine().transitions().len(), 6 + 3);
+    }
+
+    #[test]
+    fn a_paused_citizen_leaves_the_dump_for_paused_and_an_unpaused_one_for_idle() {
+        // `afterDump` (`AbstractEntityAIBasic.java:1213-1222`): `isPaused()` decides
+        // between `PAUSED` (`:1219`) and `IDLE` (`:1221`). Only the base table puts the
+        // citizen in `INVENTORY_FULL`, so the machine is built there on purpose.
+        let dock = |paused: bool| {
+            let mut machine: Machine<EduState, EduScene> =
+                Machine::new(EduState::Base(WorkerState::InventoryFull), 5);
+            register_handover(&mut machine, EducationTrade::Researcher);
+            let mut scene =
+                EduScene::new(WorldFacts::new(), EduJob::Researcher(ResearcherFacts::default()));
+            scene.facts.worker.paused = paused;
+            (machine, scene)
+        };
+
+        let (mut machine, mut scene) = dock(true);
+        let fired = machine.tick(&mut scene);
+        assert_eq!(fired.map(|fired| fired.rule), Some("afterDumpPaused"));
+        assert_eq!(machine.state(), EduState::Base(WorkerState::Paused));
+
+        let (mut machine, mut scene) = dock(false);
+        let fired = machine.tick(&mut scene);
+        assert_eq!(fired.map(|fired| fired.rule), Some("afterDump"));
+        assert_eq!(machine.state(), EduState::Base(WorkerState::Idle));
     }
 
     #[test]
@@ -762,15 +903,30 @@ mod trade_tests {
     }
 
     #[test]
-    fn the_two_huts_are_measured_the_same_way_walk_to_building_is() {
-        // `AbstractEntityAIBasic.java:757-766` — `WOKR_IN_BUILDING_DIST` = 7, strict.
+    fn the_hut_is_reached_at_four_blocks_because_that_is_walk_to_building_s_distance() {
+        // `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) →
+        // `EntityNavigationUtils.walkToBuilding` (`:115-124`) → `BUILDING_REACH_DIST` = 4
+        // (`:20`), tested `<=` on the euclidean distance (`:72`).
+        assert_eq!(BUILDING_REACH_DIST, 4);
         let facts = WorldFacts::new();
-        assert!(at_hut(&facts));
+        assert!(at_hut(&facts), "standing on the hut block");
         let mut near = facts.clone();
-        near.worker.at = Pos::new(6, 64, 0);
-        assert!(near.worker.at.is_living_at_site(near.building.position, 7));
+        near.worker.at = Pos::new(4, 64, 0);
+        assert!(
+            at_hut(&near),
+            "exactly four blocks is arrived: Java compares `<= 4`"
+        );
+        // Three on each horizontal axis is 4.24 blocks: out by the diagonal, which a
+        // per-axis test would have called arrived.
+        let mut diagonal = facts.clone();
+        diagonal.worker.at = Pos::new(3, 64, 3);
+        assert!(!at_hut(&diagonal), "3² + 3² = 18 > 16");
         let mut far = facts;
-        far.worker.at = Pos::new(7, 64, 0);
-        assert!(!at_hut(&far), "7 blocks away is not inside a 7-block radius");
+        far.worker.at = Pos::new(5, 64, 0);
+        assert!(
+            !at_hut(&far),
+            "five blocks away is out — and it is also where the old 7-block radius \
+             would still have said arrived"
+        );
     }
 }

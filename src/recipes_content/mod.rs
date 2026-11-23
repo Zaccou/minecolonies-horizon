@@ -23,8 +23,10 @@
 //! nothing disappeared, and no block state went with them: `iron_chain` declares
 //! the same `axis` and `waterlogged` values 1.20.1's `chain` did, and the plant
 //! has no state at all (`crate::compat::states`). The same two names are the whole
-//! item-side story: of the 233 distinct ids the 154 shipped recipes write, **two**
-//! are 26.3-absent, in **six references over five files** ([`renames::RECIPE_USES`]).
+//! item-side story: of the 238 distinct ids the 154 shipped recipes write today,
+//! **one** is 26.3-absent — `minecraft:grass`, two references in one file, still
+//! waiting for the converter — and the other is already rewritten by it
+//! ([`renames::RECIPE_USES`], its [`renames::Use`] column).
 //!
 //! **The four excluded files wait for a registration, but not for the reason
 //! written down.** They declare `minecolonies:composting` and

@@ -10,151 +10,164 @@
 //! ticks, the distance to the goal — so they are here, and they are the rules
 //! that decide whether a citizen is stuck at all. The rungs that write to the
 //! world are **refused by name**: [`Action::WorldWrite`] for a rung in the
-//! middle of the ladder, and [`Action::Complete`]'s two flags for the last
+//! middle of the ladder, and [`Action::Complete`]'s three flags for the last
 //! resort's teleport and damage. `MANQUANT.md` §3 has the hook-by-hook account.
 //!
 //! **Randomness is a draw, not a clock.** Java calls `rand.nextDouble()`,
-//! `nextInt(6)`, `nextInt(20)` and `nextBoolean()` inside the ladder (`:307`,
-//! `:318`, `:366`, `:398`). A port cannot roll and stay testable, so every draw
-//! arrives in the [`Tick`] — including the range, which Java draws as
-//! `20 + nextInt(20)`.
+//! `nextInt(6)`, `nextInt(20)` and `nextBoolean()` inside the ladder
+//! (`PathingStuckHandler.java:369`, `:435`, `:381`, `:370`). A port cannot roll
+//! and stay testable, so every draw arrives in the [`Tick`] — including the
+//! range, which Java draws as `20 + nextInt(20)` (`:381`).
 
 use crate::pathfinding::Pos;
 
 /// The distance at which a body counts as arrived: `MIN_TARGET_DIST = 3`
-/// (`PathingStuckHandler.java:44`).
+/// (`PathingStuckHandler.java:40`).
 pub const MIN_TARGET_DIST: f64 = 3.0;
 
 /// How long a body may make no progress at all before the last resort:
-/// `MIN_TP_DELAY = 120 * 20` ticks (`:47`).
+/// `MIN_TP_DELAY = 120 * 20` ticks (`:45`).
 pub const MIN_TP_DELAY: i32 = 2_400;
 
-/// The shortest distance the last resort teleports over: `MIN_DIST_FOR_TP = 10`
-/// (`:48`).
+/// The shortest distance the last resort counts: `MIN_DIST_FOR_TP = 10`
+/// (`:46`), used as the floor of the Manhattan distance at `:183`.
 pub const MIN_DIST_FOR_TP: i32 = 10;
 
 /// Rough ticks to cross one block: `TICKS_PER_BLOCK = 7` (`:51`).
 pub const TICKS_PER_BLOCK: i32 = 7;
 
 /// The level the handler starts at while it still hopes:
-/// `STARTING_STUCK_LEVEL = -5` (`:54`).
+/// `STARTING_STUCK_LEVEL = -5` (`:56`).
 pub const STARTING_STUCK_LEVEL: i32 = -5;
 
 /// How much the per-goal timeout grows per block: `timePerBlockDistance = 200`
-/// ticks (`:63`).
+/// ticks (`:66`).
 pub const TIME_PER_BLOCK: i32 = 200;
 
 /// The wait before any ladder rung: `delayBeforeActions = 5 * 20` ticks
-/// (`:120`).
+/// (`:129`).
 pub const DELAY_BEFORE_ACTIONS: i32 = 100;
 
-/// The wait the first rung imposes: `delayToNextUnstuckAction = 50` (`:322`).
+/// The wait the first rung imposes: `delayToNextUnstuckAction = 50` (`:335`).
 pub const ACTION_DELAY: i32 = 50;
 
-/// The wait after skipping a node: `= 30` (`:330`).
+/// The wait after skipping a node: `= 30` (`:344`).
 pub const SKIP_DELAY: i32 = 30;
 
-/// The wait after clearing the path: `= 200` (`:350`).
+/// The wait after clearing the path: `= 200` (`:359`).
 pub const CLEAR_DELAY: i32 = 200;
 
-/// The wait when a body *is* moving: `= Math.max(..., 100)` (`:228`).
+/// The wait when a body *is* moving: `= Math.max(..., 100)` (`:241`).
 pub const MOVING_DELAY: i32 = 100;
 
 /// Nodes of progress that prove a body is not stuck: `progressedNodes > 5`
-/// (`:233`).
+/// (`:246`).
 pub const PROGRESS_NODES: u32 = 5;
 
 /// How far a path target may be from the goal and still count as aiming at it:
-/// `distSqr < 25` (`:230`).
+/// `distSqr < 25` (`:243`).
 pub const NEAR_GOAL_SQ: i64 = 25;
 
+/// The share of its health a body loses at the last resort when damage is on:
+/// `damagePct = 0.2f` (`:107`, applied at `:301` as `maxHealth * damagePct`).
+pub const DAMAGE_PCT: f32 = 0.2;
+
+/// How far along its path a navigator lets the last resort teleport by default:
+/// `withTeleportSteps(6)` (`MinecoloniesAdvancedPathNavigate.java:159`).
+pub const NAVIGATOR_TELEPORT_RANGE: usize = 6;
+
 /// One look at the body, once every ten ticks: everything `checkStuck` reads
-/// (`:161-247`).
+/// (`:160-258`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tick {
-    /// `navigator.getPathResult() != null` (`:163`).
+    /// `navigator.getPathResult() != null` (`:162`).
     pub has_result: bool,
-    /// `IStuckHandlerEntity.canBeStuck()` (`:169`).
+    /// `IStuckHandlerEntity.canBeStuck()` (`:168`).
     pub can_be_stuck: bool,
-    /// The body's block position.
+    /// The body's block position, `navigator.getOurEntity().blockPosition()`
+    /// (`:183`, `:204-208`).
     pub position: Pos,
     /// `navigator.getSafeDestination()`, with Java's `BlockPos.ZERO` meaning
-    /// "none" (`:174`, `:204`).
+    /// "none" (`:175`, `:202`).
     pub destination: Option<Pos>,
-    /// The path the body follows, or `None` (`:212`).
+    /// The path the body follows, or `None` (`:219`).
     pub path: Option<PathFacts>,
-    /// `rand.nextDouble()`, for the chance to skip walking away (`:361`).
+    /// `rand.nextDouble()`, for the chance to skip walking away (`:369`).
     pub away_roll: f64,
-    /// `rand.nextInt(6)`, for the chance to drop two levels (`:425`).
+    /// `rand.nextInt(6)`, for the chance to drop two levels (`:435`).
     pub level_roll: u32,
-    /// `20 + rand.nextInt(20)`, the range of the walk-away path (`:366`).
+    /// `20 + rand.nextInt(20)`, the range of the walk-away path (`:381`).
     pub away_range: i32,
-    /// `rand.nextBoolean()`, for ladders before leaves (`:396`).
+    /// `rand.nextBoolean()`, for ladders before leaves (`:370`, `:402`).
     pub ladder_coin: bool,
 }
 
 /// The five facts about the path that the handler reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PathFacts {
-    /// `getNextNodeIndex()`, the node the body is walking towards (`:220`).
+    /// `getNextNodeIndex()`, the node the body is walking towards (`:233`).
     pub index: usize,
-    /// `getNodeCount()` (`:325`).
+    /// `getNodeCount()` (`:339`).
     pub len: usize,
-    /// `getTarget()`, where the path ends (`:230`).
+    /// `getTarget()`, where the path ends (`:243`).
     pub target: Pos,
     /// `getNodePos(index - 1)`, the node just behind, when there is one
-    /// (`:357`).
+    /// (`:372-375`).
     pub previous: Option<Pos>,
-    /// `getEndNode()`, the last node reached, when the path has one (`:233`).
+    /// `getEndNode()`, the last node reached, when the path has one (`:246`).
     pub end: Option<Pos>,
-    /// `isDone()` (`:212`).
+    /// `isDone()` (`:219`).
     pub done: bool,
 }
 
 /// What the handler asks the caller to do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     /// Nothing: not stuck, or not yet.
     None,
     /// Advance the node index by one, in the hope that a different direction
-    /// unsticks the body (`:325-331`).
+    /// unsticks the body (`:337-346`).
     SkipNode,
     /// Throw the path away and compute a new one — `navigator.recalc()`
-    /// (`:346-353`), after dismounting (`stopRiding`, `:351`).
+    /// (`:356-363`), after dismounting (`stopRiding`, `:360`).
     ClearPath,
     /// Walk to a block `range` away in a direction, then try again
-    /// (`:355-378`). `turns` is Java's `movingAwayDir`, rotated clockwise after
-    /// every attempt: 0 east, 1 south, 2 west, 3 north.
+    /// (`:368-388`). `turns` is Java's `movingAwayDir`, rotated clockwise after
+    /// every attempt: 0 east, 1 south, 2 west, 3 north (`:384`).
     MoveAway {
-        /// How far the walk-away path goes (`:366`).
+        /// How far the walk-away path goes (`:381`).
         range: i32,
-        /// Which way it goes (`:370`).
+        /// Which way it goes (`:383`).
         turns: u8,
     },
     /// A rung that needs to write to the world, and is therefore refused: the
     /// caller decides whether it can honour it (`MANQUANT.md` §3).
     WorldWrite(Unstuck),
     /// The last resort, after [`MIN_TP_DELAY`] of no progress:
-    /// `completeStuckAction` (`:274-313`). The two flags are Java's two
+    /// `completeStuckAction` (`:274-324`). The three flags are Java's three
     /// configurable side effects; the handler itself only forgets everything.
     Complete {
-        /// `canTeleportGoal && destination != null` (`:283-288`).
+        /// `canTeleportGoal && desired != null && != ZERO` (`:287-297`).
         teleport: bool,
-        /// `takeDamageOnCompleteStuck` (`:290-293`).
-        damage: bool,
+        /// `takeDamageOnCompleteStuck`, with the share of health it takes
+        /// (`:299-302`, `damagePct` at `:107`).
+        damage: Option<f32>,
+        /// `completeStuckBlockBreakRange`, the number of blocks ahead the last
+        /// resort clears when it is not zero (`:304-320`).
+        break_ahead: Option<u32>,
     },
 }
 
 /// The rungs that need the world, named.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unstuck {
-    /// Teleport forward along the path by `teleportRange` nodes (`:382-389`).
+    /// Teleport forward along the path by `teleportRange` nodes (`:391-397`).
     TeleportAlongPath,
-    /// Place a ladder under the body (`:394-399`).
+    /// Place a ladder under the body (`:400-406`, `:514-529`).
     PlaceLadder,
-    /// Bridge with leaves (`:400-403`).
+    /// Bridge with leaves (`:407-411`, `:536-560`).
     BuildLeafBridge,
-    /// Break the block ahead (`:406-409`).
+    /// Break the block ahead (`:415-419`, `:584-596`).
     BreakBlocks,
 }
 
@@ -176,7 +189,7 @@ impl Action {
 }
 
 /// The handler's memory between ticks: `PathingStuckHandler`'s mutable fields
-/// (`:57-118`).
+/// (`:57-137`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StuckHandler {
     level: i32,
@@ -195,11 +208,16 @@ pub struct StuckHandler {
     teleport_range: usize,
     can_teleport_goal: bool,
     damage_on_stuck: bool,
+    damage_pct: f32,
+    complete_break_range: u32,
 }
 
 impl Default for StuckHandler {
-    /// The handler Java creates: everything that touches the world is off
-    /// (`:83-118`), and only the timing is on.
+    /// The handler the class hands out with nothing switched on: every rung
+    /// that touches the world is off (`:86-117`), and only the timing is on —
+    /// `takeDamageOnCompleteStuck` false, `completeStuckBlockBreakRange` 0,
+    /// `canTeleportGoal` false. **This is not what a citizen's navigator
+    /// installs**: see [`StuckHandler::for_a_navigator`].
     fn default() -> StuckHandler {
         StuckHandler {
             level: STARTING_STUCK_LEVEL,
@@ -218,20 +236,37 @@ impl Default for StuckHandler {
             teleport_range: 0,
             can_teleport_goal: false,
             damage_on_stuck: false,
+            damage_pct: DAMAGE_PCT,
+            complete_break_range: 0,
         }
     }
 }
 
 impl StuckHandler {
     /// A handler that may do nothing but path (`canBreakBlocks`,
-    /// `canPlaceLadders`, `canBuildLeafBridges`, `canTeleportGoal` all false,
-    /// `:83-118`).
+    /// `canPlaceLadders`, `canBuildLeafBridges`, `canTeleportGoal`,
+    /// `takeDamageOnCompleteStuck` all false, `:86-117`).
     pub fn new() -> StuckHandler {
         StuckHandler::default()
     }
 
-    /// The same handler, with the world-writing rungs switched on
-    /// (`:83-115`).
+    /// The handler a citizen's navigator installs, value for value
+    /// (`MinecoloniesAdvancedPathNavigate.java:159`):
+    /// `withTakeDamageOnStuck(0.2f).withTeleportSteps(6).withTeleportOnFullStuck()`.
+    ///
+    /// **The bare class default is not this.** Java's `createStuckHandler()`
+    /// (`:149-152`) leaves every world rung off, and the navigator switches
+    /// three of them back on; a caller that wants what a citizen really runs
+    /// has to ask for this one.
+    pub fn for_a_navigator() -> StuckHandler {
+        StuckHandler::new()
+            .with_damage(DAMAGE_PCT)
+            .with_teleport_range(NAVIGATOR_TELEPORT_RANGE)
+            .with_goal_teleport(true)
+    }
+
+    /// The same handler, with the world-writing rungs switched on (`:83-115`,
+    /// `:622-638`).
     pub fn allowing(mut self, break_blocks: bool, ladders: bool, leaves: bool) -> StuckHandler {
         self.break_blocks = break_blocks;
         self.place_ladders = ladders;
@@ -240,58 +275,69 @@ impl StuckHandler {
     }
 
     /// Teleport along the path by this many nodes, 0 to disable
-    /// (`teleportRange`, `:60`).
+    /// (`teleportRange`, `:61`, set by `withTeleportSteps`, `:652-656`).
     pub fn with_teleport_range(mut self, nodes: usize) -> StuckHandler {
         self.teleport_range = nodes;
         self
     }
 
     /// Teleporting onto the goal when completely stuck (`canTeleportGoal`,
-    /// `:99`).
+    /// `:101`, set by `withTeleportOnFullStuck`, `:658-662`).
     pub fn with_goal_teleport(mut self, on: bool) -> StuckHandler {
         self.can_teleport_goal = on;
         self
     }
 
-    /// Hurting the body when completely stuck (`takeDamageOnCompleteStuck`,
-    /// `:103`).
-    pub fn with_damage(mut self, on: bool) -> StuckHandler {
-        self.damage_on_stuck = on;
+    /// Hurting the body when completely stuck, by this share of its health
+    /// (`takeDamageOnCompleteStuck` and `damagePct`, `:304-307`,
+    /// `withTakeDamageOnStuck`, `:664-669`).
+    pub fn with_damage(mut self, health_share: f32) -> StuckHandler {
+        self.damage_on_stuck = true;
+        self.damage_pct = health_share;
         self
     }
 
-    /// The chance to skip walking away (`chanceToByPassMovingAway`, `:113`).
+    /// Clearing this many blocks ahead at the last resort
+    /// (`completeStuckBlockBreakRange`, `:112`, set by
+    /// `withCompleteStuckBlockBreak`, `:701-705`).
+    pub fn with_complete_break_range(mut self, blocks: u32) -> StuckHandler {
+        self.complete_break_range = blocks;
+        self
+    }
+
+    /// The chance to skip walking away (`chanceToByPassMovingAway`, `:117`,
+    /// set by `withChanceToByPassMovingAway`, `:640-644`).
     pub fn with_bypass_chance(mut self, chance: f64) -> StuckHandler {
         self.bypass_chance = chance.clamp(0.0, 1.0);
         self
     }
 
-    /// The level the ladder is at — `stuckLevel` (`:66`), for a test or a log.
+    /// The level the ladder is at — `stuckLevel` (`:71`), for a test or a log.
     pub fn level(&self) -> i32 {
         self.level
     }
 
     /// How long the body has made no progress on this goal, in ticks
-    /// (`globalTimeout`, `:69`).
+    /// (`globalTimeout`, `:76`).
     pub fn global_timeout(&self) -> i32 {
         self.global_timeout
     }
 
-    /// `checkStuck(navigator)`, once per check — Java runs it every ten ticks
-    /// (`:161-247`).
+    /// `checkStuck(navigator)`, once per check — the navigator runs it every
+    /// ten ticks (`:160-258`, `MinecoloniesAdvancedPathNavigate.java:392-394`).
     ///
     /// **One divergence, stated.** Java keeps running after
-    /// `completeStuckAction` has reset the handler (`:196-203`), so the rest of
-    /// that tick sees a fresh level and a zeroed delay. Here the tick ends with
-    /// the action: continuing would take a rung straight after the reset, which
-    /// is noise, not a rule.
+    /// `completeStuckAction` has reset the handler (`:186`, `:423-424`), so the
+    /// rest of that tick sees a fresh level and a zeroed delay. Here the tick
+    /// ends with the action: continuing would take a rung straight after the
+    /// reset, which is noise, not a rule.
     pub fn tick(&mut self, tick: &Tick) -> Action {
-        // 1. Nothing to judge (`:163-167`).
+        // 1. Nothing to judge (`:162-166`).
         if !tick.has_result {
             self.reset_global();
             return Action::None;
         }
-        // 2. A body that may not be stuck (`:169-173`).
+        // 2. A body that may not be stuck (`:168-172`).
         if !tick.can_be_stuck {
             self.reset_global();
             return Action::None;
@@ -299,14 +345,14 @@ impl StuckHandler {
 
         // 3. The global timeout: while the goal does not change it grows, and
         //    past two minutes plus two hundred ticks per block it is the last
-        //    resort (`:175-202`).
+        //    resort (`:175-198`). The block count is **Manhattan**
+        //    (`BlockPosUtil.distManhattan`, `:183`), not Euclidean.
         if self.prev_destination == tick.destination {
             self.global_timeout += 10;
             if self.global_timeout > MIN_TP_DELAY {
                 match tick.destination {
                     Some(destination) => {
-                        let blocks =
-                            (distance(destination, tick.position) as i32).max(MIN_DIST_FOR_TP);
+                        let blocks = manhattan(destination, tick.position).max(MIN_DIST_FOR_TP);
                         if self.global_timeout > TIME_PER_BLOCK * blocks {
                             return self.last_resort();
                         }
@@ -319,7 +365,7 @@ impl StuckHandler {
         }
         self.prev_destination = tick.destination;
 
-        // 4. Close enough to count as arrived (`:204-216`).
+        // 4. Close enough to count as arrived (`:202-215`).
         if let Some(destination) = tick.destination
             && distance(destination, tick.position) < MIN_TARGET_DIST
         {
@@ -330,7 +376,7 @@ impl StuckHandler {
         self.delay -= 10;
 
         // 5. The two ways of being stuck: no path (twice running), or a path
-        //    whose index does not move (`:218-243`).
+        //    whose index does not move (`:219-257`).
         match tick.path {
             Some(path) if !path.done => {
                 if Some(path.index) == self.last_index {
@@ -338,13 +384,13 @@ impl StuckHandler {
                     if action == Action::SkipNode {
                         // The caller advances the index; forget the baseline so
                         // the next check does not read the skip as progress
-                        // (`:245` reads the index *after* the ladder in Java).
+                        // (`:255` reads the index *after* the ladder in Java).
                         self.last_index = None;
                     }
                     return action;
                 }
                 if self.last_index.is_some() {
-                    // A body that is moving gets time (`:226-229`).
+                    // A body that is moving gets time (`:241`).
                     self.delay = self.delay.max(MOVING_DELAY);
                     let aiming_at_goal = match tick.destination {
                         Some(destination) => sq3(path.target, destination) < NEAR_GOAL_SQ,
@@ -360,7 +406,7 @@ impl StuckHandler {
                         };
                         if self.progressed > PROGRESS_NODES && !stayed {
                             // Not stuck: everything goes back to the start
-                            // (`:235-239`).
+                            // (`:246-250`).
                             self.reset_stuck();
                         }
                     }
@@ -370,7 +416,7 @@ impl StuckHandler {
                 Action::None
             }
             _ => {
-                // No path, or a finished one (`:212-219`).
+                // No path, or a finished one (`:219-230`).
                 self.last_index = None;
                 self.progressed = 0;
                 let action = if self.had_path {
@@ -384,16 +430,21 @@ impl StuckHandler {
         }
     }
 
-    /// The last resort, `completeStuckAction` (`:274-313`): the handler forgets
-    /// everything and hands the caller the two side effects it may perform.
+    /// The last resort, `completeStuckAction` (`:274-324`): the handler forgets
+    /// everything and hands the caller the three side effects it may perform.
     fn last_resort(&mut self) -> Action {
         let teleport = self.can_teleport_goal && self.prev_destination.is_some();
-        let damage = self.damage_on_stuck;
+        let damage = self.damage_on_stuck.then_some(self.damage_pct);
+        let break_ahead = (self.complete_break_range > 0).then_some(self.complete_break_range);
         self.reset_global();
-        Action::Complete { teleport, damage }
+        Action::Complete {
+            teleport,
+            damage,
+            break_ahead,
+        }
     }
 
-    /// The ladder, `tryUnstuck` (`:315-416`).
+    /// The ladder, `tryUnstuck` (`:331-426`).
     fn try_unstuck(&mut self, tick: &Tick) -> Action {
         if self.delay > 0 {
             return Action::None;
@@ -401,7 +452,7 @@ impl StuckHandler {
         self.delay = ACTION_DELAY;
 
         // Rungs below zero: still hoping. Skip one node at a time, and once
-        // there is nothing left to skip, start at zero (`:319-340`).
+        // there is nothing left to skip, start at zero (`:337-353`).
         if self.level < 0 {
             let skippable = tick
                 .path
@@ -419,7 +470,7 @@ impl StuckHandler {
             };
         }
 
-        // Rung zero: throw the path away (`:344-355`).
+        // Rung zero: throw the path away (`:356-363`).
         if self.level == 0 {
             self.level += 1;
             self.delay = CLEAR_DELAY;
@@ -430,7 +481,7 @@ impl StuckHandler {
         self.climb(tick.level_roll);
 
         // Walking away: always at level 1, by chance at 3 to 8 when the handler
-        // may not touch the world, and by the bypass chance (`:357-378`).
+        // may not touch the world, and by the bypass chance (`:368-388`).
         let armless = !(self.break_blocks || self.leaf_bridges || self.place_ladders);
         let bypass = tick.away_roll < self.bypass_chance
             || last == 1
@@ -447,12 +498,12 @@ impl StuckHandler {
             return Action::MoveAway { range, turns };
         }
         // Level 2: forward along the path, when the range is not zero
-        // (`:380-390`).
+        // (`:391-397`).
         if last == 2 && self.teleport_range > 0 && self.had_path {
             self.delay = CLEAR_DELAY;
             return Action::WorldWrite(Unstuck::TeleportAlongPath);
         }
-        // Levels 3 to 5: a ladder, else leaves (`:392-404`).
+        // Levels 3 to 5: a ladder, else leaves (`:400-412`).
         if (3..=5).contains(&last) {
             if self.place_ladders && tick.ladder_coin {
                 self.delay = CLEAR_DELAY;
@@ -463,19 +514,19 @@ impl StuckHandler {
                 return Action::WorldWrite(Unstuck::BuildLeafBridge);
             }
         }
-        // Levels 6 to 8: break what is in the way (`:406-410`).
+        // Levels 6 to 8: break what is in the way (`:415-419`).
         if (6..=8).contains(&last) && self.break_blocks {
             self.delay = CLEAR_DELAY;
             return Action::WorldWrite(Unstuck::BreakBlocks);
         }
-        // Level 9: nothing left (`:412-416`).
+        // Level 9: nothing left (`:421-425`).
         if last == 9 {
             return self.last_resort();
         }
         Action::None
     }
 
-    /// `chanceStuckLevel` (`:420-428`): climb one level, and one time in six
+    /// `chanceStuckLevel` (`:431-439`): climb one level, and one time in six
     /// drop two — the handler backs off instead of escalating blindly.
     fn climb(&mut self, roll: u32) {
         self.level += 1;
@@ -484,14 +535,14 @@ impl StuckHandler {
         }
     }
 
-    /// `resetGlobalStuckTimers` (`:248-255`).
+    /// `resetGlobalStuckTimers` (`:264-269`).
     fn reset_global(&mut self) {
         self.global_timeout = 0;
         self.prev_destination = None;
         self.reset_stuck();
     }
 
-    /// `resetStuckTimers` (`:431-439`).
+    /// `resetStuckTimers` (`:444-451`).
     fn reset_stuck(&mut self) {
         self.delay = DELAY_BEFORE_ACTIONS;
         self.last_index = None;
@@ -502,12 +553,19 @@ impl StuckHandler {
 }
 
 /// The 3-D distance, Java's `Vec3.distanceTo`
-/// (`PathingStuckHandler.java:206-208`).
+/// (`PathingStuckHandler.java:204-208`).
 fn distance(a: Pos, b: Pos) -> f64 {
     let dx = f64::from(a[0] - b[0]);
     let dy = f64::from(a[1] - b[1]);
     let dz = f64::from(a[2] - b[2]);
     (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// The block distance, Java's `BlockPosUtil.distManhattan`, which the timeout
+/// guard uses (`PathingStuckHandler.java:183`) — **not** the Euclidean one the
+/// arrival test uses two lines above it.
+fn manhattan(a: Pos, b: Pos) -> i32 {
+    (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs()
 }
 
 /// `BlockPosUtil.distSqr`, in `i64`.
@@ -713,9 +771,10 @@ mod tests {
             last,
             Action::Complete {
                 teleport: false,
-                damage: false
+                damage: None,
+                break_ahead: None
             },
-            "level 9 has nothing left (:412-416)"
+            "level 9 has nothing left (:421-425)"
         );
         assert_eq!(
             handler.level(),
@@ -725,18 +784,20 @@ mod tests {
     }
 
     #[test]
-    fn the_last_resort_hands_over_the_two_side_effects_it_may_have() {
+    fn the_last_resort_hands_over_the_three_side_effects_it_may_have() {
         let mut handler = StuckHandler::new()
             .with_goal_teleport(true)
-            .with_damage(true);
+            .with_damage(DAMAGE_PCT)
+            .with_complete_break_range(3);
         handler.prev_destination = Some(at(50, 0, 0));
         assert_eq!(
             handler.last_resort(),
             Action::Complete {
                 teleport: true,
-                damage: true
+                damage: Some(0.2),
+                break_ahead: Some(3)
             },
-            "both switches on, a goal to teleport to (:283-293)"
+            "all three switches on, a goal to teleport to (:287-320)"
         );
         assert_eq!(handler.global_timeout(), 0, "and the memory is cleared");
 
@@ -745,10 +806,27 @@ mod tests {
             no_goal.last_resort(),
             Action::Complete {
                 teleport: false,
-                damage: false
+                damage: None,
+                break_ahead: None
             },
-            "nothing to teleport to (:283)"
+            "nothing to teleport to (:287)"
         );
+    }
+
+    #[test]
+    fn the_handlers_a_navigator_installs_are_the_three_switches_it_sets() {
+        // `MinecoloniesAdvancedPathNavigate.java:159`.
+        let handler = StuckHandler::for_a_navigator();
+        assert_eq!(handler.teleport_range, 6, "withTeleportSteps(6)");
+        assert!(handler.can_teleport_goal, "withTeleportOnFullStuck()");
+        assert!(handler.damage_on_stuck, "withTakeDamageOnStuck(0.2f)");
+        assert_eq!(handler.damage_pct, 0.2);
+        assert!(!handler.break_blocks && !handler.place_ladders && !handler.leaf_bridges);
+        // And the bare class default is *not* that: `createStuckHandler()`
+        // (`:149-152`) switches nothing on.
+        let bare = StuckHandler::new();
+        assert!(!bare.can_teleport_goal && !bare.damage_on_stuck);
+        assert_eq!(bare.teleport_range, 0);
     }
 
     #[test]
@@ -786,11 +864,40 @@ mod tests {
             handler.tick(&t),
             Action::Complete {
                 teleport: false,
-                damage: false
+                damage: None,
+                break_ahead: None
             },
-            "2 410 > MIN_TP_DELAY and > 200 x 10 blocks (:196-203)"
+            "2 410 > MIN_TP_DELAY and > 200 x 10 blocks (:183-186)"
         );
         assert_eq!(handler.global_timeout(), 0, "and the memory is cleared");
+    }
+
+    #[test]
+    fn the_timeout_counts_blocks_the_manhattan_way() {
+        // `BlockPosUtil.distManhattan` (`:183`): a goal 7 east and 7 north is
+        // fourteen blocks for the guard, not the 9.9 the Euclidean distance
+        // gives — so this goal buys 14 000 ticks, not 9 900.
+        let mut handler = StuckHandler::new();
+        let t = tick(at(0, 0, 0), Some(at(7, 0, 7)), None);
+        handler.tick(&t);
+        handler.level = 1;
+        handler.delay = 10_000;
+        handler.global_timeout = TIME_PER_BLOCK * 11;
+        assert_eq!(
+            handler.tick(&t),
+            Action::None,
+            "2 210 ticks is past the 9.9-block Euclidean price, not the 14-block one"
+        );
+        handler.global_timeout = TIME_PER_BLOCK * 14;
+        assert_eq!(
+            handler.tick(&t),
+            Action::Complete {
+                teleport: false,
+                damage: None,
+                break_ahead: None
+            },
+            "2 810 > 200 x 14 blocks (:183)"
+        );
     }
 
     #[test]
@@ -811,7 +918,8 @@ mod tests {
             handler.tick(&t),
             Action::Complete {
                 teleport: false,
-                damage: false
+                damage: None,
+                break_ahead: None
             },
             "20 000 ticks, the cost of a hundred blocks"
         );

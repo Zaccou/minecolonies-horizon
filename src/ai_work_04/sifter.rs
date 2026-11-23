@@ -14,7 +14,7 @@
 //! | 2 | `IDLE` | `idle` (pastimes, returns null) | 20 | `AbstractEntityAICrafting.java:165` |
 //! | 3 | `START_WORKING` | `decide` → `SIFT` | 5 | `:166`, overridden at `EntityAIWorkSifter.java:91-94` |
 //! | 4 | `SIFT` | `sift` | 10 | `EntityAIWorkSifter.java:73` |
-//! | — | `INVENTORY_FULL` | base `afterDump` → `IDLE` | — | `AbstractEntityAIBasic.java:1213-1222` |
+//! | — | `INVENTORY_FULL` | base `dumpInventory` → `afterDump` → `IDLE` | 20 | `AbstractEntityAIBasic.java:226`, `:1213-1222` |
 //!
 //! **The parent's other three targets are not registered, on purpose.** Java registers
 //! `QUERY_ITEMS`, `GET_RECIPE` and `CRAFT` in the parent constructor
@@ -51,7 +51,7 @@ use super::states::{Refusal, SiftState};
 /// Where this file's rules and numbers come from, as one string a log line or a doc
 /// page can print instead of restating them.
 pub const SOURCE: &str = "EntityAIWorkSifter.java:42-57,:72-74,:85-88,:91-94,:97-100,:107-222 · \
-AbstractEntityAICrafting.java:164-169,:734-738 · AbstractEntityAIBasic.java:682-685,:1213-1222 · \
+AbstractEntityAICrafting.java:164-169,:734-738 · AbstractEntityAIBasic.java:226,:682-685,:1213-1222 · \
 BuildingSifter.java:22,:32,:80-90 · Constants.java:21,:50";
 
 /// `EntityAIWorkSifter.MAX_LEVEL` (`:42`): the cap of the sieve threshold, i.e. the
@@ -59,8 +59,10 @@ BuildingSifter.java:22,:32,:80-90 · Constants.java:21,:50";
 pub const SIFT_MAX_LEVEL: u32 = 50;
 /// `EntityAIWorkSifter.TICK_DELAY` (`:47`): the rate of the `SIFT` target (`:73`).
 pub const SIFT_TICK_DELAY: u32 = 10;
-/// `EntityAIWorkSifter.CHANCE_TO_DUMP_INV` (`:52`): one draw in a hundred dumps the
-/// inventory after an output (`:192`).
+/// `EntityAIWorkSifter.CHANCE_TO_DUMP_INV` (`:52`): **ten** draws in a hundred dump the
+/// inventory after an output — `worker.getRandom().nextInt(ONE_HUNDRED_PERCENT) < 10`
+/// (`:192`), one output in ten. The value is 10, not 1; the boundary is pinned by
+/// `an_output_dumps_when_the_quota_lands_or_when_the_draw_is_low`.
 pub const CHANCE_TO_DUMP_INV: u32 = 10;
 /// `EntityAIWorkSifter.NO_MESH_DELAY` (`:57`): the wait when the hut has no mesh
 /// (`:144`).
@@ -115,7 +117,9 @@ pub fn sift_ticks(secondary_skill_level: i32) -> Result<u32, Refusal> {
 
 /// What one `sift` call decided — one variant per `return` of `:107-222`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the nine exits of `sift`
+// exhaustive: the ten variants, drawn from the eight `return`s of `sift` (`:112`, `:117`,
+// `:122`, `:139`, `:157`, `:169`, `:202`, `:221`) — the three `getState()` and the two
+// failures are split so a refusal can name which one it is
 pub enum Sift {
     /// The day's quota is spent (`:110-113`) → `IDLE`.
     QuotaReached,
@@ -347,16 +351,17 @@ pub fn register(machine: &mut Machine<SiftState, Scene<SiftFacts>>) {
         SIFT_TICK_DELAY,
         Action::Run(sift_action),
     ));
-    // The base class's `afterDump` (`AbstractEntityAIBasic.java:1213-1222`): a crafter
-    // that is not paused goes back to `IDLE`. The crafting override's extra work
-    // (finishing the request, shipping the secondary outputs, `:679-721`) is the
-    // crafter's, and the sifter never has a request in this table.
+    // The base class's dump (`AbstractEntityAIBasic.java:226`, `:1213-1222`): the
+    // `INVENTORY_FULL` target is `dumpInventory` at 20 ticks and its last line is the
+    // `afterDump()` that answers `IDLE`. The crafter's override of `afterDump` (`:679-721`,
+    // finishing the request and shipping the secondary outputs) never has a request in
+    // this table. The rate is Java's (`:226`), not an invented 1.
     machine.add(Transition::goto(
         SiftState::InventoryFull,
         SiftState::Idle,
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        1,
+        "AbstractEntityAIBasic.java:226,:1213-1222",
+        TICKS_SECOND,
     ));
 }
 

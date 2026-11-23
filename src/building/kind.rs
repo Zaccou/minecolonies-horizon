@@ -140,8 +140,8 @@ impl Kind {
     }
 
     /// Whether this is the one building a colony is founded with
-    /// (`api/colony/buildings/ModBuildings.java:63`), and the only kind a colony
-    /// may hold once (`core/blocks/huts/BlockHutTownHall.java:219-234`).
+    /// (`api/colony/buildings/ModBuildings.java:37`, `TOWNHALL_ID`), and the only
+    /// kind a colony may hold once (`core/blocks/huts/BlockHutTownHall.java:219-234`).
     pub fn is_town_hall(self) -> bool {
         self == Kind::TownHall
     }

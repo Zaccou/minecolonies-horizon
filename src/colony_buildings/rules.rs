@@ -4,10 +4,11 @@
 //! Java reference: `core/colony/buildings/AbstractBuilding.java` (the level, the
 //! upgrade, the workers), `workerbuildings/BuildingWareHouse.java:194-197` (the
 //! sorting), `workerbuildings/BuildingBaker.java:161-165` (the crafting types),
-//! `workerbuildings/BuildingCrusher.java:87-96` and `BuildingSifter.java:79-88`
-//! (the daily limit), `workerbuildings/BuildingGuardTower.java:51-71` and
+//! `workerbuildings/BuildingCrusher.java:88-96` and `BuildingSifter.java:80-88`
+//! (the daily limit), `workerbuildings/BuildingGuardTower.java:52-72` and
 //! `AbstractBuilding.java:654-667` (the claim radius),
-//! `moduleviews/FloristFlowerListModuleView.java:52-66` (the flower filter).
+//! `workerbuildings/BuildingGateHouse.java:98-107` (the equivalent level),
+//! `moduleviews/FloristFlowerListModuleView.java:46-69` (the flower filter).
 //!
 //! **A wrapper, not a second record.** [`Hut`] borrows a
 //! [`crate::building::Building`] and adds the questions the record cannot answer
@@ -24,8 +25,8 @@
 //!   both gates and names which one failed.
 //!
 //! **"Batiment en construction" is one refusal and two facts.** A hut placed and
-//! not built is level 0 (`AbstractSchematicProvider.java:64`) and `isBuilt` is
-//! false (`AbstractBuilding.java:172`); `canAssignCitizens` is the conjunction
+//! not built is level 0 (`AbstractSchematicProvider.java:52`) and `isBuilt` is
+//! false (`AbstractBuilding.java:875-877`); `canAssignCitizens` is the conjunction
 //! (`api/colony/buildings/IBuilding.java:464-467`). [`Hut::stands`] is that
 //! conjunction, and every rule about *content* starts by asking it, which is why
 //! the refusal is [`super::Refusal::HutUnderConstruction`] and not "full".
@@ -79,17 +80,52 @@ pub fn gate_house_claim_radius(level: i32) -> i32 {
     }
 }
 
-/// A barracks' claim radius, from its towers' levels: **3** when every tower has
-/// reached level 4, **2** otherwise (`workerbuildings/BuildingBarracks.java:162-185`).
+/// A barracks' claim radius, from its level and its towers' levels: **0** while
+/// it is a hole in the ground, **3** when every tower has reached level 4, **2**
+/// otherwise (`workerbuildings/BuildingBarracks.java:162-185`).
 ///
 /// The signature is the point: Java reads the towers out of the world, so the
 /// levels are an argument here, and an empty list answers 3 — Java's loop runs
-/// zero times and leaves its initial 3 in place.
-pub fn barracks_claim_radius(tower_levels: &[i32]) -> i32 {
+/// zero times and leaves its initial 3 in place. The level is an argument too
+/// because of `:164-167`: `if (newLevel <= 0) return 0;` comes **before** the
+/// towers are looked at, so a barracks that is not built claims nothing whatever
+/// its towers say. This function answered 3 there before the audit.
+pub fn barracks_claim_radius(level: i32, tower_levels: &[i32]) -> i32 {
+    if level <= 0 {
+        return 0;
+    }
     if tower_levels.iter().all(|level| *level >= 4) {
         3
     } else {
         2
+    }
+}
+
+/// The level a hut is worth for the rules that read a **normalised** one: the same
+/// level for every kind but the gatehouse, whose three rungs stand for 1, 3 and 5.
+///
+/// `ICommonBuilding.getBuildingLevelEquivalent` is the building's level by
+/// default (`api/colony/buildings/ICommonBuilding.java:42-45`) and the gatehouse
+/// overrides it — `1 → 1`, `2 → 3`, `3 → 5`, anything else `0`
+/// (`workerbuildings/BuildingGateHouse.java:98-107`). Java then reads that number
+/// for equipment (`:61-72`), vision (`:85-89`), health (`:91-95`) and the
+/// citizen's food rules (`api/util/FoodUtils.java:50`, `:208`), which is why a
+/// gatehouse at level 2 counts as a level-3 home.
+///
+/// It was **absent** from the port before the audit: `crate::jobs::tool` feeds
+/// the raw level to `max_equipment_level`, so a gatehouse at 2 answered 2 where
+/// Java answers 3. See `MANQUANT.md` §6.
+pub fn level_equivalent(kind: Kind, level: i32) -> i32 {
+    match kind {
+        // BuildingGateHouse.java:98-107
+        Kind::GateHouse => match level {
+            1 => 1,
+            2 => 3,
+            3 => 5,
+            _ => 0,
+        },
+        // ICommonBuilding.java:44 — `return getBuildingLevel();`
+        _ => level,
     }
 }
 
@@ -108,9 +144,14 @@ pub fn default_claim_radius(level: i32) -> i32 {
 /// Five kinds answer with a table of their own — the guard tower, the town hall,
 /// the gatehouse, the barracks tower (**always 0**, `BuildingBarracksTower.java:95-99`)
 /// and the barracks — and the other 49 take [`default_claim_radius`]. The barracks
-/// is the one that cannot be answered from a level alone: [`Self`] answers 2, its
-/// floor, and [`barracks_claim_radius`] answers the truth when the towers' levels
-/// are known.
+/// is the one that cannot be answered from a level alone: this function answers
+/// its floor, 0 unbuilt and 2 built, and [`barracks_claim_radius`] answers the
+/// truth once the towers' levels are known.
+///
+/// The gatehouse's own radius has no rung above 3 (`BuildingGateHouse.java:75-84`)
+/// because the gatehouse itself stops at level 3 (`:34`, `:55-58`) — the `default`
+/// arm of Java's switch is unreachable from a save, and the port keeps the table
+/// as Java writes it rather than inventing a fourth rung.
 pub fn claim_radius(kind: Kind, level: i32) -> i32 {
     match kind {
         Kind::GuardTower => guard_tower_claim_radius(level),
@@ -118,8 +159,15 @@ pub fn claim_radius(kind: Kind, level: i32) -> i32 {
         Kind::GateHouse => gate_house_claim_radius(level),
         // A tower's chunks belong to its barracks, not to itself.
         Kind::BarracksTower => 0,
-        // 2 or 3 depending on the towers; 2 is the floor and the safe answer.
-        Kind::Barracks => 2,
+        // 2 or 3 depending on the towers; 2 is the floor and the safe answer, and
+        // an unbuilt barracks claims nothing at all (`:164-167`).
+        Kind::Barracks => {
+            if level <= 0 {
+                0
+            } else {
+                2
+            }
+        }
         _ => default_claim_radius(level),
     }
 }
@@ -234,7 +282,18 @@ impl<'a> Hut<'a> {
     /// strength is below 1 (`:787-792`), and cannot be upgraded while the strength
     /// is not above its current level (`:793-800`). A kind with no such effect in
     /// the research data is not gated at all — `catalog::HutSpec::effect` is
-    /// `None` for 28 of the 54 kinds.
+    /// `None` for 28 of the 54 kinds. Java guards both tests with
+    /// `hasResearchEffect(hutResearch)`, which is what `effect == None` says here.
+    ///
+    /// **This is the research half of `requestUpgrade`, not all of it.**
+    /// `:803-814` then chooses the order — a `BUILD` for a level-0 hut whose
+    /// parent is built, an `UPGRADE` while `level < max` and the hut has not
+    /// caught a parent that is not at its own top, and `WARNING_NO_UPGRADE`
+    /// otherwise. That half needs the colony's standing buildings, and it is
+    /// already written once: `crate::building::behaviour::amelioration::check`
+    /// (`:280-380`, with `ParentLevelAhead` from
+    /// `crate::building::requirements::Standing::check_upgrade`). This function
+    /// is not a second copy of it and does not answer it.
     ///
     /// `strength` answers the effect's value, 0 when the research is unknown —
     /// the same shape as [`Self::research_gate`].
@@ -298,13 +357,38 @@ impl<'a> Hut<'a> {
         self.room_for(key, held).map(|_| ())
     }
 
-    /// Whether one more dish may go on the restaurant menu, `held` already there.
+    /// Whether one more dish may go on the restaurant menu, `held` already there,
+    /// and whether the item is food at all (`edible`, Java's
+    /// `FoodUtils.EDIBLE.test(itemStack)`).
     ///
-    /// **No escape for a dish already on the menu**: Java tests only
-    /// `menu.size() >= building.getBuildingLevel() * STOCK_PER_LEVEL`
-    /// (`modules/RestaurantMenuModule.java:96-101`), unlike the stock list.
-    pub fn may_add_menu_item(&self, held: i32) -> Result<(), Refusal> {
+    /// Java asks twice, in this order (`modules/RestaurantMenuModule.java:90-102`):
+    /// a stack that is not edible is refused and logged whatever the free room,
+    /// then the size — `menu.size() >= building.getBuildingLevel() * STOCK_PER_LEVEL`.
+    /// **No escape for a dish already on the menu**, unlike the stock list: the
+    /// dish case is not tested at all.
+    ///
+    /// The edibility is an argument because the item registry is not in this
+    /// module: `crate::items::food` owns the answer, and a caller that already
+    /// holds the stack knows it.
+    pub fn may_add_menu_item(&self, held: i32, edible: bool) -> Result<(), Refusal> {
+        if !edible {
+            return Err(Refusal::NotEdible);
+        }
         self.room_for(ModuleKey::RestaurantMenu, held).map(|_| ())
+    }
+
+    /// The stock the menu keeps of **each** dish: `getExpectedStock()`
+    /// (`modules/RestaurantMenuModule.java:212-215`), `level` for the cook and a
+    /// flat `1` for the nether worker's menu (`BuildingModules.java:85-89`).
+    ///
+    /// A different number from the dish count [`Self::may_add_menu_item`] limits,
+    /// and the reason both exist: this one is multiplied by the stack size to
+    /// decide how much of a dish to keep (`RestaurantMenuModule.java:222`, `:226`).
+    pub fn expected_stock(&self, key: ModuleKey) -> Option<i32> {
+        if !self.accepts(key) {
+            return None;
+        }
+        super::capacity::expected_stock(key).map(|stock| stock.at(self.level()))
     }
 
     /// Whether one more recipe may be learned by this module, `held` already
@@ -482,8 +566,8 @@ impl<'a> Hut<'a> {
 
     /// What a crusher or a sifter may crush or sift in a day, and `None` for the
     /// other kinds: `level² × 16` for the crusher
-    /// (`workerbuildings/BuildingCrusher.java:87-96`) and `level² × 64` for the
-    /// sifter (`workerbuildings/BuildingSifter.java:79-88`), with **no limit at
+    /// (`workerbuildings/BuildingCrusher.java:88-96`) and `level² × 64` for the
+    /// sifter (`workerbuildings/BuildingSifter.java:80-88`), with **no limit at
     /// all** at level 5 — Java returns `Integer.MAX_VALUE` there, and the port
     /// keeps that rather than a large number.
     pub fn daily_limit(&self) -> Option<i32> {
@@ -499,14 +583,21 @@ impl<'a> Hut<'a> {
     }
 
     /// How many flowers the florist's filter holds, and `None` for the other
-    /// kinds: one up to level 3, five at level 4, no bound at 5
-    /// (`moduleviews/FloristFlowerListModuleView.java:21`, `:56-66`).
+    /// kinds: **nothing at levels 0 and 1**, one at 2 and 3, five at 4, and no
+    /// bound at 5 (`moduleviews/FloristFlowerListModuleView.java:46-69`).
+    ///
+    /// The staircase is one method with three tests, in this order
+    /// (`:49-53`, `:56-60`, `:62-66`), and the first one — `level <= 1` refuses
+    /// *every* flower — was missing before the audit: the port let a florist at
+    /// level 1 filter one flower, which Java refuses with
+    /// `TOO_LOW_LEVEL_TO_FILTER_FLORIST`.
     pub fn flower_filter_limit(&self) -> Option<i32> {
         if self.kind() != Kind::Florist {
             return None;
         }
         Some(match self.level() {
-            0..=3 => 1,
+            0..=1 => 0,
+            2 | 3 => 1,
             4 => 5,
             _ => i32::MAX,
         })
@@ -515,9 +606,12 @@ impl<'a> Hut<'a> {
     /// Whether one more flower may be added to the florist's filter, `held`
     /// already filtered.
     ///
-    /// The two refusals are Java's two messages:
-    /// `TOO_MANY_FILTERED_BELOW_LVL4_FLORIST` (`:56-58`) and
-    /// `TOO_MANY_FILTERED_FLORIST` (`:62-66`).
+    /// The three refusals are Java's three messages, in Java's order:
+    /// `TOO_LOW_LEVEL_TO_FILTER_FLORIST` at levels 0 and 1 (`:49-53`),
+    /// `TOO_MANY_FILTERED_BELOW_LVL4_FLORIST` at 2 and 3 (`:56-60`) and
+    /// `TOO_MANY_FILTERED_FLORIST` at 4 (`:62-66`). Level 5 has no bound: Java's
+    /// third test is `level < MAX_BUILDING_LEVEL && size >= MAX_BUILDING_LEVEL`,
+    /// which a level-5 florist never satisfies.
     pub fn may_filter_flower(&self, held: i32) -> Result<(), Refusal> {
         let limit = self
             .flower_filter_limit()
@@ -525,6 +619,11 @@ impl<'a> Hut<'a> {
                 kind: self.kind(),
                 key: ModuleKey::FloristItems,
             })?;
+        if self.level() <= 1 {
+            return Err(Refusal::FlowersNotFilterableYet {
+                level: self.level(),
+            });
+        }
         if held < limit {
             return Ok(());
         }
@@ -542,6 +641,14 @@ impl<'a> Hut<'a> {
     /// The blocks of land this hut claims around itself, in chunks, at its level.
     pub fn claim_radius(&self) -> i32 {
         claim_radius(self.kind(), self.level())
+    }
+
+    /// The level this hut is worth where a rule reads a normalised one: its own,
+    /// except the gatehouse, where 1, 2 and 3 stand for 1, 3 and 5
+    /// (`ICommonBuilding.java:42-45`, `BuildingGateHouse.java:98-107`). See
+    /// [`level_equivalent`].
+    pub fn level_equivalent(&self) -> i32 {
+        level_equivalent(self.kind(), self.level())
     }
 }
 
@@ -603,7 +710,7 @@ pub fn staff_pool(key: ModuleKey) -> StaffPool {
 /// spelling. This function adds the one check that rule cannot make: whether the
 /// *kind* has the module at all — Java's entry-list membership, which no
 /// building-side check performs because the list is only walked at construction
-/// (`api/colony/buildings/registry/BuildingEntry.java:148-160`).
+/// (`api/colony/buildings/registry/BuildingEntry.java:139-145`).
 pub fn attach(building: &mut Building, key: ModuleKey, level: i32) -> Result<(), Refusal> {
     let kind = building.kind();
     if !accepts(kind, key) {
@@ -903,7 +1010,7 @@ mod tests {
 
     #[test]
     fn a_crusher_crumbles_sixteen_times_the_square_of_its_level_and_no_limit_at_five() {
-        // BuildingCrusher.java:87-96: `level² × 16`, and `Integer.MAX_VALUE` at 5.
+        // BuildingCrusher.java:88-96: `level² × 16`, and `Integer.MAX_VALUE` at 5.
         let mut crusher = Building::new(Kind::Crusher, AT);
         let wanted = [0, 16, 64, 144, 256, i32::MAX];
         for (level, expected) in wanted.iter().enumerate() {
@@ -916,7 +1023,7 @@ mod tests {
                 "crusher at level {level}"
             );
         }
-        // A sifter counts 64 per level squared (BuildingSifter.java:79-88).
+        // A sifter counts 64 per level squared (BuildingSifter.java:80-88).
         assert_eq!(Hut::new(&built(Kind::Sifter, 2)).daily_limit(), Some(256));
         assert_eq!(Hut::new(&built(Kind::Sifter, 4)).daily_limit(), Some(1024));
         assert_eq!(
@@ -930,14 +1037,29 @@ mod tests {
     }
 
     #[test]
-    fn a_florist_filters_one_flower_then_five_and_then_anything() {
+    fn a_florist_filters_nothing_then_one_flower_then_five_and_then_anything() {
         let florist = |level: i32| -> Building { built(Kind::Florist, level) };
-        // Levels 1 to 3: a single flower, and the second is Java's
+        // Levels 0 and 1: nothing at all, Java's TOO_LOW_LEVEL_TO_FILTER_FLORIST
+        // (`FloristFlowerListModuleView.java:49-53`). Java's first branch is the
+        // level, before anything else — there is no "built" test in `addItem` —
+        // so an unbuilt florist answers the same refusal.
+        assert_eq!(Hut::new(&Building::new(Kind::Florist, AT)).flower_filter_limit(), Some(0));
+        assert_eq!(
+            Hut::new(&Building::new(Kind::Florist, AT)).may_filter_flower(0),
+            Err(Refusal::FlowersNotFilterableYet { level: 0 })
+        );
+        assert_eq!(Hut::new(&florist(1)).flower_filter_limit(), Some(0));
+        assert_eq!(
+            Hut::new(&florist(1)).may_filter_flower(0),
+            Err(Refusal::FlowersNotFilterableYet { level: 1 }),
+            "a level-1 florist filters nothing, not one flower"
+        );
+        // Levels 2 to 3: a single flower, and the second is Java's
         // TOO_MANY_FILTERED_BELOW_LVL4_FLORIST.
-        for level in 1..=3 {
+        for level in 2..=3 {
             let holding = florist(level);
             let hut = Hut::new(&holding);
-            assert_eq!(hut.may_filter_flower(0), Ok(()));
+            assert_eq!(hut.may_filter_flower(0), Ok(()), "level {level}");
             assert_eq!(
                 hut.may_filter_flower(1),
                 Err(Refusal::FlowersNotSortedYet { level }),
@@ -972,25 +1094,76 @@ mod tests {
         // The town hall, which reaches 5 at its top (BuildingTownHall.java:182-202).
         let halls: Vec<i32> = (0..=5).map(town_hall_claim_radius).collect();
         assert_eq!(halls, vec![0, 1, 1, 2, 3, 5]);
-        // The gatehouse, which **loses** its chunks above level 3 — Java's switch
-        // has no case for 4 and 5 (BuildingGateHouse.java:75-84).
+        // The gatehouse, whose switch has no case for 4 and 5 (BuildingGateHouse.java:75-84)
+        // — and which cannot reach them, its own maximum being 3 (`:34`, `:55-58`).
         let gates: Vec<i32> = (0..=5).map(gate_house_claim_radius).collect();
         assert_eq!(gates, vec![0, 1, 1, 2, 0, 0]);
         // The barracks tower claims nothing of its own (BuildingBarracksTower.java:95-99).
         assert_eq!(claim_radius(Kind::BarracksTower, 5), 0);
-        // The barracks' radius is its towers' business (BuildingBarracks.java:162-185).
-        assert_eq!(barracks_claim_radius(&[]), 3, "no tower, and Java keeps its 3");
-        assert_eq!(barracks_claim_radius(&[4, 5]), 3);
-        assert_eq!(barracks_claim_radius(&[4, 3]), 2);
+        // The barracks' radius is its towers' business (BuildingBarracks.java:162-185),
+        // after `:164-167`, which answers 0 while it is not built.
+        assert_eq!(barracks_claim_radius(1, &[]), 3, "no tower, and Java keeps its 3");
+        assert_eq!(barracks_claim_radius(3, &[4, 5]), 3);
+        assert_eq!(barracks_claim_radius(3, &[4, 3]), 2);
+        assert_eq!(barracks_claim_radius(0, &[5, 5]), 0, "a hole in the ground claims nothing");
         assert_eq!(claim_radius(Kind::Barracks, 1), 2, "the floor when the towers are unknown");
+        assert_eq!(claim_radius(Kind::Barracks, 0), 0, "BuildingBarracks.java:164-167");
         // And the dispatch, through a Hut.
         assert_eq!(Hut::new(&built(Kind::GuardTower, 4)).claim_radius(), 4);
         assert_eq!(Hut::new(&built(Kind::TownHall, 5)).claim_radius(), 5);
         assert_eq!(Hut::new(&built(Kind::GateHouse, 3)).claim_radius(), 2);
-        assert_eq!(Hut::new(&built(Kind::GateHouse, 4)).claim_radius(), 0);
         assert_eq!(Hut::new(&built(Kind::Residence, 4)).claim_radius(), 2);
         assert_eq!(claim_radius(Kind::Baker, 0), 0);
         assert_eq!(claim_radius(Kind::GuardTower, 6), 0);
+    }
+
+    #[test]
+    fn the_claim_tables_of_this_module_are_the_ones_the_level_rules_state() {
+        // `crate::building::behaviour::claim_radius` answers the same six tables
+        // from the same Java lines (`AbstractBuilding.java:654-667` and its five
+        // overrides), and `claim_radius_with_towers` the barracks' radius. They
+        // are two copies because a caller of the level rules has no hut to ask;
+        // this test is what keeps them from drifting, which is exactly what the
+        // barracks' level-0 answer had done (`BuildingBarracks.java:164-167`).
+        for kind in Kind::ALL {
+            for level in 0..=MAX_BUILDING_LEVEL {
+                assert_eq!(
+                    claim_radius(*kind, level),
+                    crate::building::behaviour::claim_radius(*kind, level),
+                    "{kind} at level {level}"
+                );
+            }
+        }
+        let tower_sets: [&[i32]; 4] = [&[], &[4, 5], &[4, 3], &[1]];
+        for level in 0..=MAX_BUILDING_LEVEL {
+            for tower_levels in tower_sets {
+                assert_eq!(
+                    barracks_claim_radius(level, tower_levels),
+                    crate::building::behaviour::claim_radius_with_towers(level, tower_levels),
+                    "barracks at {level} with towers {tower_levels:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_gatehouse_is_worth_one_then_three_then_five() {
+        // `getBuildingLevelEquivalent` (`BuildingGateHouse.java:98-107`) is the
+        // number Java feeds to equipment (`:61-72`), vision (`:85-89`), health
+        // (`:91-95`) and the food rules (`FoodUtils.java:50`).
+        let gate: Vec<i32> = (0..=3)
+            .map(|level| level_equivalent(Kind::GateHouse, level))
+            .collect();
+        assert_eq!(gate, vec![0, 1, 3, 5]);
+        assert_eq!(level_equivalent(Kind::GateHouse, 4), 0, "Java's default arm");
+        // Every other kind is worth its own level (`ICommonBuilding.java:42-45`).
+        for level in 0..=5 {
+            assert_eq!(level_equivalent(Kind::Residence, level), level);
+            assert_eq!(level_equivalent(Kind::Tavern, level), level);
+        }
+        // And through a Hut: a gatehouse at 2 counts as a level-3 home.
+        assert_eq!(Hut::new(&built(Kind::GateHouse, 2)).level_equivalent(), 3);
+        assert_eq!(Hut::new(&built(Kind::Baker, 2)).level_equivalent(), 2);
     }
 
     #[test]
@@ -1019,11 +1192,13 @@ mod tests {
             })
         );
         assert_eq!(Hut::new(&stash).may_reach(0), Ok(()));
-        // The postbox and the two quarries stop at 1, everything else at 5.
+        // The postbox and the two quarries stop at 1, the gatehouse and the tavern
+        // at 3, everything else at 5.
         for (kind, max) in [
             (Kind::Postbox, 1),
             (Kind::SimpleQuarry, 1),
             (Kind::MediumQuarry, 1),
+            (Kind::GateHouse, 3),
             (Kind::Residence, 5),
             (Kind::Baker, 5),
             (Kind::Warehouse, 5),
@@ -1093,19 +1268,34 @@ mod tests {
         );
         assert_eq!(hut.may_add_stock(10, true), Ok(()), "an item already listed is updated");
         assert_eq!(hut.may_add_stock(9, false), Ok(()));
-        // RestaurantMenuModule.java:96-101 — no such escape: only the size counts.
+        // RestaurantMenuModule.java:98-101 — no such escape: only the size counts,
+        // and the edibility test comes first (`:92-96`).
         let cook = built(Kind::Cook, 2);
         let hut = Hut::new(&cook);
         assert_eq!(hut.seats(ModuleKey::RestaurantMenu), Ok(10));
-        assert_eq!(hut.may_add_menu_item(9), Ok(()));
+        assert_eq!(hut.may_add_menu_item(9, true), Ok(()));
         assert_eq!(
-            hut.may_add_menu_item(10),
+            hut.may_add_menu_item(10, true),
             Err(Refusal::Full {
                 key: ModuleKey::RestaurantMenu,
                 capacity: 10,
                 held: 10
             })
         );
+        // A stack that is not food is refused whatever the free room, and the
+        // refusal is not "full".
+        assert_eq!(hut.may_add_menu_item(0, false), Err(Refusal::NotEdible));
+        assert_eq!(hut.may_add_menu_item(10, false), Err(Refusal::NotEdible));
+        // The nether worker's menu takes five dishes a level like the cook's —
+        // one class, one `addMenuItem` — while the stock kept of each dish is 1
+        // (`BuildingModules.java:88-89`, the `expectedStock` lambda).
+        let nether = built(Kind::NetherWorker, 2);
+        let hut = Hut::new(&nether);
+        assert_eq!(hut.seats(ModuleKey::NetherMinerMenu), Ok(10));
+        assert_eq!(hut.expected_stock(ModuleKey::NetherMinerMenu), Some(1));
+        let cook = built(Kind::Cook, 2);
+        assert_eq!(Hut::new(&cook).expected_stock(ModuleKey::RestaurantMenu), Some(2));
+        assert_eq!(Hut::new(&cook).expected_stock(ModuleKey::MinStock), None, "not a menu");
         // The postbox has its own stock key, and it is the one asked for.
         let postbox = built(Kind::Postbox, 1);
         let hut = Hut::new(&postbox);
@@ -1199,6 +1389,9 @@ mod tests {
         assert!(Hut::new(&built(Kind::Tavern, 3)).works_in_the_rain(false), "a tavern tops at 3");
         assert!(!Hut::new(&built(Kind::Baker, 4)).works_in_the_rain(false));
         assert!(Hut::new(&built(Kind::Baker, 5)).works_in_the_rain(false));
+        // The gatehouse tops at 3, so it stops waiting for clear weather there.
+        assert!(!Hut::new(&built(Kind::GateHouse, 2)).works_in_the_rain(false));
+        assert!(Hut::new(&built(Kind::GateHouse, 3)).works_in_the_rain(false));
         assert!(Hut::new(&built(Kind::Baker, 1)).works_in_the_rain(true), "the module says so");
         // A stash's maximum is 0, so Java's comparison is true at level 0 — the
         // arithmetic is kept even though a stash hires nobody

@@ -19,9 +19,10 @@
 //! this port have a type for it ([`Refusal::NotPorted`]); may it arrive *from* the
 //! side it came from ([`Refusal::WrongSide`]); is its body a compound
 //! ([`Refusal::Field`], raised by the codec when the caller decodes); is the sender
-//! near enough for the range the row carries ([`Routed::in_range`], which needs
-//! positions the router does not have). The third one is the check Java only runs on
-//! the split path — this is deviation 1 of the module note.
+//! near enough for the range Java applies ([`Routed::in_range`], which needs positions
+//! the router does not have). The third one is Java's own test: since every message
+//! travels inside a `SplitPacketMessage`, `SplitPacketMessage.java:131-136` runs it for
+//! each one.
 //!
 //! **What a routed message is not.** Not `executed`. Java's `onExecute` takes a
 //! `NetworkEvent.Context`, a `ServerPlayer`, a colony and a level; the port owns none
@@ -32,7 +33,7 @@
 //!
 //! **The channel name and version are Java's, and they are a handshake.** Java makes
 //! one channel named `net-channel` in the `minecolonies` namespace
-//! (`core/Network.java:18` with `NetworkChannel.java:101`) and accepts a peer whose
+//! (`core/Network.java:21` with `NetworkChannel.java:101`) and accepts a peer whose
 //! version string is *equal* to its own, both ways (`:100-101`): not compatible, not
 //! newer — equal. [`CHANNEL_VERSION`] is this crate's version for that reason, and
 //! [`Channel::accepts`] is the one comparison.
@@ -48,7 +49,7 @@ use crate::network::common::{self, Message};
 
 /// The channel's registry name: `new ResourceLocation(Constants.MOD_ID, channelName)`
 /// with `Constants.MOD_ID` = `minecolonies` and `channelName` = `net-channel`
-/// (`core/Network.java:18`, `NetworkChannel.java:101`).
+/// (`core/Network.java:21`, `NetworkChannel.java:101`).
 pub const CHANNEL: &str = "minecolonies:net-channel";
 
 /// The exact string a peer must present. Java pins it to the mod's own version
@@ -171,10 +172,14 @@ impl Channel {
 
     /// The same predicate on the sending side: may `id` leave from `from`?
     ///
-    /// Java asks nothing here — `handleSplitting` looks up the class and throws when the
-    /// channel does not know it (`:437-441`), and sends in whichever direction the
-    /// caller asked for. The port refuses a client-bound message leaving the client,
-    /// which Java would deliver to the server and then execute with the wrong state.
+    /// Java asks nothing on the way out: `handleSplitting` looks up the class and throws
+    /// when the channel does not know it (`:437-441`), then sends in whichever direction
+    /// the caller asked for. Its *receiver* is the one that objects — a message arriving
+    /// from the side it names is logged as "Receving … at wrong side!" and dropped
+    /// (`SplitPacketMessage.java:131-136`), after the body was carried and decoded. The
+    /// port asks the same question at the sender, where the answer is still a named
+    /// refusal instead of a drop three hops away, and applies the same predicate on both
+    /// ends.
     pub fn send(&self, id: MessageId, from: LogicalSide) -> Result<&'static Entry, Refusal> {
         let entry = self.registry.ported(id)?;
         if !entry.comes_from(from) {
@@ -191,7 +196,7 @@ impl Channel {
     /// `NetworkChannel.java:98-102`:
     ///
     /// - `id` — `ResourceLocation(Constants.MOD_ID, "net-channel")`, the channel's own
-    ///   name (`core/Network.java:18`).
+    ///   name (`core/Network.java:21`).
     /// - `version` — the mod's version, and it is compared for **equality** in both
     ///   directions (`:100-101`), which is why [`Channel::accepts`] is one string
     ///   comparison and nothing else.
@@ -254,12 +259,16 @@ impl Routed {
     /// The range gate, for the rows that carry one.
     ///
     /// `at` is the sender's position, `about` the position the message is about — a
-    /// building, a town hall, a citizen. Java:
-    /// `from.distSqr(to) <= getMaxRange() * getMaxRange()`, inclusive
-    /// (`IRangeRestrictedPacket.java:18-21`). A row with no range is never refused here,
-    /// which is 94 of the 139.
+    /// building, a town hall, a citizen. Java's comparison is the interface's default
+    /// method: `from.distSqr(to) <= DEFAULT_RANGE * DEFAULT_RANGE`
+    /// (`IRangeRestrictedPacket.java:18-21`) with `DEFAULT_RANGE = 15` (`:13`), inclusive,
+    /// and **the same fifteen for every message that implements it** — a building
+    /// message's `getMaxRange()` of 5 (`AbstractBuildingServerMessage.java:71-74`) never
+    /// reaches it and has no caller. [`Entry::enforced_range`] is where that lives; a port
+    /// that gated at five would refuse a hut interaction Java serves from ten blocks away.
+    /// A row with no range is never refused here, which is 94 of the 139.
     pub fn in_range(&self, at: [i32; 3], about: [i32; 3]) -> Result<(), Refusal> {
-        let Some(range) = self.entry.range else {
+        let Some(range) = self.entry.enforced_range() else {
             return Ok(());
         };
         let dx = i64::from(at[0]) - i64::from(about[0]);
@@ -456,24 +465,66 @@ mod tests {
     }
 
     #[test]
-    fn the_range_gate_is_inclusive_and_only_applies_where_the_row_has_one() {
+    fn the_range_gate_is_inclusive_and_is_the_fifteen_java_applies() {
         let channel = Channel::new();
         let request = channel
             .receive(Envelope::new(BUILD_REQUEST, Compound::new()), LogicalSide::Client)
             .expect("BuildRequestMessage is server-bound");
-        assert_eq!(request.entry.range, Some(5));
-        assert_eq!(request.in_range([0, 64, 0], [0, 64, 0]), Ok(()));
-        assert_eq!(request.in_range([5, 64, 0], [0, 64, 0]), Ok(()), "5 blocks away is the limit");
+        assert_eq!(request.entry.range, Some(5), "the class announces getMaxRange() = 5");
         assert_eq!(
-            request.in_range([6, 64, 0], [0, 64, 0]).err(),
-            Some(Refusal::OutOfRange { id: 20, range: 5, squared: 36 })
+            request.entry.enforced_range(),
+            Some(15),
+            "but `isInRange` compares against DEFAULT_RANGE (IRangeRestrictedPacket.java:13, :20)"
+        );
+        assert_eq!(request.in_range([0, 64, 0], [0, 64, 0]), Ok(()));
+        assert_eq!(
+            request.in_range([10, 64, 0], [0, 64, 0]),
+            Ok(()),
+            "ten blocks: Java's isInRange accepts, a five-block gate would have refused"
+        );
+        assert_eq!(request.in_range([15, 64, 0], [0, 64, 0]), Ok(()), "15 blocks away is the limit");
+        assert_eq!(
+            request.in_range([16, 64, 0], [0, 64, 0]).err(),
+            Some(Refusal::OutOfRange { id: 20, range: 15, squared: 256 })
         );
 
         let story = channel
             .receive(Envelope::of(STORY, &story()), LogicalSide::Client)
             .expect("MarkStoryReadOnItem is server-bound");
         assert_eq!(story.entry.range, None);
+        assert_eq!(story.entry.enforced_range(), None, "no interface, no gate");
         assert_eq!(story.in_range([0, 0, 0], [100_000, -100_000, 0]), Ok(()), "no range, no gate");
+    }
+
+    /// Java's `null` side is "for both" (`api/network/IMessage.java:30`), and twelve rows
+    /// say exactly that by overriding nothing: the four permission messages that are not
+    /// `View` (`PermissionsMessage.java:272`, `:419`, `:576`, `:642`), `FarmFieldPlotResize`
+    /// (`FarmFieldPlotResizeMessage.java:22`), the four founding windows, `ColonyListMessage`
+    /// and `ItemSettingMessage` — plus `SplitPacketMessage` itself, on id 0. Both origins
+    /// must be accepted on each, or a message Java delivers is dropped here.
+    #[test]
+    fn a_row_that_overrides_no_side_accepts_both_origins() {
+        let channel = Channel::new();
+        let both = [15u16, 17, 18, 19, 71, 118, 120, 121, 122, 130, 138];
+        assert_eq!(both.len() + 1, 12, "eleven rows plus SplitPacketMessage on id 0");
+        for id in both {
+            let id = MessageId::of(id);
+            let entry = channel.registry().get(id).expect("registered");
+            assert_eq!(
+                entry.direction,
+                PayloadDirection::Bidirectional,
+                "{} declares no side",
+                entry.java
+            );
+            for from in [LogicalSide::Client, LogicalSide::Server] {
+                assert!(
+                    channel.receive(Envelope::new(id, Compound::new()), from).is_ok(),
+                    "{} from {from:?}",
+                    entry.java
+                );
+                assert!(channel.send(id, from).is_ok(), "{} leaving {from:?}", entry.java);
+            }
+        }
     }
 
     #[test]

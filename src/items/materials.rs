@@ -71,7 +71,7 @@ pub enum MaterialKind {
     Ingredient,
     /// The four that bake into vanilla bread, cookies, cake and pie.
     Batter,
-    /// A block-growth item or a brewing herb: `compost`, `mistletoe`.
+    /// A block-growth item or an alchemist's reagent: `compost`, `mistletoe`.
     Catalyst,
     /// A data-carrying token: `adventure_token`, matched by name and read for its
     /// NBT, never crafted.
@@ -326,11 +326,13 @@ pub const MILKING_COOLDOWN: i32 = 200;
 
 /// What a large bottle becomes when it is used on a filled cauldron or a cow.
 ///
-/// Only the **empty** bottle is a tool: `if (this != ModItems.large_empty_bottle)
-/// return super...` (`ItemLargeBottle.java:53-55`), so a full bottle is inert.
-/// Milking a cow and a goat both give a `large_milk_bottle`, baby animals refuse,
-/// and a water source gives a `large_water_bottle`
-/// (`ItemLargeBottle.java:60-121`).
+/// Only the **empty** bottle is a tool:
+/// `if (this != ModItems.large_empty_bottle) return super...` — once in
+/// `interactLivingEntity` (`ItemLargeBottle.java:50-53`) and once in `use`
+/// (`:91-94`) — so a full bottle is inert. Milking a cow (`:60`) and a goat
+/// (`:71`) both give a `large_milk_bottle`, a calf or a kid is refused by
+/// `!entity.isBaby()`, and a water source gives a `large_water_bottle`
+/// (`:107-117`).
 pub fn bottle_becomes(item: &str, from: BottleSource) -> Option<(&'static str, i32)> {
     if item != "large_empty_bottle" {
         return None;
@@ -470,10 +472,11 @@ mod tests {
         // output at `:44`), and `kinds::ferme.rs:208` carries that row.
         //
         // The swineherd was expected here and does not belong: its AI is a plain
-        // herder (`EntityAIWorkSwineHerder.java:13`) and its building eats
-        // **carrots only** (`BuildingSwineHerder.java:55-57`). No Java line makes
-        // it produce compost, so the port does not either — adding one would have
-        // been an invented rule in someone else's table.
+        // herder (`EntityAIWorkSwineHerder.java:13`) and its building's `canEat`
+        // **refuses** carrots before deferring to `super`
+        // (`BuildingSwineHerder.java:55-61`). No Java line makes it produce
+        // compost, so the port does not either — adding one would have been an
+        // invented rule in someone else's table.
         let producers = job_producers("compost");
         assert_eq!(producers, vec![Job::Composter]);
         // the count is the table's, and it is six

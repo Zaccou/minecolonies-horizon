@@ -14,7 +14,8 @@
 //! colony, which is exactly what a hut placed before the link existed is.
 
 use mod_api::{
-    BlockEntityEvent, BlockEntityPart, BlockPart, Compound, LevelSide, ModContainer, Tag,
+    BlockEntityEvent, BlockEntityPart, BlockEntityTicksEvent, BlockPart, Compound, Host, LevelSide,
+    ModContainer, Tag,
 };
 
 /// The block, by full registry name. **Never bare**: a bare name in
@@ -84,6 +85,24 @@ impl BlockEntityPart for Hut {
     /// (`docs/modding/src/how-to/world/machine-menu-data.md:18-20`).
     fn block_entity(&self, _: LevelSide<'_>, event: &mut BlockEntityEvent<'_>) -> Option<Compound> {
         (event.block == BLOCK_ID).then(initial_data)
+    }
+
+    /// **The declaration that makes this block entity tick** (`EntityBlock.getTicker`):
+    /// without it the game never puts a hut's block entity in the list
+    /// `block_entities.tick` walks, so the port's own slot
+    /// (`src/loops/hut_tick.rs`) is never asked about it — `TickedKind::Mod` only
+    /// happens for a mod block entity that ticks
+    /// (`crates/horizon-client/src/game/blocks/block_entity_ticks.rs:560-607`,
+    /// `native_ticks` at `:602`).
+    ///
+    /// Asked **per block** and per state when a world opens
+    /// (`.horizon/sdk/api/crates/horizon-mod-vocab/src/hooks/block_entity_ticks.rs:4-17`),
+    /// so the answer is the block's, not the state's. `true` is set and never
+    /// cleared: an earlier mod's or a mixin's answer is not ours to undo.
+    fn block_entity_ticks(&self, _: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        if event.block == BLOCK_ID {
+            event.ticks = true;
+        }
     }
 }
 
@@ -316,14 +335,48 @@ mod tests {
         assert_eq!(position_in(&data, KEY_MAIN), Some([-3, 71, 1208]));
         assert_eq!(position_in(&Compound::new(), KEY_MAIN), None);
     }
+
+    /// `EntityBlock.getTicker`: without this answer the game never ticks a hut's block
+    /// entity, and the port's slot in `block_entities.tick` is never asked about it. The
+    /// answer is per block — a declared hut ticks, another block does not — and it only
+    /// ever sets: an earlier answer is not cleared.
+    #[test]
+    fn the_hut_declares_its_block_entity_as_ticking() {
+        let host = crate::harness::FakeHost::new();
+        let mut declared = BlockEntityTicksEvent {
+            block: BLOCK_ID,
+            ticks: false,
+        };
+        Hut.block_entity_ticks(&host, &mut declared);
+        assert!(declared.ticks, "a hut's block entity ticks");
+
+        // Un identifiant qui n'est pas le nôtre — celui du tonneau, qui est un **type** et non
+        // un bloc : la question posée porte sur la valeur, pas sur sa nature. Aucune block
+        // entity de tonneau n'existe encore (`src/lib.rs:151-161` ne déclare que la hutte).
+        let mut other = BlockEntityTicksEvent {
+            block: crate::tile_entities::barrel::TYPE_ID,
+            ticks: false,
+        };
+        Hut.block_entity_ticks(&host, &mut other);
+        assert!(!other.ticks, "another block's block entity is not ours to tick");
+
+        let mut already = BlockEntityTicksEvent {
+            block: BLOCK_ID,
+            ticks: true,
+        };
+        Hut.block_entity_ticks(&host, &mut already);
+        assert!(already.ticks, "an earlier answer is never cleared");
+    }
 }
 
-/// Le nombre de ticks que la boucle native du jeu a donnes a un block entity de mod.
+/// Le nombre de ticks que la boucle native du jeu a remis a un block entity **de ce port** : le slot
+/// `src/loops/hut_tick.rs` l'appelle a chaque tick qu'il route vers
+/// `crate::tile_entities::tick`, avec le compte depuis le chargement du monde.
 pub static MOD_TICKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// Appelee par le slot de la boucle `block_entities.tick` (route native) a chaque tick d'un block
-/// entity de mod. C'est le point de jonction entre le jeu et ce crate : si ce compteur monte, la
-/// chaine jeu -> slot -> port fonctionne.
+/// Appelee par le slot de la boucle `block_entities.tick` (route native). C'est le point de jonction
+/// entre le jeu et ce crate : si ce compteur monte, la chaine jeu -> slot -> port fonctionne, et le
+/// reglage de chaque block entity se fait dans `crate::tile_entities::tick`.
 pub fn note_mod_tick(seen: u64) {
     MOD_TICKS.store(seen, core::sync::atomic::Ordering::Relaxed);
 }

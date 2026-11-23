@@ -26,6 +26,26 @@
 //! `started: true` for exactly that transition, and the caller is the one that
 //! tells the manager.
 //!
+//! **A new objective is *started*, not merely installed.** `:227` is
+//! `currentObjectiveInstance = getObjective(next).startObjective(this)`, and two
+//! of the seven types do more than hand back a counter:
+//!
+//! - `BuildBuildingObjectiveTemplate.startObjective` (`:138-158`) scans the
+//!   colony's buildings when the objective says `count-existing`, so the counter
+//!   **starts at what the colony already has** (`:166-191`), and when that scan
+//!   already fulfils it, calls `advanceObjective` again on the spot (`:147-150`).
+//! - `ResearchObjectiveTemplate.startObjective` (`:86-102`) does the same with
+//!   `researchTree.isComplete` (`:93-96`).
+//!
+//! [`Instance::advance`] therefore takes a [`Holdings`] — the two colony facts
+//! those scans read — seeds the counter with
+//! [`Objective::initial_progress`](super::objective::Objective::initial_progress),
+//! and follows the chain the way the recursion does, so a quest whose objective
+//! is already met moves on instead of waiting for an event that will never come.
+//! `guards2.json` ships exactly that: a guard tower objective with `qty: 0`,
+//! `lvl: 10` and `count-existing: true`, so a colony with ten guard-tower levels
+//! skips it at once.
+//!
 //! **The first objective is started and its progress instance is dropped.**
 //! `:92` calls `getObjective(0).startObjective(this)` and throws the answer away;
 //! `currentObjectiveInstance` stays `null` until `advanceObjective` stores one for
@@ -51,7 +71,7 @@
 use mod_api::{Compound, Identifier, Tag};
 
 use super::json::Refusal;
-use super::objective::{Progress, Subject, Target};
+use super::objective::{Objective, Progress, Subject, Target};
 use super::template::Template;
 use super::trigger::{Citizen, Colony, Return};
 
@@ -73,6 +93,53 @@ pub const KEY_PARTICIPANTS: &str = "questparticps";
 pub const KEY_OBJECTIVE: &str = "objective";
 /// `TAG_PLAYER` (`:747`), the accepting player.
 pub const KEY_PLAYER: &str = "player";
+
+/// The two colony facts an objective's own `startObjective` reads — and nothing
+/// else, which is why this is not the whole [`Colony`] trait.
+///
+/// `BuildBuildingObjectiveTemplate.checkInitialObjectiveProgress` walks
+/// `colony.getServerBuildingManager().getBuildings()` comparing
+/// `building.getBuildingType() == buildingEntry` and `getBuildingLevel()`
+/// (`:172-189`), and `ResearchObjectiveTemplate.startObjective` asks
+/// `colony.getResearchManager().getResearchTree().isComplete(researchId)`
+/// (`:93`). Both are **values at the moment the objective starts**, so they are
+/// read once and never cached by the model.
+pub trait Holdings {
+    /// Every building of the colony, as the pair the scan compares: its type and
+    /// its level. Java iterates `getBuildings().values()` (`:172`), which holds
+    /// the same two facts per building.
+    fn buildings(&self) -> &[(Identifier, i32)];
+
+    /// `isComplete(researchId)` (`ResearchObjectiveTemplate.java:93`).
+    fn research_complete(&self, research: &Identifier) -> bool;
+}
+
+/// Whether the objective is met **before it began**, which is the one case where
+/// Java advances without waiting for an event: a `count-existing` building
+/// objective whose scan already satisfies it
+/// (`BuildBuildingObjectiveTemplate.java:144-151`) and a research that is
+/// already finished (`ResearchObjectiveTemplate.java:93-96`).
+///
+/// The other five answer `false`: a dialogue waits for an answer, a delivery for
+/// a stack, and the three event counters start at zero by construction.
+fn starts_satisfied(
+    objective: &Objective,
+    progress: &Option<Progress>,
+    holdings: &dyn Holdings,
+) -> bool {
+    match objective {
+        // Java reaches `isFulfilled()` on the instance its own scan filled
+        // (`:146-150`); `initial_progress` is that scan.
+        Objective::BuildBuilding {
+            count_existing: true,
+            ..
+        } => progress
+            .as_ref()
+            .is_some_and(|progress| progress.is_fulfilled(objective)),
+        Objective::Research { research, .. } => holdings.research_complete(research),
+        _ => false,
+    }
+}
 
 /// `QuestInstance` without the colony: the same seven fields, with the counter as
 /// a value instead of an object on the quest template.
@@ -272,12 +339,39 @@ impl Instance {
     /// being left** come out first (`:204-208`), then the completion test
     /// (`:211-215`), then the acceptance reset when the index was 0 (`:217-220`),
     /// then the new index and its counter (`:221-228`).
+    ///
+    /// `holdings` is what the new objective's own `startObjective` scans; see the
+    /// module doc. A chain of already-satisfied objectives answers **one**
+    /// [`Advance`] whose `unlocks` holds every reward the chain unlocked, in the
+    /// order Java applies them (the objective left first, then the ones it skipped
+    /// over).
     pub fn advance(
         &mut self,
         next: i32,
         today: i32,
         player: Option<[i32; 4]>,
         template: &Template,
+        holdings: &dyn Holdings,
+    ) -> Result<Advance, Refusal> {
+        let budget = usize::try_from(template.objective_count())
+            .unwrap_or(0)
+            .saturating_add(1);
+        self.advance_bounded(next, today, player, template, holdings, budget)
+    }
+
+    /// One step of [`Self::advance`], plus the recursion the two self-checking
+    /// objectives do (`BuildBuildingObjectiveTemplate.java:149`,
+    /// `ResearchObjectiveTemplate.java:95`). `budget` is what turns a
+    /// `next-objective` cycle into a named refusal instead of the
+    /// `StackOverflowError` Java would raise.
+    fn advance_bounded(
+        &mut self,
+        next: i32,
+        today: i32,
+        player: Option<[i32; 4]>,
+        template: &Template,
+        holdings: &dyn Holdings,
+        budget: usize,
     ) -> Result<Advance, Refusal> {
         // Java would already have written twice by the time it throws at `:227`;
         // both checks below happen before the first write.
@@ -287,7 +381,7 @@ impl Instance {
                 at: self.template.to_string(),
                 index: self.objective,
             })?;
-        let unlocks = current.unlocks().to_vec();
+        let mut unlocks = current.unlocks().to_vec();
 
         if next == super::objective::FINAL {
             return Ok(Advance {
@@ -320,17 +414,93 @@ impl Instance {
                 step: Step::Completed,
             });
         }
-        self.progress = template
+        // `:227-228`: the new objective is *started*, and its counter is what its
+        // own `startObjective` hands back.
+        let objective = template
             .objective(next)
-            .and_then(|objective| objective.create_progress());
-        Ok(Advance {
-            unlocks,
-            step: Step::Moved {
+            .ok_or_else(|| Refusal::NoSuchObjective {
+                at: self.template.to_string(),
                 index: next,
-                started,
-                progress: self.progress,
-            },
-        })
+            })?;
+        let progress = objective.initial_progress(holdings.buildings());
+        if !starts_satisfied(objective, &progress, holdings) {
+            self.progress = progress;
+            return Ok(Advance {
+                unlocks,
+                step: Step::Moved {
+                    index: next,
+                    started,
+                    progress,
+                },
+            });
+        }
+
+        // The objective is met before it began, so Java advances from inside its
+        // `startObjective` (`BuildBuildingObjectiveTemplate.java:147-150`,
+        // `ResearchObjectiveTemplate.java:93-96`).
+        if budget == 0 {
+            return Err(Refusal::ObjectiveLoop {
+                at: self.template.to_string(),
+                index: next,
+            });
+        }
+        let deeper_next = objective.next().unwrap_or(super::objective::FINAL);
+        let deeper = self.advance_bounded(
+            deeper_next,
+            today,
+            player,
+            template,
+            holdings,
+            budget - 1,
+        )?;
+        // The outer `currentObjectiveInstance = …startObjective(…)` assignment of
+        // `:227` overwrites the field with whatever the recursion answered: the
+        // deeper counter, or `null` when the recursion completed early.
+        self.progress = match &deeper.step {
+            Step::Moved { progress, .. } => *progress,
+            Step::Completed => None,
+        };
+        unlocks.extend(deeper.unlocks);
+        let mut step = deeper.step;
+        if let Step::Moved { started: inner, .. } = &mut step {
+            // `onStart` ran in the outermost call, and the caller still has to hear
+            // it, wherever the chain landed.
+            *inner = *inner || started;
+        }
+        Ok(Advance { unlocks, step })
+    }
+
+    /// `onWorldLoad` (`:192-195`), reduced to the decision the model owns.
+    ///
+    /// `QuestInstance.onWorldLoad` asks the **open** objective to start itself
+    /// again after a load. Four of the seven only re-register their listener,
+    /// which the caller does from [`Objective::listener`]; the two that check the
+    /// colony answer an advance instead (`advanceIfFinished`, `:199-209` and
+    /// `:110-119`), and this is that advance. A dialogue or a delivery answers
+    /// `None` — their `onWorldLoad` is the interface's empty default.
+    ///
+    /// An index the file does not have is the refusal `advance` gives, because
+    /// Java indexes the list here too (`:194`).
+    pub fn world_load(
+        &mut self,
+        today: i32,
+        template: &Template,
+        holdings: &dyn Holdings,
+    ) -> Result<Option<Advance>, Refusal> {
+        let objective = template
+            .objective(self.objective)
+            .ok_or_else(|| Refusal::NoSuchObjective {
+                at: self.template.to_string(),
+                index: self.objective,
+            })?;
+        let progress = self.progress;
+        if !starts_satisfied(objective, &progress, holdings) {
+            return Ok(None);
+        }
+        let next = objective.next().unwrap_or(super::objective::FINAL);
+        let player = self.player;
+        self.advance(next, today, player, template, holdings)
+            .map(Some)
     }
 
     /// `onCompletion` (`:231-259`), as the list of people to tell.
@@ -505,6 +675,51 @@ mod tests {
         Template::from_json(id("minecolonies:test/quest"), &json(FILE)).expect("a valid file")
     }
 
+    /// A colony with no building and no finished research: what `startObjective`
+    /// scans for nothing, so no objective is satisfied before it begins.
+    struct Bare;
+
+    const BARE: Bare = Bare;
+
+    impl Holdings for Bare {
+        fn buildings(&self) -> &[(Identifier, i32)] {
+            &[]
+        }
+
+        fn research_complete(&self, _: &Identifier) -> bool {
+            false
+        }
+    }
+
+    /// A colony that already owns the listed buildings at the listed levels, and
+    /// whose finished research is the listed set.
+    struct Built {
+        buildings: Vec<(Identifier, i32)>,
+        research: Vec<Identifier>,
+    }
+
+    impl Built {
+        fn with(buildings: &[(&str, i32)], research: &[&str]) -> Built {
+            Built {
+                buildings: buildings
+                    .iter()
+                    .map(|(kind, level)| (id(kind), *level))
+                    .collect(),
+                research: research.iter().map(|one| id(one)).collect(),
+            }
+        }
+    }
+
+    impl Holdings for Built {
+        fn buildings(&self) -> &[(Identifier, i32)] {
+            &self.buildings
+        }
+
+        fn research_complete(&self, research: &Identifier) -> bool {
+            self.research.contains(research)
+        }
+    }
+
     struct World {
         day: i32,
         citizens: Vec<Citizen>,
@@ -628,7 +843,7 @@ mod tests {
         let template = template();
         let mut instance = instance();
         let advance = instance
-            .advance(1, 12, Some([1, 2, 3, 4]), &template)
+            .advance(1, 12, Some([1, 2, 3, 4]), &template, &BARE)
             .expect("a valid move");
         assert_eq!(advance.unlocks, vec![0], "the dialogue unlocks reward 0");
         assert_eq!(
@@ -655,12 +870,12 @@ mod tests {
         let mut instance = instance();
         assert_eq!(instance.assignment_start(), 12);
         instance
-            .advance(1, 40, Some([7, 8, 9, 10]), &template)
+            .advance(1, 40, Some([7, 8, 9, 10]), &template, &BARE)
             .expect("a valid move");
         assert_eq!(instance.assignment_start(), 40, "the timer restarted");
         assert_eq!(instance.player(), Some([7, 8, 9, 10]));
         // A second move does not touch either field.
-        instance.advance(2, 99, Some([1, 1, 1, 1]), &template).expect("a valid move");
+        instance.advance(2, 99, Some([1, 1, 1, 1]), &template, &BARE).expect("a valid move");
         assert_eq!(instance.assignment_start(), 40);
         assert_eq!(instance.player(), Some([7, 8, 9, 10]));
     }
@@ -670,8 +885,8 @@ mod tests {
         // `:211-215` and `:222-226`.
         let template = template();
         let mut first = instance();
-        first.advance(1, 12, None, &template).expect("a valid move");
-        let end = first.advance(-1, 12, None, &template).expect("a valid move");
+        first.advance(1, 12, None, &template, &BARE).expect("a valid move");
+        let end = first.advance(-1, 12, None, &template, &BARE).expect("a valid move");
         assert_eq!(end.step, Step::Completed);
         assert_eq!(
             first.objective(),
@@ -682,7 +897,7 @@ mod tests {
 
         let mut past = instance();
         let beyond = past
-            .advance(3, 12, None, &template)
+            .advance(3, 12, None, &template, &BARE)
             .expect("three is past the end");
         assert_eq!(beyond.step, Step::Completed);
         assert_eq!(beyond.unlocks, vec![0], "the unlocks still come out first");
@@ -701,7 +916,7 @@ mod tests {
         let mut instance = instance();
         let before = instance.clone();
         assert_eq!(
-            instance.advance(-2, 40, Some([1, 2, 3, 4]), &template),
+            instance.advance(-2, 40, Some([1, 2, 3, 4]), &template, &BARE),
             Err(Refusal::WrongType {
                 at: "minecolonies:test/quest".into(),
                 key: "next-objective",
@@ -715,7 +930,7 @@ mod tests {
     fn the_counter_of_the_objective_in_progress_says_what_it_is_waiting_for() {
         let template = template();
         let mut instance = instance();
-        instance.advance(1, 12, None, &template).expect("a valid move");
+        instance.advance(1, 12, None, &template, &BARE).expect("a valid move");
         let objective = template.objective(1).expect("the break-block objective");
         let mut progress = instance.progress().copied();
         let dirt = id("minecraft:dirt");
@@ -727,7 +942,7 @@ mod tests {
             objective.observe(&mut progress, &Event::BlockBroken(&dirt)),
             Seen::Fulfilled
         );
-        instance.advance(2, 12, None, &template).expect("a valid move");
+        instance.advance(2, 12, None, &template, &BARE).expect("a valid move");
         assert!(
             matches!(template.objective(2), Some(objective) if objective.create_progress().is_some()),
             "the place-block objective has a counter too"
@@ -741,7 +956,7 @@ mod tests {
         let instance = instance();
         assert_eq!(instance.target(&template), 4, "objective 0 targets the giver");
         let mut second = instance.clone();
-        second.advance(1, 12, None, &template).expect("a valid move");
+        second.advance(1, 12, None, &template, &BARE).expect("a valid move");
         assert_eq!(second.target(&template), 9, "objective 1 targets participant 1");
         let mut missing = instance.clone();
         missing.participants.clear();
@@ -759,7 +974,7 @@ mod tests {
     fn a_save_round_trips_the_seven_fields_and_writes_only_what_exists() {
         let template = template();
         let mut instance = instance();
-        instance.advance(1, 33, Some([5, 6, 7, 8]), &template).expect("a valid move");
+        instance.advance(1, 33, Some([5, 6, 7, 8]), &template, &BARE).expect("a valid move");
         let compound = instance.to_compound();
         assert_eq!(
             compound.get(&KEY_PROGRESS.into()),
@@ -861,7 +1076,7 @@ mod tests {
         let template = template();
         let mut instance = instance();
         assert_eq!(instance.delete(&template).release, None, "a dialogue has no listener");
-        instance.advance(1, 12, None, &template).expect("a valid move");
+        instance.advance(1, 12, None, &template, &BARE).expect("a valid move");
         let deletion = instance.delete(&template);
         assert_eq!(
             deletion.release,
@@ -876,7 +1091,7 @@ mod tests {
         // `:232-259`.
         let template = template();
         let mut instance = instance();
-        instance.advance(1, 12, Some([1, 2, 3, 4]), &template).expect("a valid move");
+        instance.advance(1, 12, Some([1, 2, 3, 4]), &template, &BARE).expect("a valid move");
         let completion = instance.complete(&template);
         assert_eq!(completion.name, "a quest");
         assert_eq!(completion.template, id("minecolonies:test/quest"));
@@ -884,5 +1099,202 @@ mod tests {
         assert_eq!(completion.participants, vec![9]);
         assert_eq!(completion.player, Some([1, 2, 3, 4]));
         assert_eq!(COMPLETION_KEY, "com.minecolonies.coremod.quest.completed");
+    }
+
+    /// A quest whose middle objective is a `count-existing` building one: the
+    /// shape 18 of the shipped tutorial quests use.
+    const BUILT: &str = r#"{
+      "name": "built",
+      "parents": [],
+      "triggers": [],
+      "objectives": [
+        {"type":"minecolonies:dialogue","target":0,"text":"hi","options":[]},
+        {"type":"minecolonies:buildbuilding","details":{"target":0,"type":"minecolonies:builder","lvl":3,"qty":2,"count-existing":true,"next-objective":2}},
+        {"type":"minecolonies:dialogue","target":0,"text":"done","options":[]}
+      ],
+      "rewards": [{"type":"minecolonies:item","details":{"item":"minecraft:stone","qty":1}}]
+    }"#;
+
+    fn built_template() -> Template {
+        Template::from_json(id("minecolonies:test/built"), &json(BUILT)).expect("a valid file")
+    }
+
+    #[test]
+    fn a_count_existing_objective_starts_at_what_the_colony_already_has() {
+        // `checkInitialObjectiveProgress` (`BuildBuildingObjectiveTemplate.java:166-191`),
+        // called from `startObjective` (`:139-158`) through `advanceObjective`'s
+        // `getObjective(next).startObjective(this)` (`QuestInstance.java:227`).
+        let template = built_template();
+        let mut instance = Instance::new(
+            id("minecolonies:test/built"),
+            12,
+            &[Return::Citizen(Some(4))],
+        );
+        // One builder at level 5: it counts once towards `qty: 2`, and level 5
+        // reaches `lvl: 3`.
+        let colony = Built::with(&[("minecolonies:builder", 5), ("minecolonies:miner", 9)], &[]);
+        let advance = instance
+            .advance(1, 12, None, &template, &colony)
+            .expect("a valid move");
+        assert_eq!(
+            advance.step,
+            Step::Moved {
+                index: 1,
+                started: true,
+                progress: Some(Progress::with_done(1))
+            },
+            "the scan is the counter, not zero"
+        );
+        assert_eq!(
+            instance.progress().map(Progress::done),
+            Some(1),
+            "and it is what a save writes (`:276-279`)"
+        );
+    }
+
+    #[test]
+    fn an_objective_the_colony_already_satisfies_is_left_before_it_is_shown() {
+        // `if (instance.isFulfilled()) return colonyQuest.advanceObjective(…, nextObjective)`
+        // (`BuildBuildingObjectiveTemplate.java:147-150`).
+        let file = BUILT.replace(r#""qty":2"#, r#""qty":1"#);
+        let template =
+            Template::from_json(id("minecolonies:test/built"), &json(&file)).expect("a valid file");
+        let mut instance = Instance::new(
+            id("minecolonies:test/built"),
+            12,
+            &[Return::Citizen(Some(4))],
+        );
+        let colony = Built::with(&[("minecolonies:builder", 3)], &[]);
+        let advance = instance
+            .advance(1, 12, None, &template, &colony)
+            .expect("a valid move");
+        assert_eq!(
+            advance.step,
+            Step::Moved {
+                index: 2,
+                started: true,
+                progress: None
+            },
+            "the fulfilled objective is skipped and the next one is the dialogue"
+        );
+        assert_eq!(instance.objective(), 2);
+    }
+
+    #[test]
+    fn a_research_that_is_already_finished_is_skipped() {
+        // `ResearchObjectiveTemplate.java:91-96`.
+        let file = r#"{
+          "name": "researched", "parents": [], "triggers": [],
+          "objectives": [
+            {"type":"minecolonies:dialogue","target":0,"text":"hi","options":[]},
+            {"type":"minecolonies:research","details":{"target":0,"type":"minecolonies:technology/woodwork","next-objective":2}},
+            {"type":"minecolonies:dialogue","target":0,"text":"done","options":[]}
+          ],
+          "rewards": []
+        }"#;
+        let template =
+            Template::from_json(id("minecolonies:test/research"), &json(file)).expect("a valid file");
+        let mut instance = Instance::new(
+            id("minecolonies:test/research"),
+            12,
+            &[Return::Citizen(Some(4))],
+        );
+        let done = Built::with(&[], &["minecolonies:technology/woodwork"]);
+        assert_eq!(
+            instance
+                .advance(1, 12, None, &template, &done)
+                .expect("a valid move")
+                .step,
+            Step::Moved {
+                index: 2,
+                started: true,
+                progress: None
+            }
+        );
+
+        // The same file with the research *not* finished stops on objective 1,
+        // which carries no counter (`:86-102` returns null).
+        let mut waiting = Instance::new(
+            id("minecolonies:test/research"),
+            12,
+            &[Return::Citizen(Some(4))],
+        );
+        assert_eq!(
+            waiting
+                .advance(1, 12, None, &template, &BARE)
+                .expect("a valid move")
+                .step,
+            Step::Moved {
+                index: 1,
+                started: true,
+                progress: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_chain_of_satisfied_objectives_that_never_lands_is_refused() {
+        // Two objectives that satisfy themselves and point at each other: Java
+        // recurses until `StackOverflowError`
+        // (`BuildBuildingObjectiveTemplate.java:149`).
+        let file = r#"{
+          "name": "loop", "parents": [], "triggers": [],
+          "objectives": [
+            {"type":"minecolonies:buildbuilding","details":{"target":0,"type":"minecolonies:builder","lvl":1,"qty":1,"count-existing":true,"next-objective":1}},
+            {"type":"minecolonies:buildbuilding","details":{"target":0,"type":"minecolonies:builder","lvl":1,"qty":1,"count-existing":true,"next-objective":0}}
+          ],
+          "rewards": []
+        }"#;
+        let template =
+            Template::from_json(id("minecolonies:test/loop"), &json(file)).expect("a valid file");
+        let mut instance =
+            Instance::new(id("minecolonies:test/loop"), 12, &[Return::Citizen(Some(4))]);
+        let colony = Built::with(&[("minecolonies:builder", 1)], &[]);
+        assert!(matches!(
+            instance.advance(1, 12, None, &template, &colony),
+            Err(Refusal::ObjectiveLoop { .. })
+        ));
+    }
+
+    #[test]
+    fn a_world_load_advances_only_the_objectives_that_can_be_met_without_an_event() {
+        // `onWorldLoad` (`:192-195`) → `advanceIfFinished` (`:199-209`).
+        let file = BUILT.replace(r#""qty":2"#, r#""qty":1"#);
+        let template =
+            Template::from_json(id("minecolonies:test/built"), &json(&file)).expect("a valid file");
+        let colony = Built::with(&[("minecolonies:builder", 4)], &[]);
+
+        // A save that stopped on the building objective with its counter full.
+        let mut data = Instance::new(
+            id("minecolonies:test/built"),
+            12,
+            &[Return::Citizen(Some(4))],
+        )
+        .to_compound();
+        data.insert(KEY_PROGRESS.into(), Tag::Int(1));
+        data.insert(
+            KEY_OBJECTIVE.into(),
+            Tag::Compound(Progress::with_done(1).to_compound()),
+        );
+        let mut instance = Instance::read(&data, &template).expect("it reads");
+        assert_eq!(
+            instance.world_load(12, &template, &colony).expect("a valid load"),
+            Some(Advance {
+                unlocks: Vec::new(),
+                step: Step::Moved {
+                    index: 2,
+                    started: false,
+                    progress: None
+                }
+            })
+        );
+
+        // A dialogue waits for an answer: nothing moves on a load.
+        let mut fresh = Instance::new(
+            id("minecolonies:test/built"),
+            12,
+            &[Return::Citizen(Some(4))],
+        );
+        assert_eq!(fresh.world_load(12, &template, &colony).expect("a valid load"), None);
     }
 }

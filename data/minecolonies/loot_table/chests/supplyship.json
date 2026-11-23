@@ -6,19 +6,17 @@
       "entries": [
         {
           "type": "minecraft:item",
-          "conditions": [
+          "condition": {
+            "type": "minecraft:random_chance",
+            "chance": 0.01
+          },
+          "modifier": [
             {
-              "chance": 0.01,
-              "condition": "minecraft:random_chance"
-            }
-          ],
-          "functions": [
-            {
-              "function": "minecraft:set_nbt",
+              "type": "minecraft:set_nbt",
               "tag": "{Placement:\"instant\"}"
             },
             {
-              "function": "minecraft:set_name",
+              "type": "minecraft:set_name",
               "name": {
                 "translate": "item.minecolonies.supply.free",
                 "with": [
@@ -33,17 +31,15 @@
         },
         {
           "type": "minecraft:item",
-          "conditions": [
+          "condition": {
+            "type": "minecraft:random_chance",
+            "chance": 0.1
+          },
+          "modifier": [
             {
-              "chance": 0.1,
-              "condition": "minecraft:random_chance"
-            }
-          ],
-          "functions": [
-            {
+              "type": "minecraft:set_count",
               "add": false,
-              "count": 4.0,
-              "function": "minecraft:set_count"
+              "count": 4.0
             }
           ],
           "name": "minecolonies:scroll_buff"

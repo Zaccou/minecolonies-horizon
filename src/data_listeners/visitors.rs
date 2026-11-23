@@ -2,29 +2,30 @@
 //! values Java reads without checking.
 //!
 //! Java reference: `core/datalistener/CustomVisitorListener.java` (292 lines) and
-//! its one caller, `core/colony/buildings/modules/TavernBuildingModule.java:180-188`.
+//! its one caller, `core/colony/buildings/modules/TavernBuildingModule.java:179-188`.
 //! 29 files ship. A visitor file describes a citizen the tavern may hand out
 //! instead of its generic recruit: a skin, a name, a story key, a chance, and the
 //! skills it starts with.
 //!
 //! **The selection rule, and why its order is not the pack's.** `chanceCustomVisitors`
 //! walks the list and stops at the **first** visitor whose `rand.nextDouble() <
-//! chance` holds (`:254-262`), then returns `true`. So which visitor appears is
-//! decided by position, and the position is not the file's: the list is rebuilt
-//! with `ImmutableList.builder().addAll(visitorDataPack).add(entry)` inside a loop
-//! over `jsonElementMap.entrySet()` (`:87-90`, `:146`), a `HashMap`. Two visitors
-//! at 0.5 each do not split 50/50 — the first one in hash order takes its half
-//! first, and the second only sees what is left. [`first_chance`] reproduces the
-//! walk with the rolls handed in, so a test can pin the order the caller chose.
+//! chance` holds (`:280-291`, the test at `:284`), then returns `true`. So which
+//! visitor appears is decided by position, and the position is not the file's: the
+//! list is rebuilt with `ImmutableList.builder().addAll(visitorDataPack).add(entry)`
+//! at `:158`, inside a loop over `jsonElementMap.entrySet()` (`:77-80`), a `HashMap`.
+//! Two visitors at 0.5 each do not split 50/50 — the first one in hash order takes
+//! its half first, and the second only sees what is left. [`first_chance`]
+//! reproduces the walk with the rolls handed in, so a test can pin the order the
+//! caller chose.
 //!
 //! **Four values read without a check, and what each costs.**
 //!
 //! | Field | Java | Line |
 //! | --- | --- | --- |
-//! | `gender` | `substring(0,1)`, then `m`/`f` or the file is dropped — an empty string throws instead | `:137-144` |
-//! | `chance` | no range: `2.0` always wins, `-1` never, both silently | `:110-113`, `:256` |
-//! | `recruitcostcount` | applied only if `recruitcost` exists, otherwise ignored in silence | `:118-124` |
-//! | `primaryskill` / `secondaryskill` | `Skill.valueOf` **at spawn time, uncaught** — a typo breaks the tavern, not the file | `:200-205` |
+//! | `gender` | `substring(0,1)`, then `m`/`f` or the file is dropped — an empty string throws instead | `:148-156` |
+//! | `chance` | no range: `2.0` always wins, `-1` never, both silently | `:110-113`, `:284` |
+//! | `recruitcostcount` | applied only if `recruitcost` exists, otherwise ignored in silence | `:125-131` |
+//! | `primaryskill` / `secondaryskill` | `Skill.valueOf` **at spawn time, uncaught** — a typo breaks the tavern, not the file | `:255-263` |
 //!
 //! The last one is the worst: it sits in `applyToVisitor`, which runs from
 //! `chanceCustomVisitors`, which `TavernBuildingModule` calls with no `try`
@@ -34,9 +35,9 @@
 //! name is still known.
 //!
 //! **What is not here**: `RecruitmentInteraction` (a `ChatPriority.IMPORTANT` chat
-//! message, `:196-198`), `markDirty` and the entity rename (`:188-192`, `:219`),
+//! message, `:250-253`), `markDirty` and the entity rename (`:270`, `:237`),
 //! and the voice profile, which `applyToVisitor` reads and throws away
-//! (`:207-210`: `visitorData.getVoiceProfile()` — no setter is called).
+//! (`:265-268`: `visitorData.getVoiceProfile()` — no setter is called).
 
 use super::Refused;
 
@@ -57,7 +58,7 @@ pub const SKILLS: &[&str] = &[
     "Intelligence",
 ];
 
-/// `IVisitorData.setGender(gender.equals("f"))` (`:135-138`), as a value.
+/// `IVisitorData.setGender(gender.equals("f"))` (`:229-232`), as a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: `applyToVisitor` asks one boolean, `f` or not
 pub enum Gender {
@@ -66,7 +67,7 @@ pub enum Gender {
 }
 
 impl Gender {
-    /// Java takes the **first character** of the field (`:139`), so `male` and
+    /// Java takes the **first character** of the field (`:150`), so `male` and
     /// `m` are both `Male`.
     pub fn parse(field: &str) -> Option<Gender> {
         match field.chars().next()? {
@@ -79,7 +80,7 @@ impl Gender {
 
 /// One file of `visitors/`, as the JSON reader hands it over.
 ///
-/// Every field is optional and defaults to Java's initialiser (`:72-105`): no
+/// Every field is optional and defaults to Java's initialiser (`:174-215`): no
 /// texture, no name, `chance` 0, no cost, voice profile −1.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -103,11 +104,11 @@ pub struct Visitor {
     pub texture: Option<&'static str>,
     pub name: Option<&'static str>,
     pub story: Option<&'static str>,
-    /// `0.0` when the field is absent (`:82`); a visitor with no chance never
+    /// `0.0` when the field is absent (`:189`); a visitor with no chance never
     /// appears, which is why the shipped files always set it.
     pub chance: f64,
     pub suffix: Option<&'static str>,
-    /// The cost and its count together: `:118-124` ignores a count without a cost.
+    /// The cost and its count together: `:125-131` ignores a count without a cost.
     pub recruit_cost: Option<(&'static str, i32)>,
     pub gender: Option<Gender>,
     pub voice_profile: i32,
@@ -120,19 +121,22 @@ pub struct Visitor {
 // exhaustive: this port's own refusal set, closed on purpose
 // (no `Eq`: one variant carries the `f64` it refused)
 pub enum Refusal {
-    /// `gender` is present but starts with neither `m` nor `f` (`:140-144`), or is
+    /// `gender` is present but starts with neither `m` nor `f` (`:150-155`), or is
     /// empty — which throws at `substring(0,1)` and loses the file anyway.
     BadGender { id: &'static str, got: &'static str },
     /// `chance` outside `0..=1`. **Stricter than Java**, which accepts `2.0`
     /// (always) and `-1` (never) and says nothing.
     ChanceOutOfRange { id: &'static str, chance: f64 },
-    /// A count with no cost: Java drops it silently (`:119-122`).
+    /// A count with no cost: Java drops it silently (`:125-131`).
     CountWithoutCost { id: &'static str },
     /// A skill name `Skill.valueOf` would reject — at spawn time, in Java
-    /// (`:200-205`).
+    /// (`:255-263`).
     UnknownSkill { id: &'static str, skill: &'static str },
-    /// A `recruitcost` item id no registry knows. Java builds the stack anyway and
-    /// the file is lost inside the `catch` (`:145-148`).
+    /// A `recruitcost` item id no registry knows. Java calls
+    /// `ItemStackUtils.idToItemStack` (`:122`), which hands the registry's `null`
+    /// straight to `new ItemStack(item)` (`ItemStackUtils.java:810-811`), so it
+    /// throws before a stack exists and the file is lost inside the `catch`
+    /// (`:160-163`).
     UnknownItem { id: &'static str, item: &'static str },
 }
 
@@ -179,7 +183,7 @@ pub fn parse(id: &'static str, row: &Row, known_item: &dyn Fn(&str) -> bool) -> 
             }
             Some((item, count.unwrap_or(1)))
         }
-        // Java's `if (dataEntry.recruitCost != null)` guard (`:119`).
+        // Java's `if (dataEntry.recruitCost != null)` guard (`:127`).
         (None, Some(_)) => return Err(Refusal::CountWithoutCost { id }),
         (None, None) => None,
     };
@@ -202,7 +206,7 @@ pub fn parse(id: &'static str, row: &Row, known_item: &dyn Fn(&str) -> bool) -> 
     })
 }
 
-/// `chanceCustomVisitors` (`:254-262`): the index of the **first** visitor whose
+/// `chanceCustomVisitors` (`:280-291`): the index of the **first** visitor whose
 /// roll is under its chance, walked in list order.
 ///
 /// `rolls[i]` is the draw Java makes for the i-th visitor; Java draws one per
@@ -322,6 +326,16 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_longer_than_the_rolls_stops_where_the_rolls_stop() {
+        // Java draws one `nextDouble` per visitor and falls out of the loop after the
+        // last one (`:282-290`), returning `false`.
+        let a = parse("a", &Row { chance: Some(0.1), ..row() }, &known).expect("valid");
+        let b = parse("b", &Row { chance: Some(0.9), ..row() }, &known).expect("valid");
+        assert_eq!(first_chance(&[a.clone(), b.clone()], &[]), None);
+        assert_eq!(first_chance(&[a, b], &[0.5]), None);
+    }
+
+    #[test]
     fn order_decides_which_of_two_equal_visitors_appears() {
         let named = |name: &'static str| Visitor {
             name: Some(name),
@@ -331,7 +345,7 @@ mod tests {
         let winner = |pack: &[Visitor]| first_chance(pack, &rolls).map(|at| pack[at].name);
         // Same two visitors and the same two rolls; swapping the list swaps the
         // winner, which is what a `HashMap`-ordered pack decides by accident
-        // (`CustomVisitorListener.java:87-90`).
+        // (`CustomVisitorListener.java:158`, inside the loop at `:77-80`).
         assert_eq!(winner(&[named("a"), named("b")]), Some(Some("a")));
         assert_eq!(winner(&[named("b"), named("a")]), Some(Some("b")));
     }

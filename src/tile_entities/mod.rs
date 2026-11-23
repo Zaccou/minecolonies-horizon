@@ -2,12 +2,13 @@
 //! recalcule, et qui a le droit de la toucher.
 //!
 //! Référence Java : `core/tileentities/` — **14 classes** `TileEntity*` plus les
-//! sept classes abstraites de `api/tileentities/` qui portent la moitié des
-//! champs (`AbstractTileEntityRack`, `AbstractTileEntityColonyBuilding`,
-//! `AbstractTileEntityGrave`, `AbstractTileEntityNamedGrave`,
-//! `AbstractTileEntityPlantationField`, `AbstractTileEntityScarecrow`,
-//! `AbstractTileEntityWareHouse`). Le fichier `TileEntityInitializer.java:15-47`
-//! est la table des identifiants de type, recopiée dans [`Kind`].
+//! huit classes abstraites de `api/tileentities/` qui portent la moitié des
+//! champs (`AbstractTileEntityBarrel`, `AbstractTileEntityRack`,
+//! `AbstractTileEntityColonyBuilding`, `AbstractTileEntityGrave`,
+//! `AbstractTileEntityNamedGrave`, `AbstractTileEntityPlantationField`,
+//! `AbstractTileEntityScarecrow`, `AbstractTileEntityWareHouse`). Le fichier
+//! `TileEntityInitializer.java:15-47` est la table des identifiants de type,
+//! recopiée dans [`Kind`].
 //!
 //! | Fichier | Classe Java | Question |
 //! | --- | --- | --- |
@@ -27,13 +28,14 @@
 //! | `warehouse` | `TileEntityWareHouse` | où ranger : même objet, similaire, plus vide |
 //!
 //! **Le tick passe par une seule boucle.** Le manifeste déclare
-//! `[[native.loop]] block_entities.tick` (`horizon-mod.toml:19-24`), dont le slot
-//! est `src/loops/hut_tick.rs` : il compte les ticks que le jeu donne à un block
-//! entity de mod et les transmet par `crate::hut::note_mod_tick`. Aucun fichier
-//! de ce module n'ouvre de seconde boucle : chaque tick est une **fonction pure**
-//! `avance(&mut état, ticks)` que le slot peut appeler sans rien lui-même
-//! décider. Le slot d'aujourd'hui ne transmet qu'un compteur, pas la position
-//! touchée : `MANQUANT.md` dit ce qu'il faudrait pour router tick par tick.
+//! `[[native.loop]] block_entities.tick` (`horizon-mod.toml:22-27`), dont le slot est
+//! `src/loops/hut_tick.rs` : il remet à chaque block entity **du port** son type enregistré,
+//! sa position et son compound sauvé, et réécrit ce que la règle du port a changé
+//! ([`tick`]). Aucun fichier de ce module n'ouvre de seconde boucle : chaque tick est une
+//! **fonction pure** `avance(&mut état, ticks)` que le slot appelle sans rien lui-même
+//! décider, et c'est `tick::tick` qui choisit laquelle. Un tonneau est réellement tické, de
+//! son compound à son compound ; une hutte décide ses travaux et les refuse nommément
+//! (`src/loops/MANQUANT.md`).
 //!
 //! **Trois choix de portage, valables pour tout le module.**
 //!
@@ -62,6 +64,7 @@ pub mod plantation;
 pub mod rack;
 pub mod scarecrow;
 pub mod stash;
+pub mod tick;
 pub mod warehouse;
 
 pub use barrel::Barrel;

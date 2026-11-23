@@ -393,16 +393,23 @@ pub enum Objective {
 
 impl Objective {
     /// One element of the `objectives` array (`QuestJsonListener.java:141-154`).
+    ///
+    /// The reads run in Java's order: the listener takes `type` (`:145`) and the
+    /// objective's own `createObjective` reads its `details` before
+    /// `parseRewards(jsonObject)`, which is its **last** argument
+    /// (`BreakBlockObjectiveTemplate.java:84` and its five siblings). A file with
+    /// both a bad `qty` and a bad `unlocks-rewards` therefore names the `qty`
+    /// here too.
     pub fn from_json(value: &Value, at: &str) -> Result<Objective, Refusal> {
         let map = json::object(value, at)?;
         let kind = json::text(map, at, "type")?;
-        // `parseRewards(jsonObject)` reads the top level only (`:91-106`).
-        let unlocks = unlocks(map, at)?;
         match kind {
             DIALOGUE => {
-                // `jsonObject.get(TARGET_KEY)` — top level (`:81`).
+                // `jsonObject.get(TARGET_KEY)` — top level (`:81`): target, then
+                // the tree, then `parseRewards` (`:82-83`).
                 let target = Target::from_number(json::integer(map, at, "target")?);
                 let tree = Dialogue::from_json(value, at)?;
+                let unlocks = unlocks(map, at)?;
                 Ok(Objective::Dialogue {
                     target,
                     tree,
@@ -411,31 +418,46 @@ impl Objective {
             }
             BREAKBLOCK => {
                 let (details, at) = details(map, at)?;
+                let target = Target::from_number(json::integer(details, &at, "target")?);
+                let block = json::identifier(details, &at, "block")?;
+                let count = json::integer(details, &at, "qty")?;
+                let next = next_of(details, &at)?;
+                let unlocks = unlocks(map, &at)?;
                 Ok(Objective::BreakBlock {
-                    target: Target::from_number(json::integer(details, &at, "target")?),
-                    block: json::identifier(details, &at, "block")?,
-                    count: json::integer(details, &at, "qty")?,
-                    next: next_of(details, &at)?,
+                    target,
+                    block,
+                    count,
+                    next,
                     unlocks,
                 })
             }
             PLACEBLOCK => {
                 let (details, at) = details(map, at)?;
+                let target = Target::from_number(json::integer(details, &at, "target")?);
+                let block = json::identifier(details, &at, "block")?;
+                let count = json::integer(details, &at, "qty")?;
+                let next = next_of(details, &at)?;
+                let unlocks = unlocks(map, &at)?;
                 Ok(Objective::PlaceBlock {
-                    target: Target::from_number(json::integer(details, &at, "target")?),
-                    block: json::identifier(details, &at, "block")?,
-                    count: json::integer(details, &at, "qty")?,
-                    next: next_of(details, &at)?,
+                    target,
+                    block,
+                    count,
+                    next,
                     unlocks,
                 })
             }
             KILLENTITY => {
                 let (details, at) = details(map, at)?;
+                let target = Target::from_number(json::integer(details, &at, "target")?);
+                let entity = json::identifier(details, &at, "entity-type")?;
+                let count = json::integer(details, &at, "qty")?;
+                let next = next_of(details, &at)?;
+                let unlocks = unlocks(map, &at)?;
                 Ok(Objective::KillEntity {
-                    target: Target::from_number(json::integer(details, &at, "target")?),
-                    entity: json::identifier(details, &at, "entity-type")?,
-                    count: json::integer(details, &at, "qty")?,
-                    next: next_of(details, &at)?,
+                    target,
+                    entity,
+                    count,
+                    next,
                     unlocks,
                 })
             }
@@ -453,6 +475,7 @@ impl Objective {
                     None => NbtMode::Exact,
                 };
                 let next = next_of(details, &at)?;
+                let unlocks = unlocks(map, &at)?;
                 let (waiting, ready) = delivery_trees(next);
                 Ok(Objective::Delivery {
                     target,
@@ -468,25 +491,37 @@ impl Objective {
             }
             BUILD_BUILDING => {
                 let (details, at) = details(map, at)?;
+                let target = Target::from_number(json::integer(details, &at, "target")?);
+                // `BUILDING_KEY` is `"type"` inside `details` (`:127`).
+                let building = json::identifier(details, &at, "type")?;
+                let level = json::integer(details, &at, "lvl")?;
+                let count = json::integer(details, &at, "qty")?;
+                // Required, not defaulted (`:131`).
+                let count_existing = json::boolean(details, &at, "count-existing")?;
+                let next = next_of(details, &at)?;
+                let unlocks = unlocks(map, &at)?;
                 Ok(Objective::BuildBuilding {
-                    target: Target::from_number(json::integer(details, &at, "target")?),
-                    building: json::identifier(details, &at, "type")?,
-                    level: json::integer(details, &at, "lvl")?,
-                    count: json::integer(details, &at, "qty")?,
-                    // Required, not defaulted (`:131`).
-                    count_existing: json::boolean(details, &at, "count-existing")?,
-                    next: next_of(details, &at)?,
+                    target,
+                    building,
+                    level,
+                    count,
+                    count_existing,
+                    next,
                     unlocks,
                 })
             }
             RESEARCH => {
                 let (details, at) = details(map, at)?;
+                let target = Target::from_number(json::integer(details, &at, "target")?);
+                // The research id is read from `type` (`:79`), the key the
+                // building objective uses for its building.
+                let research = json::identifier(details, &at, "type")?;
+                let next = next_of(details, &at)?;
+                let unlocks = unlocks(map, &at)?;
                 Ok(Objective::Research {
-                    target: Target::from_number(json::integer(details, &at, "target")?),
-                    // The research id is read from `type` (`:79`), the key the
-                    // building objective uses for its building.
-                    research: json::identifier(details, &at, "type")?,
-                    next: next_of(details, &at)?,
+                    target,
+                    research,
+                    next,
                     unlocks,
                 })
             }
@@ -725,6 +760,96 @@ impl Objective {
             _ => None,
         }
     }
+
+    /// What the citizen says when this objective **starts** —
+    /// `IDialogueObjectiveTemplate.getDialogueTree`, which
+    /// `DialogueObjectiveTemplateTemplate.startObjective` opens (`:108-120`) and
+    /// which the six other objectives inherit.
+    ///
+    /// | Objective | Tree | Java |
+    /// | --- | --- | --- |
+    /// | dialogue | the parsed tree | `DialogueObjectiveTemplateTemplate.java:34` |
+    /// | delivery | `waiting` (the `ready` one needs a hand, [`Self::delivery_tree`]) | `DeliveryObjectiveTemplateTemplate.java:132-136` |
+    /// | break block | "later / cancel" | `BreakBlockObjectiveTemplate.java:61-69` |
+    /// | place block | "later / cancel" | `PlaceBlockObjectiveTemplate.java:62-69` |
+    /// | kill entity | "later / cancel" | `KillEntityObjectiveTemplateTemplate.java:60-68` |
+    /// | build building | one of four texts, chosen by `count-existing` and `qty` | `BuildBuildingObjectiveTemplate.java:80-113` |
+    /// | research | "later / cancel" | `ResearchObjectiveTemplate.java:55-66` |
+    ///
+    /// The texts are translation **keys without their argument**, which is
+    /// `MANQUANT.md` §8's rule: Java passes the block, entity, building or
+    /// research name (`:63`, `:62`, `:88-105`, `:59`) and the objective already
+    /// names it, so the caller has it. A dialogue objective's tree is the file's
+    /// own and is returned as it was parsed.
+    pub fn opening_dialogue(&self) -> Dialogue {
+        match self {
+            Objective::Dialogue { tree, .. } => tree.clone(),
+            Objective::Delivery { waiting, .. } => waiting.clone(),
+            Objective::BreakBlock { .. } => built_tree(KEY_BREAK_BLOCK),
+            Objective::PlaceBlock { .. } => built_tree(KEY_PLACE_BLOCK),
+            Objective::KillEntity { .. } => built_tree(KEY_KILL),
+            Objective::BuildBuilding {
+                count_existing,
+                count,
+                ..
+            } => built_tree(building_key(*count_existing, *count)),
+            Objective::Research { .. } => built_tree(KEY_RESEARCH),
+        }
+    }
+}
+
+/// The keys of the trees Java builds in a constructor
+/// (`BreakBlockObjectiveTemplate.java:63`, `PlaceBlockObjectiveTemplate.java:64`,
+/// `KillEntityObjectiveTemplateTemplate.java:62`,
+/// `ResearchObjectiveTemplate.java:59`) and the four the building objective
+/// picks between (`BuildBuildingObjectiveTemplate.java:88-105`).
+pub const KEY_BREAK_BLOCK: &str = "com.minecolonies.coremod.questobjectives.breakblock";
+pub const KEY_PLACE_BLOCK: &str = "com.minecolonies.coremod.questobjectives.placeblock";
+pub const KEY_KILL: &str = "com.minecolonies.coremod.questobjectives.kill";
+pub const KEY_RESEARCH: &str = "com.minecolonies.coremod.questobjectives.research";
+/// `count-existing` true and `qty > 0` (`:88`).
+pub const KEY_BUILD_EXISTING: &str = "com.minecolonies.coremod.questobjectives.buildbuilding.existing";
+/// `count-existing` true and `qty <= 0` (`:92`).
+pub const KEY_BUILD_CUMULATIVE_EXISTING: &str =
+    "com.minecolonies.coremod.questobjectives.buildbuilding.cumulative.existing";
+/// `count-existing` false and `qty > 0` (`:101`).
+pub const KEY_BUILD: &str = "com.minecolonies.coremod.questobjectives.buildbuilding";
+/// `count-existing` false and `qty <= 0` (`:105`).
+pub const KEY_BUILD_CUMULATIVE: &str = "com.minecolonies.coremod.questobjectives.buildbuilding.cumulative";
+/// The two answers of every tree a constructor builds
+/// (`BreakBlockObjectiveTemplate.java:64-67`): "later" closes the screen,
+/// "cancel" abandons the quest.
+pub const KEY_ANSWER_LATER: &str = "com.minecolonies.coremod.questobjectives.answer.later";
+pub const KEY_ANSWER_CANCEL: &str = "com.minecolonies.coremod.questobjectives.answer.cancel";
+
+/// `BuildBuildingObjectiveTemplate.buildDialogueTree`'s four-way choice
+/// (`:80-107`): `count-existing` first, then whether `qty` counts buildings or
+/// levels.
+fn building_key(count_existing: bool, count: i32) -> &'static str {
+    match (count_existing, count > 0) {
+        (true, true) => KEY_BUILD_EXISTING,
+        (true, false) => KEY_BUILD_CUMULATIVE_EXISTING,
+        (false, true) => KEY_BUILD,
+        (false, false) => KEY_BUILD_CUMULATIVE,
+    }
+}
+
+/// The "later / cancel" tree five of the seven objectives build in their
+/// constructor (`BreakBlockObjectiveTemplate.java:61-69`).
+fn built_tree(text: &str) -> Dialogue {
+    Dialogue {
+        text: text.to_owned(),
+        replies: vec![
+            Reply {
+                text: KEY_ANSWER_LATER.to_owned(),
+                answer: Answer::Return,
+            },
+            Reply {
+                text: KEY_ANSWER_CANCEL.to_owned(),
+                answer: Answer::Cancel,
+            },
+        ],
+    }
 }
 
 /// `buildDialogueTrees` (`DeliveryObjectiveTemplateTemplate.java:75-90`): the two
@@ -823,6 +948,15 @@ impl Progress {
     /// `createObjectiveInstance`, starting at zero (`:169`).
     pub fn new() -> Progress {
         Progress { done: 0 }
+    }
+
+    /// A counter that starts somewhere else, which is Java's own second
+    /// constructor: `BuildingProgressInstance(template, currentProgress)`
+    /// (`BuildBuildingObjectiveTemplate.java:313-317`), fed by the
+    /// `count-existing` scan (`:166-191`). An associated function and not a
+    /// builder: Java's constructor takes the value, it does not mutate a zero.
+    pub fn with_done(done: i32) -> Progress {
+        Progress { done }
     }
 
     pub fn done(&self) -> i32 {
@@ -1275,6 +1409,58 @@ mod tests {
             0,
             "without count-existing the scan does not happen"
         );
+    }
+
+    #[test]
+    fn every_objective_opens_the_tree_its_java_constructor_builds() {
+        // `DialogueObjectiveTemplateTemplate.startObjective` opens
+        // `getDialogueTree()` (`:108-120`) and the six others inherit it, so each
+        // type answers one: the parsed tree, the delivery's `waiting` tree
+        // (`DeliveryObjectiveTemplateTemplate.java:132-136`), or the "later /
+        // cancel" tree its constructor builds (`BreakBlockObjectiveTemplate.java:61-69`).
+        let break_block = break_dirt().opening_dialogue();
+        assert_eq!(break_block.text, KEY_BREAK_BLOCK, ":63");
+        assert_eq!(break_block.replies.len(), 2, ":64-67");
+        assert_eq!(break_block.replies[0].text, KEY_ANSWER_LATER);
+        assert_eq!(break_block.replies[0].answer.effect(), Effect::Nothing);
+        assert_eq!(break_block.replies[1].text, KEY_ANSWER_CANCEL);
+        assert_eq!(break_block.replies[1].answer.effect(), Effect::Cancel);
+
+        // The building objective picks between four texts (`:80-107`).
+        let building = |count_existing: bool, count: i32| {
+            Objective::from_json(
+                &json(&format!(
+                    r#"{{"type":"minecolonies:buildbuilding","details":{{"target":0,"type":"minecolonies:builder","lvl":3,"qty":{count},"count-existing":{count_existing}}}}}"#
+                )),
+                "objectives[6]",
+            )
+            .expect("a valid objective")
+            .opening_dialogue()
+            .text
+        };
+        assert_eq!(building(true, 1), KEY_BUILD_EXISTING, ":88");
+        assert_eq!(building(true, 0), KEY_BUILD_CUMULATIVE_EXISTING, ":92");
+        assert_eq!(building(false, 1), KEY_BUILD, ":101");
+        assert_eq!(building(false, 0), KEY_BUILD_CUMULATIVE, ":105");
+
+        // A delivery shows the tree that says it is waiting for the stack
+        // (`:84-89`), and a dialogue objective shows the file's own tree.
+        let delivery = Objective::from_json(
+            &json(r#"{"type":"minecolonies:delivery","details":{"target":0,"item":"minecraft:apple","qty":1}}"#),
+            "objectives[1]",
+        )
+        .expect("a valid objective");
+        assert_eq!(
+            delivery.opening_dialogue().text,
+            "com.minecolonies.coremod.questobjectives.delivery.waiting"
+        );
+
+        let dialogue = Objective::from_json(
+            &json(r#"{"type":"minecolonies:dialogue","target":0,"text":"hello","options":[]}"#),
+            "objectives[0]",
+        )
+        .expect("a valid objective");
+        assert_eq!(dialogue.opening_dialogue().text, "hello");
     }
 
     #[test]

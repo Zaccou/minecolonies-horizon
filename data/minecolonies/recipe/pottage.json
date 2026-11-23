@@ -2,26 +2,14 @@
   "type": "minecraft:crafting_shapeless",
   "category": "misc",
   "ingredients": [
-    {
-      "item": "minecolonies:durum"
-    },
-    {
-      "item": "minecolonies:onion"
-    },
-    {
-      "item": "minecolonies:garlic"
-    },
-    {
-      "item": "minecraft:bowl"
-    },
-    {
-      "item": "minecraft:potato"
-    },
-    {
-      "item": "minecraft:carrot"
-    }
+    "minecolonies:durum",
+    "minecolonies:onion",
+    "minecolonies:garlic",
+    "minecraft:bowl",
+    "minecraft:potato",
+    "minecraft:carrot"
   ],
   "result": {
-    "item": "minecolonies:pottage"
+    "id": "minecolonies:pottage"
   }
 }

@@ -1,8 +1,8 @@
 //! The colony record: identity, citizens, buildings, work orders, members.
 //!
-//! Java reference: `core/colony/Colony.java` (1 400 lines) and the managers a
-//! colony record is made of — `managers/CitizenManager`,
-//! `managers/RegisteredStructureManager`, `workorders/WorkManager`.
+//! Java reference: `core/colony/Colony.java` (1 995 lines) and the managers a
+//! colony record is made of — `managers/CitizenManager` (733),
+//! `managers/RegisteredStructureManager` (919), `workorders/WorkManager` (542).
 //!
 //! It is the part of a colony that survives a restart: an id, a name, a level, a
 //! dimension, a centre, who lives there, what is built, what is asked for, and
@@ -10,14 +10,44 @@
 //! research, no raid), which is a manager of its own in Java and a slice of its
 //! own here.
 //!
-//! **Two rules the record enforces, both from `WorkManager`.**
+//! **The load order, and where the port differs.** `Colony.read`
+//! (`Colony.java:760-894`) takes the dimension (`:762`), then the permissions (`:768`), the citizens (`:770`), the
+//! buildings (`:773`), calls `citizenManager.afterBuildingLoad()` (`:776`) and
+//! only then reads the work orders (`:795`) — because the work manager's read
+//! asks the building manager which claims are orphaned (`WorkManager.java:269-272`).
+//! The port reads the orders first and asks that question **last**
+//! ([`Colony::release_orphan_claims`]), which reaches the same colony: the
+//! question needs every building, and by then every building is in.
 //!
-//! - The id counter is not saved: it is the highest id among the saved orders,
-//!   and the next order takes that plus one (`WorkManager.java:274`,
-//!   `:305-311`). A stale counter would hand out an id twice.
+//! **Four rules the record enforces, all from the work manager.**
+//!
+//! - The order id counter is not saved: it is the highest id among the saved
+//!   orders, and the next order takes that plus one (`WorkManager.java:274`,
+//!   `:308-312`). A stale counter would hand out an id twice.
+//! - An order saved with id 0 is handed a fresh id while it is read
+//!   (`:308-312`), and two orders carrying the same id are one order, because
+//!   Java keeps them in a `Map<Integer, …>` (`:333`).
 //! - A claim on a building that no longer exists is released on read
-//!   (`WorkManager.java:269-273`): the hut was broken, the order must not stay
-//!   locked to a hole in the ground.
+//!   (`:269-272`): the hut was broken, the order must not stay locked to a hole
+//!   in the ground.
+//! - An order is deleted when it is no longer valid (`:397-402`), which for a
+//!   building order means "the building it is for is gone"
+//!   (`WorkOrderBuilding.java:202-205`). [`Colony::drop_orders_without_building`]
+//!   is that rule, for the caller that ticks the colony.
+//!
+//! **This module does not write the file.** Java's colony compound nests the
+//! citizens, the buildings and the orders under `citizenManager`,
+//! `buildingManager` and `work` (`NbtTagConstants.java:57`, `:56`, `:21`) and
+//! carries `data_version`, the ranks, the permission map and the `newsystem`
+//! marker of the work manager (`WorkManager.java:237`, `:248-254`). That whole
+//! shape is `crate::persistence`'s (`persistence/format.rs`), which honours the
+//! marker (`persistence/mod.rs:465-471`) and stamps the version
+//! (`:334-338`). Repeating either here would be a second answer to one question —
+//! and the marker, read here, would drop the orders of the flat record
+//! `persistence/mod.rs:395-416` builds.
+//!
+//! The flat record this module *does* write is the one the world file and the
+//! block-entity anchor carry (`manager/persist.rs:171`), with Java's leaf names.
 
 use mod_api::{Compound, Tag};
 
@@ -27,8 +57,20 @@ use super::permissions::{Action, Members, Rank, Refusal};
 
 /// The colony's saved keys, with Java's names: `id`, `name`, `dimension` and
 /// `center` from `NbtTagConstants.java:8-12`, `citizens` from `:19`,
-/// `buildings` from `:13`, `workOrders` from `WorkManager.java:47`. The port
-/// flattens Java's manager nesting and keeps the leaf names.
+/// `buildings` from `:13`, `workOrders` from `WorkManager.java:47`.
+///
+/// This is the **flat** record: a colony as one compound, without Java's three
+/// manager compounds (`citizenManager`, `buildingManager`, `work`). The file
+/// that MineColonies would recognise is `crate::persistence`'s, which writes the
+/// nesting and every key Java reads (`persistence/format.rs`). The flat record is
+/// what the world file and the block-entity anchor carry
+/// (`manager/persist.rs:171`), and it is the one this module reads and writes.
+///
+/// **Not here, on purpose**: `newsystem` and `data_version` belong to the file,
+/// not to the record — `crate::persistence` writes and reads both
+/// (`persistence/format.rs:40`, `:68`, `persistence/mod.rs:294`, `:465-471`), and
+/// duplicating the marker here would make this reader drop the orders of the flat
+/// record that module builds.
 pub const KEY_ID: &str = "id";
 pub const KEY_NAME: &str = "name";
 pub const KEY_LEVEL: &str = "level";
@@ -42,15 +84,26 @@ pub const KEY_ORDERS: &str = "workOrders";
 pub const KEY_CITIZEN_ID: &str = "id";
 pub const KEY_CITIZEN_NAME: &str = "name";
 
-/// One building's keys: `type`, `buildingLevel`, `location`
-/// (`NbtTagConstants.java:140`, `:130`, `:145`).
+/// One building's keys: its registry name and its position come from
+/// `BuildingDataManager.java:30-31` (`type`, `location`); its level is saved
+/// under `level`, which is `TAG_SCHEMATIC_LEVEL` (`NbtTagConstants.java:150`),
+/// written at `AbstractSchematicProvider.java:171` and read at `:191` — **not**
+/// under `buildingLevel`, which is the building *event*'s key
+/// (`AbstractBuildingEvent.java:64`). The two sibling records already use
+/// `level` (`building/instance.rs:52`, `persistence/format.rs:96`); only this
+/// flat one said otherwise.
 pub const KEY_BUILDING_TYPE: &str = "type";
-pub const KEY_BUILDING_LEVEL: &str = "buildingLevel";
+pub const KEY_BUILDING_LEVEL: &str = "level";
 pub const KEY_BUILDING_AT: &str = "location";
 
-/// The bounds of a building level (`api/util/constant/Constants.java:20`), and
-/// of a colony's level with it: MineColonies has no colony level of its own, it
-/// is the town hall's building level. Same two bounds as `crate::hut`.
+/// The bounds of a building level: `MAX_BUILDING_LEVEL = 5`
+/// (`api/util/constant/Constants.java:20`). Only the upper bound is Java's —
+/// `setBuildingLevel` refuses a level above it and nothing else
+/// (`AbstractSchematicProvider.java:480-490`), which is why a freshly placed hut
+/// reads level 0 (`:52`). A colony has **no level of its own** in Java (nothing
+/// in `api/colony/IColony.java` returns one); the level this record keeps is the
+/// town hall's, so 1 is the port's floor for a colony that exists, and a stored
+/// value below it is clamped rather than trusted.
 pub const LEVEL_MIN: i32 = 1;
 pub const LEVEL_MAX: i32 = 5;
 
@@ -87,8 +140,14 @@ impl Citizen {
 }
 
 /// A building. It has no id of its own, as in Java: **a building is its
-/// position**, which is what the manager keys on and what a claim points at
-/// (`WorkManager.java:450`).
+/// position**, which is what the manager keys on (`RegisteredStructureManager.java:165-175`
+/// builds the map from each compound's `location`) and what a claim points at
+/// (`WorkManager.java:454-461` matches `getClaimedBy()` against
+/// `getBuilding().getPosition()`).
+///
+/// Three fields, which is the slice of a building the colony record needs: Java's
+/// building NBT also carries a structure pack and path, a rotation, a mirror, two
+/// corners, a height and a parent (`AbstractSchematicProvider.java:163-186`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: this port's own value, not a `mod_api` type
 pub struct Building {
@@ -115,9 +174,17 @@ impl Building {
     }
 
     fn from_compound(data: &Compound) -> Option<Building> {
+        // `BuildingDataManager.java:30`: Java needs a registry name to make the
+        // building at all, and a compound without one throws out of the read.
+        // The port drops the one building instead of the colony — it has no
+        // registry to resolve the name against, so it cannot tell an unknown
+        // type (`:35-38`, skipped by Java too) from a known one.
         Some(Building {
-            kind: nbt::text(data, KEY_BUILDING_TYPE).unwrap_or_default(),
+            kind: nbt::text(data, KEY_BUILDING_TYPE)?,
             at: nbt::position_in(data, KEY_BUILDING_AT)?,
+            // A building Java could not read a level for is level 0
+            // (`AbstractSchematicProvider.java:191`, whose `getInt` is 0 when the
+            // key is absent), not level 1.
             level: nbt::int(data, KEY_BUILDING_LEVEL).unwrap_or(0),
         })
     }
@@ -155,7 +222,7 @@ pub struct Colony {
     /// The live orders. A finished one leaves this list (`WorkManager.java:80-95`).
     pub orders: Vec<WorkOrder>,
     /// The last id handed out: Java's `topWorkOrderId` (`WorkManager.java:58`,
-    /// `:305-311`). Never saved; a read recomputes it (`:274`).
+    /// `:308-312`). Never saved; a read recomputes it (`:274`).
     last_order_id: i32,
     pub members: Members,
 }
@@ -222,11 +289,17 @@ impl Colony {
         self.orders.iter().find(|order| order.id == id)
     }
 
-    /// Queues an order and returns its id. Two rules from `addWorkOrder`
-    /// (`WorkManager.java:286-329`): an order at a position that already has
-    /// one **replaces** it (`:290-300` — Java also compares the structure path,
-    /// which the port does not have), and an id-less order takes the next id of
-    /// the counter (`:305-311`).
+    /// Queues an order and returns its id. Three rules from `addWorkOrder`
+    /// (`WorkManager.java:286-330`):
+    ///
+    /// - an order whose location **and** structure path **and** structure pack
+    ///   match a live one replaces it (`:294`); the port compares the location and
+    ///   the building kind, because it carries no structure path or pack — so an
+    ///   upgrade asked for over a build order at the same hut replaces it where
+    ///   Java would keep both (`MANQUANT.md` §6);
+    /// - an id-less order takes the next id of the counter (`:308-312`);
+    /// - the map is keyed by id (`:333`), so an id that is already live replaces
+    ///   the order that held it.
     pub fn place_order(
         &mut self,
         building: &str,
@@ -234,11 +307,26 @@ impl Colony {
         work: WorkType,
         target_level: i32,
     ) -> i32 {
-        self.orders.retain(|order| order.at != at);
-        self.last_order_id += 1;
         self.orders
-            .push(WorkOrder::new(self.last_order_id, building, at, work, target_level));
+            .retain(|order| order.at != at || order.building != building);
+        self.last_order_id += 1;
+        self.insert_order(WorkOrder::new(
+            self.last_order_id,
+            building,
+            at,
+            work,
+            target_level,
+        ));
         self.last_order_id
+    }
+
+    /// Puts an order where Java's `Map<Integer, …>` would: at the id's place, or
+    /// over the order that already holds that id (`WorkManager.java:333`).
+    fn insert_order(&mut self, order: WorkOrder) {
+        match self.orders.iter().position(|live| live.id == order.id) {
+            Some(index) => self.orders[index] = order,
+            None => self.orders.push(order),
+        }
     }
 
     /// Marks a claimed order done and takes it out of the list
@@ -273,9 +361,14 @@ impl Colony {
     }
 
     /// Releases claims whose building is gone, as Java does on read
-    /// (`WorkManager.java:269-273`). The positions are copied out first:
+    /// (`WorkManager.java:269-272`). The positions are copied out first:
     /// `building_at` takes the whole colony, which cannot be borrowed while
     /// `orders` is borrowed mutably.
+    ///
+    /// This is the **read-time** cleanup only. The tick does the same thing again
+    /// (`:410-414`) and, before it, deletes the orders that are no longer valid
+    /// ([`Colony::drop_orders_without_building`]) — deleting first is what Java
+    /// does, and it is why an order for a broken hut never reaches this loop.
     pub fn release_orphan_claims(&mut self) {
         let standing: Vec<[i32; 3]> = self.buildings.iter().map(|building| building.at).collect();
         for order in &mut self.orders {
@@ -290,7 +383,41 @@ impl Colony {
         }
     }
 
-    /// The colony as a compound.
+    /// Deletes the orders whose building is gone, which is what the colony tick
+    /// does before anything else (`WorkManager.java:397-402`) for an order whose
+    /// `isValid` answers false. For a building order that is exactly "the
+    /// building at the order's location is still there"
+    /// (`WorkOrderBuilding.java:202-205`).
+    ///
+    /// **Scoped to building orders, which is every order this model has**: Java
+    /// asks the order's own class, and a decoration or miner order is always
+    /// valid (`AbstractWorkOrder.java:640-645`). The model carries no order class
+    /// (`MANQUANT.md` §6), so a caller must not use this for one.
+    ///
+    /// Returns the ids it removed, in list order, so a caller can say what it
+    /// dropped instead of guessing.
+    pub fn drop_orders_without_building(&mut self) -> Vec<i32> {
+        let standing: Vec<[i32; 3]> = self.buildings.iter().map(|building| building.at).collect();
+        let mut dropped = Vec::new();
+        self.orders.retain(|order| {
+            let keep = standing.contains(&order.at);
+            if !keep {
+                dropped.push(order.id);
+            }
+            keep
+        });
+        dropped
+    }
+
+    /// The colony as a compound — the **flat** record, not the file.
+    ///
+    /// Java's own colony compound is nested (`citizenManager`, `buildingManager`,
+    /// `work`) and carries `data_version`, `ranks`, `owners`, `permissionMap`
+    /// and more; that is `crate::persistence`'s job (`persistence/format.rs`), and
+    /// this module does not double it. What is here is the record the world file
+    /// carries (`manager/persist.rs:171`): the identity with Java's keys
+    /// (`Colony.java:916-921`), the level (this record's own, `IColony` has
+    /// none), the citizens, the buildings, the orders and the members.
     pub fn to_compound(&self) -> Compound {
         let mut data = Compound::from([
             (KEY_ID.into(), Tag::Int(self.id)),
@@ -326,12 +453,36 @@ impl Colony {
     }
 
     /// Reads a colony. Every field has a defensible default, so a truncated
-    /// compound gives a smaller colony rather than nothing.
+    /// compound gives a smaller colony rather than nothing — which is Java's
+    /// answer too, minus the exception: `loadColony` reads the id, the name, the
+    /// centre and the dimension (`Colony.java:725-739`), then lets `read` fill the
+    /// rest, and only a thrown exception stops it and returns null (`:740-744`).
+    ///
+    /// The orders land in the list the way `addWorkOrder` lands them
+    /// (`WorkManager.java:286-334`): a fresh id for an order saved with 0
+    /// (`:308-312`), one order per id because Java keeps a map keyed by it
+    /// (`:333`), and no second order for the same place and building (`:294`).
+    /// The `newsystem` marker that gates the whole list is **not** read here: it
+    /// belongs to the file, and `crate::persistence` is where it is honoured
+    /// (`persistence/mod.rs:465-471`).
     pub fn from_compound(data: &Compound) -> Colony {
-        let orders: Vec<WorkOrder> = nbt::compounds(data, KEY_ORDERS)
+        let mut orders: Vec<WorkOrder> = Vec::new();
+        let mut counter = 0;
+        for mut order in nbt::compounds(data, KEY_ORDERS)
             .into_iter()
             .filter_map(WorkOrder::from_compound)
-            .collect();
+        {
+            if order.id == 0 {
+                counter += 1;
+                order.id = counter;
+            }
+            counter = counter.max(order.id);
+            orders.retain(|live| live.at != order.at || live.building != order.building);
+            match orders.iter().position(|live| live.id == order.id) {
+                Some(index) => orders[index] = order,
+                None => orders.push(order),
+            }
+        }
         let mut colony = Colony {
             id: nbt::int(data, KEY_ID).unwrap_or(0),
             name: nbt::text(data, KEY_NAME).unwrap_or_default(),
@@ -476,6 +627,113 @@ mod tests {
         assert_eq!(
             colony.cancel_order(OWNER, other),
             Err(OrderRefusal::Unknown { id: other })
+        );
+    }
+
+    #[test]
+    fn a_hut_that_is_gone_takes_its_order_with_it() {
+        let mut colony = colony();
+        let id = colony.place_order(HUT_KIND, HUT, WorkType::Build, 1);
+        assert_eq!(
+            colony.drop_orders_without_building(),
+            Vec::<i32>::new(),
+            "the hut stands, so the order stands"
+        );
+        colony.buildings.clear();
+        assert_eq!(colony.drop_orders_without_building(), vec![id]);
+        assert_eq!(colony.order(id), None, "Java removes it, it does not park it");
+        assert_eq!(colony.last_order_id(), id, "the counter never goes back (:274)");
+    }
+
+    #[test]
+    fn a_second_hut_of_another_kind_at_the_same_place_keeps_its_order() {
+        let mut colony = colony();
+        let builder = colony.place_order(HUT_KIND, HUT, WorkType::Build, 1);
+        let farmer = colony.place_order("minecolonies:blockhutfarmer", HUT, WorkType::Build, 1);
+        assert_eq!(
+            colony.orders.len(),
+            2,
+            "Java compares the structure path and pack as well as the place (:294)"
+        );
+        assert!(colony.order(builder).is_some());
+        assert!(colony.order(farmer).is_some());
+    }
+
+    #[test]
+    fn the_flat_record_reads_its_orders_without_the_files_marker() {
+        // The marker is the *file*'s rule, and `crate::persistence` honours it
+        // (`persistence/mod.rs:465-471`). The flat record `persistence::read`
+        // builds has no marker of its own (`:395-416`), so reading one here must
+        // not drop the orders.
+        let record = WorkOrder::new(4, HUT_KIND, HUT, WorkType::Build, 1)
+            .to_compound()
+            .expect("an open order is saved");
+        let flat = Compound::from([
+            (KEY_ID.into(), Tag::Int(7)),
+            (KEY_ORDERS.into(), nbt::compound_list(vec![record])),
+        ]);
+        let read = Colony::from_compound(&flat);
+        assert_eq!(read.orders.len(), 1, "the flat record is not the file");
+        assert_eq!(read.last_order_id(), 4);
+    }
+
+    #[test]
+    fn an_order_saved_with_id_zero_is_handed_a_fresh_id() {
+        let first = WorkOrder::new(0, HUT_KIND, HUT, WorkType::Build, 1)
+            .to_compound()
+            .expect("open");
+        let second = WorkOrder::new(0, HUT_KIND, [40, 64, 40], WorkType::Build, 1)
+            .to_compound()
+            .expect("open");
+        let data = Compound::from([(
+            KEY_ORDERS.into(),
+            nbt::compound_list(vec![first, second]),
+        )]);
+        let colony = Colony::from_compound(&data);
+        let mut ids: Vec<i32> = colony.orders.iter().map(|order| order.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2], "an id-less order takes the next id (:308-312)");
+        assert_eq!(colony.last_order_id(), 2);
+    }
+
+    #[test]
+    fn two_orders_saved_with_one_id_are_one_order_and_the_last_wins() {
+        let earlier = WorkOrder::new(3, HUT_KIND, HUT, WorkType::Build, 1)
+            .to_compound()
+            .expect("open");
+        let later = WorkOrder::new(3, HUT_KIND, [40, 64, 40], WorkType::Upgrade, 2)
+            .to_compound()
+            .expect("open");
+        let data = Compound::from([(
+            KEY_ORDERS.into(),
+            nbt::compound_list(vec![earlier, later]),
+        )]);
+        let colony = Colony::from_compound(&data);
+        assert_eq!(colony.orders.len(), 1, "the map is keyed by id (:333)");
+        assert_eq!(
+            colony.order(3).map(|order| order.work),
+            Some(WorkType::Upgrade)
+        );
+    }
+
+    #[test]
+    fn a_building_is_saved_under_javas_keys() {
+        let record = Building::new(HUT_KIND, HUT, 3).to_compound();
+        assert_eq!(
+            nbt::int(&record, "level"),
+            Some(3),
+            "a building's level is TAG_SCHEMATIC_LEVEL `level` (NbtTagConstants.java:150)"
+        );
+        assert_eq!(
+            nbt::int(&record, "buildingLevel"),
+            None,
+            "`buildingLevel` is the building event's key, not a building's"
+        );
+        assert_eq!(nbt::position_in(&record, "location"), Some(HUT));
+        assert_eq!(nbt::text(&record, "type").as_deref(), Some(HUT_KIND));
+        assert_eq!(
+            Building::from_compound(&record),
+            Some(Building::new(HUT_KIND, HUT, 3))
         );
     }
 

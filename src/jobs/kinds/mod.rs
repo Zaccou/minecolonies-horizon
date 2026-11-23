@@ -30,7 +30,7 @@
 //! **49**, which is the count `crate::jobs::job` states for "jobs that work in a
 //! hut". The fiftieth [`Job`] variant, `Placeholder`, has **no entry** and the
 //! report says why (`RAPPORT.md`, *Ce qui est écarté*): Java gives it no AI
-//! (`JobPlaceholder.java:31-34`), no translation key and no hut, so there is no
+//! (`JobPlaceholder.java:29-32`), no translation key and no hut, so there is no
 //! rule to carry. [`rules_for`] answers `None` for it, and
 //! [`tests::every_job_that_works_has_rules_and_only_the_placeholder_does_not`]
 //! is what keeps that from silently rotting.
@@ -79,7 +79,7 @@ pub mod service;
 // ---------------------------------------------------------------------------
 
 /// `Constants.TICKS_SECOND`: one second of game time
-/// (`api/util/constant/Constants.java:30`).
+/// (`api/util/constant/Constants.java:21`).
 pub const TICKS_SECOND: i32 = 20;
 
 /// `CitizenConstants.TICKS_20`, the same twenty ticks under another name
@@ -255,10 +255,12 @@ pub const MIN_OPEN_SLOTS: i32 = 5;
 /// (`api/colony/jobs/IJob.java:317-326`).
 pub const SATURATION_DEFAULT: f64 = 1.0;
 
-/// `AbstractJob.getSaturationFactor`'s override value, used by **six** jobs and
-/// by every guard (`core/colony/jobs/AbstractJob.java:86-90` for the guards,
-/// `JobFarmer.java:42-44`, `JobLumberjack.java:124-126`, `JobMiner.java:65-67`,
-/// `JobQuarrier.java:114-116`, `JobDeliveryman.java:603-605`).
+/// `AbstractJobGuard.getSaturationFactor`'s override value: the `1.2` every guard
+/// eats at (`core/colony/jobs/AbstractJobGuard.java:85-89`), and the same `1.2` five
+/// other jobs declare themselves — `JobFarmer.java:42-44`,
+/// `JobLumberjack.java:124-126`, `JobMiner.java:65-67`, `JobQuarrier.java:114-116`,
+/// `JobDeliveryman.java:603-605`. It is **not** in `AbstractJob`, whose own
+/// `getSaturationFactor` does not exist: the base class leaves `IJob`'s default.
 pub const SATURATION_HEAVY: f64 = 1.2;
 
 /// The six shared constants a family table is allowed to point at by name, with
@@ -266,7 +268,7 @@ pub const SATURATION_HEAVY: f64 = 1.2;
 /// [`tests::every_shared_constant_quotes_a_java_line`] can check the citations
 /// and a reader can find them without leaving the module.
 pub const SHARED: &[(&str, &str)] = &[
-    ("TICKS_SECOND", "Constants.java:30"),
+    ("TICKS_SECOND", "Constants.java:21"),
     ("TICKS_20", "CitizenConstants.java:104"),
     ("STANDARD_DELAY", "AbstractEntityAIBasic.java:100"),
     ("ENTITY_AI_TICKRATE", "AbstractEntityCitizen.java:64"),
@@ -287,7 +289,7 @@ pub const SHARED: &[(&str, &str)] = &[
     ("PRIMARY_DEPENDENCY_SHARE", "CitizenExperienceHandler.java:31"),
     ("SECONDARY_DEPENDENCY_SHARE", "CitizenExperienceHandler.java:36"),
     ("SATURATION_DEFAULT", "IJob.java:317-326"),
-    ("SATURATION_HEAVY", "AbstractJob.java:86-90"),
+    ("SATURATION_HEAVY", "AbstractJobGuard.java:85-89"),
     ("WORK_IN_BUILDING_DIST", "EntityNavigationUtils.java:25"),
     ("CRAFT_IDLE_DELAY", "AbstractEntityAICrafting.java:193"),
     ("CRAFT_WANDER_RADIUS", "AbstractEntityAICrafting.java:253"),
@@ -625,6 +627,14 @@ pub enum Unit {
 /// "combien de temps de travail" column of the mission, and [`Unit`] says what the
 /// number counts so that a 30 that means "one harvest in thirty" is never read as
 /// thirty ticks.
+///
+/// **`name` is Java's spelling when Java names the number**, and the port's
+/// description of the line when Java writes a literal: a state's period is
+/// `new AITarget(DECIDE, this::decide, 200)`
+/// (`EntityAIWorkFlorist.java:131`) and there is no `DECIDE_DELAY` in that class,
+/// so the row carries `DECIDE_DELAY` as a readable port name over a citation that
+/// points at the literal. The report lists every row where that happens
+/// (`RAPPORT_AUDIT.md`, §5 ligne 7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Constant {
     /// The constant's name, as Java spells it (`WAIT_BEFORE_SEARCH`).
@@ -955,13 +965,16 @@ pub struct XpGrant {
     pub primary: (Skill, f64),
     /// The primary's complimentary skill, a tenth of `local`.
     pub primary_complimentary: Option<(Skill, f64)>,
-    /// The primary's adverse skill, which **loses** the same tenth.
+    /// The primary's adverse skill, which **loses** the same tenth — feed it to
+    /// [`crate::jobs::experience::lose`] (`removeXpFromSkill`,
+    /// `CitizenSkillHandler.java:220-240`).
     pub primary_adverse: Option<(Skill, f64)>,
     /// The secondary skill, half of `local`.
     pub secondary: (Skill, f64),
     /// The secondary's complimentary skill, a twentieth.
     pub secondary_complimentary: Option<(Skill, f64)>,
-    /// The secondary's adverse skill, which loses the same twentieth.
+    /// The secondary's adverse skill, which loses the same twentieth — through
+    /// [`crate::jobs::experience::lose`], like the primary's.
     pub secondary_adverse: Option<(Skill, f64)>,
 }
 
@@ -1010,19 +1023,25 @@ pub fn xp_grant(job: Job, raw_xp: f64, context: &XpContext) -> Result<XpGrant, R
     }
     local *= 1.0 + context.leveling;
 
-    let primary_share = f64::from(PRIMARY_DEPENDENCY_SHARE) / 100.0;
-    let secondary_share = f64::from(SECONDARY_DEPENDENCY_SHARE) / 100.0;
+    // Java writes `localXp / (100.0 / PRIMARY_DEPENDENCY_SHARE)`
+    // (`CitizenExperienceHandler.java:111`), i.e. a **division** by 10, not a
+    // multiplication by 0.1: the two differ by one ulp on many values, and the
+    // share is therefore written the way Java writes it.
+    let primary_share = 100.0 / f64::from(PRIMARY_DEPENDENCY_SHARE);
+    let secondary_share = 100.0 / f64::from(SECONDARY_DEPENDENCY_SHARE);
 
     Ok(XpGrant {
         local,
         primary: (primary, local),
-        primary_complimentary: primary.complimentary().map(|skill| (skill, local * primary_share)),
-        primary_adverse: primary.adverse().map(|skill| (skill, local * primary_share)),
+        primary_complimentary: primary
+            .complimentary()
+            .map(|skill| (skill, local / primary_share)),
+        primary_adverse: primary.adverse().map(|skill| (skill, local / primary_share)),
         secondary: (secondary, local / 2.0),
         secondary_complimentary: secondary
             .complimentary()
-            .map(|skill| (skill, local * secondary_share)),
-        secondary_adverse: secondary.adverse().map(|skill| (skill, local * secondary_share)),
+            .map(|skill| (skill, local / secondary_share)),
+        secondary_adverse: secondary.adverse().map(|skill| (skill, local / secondary_share)),
     })
 }
 
@@ -1181,8 +1200,14 @@ mod tests {
         }
         // the two shapes: a stated level (`tool_at_floor`) and "the block decides"
         // (`tool_for_block`) — a tool row is never a material row with a level
-        assert_eq!(tool_at_floor(ToolKind::Axe, "x.java:1").tool_level, Some(0));
-        assert_eq!(tool_for_block(ToolKind::Pickaxe, "x.java:1").tool_level, None);
+        assert_eq!(
+            tool_at_floor(ToolKind::Axe, "AbstractEntityAIBasic.java:968").tool_level,
+            Some(0)
+        );
+        assert_eq!(
+            tool_for_block(ToolKind::Pickaxe, "AbstractEntityAIBasic.java:1390").tool_level,
+            None
+        );
     }
 
     #[test]

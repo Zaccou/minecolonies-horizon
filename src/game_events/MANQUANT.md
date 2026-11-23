@@ -5,9 +5,9 @@ porter aujourd'hui**. Chaque entrée donne la primitive exacte qui manque, la br
 concernée, et ce que coûte l'absence.
 
 Rien ici n'est imité : une règle appliquée avec une valeur inventée serait un règlement qui
-a l'air fini et qui ne l'est pas. Les **17** lignes concernées sont marquées `Missing` dans
+a l'air fini et qui ne l'est pas. Les **18** lignes concernées sont marquées `Missing` dans
 `table.rs` et `counts().missing` les compte ; les **35** hooks distincts cités par les 40
-autres lignes `Hook` sont listés dans `table::HOOKS` et vérifiés par
+lignes `Hook` sont listés dans `table::HOOKS` et vérifiés par
 `table::hook_exists` ; la ligne `Superseded` est expliquée en fin de document.
 
 ## 1. Il n'y a pas de moment « on attache une capacité »
@@ -41,7 +41,10 @@ recherche `SOFT_SHOES` à plus de 0 ne piétine pas la farmland.
 et reçoit un `LoopContext`, qui ne donne que les registres, les réglages, la liste des mods
 et le côté (`world/phase.rs:813-832`). Pas de monde, pas d'entité, pas de colonie — alors
 que la règle a besoin du **métier du colon** et de la **force d'un effet de recherche**.
-L'`entity: u32` du champ ne sert à rien sans un `Host` pour le résoudre.
+L'`entity: u32` du champ ne sert à rien sans un `Host` pour le résoudre. La variante
+amont notée dans le même fichier (`native_trample(dimension, entity, kind, pos,
+fall_distance, cancel)`, `UpstreamNotes`, `:20-26`) porte l'entité mais pas davantage de
+`Host` : elle ne fermerait pas le trou non plus.
 
 **Primitive exacte :** `farmland_trample` avec un `Host` en lecture seule, ou au minimum
 `job_of(entity)` + `research_strength(colony, effect)` dans le contexte.
@@ -52,9 +55,12 @@ L'`entity: u32` du champ ne sert à rien sans un `Host` pour le résoudre.
 `minecolonies:citizen.*` : `event.setSound(null)`.
 
 **Ce qui manque :** `sound_play` existe dans `hooks/sound_play.rs` comme **notes amont**
-(`trait Notes`), pas comme hook déclaré : `grep -c "fn sound_play("
-generated/mod_api_generated.rs` → 0. `muffle_sounds` (`hooks/muffle_sounds.rs`) baisse
-**tous** les sons avec un low-pass, ce n'est pas une annulation ciblée.
+(`trait Notes`, `:4-8`) : la prose annonce l'interception (`SoundPlayback`, annulation
+avant les sous-titres) mais la méthode n'est **pas** déclarée — ni dans `hooks/mod.rs`, ni
+dans le `Hooks` généré (`grep -n "sound_play" generated/mod_api_generated.rs` ne rend
+rien). `muffle_sounds` (`hooks/muffle_sounds.rs`) baisse **tous** les sons avec un
+low-pass, ce n'est pas une annulation ciblée. Si le fork câble un jour ces notes (le
+fichier parle de `"hooks": @API:sound_play@`), ce trou se ferme sans rien changer au port.
 
 **Primitive exacte :** un hook `sound_play` (client, contrat `cancel`, au moins
 `sound: &str`) : `Flow::Cancel` = pas de son.
@@ -65,9 +71,10 @@ generated/mod_api_generated.rs` → 0. `muffle_sounds` (`hooks/muffle_sounds.rs`
 `minecraft:enderman` et `minecraft:llama`, `DefaultEntityTypeTagsProvider.java:32`).
 
 **Ce qui manque :** `TagsHost` n'expose que les tags d'item, de fluide et de bloc
-(`host/tags.rs:19-65`, `world/tags.rs:24-64`). `EntityRef::tags()` existe
+(`host/tags.rs:6-68`, `world/tags.rs:24-70`). `Host::entity_tags(entity)` existe
 (`host/entities.rs:113`) mais c'est `Entity.getTags` : les étiquettes `/tag` posées sur
-**une** entité, pas le tag de registre de son **type**.
+**une** entité, pas le tag de registre de son **type**. (L'audit a corrigé le nom : cette
+entrée écrivait `EntityRef::tags()`, qui n'existe pas dans l'API.)
 
 **Primitive exacte :** `entity_type_in_tag(kind: &str, tag: &str) -> Option<bool>`, ou une
 `Tags::entity_types`. Sans elle la moitié de la règle « les mobs attaquent les colons »
@@ -207,8 +214,9 @@ un `BlockEntityPart::submit` avec l'état complet.
 
 ## 15. Pas de type de rendu de bloc
 
-**Branche :** `ClientRegistryHandler.java:356-366` — chaque hutte et chaque culture en
-`cutout`, sept blocs nommés en `cutout` (`ItemBlockRenderTypes.setRenderLayer`).
+**Branche :** `ClientRegistryHandler.java:356-366` — chaque hutte accepte `cutout`
+**ou** `solid` (`:356-357`, un prédicat), chaque culture est en `cutout` (`:366`), et sept
+blocs nommés en `cutout` (`:358-364`, `ItemBlockRenderTypes.setRenderLayer`).
 
 **Ce qui manque :** aucun hook ne décide de la couche de rendu d'un bloc.
 `block_render_visibility` (`hooks/block_render_visibility.rs`) **cache** un état, il ne
@@ -233,9 +241,11 @@ que le mod possède), et c'est pour ça qu'elle est `Hook` et pas `Missing`.
 
 ## 17. Pas d'intégration JourneyMap
 
-**Branche :** `ClientChunkUpdatedEvent.java:22-25` — les deux seuls abonnés de l'événement
-sont `compatibility/journeymap/v5/EventListener.java:78` et `v6/EventListener.java:75`, qui
-dessinent les réclamations de colonie sur la carte.
+**Branche :** `ClientChunkUpdatedEvent.java:13-35` — l'événement est posté par
+`ChunkClientDataHelper.applyCap` (`ChunkClientDataHelper.java:75`), et ses deux seuls
+abonnés sont `compatibility/journeymap/v5/EventListener.java:78` et
+`v6/EventListener.java:75`, qui dessinent les réclamations de colonie sur la carte
+(`grep -rn "ClientChunkUpdatedEvent"` ne rend que ces deux `onColonyChunkDataUpdated`).
 
 **Ce qui manque :** le port n'a pas de mod de carte à notifier ; `ClientChunkUpdatedEvent`
 reste donc une **valeur** (`client_chunk_updated::Updated`) sans abonné.
@@ -245,11 +255,20 @@ par son propre hook.
 
 ## Ce qui n'est pas un manque, et qu'il ne faut pas relire comme tel
 
-- **Les 35 hooks cités existent** : `table::HOOKS` est la liste mesurée, et `hook_exists` la
+- **Les 35 hooks cités existent** : `table::HOOKS` est la liste mesurée (35 méthodes
+  distinctes de `Hooks` dans `crates/horizon-mod-vocab/src/hooks/`), et `hook_exists` la
   vérifie pour chaque ligne.
 - **Les six lignes `Ported`** n'ajoutent pas de code parce que la règle est déjà dans
-  `src/blocks`, `src/commands`, `src/data_listeners` ou `src/network` — deux copies d'une
-  permission est la façon dont un mod finit par refuser un clic qu'il acceptait.
+  `src/blocks` (le clic sur une hutte), `src/commands`, `src/data_listeners` (les neuf
+  listeners, en table alphabétique — l'ordre d'enregistrement du Java est
+  `fml_event_handler::RELOAD_ORDER`), `src/network` (la forme qui traverse) ou
+  `crate::colony_buildings::catalog` (les modules de chaque hutte, pour la carte
+  crafter → bâtiment) — deux copies d'une permission est la façon dont un mod finit par
+  refuser un clic qu'il acceptait. L'échelle de **placement** n'en fait pas partie :
+  `src/blocks::placement` porte `canPaste` et `setPlacedBy`, alors que le clic-droit
+  exécute `onBlockHutPlaced` (`EventHandler.java:709-753`), qui est
+  `event_handler::hut_placement` — l'audit a corrigé cette ligne, qui se disait portée
+  ailleurs qu'elle ne l'était.
 - **La durée des ticks n'est pas un trou** : `ServerHost::tick_times()` rend les cent durées
   en nanosecondes, indexées `n % 100` (`host/config.rs:96-102`), exactement
   `MinecraftServer.getTickTimesNanos`. J'avais d'abord classé cette ligne `Missing` parce que
@@ -260,5 +279,105 @@ par son propre hook.
   manager n'a pas lu. Le port n'a pas un fichier par colonie — `src/persistence` écrit les
   colonies dans les données du monde — donc il n'y a rien à restaurer. `ServerHost::world_dir()`
   existe (`host/config.rs:141-149`) si un jour le port veut un dossier à lui.
-- **La génération de données** (§12) et le **palier de schéma** (§10) ne sont pas des trous
-  d'API : ce sont une étape de construction et du contenu.
+- **La génération de données** (§12), le **palier de schéma** (§10) et les **pools de
+  cultures** (§19) ne sont pas des trous d'API : ce sont une étape de construction, du
+  contenu, et une table de butin à convertir.
+
+## 18. Ce que `AttackingPlayer` demande au jeu, et que le port n'a pas
+
+**Ce n'est pas une ligne de `table.rs`.** `core/colony/pvp/AttackingPlayer.java` (154 L) n'est pas
+un écouteur : c'est l'**état** que les écoutateurs PvP tiennent. Les branches qui l'appellent sont
+`ColonyPermissionEventHandler.java:471` (derrière `pvp_mode`) et `AbstractEntityAIGuard.java:834` ;
+les méthodes qui gardent la liste sont `Colony.java:660-685`, `:1699-1713`, `:1722-1726`,
+`:1737-1768`, `:1775-1778`. Le port de la classe est `attacking_player.rs` ; ce qui suit est ce
+qu'il n'a pas pu lire, et le compte des 17 lignes `Missing` ci-dessus ne le concerne pas.
+
+### 18.1 `Player` comme entité vivante — `AttackingPlayer.java:21`, `Colony.java:1708`
+
+**Ce que le Java fait :** `private final Player player` (`:21`) est un **objet** gardé entre deux
+ticks, comparé par `equals` (`:146`), et `Colony.isValidAttackingPlayer` refait la même comparaison
+d'objet (`Colony.java:1708`).
+
+**Ce que le port offre :** `PlayerRef` — `player(uuid) -> Option<PlayerRef>`
+(`host/players.rs:18`), `uuid()` et `entity()` (`src/entity/types.rs:1083-1097`) — et la clé `u128`
+de `Members` (`src/colony/permissions.rs:221-228`, `:248`).
+
+**Ce n'est pas un trou d'API, et c'est la prémisse du brief que je corrige.** Un handle ne se garde
+pas d'un tick à l'autre ; l'uuid, oui. `AttackingPlayer` stocke donc le `u128` et le handle se
+re-résout à chaque lecture, ce que fait déjà toute liste de joueurs du port. Rien à demander ici.
+
+### 18.2 L'accès à la colonie par entité — `AttackingPlayer.java:57`
+
+**Ce que le Java fait :** `citizen.getCitizenColonyHandler().getColonyOrRegister()`
+(`CitizenColonyHandler.java:184-192`) répond à « de quelle colonie est cette **entité** », et
+**enregistre** le lien quand il manque (un `registerWithColony` qui écrit).
+
+**Ce que le port offre :** `Manager::owner_at(dimension, at) -> Option<i32>`
+(`src/manager/index.rs:188`), via le trait `Claim` (`src/colony_world/guard.rs:129-131`) — une
+**position**, jamais une entité ; et `colony::Citizen { id, name }` (`src/colony/colonie.rs:61-64`)
+ne porte aucun handle.
+
+**Ce qui manque :** `colony_of_entity(entity) -> Option<i32>` côté serveur, et la forme d'écriture
+qui correspond à `getColonyOrRegister`. **Coût :** le port prend la colonie du garde **en
+argument** (`Settlement`), donc l'appelant doit la connaître ; un garde dont la colonie est
+inconnue est refusé par `Refusal::GuardWithoutColony` (`attacking_player.rs`, nom
+`pvp.refusal.no_colony`) au lieu d'être enregistré à la volée — la différence est une écriture, pas
+une règle.
+
+### 18.3 Ce que `refreshList` demande au monde — `AttackingPlayer.java:131`
+**La ligne :** `guards.removeIf(citizen -> citizen.isDead() || !colony.isCoordInColony(colony.getWorld(), citizen.blockPosition()))`.
+Trois lectures : le monde et les deux faits d'entité sont **couverts** dès que l'appelant tient le
+handle ; ce qui ne l'est pas, c'est le lien citoyen → entité.
+
+| Ce que le Java lit | Ce que le port offre | Verdict |
+| --- | --- | --- |
+| `colony.getWorld()` puis `isCoordInColony` (`Colony.java:1298-1308`) | `Claim::owner_at(dimension, at)` (`src/colony_world/guard.rs:129-131`), implémenté par `Manager` (`:136-138`) ; la dimension est `Colony.dimension` (`src/colony/colonie.rs:150`) | **couvert** |
+| `citizen.blockPosition()` | `entity_block_position(EntityRef) -> Option<[i32; 3]>` (`host/entities.rs:150`) | **couvert, si l'on a le handle** |
+| `citizen.isDead()` (`EntityCitizen.java:1211-1214`, `!isAlive()`) | `living(EntityRef) -> Option<LivingRef>` (`host/living.rs:15`) puis `living_alive(LivingRef) -> Option<bool>` (`:123`) | **couvert, si l'on a le handle** |
+
+**Ce qui manque : le lien citoyen → entité.** Rien dans le port ne va de l'identité d'un citoyen
+(`colony::Citizen::id`, `src/colony/colonie.rs:62`) à l’`EntityRef` de son entité vivante ; une
+colonie est une liste de fiches, pas d'entités. Conséquence assumée : `refresh_list` prend
+`&[GuardState]` — les deux faits **déjà lus** — et identifie un garde par `EntityId`
+(`src/entity_ai/threat.rs:110`), l'identité d'une entité vivante que le port utilise déjà pour le
+tableau de menace (`src/entity_ai/threat.rs:105-111`). Un garde sans observation est refusé
+(`pvp.refusal.unobserved`) plutôt que gardé ou jeté au hasard. La primitive exacte serait
+`citizen_entity(colony, citizen_id) -> Option<EntityRef>`.
+
+## 19. Pas de pools de cultures dans les tables de butin
+
+**Branche :** `EventHandler.java:161-180` et `:182-234` — au chargement des tables de butin,
+le mod construit `cropDrops` (chaque culture → les blocs dont elle tombe, `getDroppedFrom()`),
+puis ajoute **un pool par culture** aux tables concernées, avec la chance de base (`:186`),
+la condition de biome (`:191-194`), la condition « ni cisailles ni soie » (`:195`) et
+l'échelle des six houes (`:197-219`) ; `:225-234` ajoute un pool de cultures à
+`minecraft:chests/simple_dungeon`.
+
+**Ce qui manque :** pas une API, mais **la donnée convertie**. Les listes `getDroppedFrom()`
+vivent dans le code Java (`apiimp/initializer/ModBlocksInitializer.java:132-147` : herbe,
+hautes herbes, fougère, buisson mort) et le port ne les garde pas : son `Block` porte
+`sown_on` (`blocks/ressource.rs:126-137`), qui est l'autre argument du constructeur
+(`preferredFarmland`). Mesuré : `data/minecolonies/loot_table/blocks/farmland.json` a
+**un** pool (celui de vanilla), et aucune table `minecraft:grass` n'est livrée.
+
+**Primitive exacte :** aucune. C'est du contenu à convertir (`LOOT_CONVERSION.md`), et les
+valeurs sont déjà décidées ici (`event_handler::crop_chance`, `crop_drop_chance`,
+`crop_ladder`, `DUNGEON_CROP_CHANCE`). Un générateur de butin (§12) ferait les deux d'un
+coup ; c'est pour ça que la ligne est `Missing` et pas `Hook`.
+
+## Ce que la relecture de fidélité du 17/11/2026 a changé dans ce document
+
+Aucun **nouveau** trou : les 17 lignes `Missing` restent 17, et chaque branche du Java qui
+n'a pas de hook est toujours citée ici. Les corrections portent sur des affirmations
+vérifiables, pas sur la liste :
+
+| § | Ce qui était écrit | Ce qui est vrai |
+| --- | --- | --- |
+| §2 | la variante amont n'était pas mentionnée | `UpstreamNotes::trample` (`hooks/farmland_trample.rs:20-22`) porte `entity` mais toujours pas de `Host` : elle ne fermerait pas le trou |
+| §3 | « pas un hook, point » | la prose amont annonce bien l'interception (`SoundPlayback`, annulation) ; c'est la **déclaration** qui manque (`hooks/mod.rs` et le `Hooks` généré ne la contiennent pas) |
+| §4 | `EntityRef::tags()` | `Host::entity_tags(entity)` (`host/entities.rs:113`) — le premier nom n'existe pas dans l'API ; bornes des tags corrigées (`host/tags.rs:6-68`, `world/tags.rs:24-70`) |
+| §15 | « chaque hutte et chaque culture en `cutout` » | les huttes acceptent `cutout` **ou** `solid` (`ClientRegistryHandler.java:356-357`), les cultures `cutout` (`:366`) |
+| §17 | ancre `ClientChunkUpdatedEvent.java:22-25` (le constructeur) | l'événement est posté par `ChunkClientDataHelper.java:75` et n'a que les deux abonnés JourneyMap cités |
+| hors § | « six lignes `Ported` » | six, mais pas les mêmes : la ligne du placement pointait `src/blocks`, qui porte `canPaste`/`setPlacedBy` ; celle de la carte crafter → bâtiment pointait une fonction inexistante, et c'est `crate::colony_buildings::catalog::HUTS` qui porte la moitié registre (la clé de recette n'est pas modélisée) |
+| §19 | absent | ajouté : les pools de cultures ne sont pas dans les tables de butin converties ; c'est du contenu, pas une API |
+| hors § | la table n'avait **aucune** ligne pour `EventHandler.java:636-661` | deux lignes `Here` ajoutées (`event_handler::held_hut_click`) : le refus `ACCESS_HUTS` d'un clic avec une hutte en main, et la fenêtre de suggestion. Le **payload** de cette fenêtre garde le trou connu de `src/network/MANQUANT.md:53` (une `BlockState` n'est pas convertible en entier dans `mod_api`) : la décision est portée, l'envoi ne l'est pas encore |

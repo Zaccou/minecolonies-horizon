@@ -110,7 +110,7 @@ impl Message for OpenBuildWindow {
     }
 }
 
-/// `OpenDecoBuildWindowMessage.java:14-43` — the decoration preview, whose click
+/// `OpenDecoBuildWindowMessage.java:14-42` — the decoration preview, whose click
 /// creates a `DecorationBuildRequestMessage` (`:38-42`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenDecoBuildWindow(pub OpenBuildWindow);
@@ -125,7 +125,7 @@ impl Message for OpenDecoBuildWindow {
     }
 }
 
-/// `OpenPlantationFieldBuildWindowMessage.java:14-44` — the plantation field's
+/// `OpenPlantationFieldBuildWindowMessage.java:14-43` — the plantation field's
 /// preview, whose click creates a `PlantationFieldBuildRequestMessage` (`:39-43`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenPlantationFieldBuildWindow {
@@ -197,7 +197,7 @@ impl InventoryType {
     }
 }
 
-/// `OpenInventoryMessage.java:27-183` — open a citizen's inventory or a hut's rack
+/// `OpenInventoryMessage.java:27-182` — open a citizen's inventory or a hut's rack
 /// (`:140-172`).
 ///
 /// **One message, two payloads.** Which of [`Self::entity_id`] and [`Self::chest_pos`]

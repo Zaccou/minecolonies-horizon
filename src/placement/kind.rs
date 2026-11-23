@@ -61,12 +61,27 @@ pub const PLANTATION_FIELD: &str = "minecolonies:blockhutplantationfield";
 /// La tour de caserne (`core/blocks/huts/BlockHutBarracksTower.java:32`), 542 cellules.
 pub const BARRACKS_TOWER: &str = "minecolonies:blockhutbarrackstower";
 
-/// La boîte aux lettres : une `AbstractBlockHut` dont l'id ne commence pas par `blockhut`
-/// (`api/blocks/ModBlocks.java:170`).
+/// La boîte aux lettres. **Ce n'est pas une hutte** : `BlockPostBox extends
+/// AbstractColonyBlock` (`core/blocks/huts/BlockPostBox.java:20`), et
+/// `HutPlacementHandler` réclame les `AbstractBlockHut` (`HutPlacementHandler.java:37`),
+/// pas leurs sœurs. Son id ne porte donc pas `blockhut`, et il ne doit pas être posé par
+/// le handler de hutte.
 pub const POSTBOX: &str = "minecolonies:blockpostbox";
 
-/// Le stash : même cas (`api/blocks/ModBlocks.java:171`).
+/// Le stash : même cas, `BlockStash extends AbstractColonyBlock`
+/// (`core/blocks/huts/BlockStash.java:33`).
 pub const STASH: &str = "minecolonies:blockstash";
+
+/// La carrière simple : une vraie `AbstractBlockHut`
+/// (`core/blocks/huts/SimpleQuarry.java:11`) dont l'id **ne** commence **pas** par
+/// `blockhut` : `getHutName()` répond `ModBuildings.SIMPLE_QUARRY_ID`, soit `"simplequarry"`
+/// (`api/colony/buildings/ModBuildings.java:58`), et l'id d'un bloc de colonie est
+/// `MOD_ID + ":" + getHutName()` (`api/blocks/AbstractColonyBlock.java:288-291`).
+pub const SIMPLE_QUARRY: &str = "minecolonies:simplequarry";
+
+/// La carrière moyenne (`core/blocks/huts/MediumQuarry.java:11`),
+/// `ModBuildings.MEDIUM_QUARRY_ID = "mediumquarry"` (`:59`).
+pub const MEDIUM_QUARRY: &str = "minecolonies:mediumquarry";
 
 /// La porte de fer de colonie (`api/blocks/decorative/AbstractBlockGate.java:45`), 186.
 pub const GATE_IRON: &str = "minecolonies:gate_iron";
@@ -119,19 +134,29 @@ pub const WARPED_NYLIUM: &str = "minecraft:warped_nylium";
 /// (`PlacementHandlers.java:1143`, `structurize`'s `ModTags.BLUEPRINT_BLACKLIST`).
 pub const BLUEPRINT_BLACKLIST: &str = "structurize:blueprint_blacklist";
 
-/// Une `AbstractBlockHut` ? — `HutPlacementHandler.java:37`.
+/// Une `AbstractBlockHut` ? — `HutPlacementHandler.java:37`, `instanceof AbstractBlockHut<?>`.
 ///
-/// Trois pièges, tous mesurés : `blockPostBox` et `blockStash` sont des huttes sans le
-/// préfixe (`api/blocks/ModBlocks.java:170-171`), et deux ids **ont** le préfixe sans être
-/// des huttes — l'épouvantail, qui hérite d'`AbstractBlockMinecoloniesDefault`
-/// (`api/blocks/ModBlocks.java:90`), et le champ de plantation, qui hérite
-/// d'`AbstractBlockMinecoloniesHorizontal` (`:91`). Un simple `starts_with("blockhut")`
-/// poserait donc l'épouvantail comme une hutte et lui demanderait un
-/// `TileEntityColonyBuilding` qu'il n'a pas.
+/// La classe ne se lit ni dans le préfixe ni dans la liste des huttes : elle se lit dans
+/// l'héritage. Quatre pièges, tous mesurés :
+///
+/// - `blockPostBox` et `blockStash` **n'ont pas** le préfixe et **ne sont pas** des huttes :
+///   `BlockPostBox extends AbstractColonyBlock` (`core/blocks/huts/BlockPostBox.java:20`)
+///   et `BlockStash` de même (`core/blocks/huts/BlockStash.java:33`). `AbstractBlockHut`
+///   *étend* `AbstractColonyBlock` (`api/blocks/AbstractBlockHut.java:57`), pas l'inverse :
+///   Java les envoie au handler général.
+/// - `blockScarecrow` a le préfixe sans être une hutte — il hérite
+///   d'`AbstractBlockMinecoloniesDefault` (`api/blocks/ModBlocks.java:90`).
+/// - `blockhutplantationfield` a le préfixe et hérite d'`AbstractBlockMinecoloniesHorizontal`
+///   (`:91`).
+/// - `simplequarry` et `mediumquarry` **sont** des `AbstractBlockHut` sans le préfixe
+///   (`core/blocks/huts/SimpleQuarry.java:11`, `MediumQuarry.java:11`) : Java les pose comme
+///   des huttes, avec la donnée de blueprint et le refus sans blueprint.
+///
+/// Un simple `starts_with("blockhut")` se trompe donc dans les deux sens.
 pub fn is_hut(state: &BlockState) -> bool {
     match state.name.as_str() {
-        POSTBOX | STASH => true,
-        SCARECROW | PLANTATION_FIELD => false,
+        POSTBOX | STASH | SCARECROW | PLANTATION_FIELD => false,
+        SIMPLE_QUARRY | MEDIUM_QUARRY => true,
         other => other.starts_with("minecolonies:blockhut"),
     }
 }
@@ -458,11 +483,30 @@ mod tests {
         assert!(!is_hut(&state(SCARECROW)));
         assert!(!is_hut(&state(PLANTATION_FIELD)));
         assert!(is_scarecrow(&state(SCARECROW)));
-        // Les deux huttes sans préfixe (`ModBlocks.java:170-171`).
-        assert!(is_hut(&state(POSTBOX)));
-        assert!(is_hut(&state(STASH)));
         assert!(is_hut(&state(BARRACKS_TOWER)));
         assert!(is_hut(&state("minecolonies:blockhutbuilder")));
+    }
+
+    #[test]
+    fn a_postbox_and_a_stash_are_colony_blocks_but_not_huts() {
+        // `BlockPostBox extends AbstractColonyBlock` (`BlockPostBox.java:20`),
+        // `BlockStash` de même (`BlockStash.java:33`), et c'est `AbstractBlockHut` qui
+        // étend `AbstractColonyBlock` (`AbstractBlockHut.java:57`), pas l'inverse :
+        // `HutPlacementHandler.canHandle` (`HutPlacementHandler.java:37`) les laisse
+        // au handler général.
+        assert!(!is_hut(&state(POSTBOX)));
+        assert!(!is_hut(&state(STASH)));
+    }
+
+    #[test]
+    fn a_quarry_is_a_hut_without_the_blockhut_prefix() {
+        // `SimpleQuarry extends AbstractBlockHut<SimpleQuarry>`
+        // (`core/blocks/huts/SimpleQuarry.java:11`), `getHutName()` répond
+        // `ModBuildings.SIMPLE_QUARRY_ID = "simplequarry"` (`ModBuildings.java:58`), et
+        // l'id est `MOD_ID + ":" + getHutName()` (`AbstractColonyBlock.java:288-291`).
+        assert!(!SIMPLE_QUARRY.starts_with("minecolonies:blockhut"), "the id is not the prefix");
+        assert!(is_hut(&state(SIMPLE_QUARRY)));
+        assert!(is_hut(&state(MEDIUM_QUARRY)));
     }
 
     #[test]

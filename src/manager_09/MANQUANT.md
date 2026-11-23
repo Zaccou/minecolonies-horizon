@@ -34,7 +34,7 @@ appelle `isValid`, `onDeletion`, `onWorldLoad`. [`quests::Instance`] est donc
 **le compound lui-même**, passé tel quel, et rien n'est inventé.
 
 Ce qui manque, c'est la classe qui écrit ce compound : `QuestInstance`
-(`core/quests/QuestInstance.java`, 700 lignes) porte `questTemplateID`,
+(`core/quests/QuestInstance.java`, 360 lignes) porte `questTemplateID`,
 `questGiver`, `questParticipants`, `assignmentStart`, `objectiveProgress`,
 `currentObjectiveInstance` — donc des objectifs, des participants et un jour.
 
@@ -47,9 +47,17 @@ appelle déjà l'acteur.
 ## 3. La synchronisation et les réponses du mode debug
 
 `DebugEnableMessage` (client) et les deux réponses de chat de
-`CommandToggleDebug.java:40-66` manquent : un mod wasm n'a ni client ni chat. Le
-`DebugEnablePathfindingMessage` et le `QueryCitizenAIHistoryMessage` se contentent
-de **lire** `hasDebugEnabled` (`:54`, `:59`) et cette lecture est portée.
+`CommandToggleDebug.java:40-62` manquent : un mod wasm n'a ni client ni chat. Le
+`DebugEnablePathfindingMessage` et le `QueryCitizenAIHistoryMessage` **lisent**
+`hasDebugEnabled` (`:59`, `:54`) et cette lecture est portée.
+
+Reste la seconde moitié du premier : `DebugEnablePathfindingMessage` **écrit**
+aussi `PathfindingUtils.trackingMap` (`:72` pose `joueur → citoyen`, `:76`
+l'enlève) avant de renvoyer le chemin. Cette usine appartient aux commandes de
+suivi (`CommandCitizenTrack.java:76`, `CommandEntityTrack.java:63`), pas au
+gestionnaire ; `crate::commands::citizen_admin` les déclare manquantes (`MANQUANT.md`
+§8), donc la carte n'a **aucun** écrivain porté et `Debug::toggle` la reçoit en
+paramètre au lieu de la posséder.
 
 Ce qu'il faudrait : un canal (`src/channel/registry.rs`) et un message serveur →
 client pour le premier, une API de chat pour les seconds.
@@ -59,13 +67,21 @@ client pour le premier, une API de chat pour les seconds.
 `DatagenLootTableManager.getLootTable` rend un `LootTable` vanilla, fabriqué par
 `ForgeHooks.loadLootTable` (`:56`) — le codec des tables de butin de 1.20.1, avec
 ses `pools`, `entries`, `functions`, `conditions` et `rolls`. Le port n'a aucun
-de ces types, et l'analyse qui les consommerait (`LootTableAnalyzer.toDrops`,
-468 lignes) est déjà déclarée manquante dans `manager_02/MANQUANT.md` §5.
+de ces types, et l'analyse qui les consommerait (`LootTableAnalyzer.toDrops`, un
+fichier de 535 lignes dont les trois surcharges `toDrops` sont en `:56`, `:69` et
+`:93`) est déjà déclarée manquante dans `manager_02/MANQUANT.md` §5.
 
 Ce que `loot::Tables` rend donc : **le document JSON** de la table, avec son
-cache, le chemin où il est lu (`data/<namespace>/loot_tables/<path>.json`) et
-les trois réponses de Java (succès, illisible, pas un objet). Le cache, lui, est
-complet et testé ; c'est le contenu qui manque.
+cache, le chemin où il est lu (`data/<namespace>/loot_tables/<path>.json`) et les
+deux refus que le port peut nommer (fichier illisible, document qui n'est pas un
+objet). Le cache, lui, est complet et testé ; c'est le contenu qui manque.
+
+Java, de son côté, rend `LootTable.EMPTY` dans **trois** cas, et le troisième
+n'est pas une exception : si le JSON est un objet valide mais que
+`loadLootTable` rend `null` (`:56-61`), le `if` de `:57` n'est pas pris, aucun
+`tables.put` n'a lieu, et `getLootTable` rend `EMPTY` sans rien imprimer.
+Distinguer ce cas d'une table valide demande le codec ; `loot::Refusal` ne peut
+donc pas le nommer, et le dit.
 
 Ce qui le lèverait : un lecteur de tables de butin dans `crates/horizon-core` (ou
 un module `loot/table.rs`) puis, pour l'analyse, le port de

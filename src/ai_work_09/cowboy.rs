@@ -72,7 +72,7 @@ pub const MILKING_AMOUNT_DEFAULT: i32 = 1;
 /// La même valeur pour la soupe (`BuildingModules.java:186`).
 pub const STEWING_AMOUNT_DEFAULT: i32 = 1;
 /// Et pour les jours (`BuildingModules.java:187`), qui remettent les deux compteurs à
-/// zéro au réveil (`BuildingCowboy.java:238-249`).
+/// zéro au réveil (`BuildingCowboy.java:240-250`).
 pub const MILKING_DAYS_DEFAULT: i32 = 1;
 
 /// Le diviseur de `getButcheringAttackDamage` (`:254`) : `getPrimarySkillLevel() / 10.0`.

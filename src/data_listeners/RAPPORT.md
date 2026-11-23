@@ -1,5 +1,12 @@
 # RAPPORT — `src/data_listeners`, les neuf écouteurs de données
 
+> **Audit du 18/11/2026 : voir `RAPPORT_AUDIT.md`.** Les citations de ce rapport
+> ont été vérifiées une par une contre le Java ; plusieurs étaient fausses (décalées
+> de quelques lignes, ou pointant une autre construction). Les endroits corrigés
+> ici sont signalés, mais la liste complète des écarts, avec la ligne réelle, est
+> dans `RAPPORT_AUDIT.md`. Ne pas citer une ligne de ce fichier sans être passé par
+> l'audit.
+
 ## 0. État de vérification
 
 **VERT, 61 tests sur 61.**
@@ -19,13 +26,15 @@
    dans mon dossier).
 
 Ce qui est mesuré, et non supposé : les 9 fichiers Java font **2 231 lignes** (`wc -l`), les 9
-répertoires de données contiennent 22 + 163 + 29 + 3 + 1 + 74 + 52 + 327 + 2 fichiers, et les chiffres
+répertoires de données contiennent 22 + 163 + 29 + 3 + 1 + **37** + 52 + 327 + 2 fichiers (le 74
+d'origine comptait deux fois les quêtes, présentes à l'identique dans `src/main/resources` et dans
+`src/datagen/generated`), et les chiffres
 de §3 viennent de `grep` sur les sources, pas d'une lecture en diagonale.
 
 Deux tests m'ont contredit et ont été corrigés **contre la donnée**, pas contre l'attente : `feeds`
 porte bien un `Fichier.java:ligne` (c'est sa forme utile), et trois lignes de la table citent désormais
 le lecteur exact (`AbstractCraftingBuildingModule.java:296`, `CitizenDiseaseHandler.java:112`,
-`ResearchManager.java:38`).
+`ResearchManager.java:43`).
 
 `src/events` n'a **pas** été modifié : le bus déjà porté (`bus.rs`, `topic.rs`) est la seule
 implémentation, et ce module s'y raccorde par `use` et par deux constantes vérifiables — pas en créant
@@ -53,13 +62,13 @@ discipline de remplacement qui décide ce qu'un fichier invalide **coûte**.
 Les trois disciplines, mesurées sur le corps du `apply` :
 
 - **clear-puis-remplit** — `store.clear()` **avant** la boucle (`CitizenNameListener.java:40`,
-  `CustomVisitorListener.java:87`, `ItemNbtListener.java:47`, `QuestJsonListener.java:101`). Un refus
+  `CustomVisitorListener.java:76`, `ItemNbtListener.java:38`, `QuestJsonListener.java:101`). Un refus
   coûte la copie précédente du fichier : elle était déjà effacée.
 - **reset-puis-remplit** — un `reset()` qui fait partie du rechargement
-  (`CustomRecipeManager.reset()`, `CrafterRecipeListener.java:48` ; `researchTree.reset()`,
+  (`CustomRecipeManager.reset()`, `CrafterRecipeListener.java:42` ; `researchTree.reset()`,
   `ResearchListener.java:568`) et qui efface **aussi** les structures dérivées.
-- **construit-puis-échange** — table locale, affectation à la fin (`DiseasesListener.java:180`,
-  `StudyItemListener.java:148`, `RecruitmentItemsListener.java:169`). Un refus ne coûte rien.
+- **construit-puis-échange** — table locale, affectation à la fin (`DiseasesListener.java:186`,
+  `StudyItemListener.java:107`, `RecruitmentItemsListener.java:158`). Un refus ne coûte rien.
 
 En code : `mod.rs`, `Discipline`, et l'exécuteur unique `load`, qui implémente une seule fois les trois
 comportements et les rend observables (`Report { accepted, refused, stopped, before, after }`).
@@ -125,23 +134,23 @@ Les refus que Java **ne fait pas** et que le port ajoute, chacun avec sa raison 
 
 | Refus | Ce que Java fait à la place | Ligne |
 | --- | --- | --- |
-| `unsupported_name_parts` | un citoyen nommé d'**un seul mot** | `CitizenData.java:655-658` |
+| `unsupported_name_parts` | un citoyen nommé d'**un seul mot** | `CitizenData.java:660-662` |
 | `empty_name_list` | `rand.nextInt(0)` au premier citoyen | `CitizenData.java:458-461` |
-| `visitor_chance_out_of_range` | `2.0` gagne toujours, `-1` jamais, sans un mot | `:110-113` |
-| `unknown_skill` | `Skill.valueOf` **au spawn**, non rattrapé : casse la taverne | `:200-205` |
-| `unknown_study_item` | une entrée qui ne peut jamais correspondre | `:120`, `:84-88` |
-| `unknown_compat_item` | une clé `null` dans `CHECKED_NBT_KEYS` | `:70-73` |
-| `unknown_recipe_type` | aucun `default` : silence complet | `:53-66` |
+| `visitor_chance_out_of_range` | `2.0` gagne toujours, `-1` jamais, sans un mot | `CustomVisitorListener.java:110-113` |
+| `unknown_skill` | `Skill.valueOf` **au spawn**, non rattrapé : casse la taverne | `CustomVisitorListener.java:255-263` |
+| `unknown_study_item` | une entrée qui ne peut jamais correspondre | `StudyItemListener.java:101`, `:80-83` |
+| `unknown_compat_item` | une clé `null` dans `CHECKED_NBT_KEYS` | `ItemNbtListener.java:67` et `:71` |
+| `unknown_recipe_type` | aucun `default` : silence complet | `CrafterRecipeListener.java:50-63` |
 | `declared_but_unhandled_recipe_type` | `recipe-multi-in` déclaré, jamais traité | `CustomRecipe.java:62` |
-| `quest_order_index_out_of_range` | le contrôle de Java compare des **nombres**, pas des bornes | `:296-300` |
-| `quest_order_not_operator` | `!` est construit, puis `evaluate` n'a pas de cas | `:335-338` vs `:401-452` |
-| `malformed_research_remove` | `remove:false` est une **erreur** | `:548-552` |
-| `recruit_tier_absent` | `NullPointerException` | `:100-101` |
+| `quest_order_index_out_of_range` | le contrôle de Java compare des **nombres**, pas des bornes | `QuestJsonListener.java:296-300` |
+| `quest_order_not_operator` | `!` est construit, puis `evaluate` n'a pas de cas | `QuestJsonListener.java:335-338` vs `:401-453` |
+| `malformed_research_remove` | `remove:false` est une **erreur** | `ResearchListener.java:548-552` |
+| `recruit_tier_absent` | `NullPointerException` | `RecruitmentItemsListener.java:106-107` |
 
-Les refus que Java fait et que le port garde : item vide (`:146-150`), rareté hors 1-9 (`:152-156`),
-pack vide (`:134-138`), `order` inconnu (`NameOrder.valueOf`), genre vide ou hors `m`/`f`
-(`:140-144`), et les trois refus d'arbre de `research::tree` (parent manquant, écart de profondeur,
-effet au-dessus du maximum), déjà portés là-bas et non dupliqués ici.
+Les refus que Java fait et que le port garde : item vide (`:132-136`), rareté hors 1-9 (`:138-142`),
+pack vide (`:115-119`), `order` inconnu (`NameOrder.valueOf`), genre vide ou hors `m`/`f`
+(`CustomVisitorListener.java:150-155`), et les trois refus d'arbre de `research::tree` (parent
+manquant, écart de profondeur, effet au-dessus du maximum), déjà portés là-bas et non dupliqués ici.
 
 ---
 
@@ -155,16 +164,16 @@ Donc : un rechargement remplace la **spécification**, et ce qu'une colonie voit
 relit ensuite. Survivent intacts :
 
 - un nom déjà donné (`CitizenData.name`),
-- la progression de recherche d'une colonie (le `ILocalResearchTree` de
-  `ResearchManager.java:38`), alors que l'arbre **global** est remis à zéro
+- la progression de recherche d'une colonie (le `LocalResearchTree` de
+  `ResearchManager.java:43`), alors que l'arbre **global** est remis à zéro
   (`ResearchListener.java:568`),
 - un visiteur déjà apparu et son coût de recrutement,
 - une requête déjà déposée.
 
 **Un seul endroit répond différemment par colonie, et c'est un bug.** La même table de neuf paliers
 (`recruitment`) donne au niveau 4 de taverne une bande de tirage `1..=12` : trois paliers qu'aucun pack
-ne déclare. `RECRUIT_COSTS.get(rarity)` rend `null`, la ligne suivante déréférence
-(`RecruitmentItemsListener.java:100-101`), et `TavernBuildingModule.java:197-201` a bien écrit
+ne déclare. `RECRUIT_COSTS.get(rarity)` rend `null` (`RecruitmentItemsListener.java:106`), la ligne
+suivante déréférence (`:107`), et `TavernBuildingModule.java:197-200` a bien écrit
 `if (cost == null) return null;` — un garde placé là où il ne peut pas se déclencher. Le port rend
 `Refusal::TierAbsent { rarity }`, ce que ce garde voulait dire.
 
@@ -186,22 +195,27 @@ Chacune est vérifiable sur la ligne citée.
    là où ses huit voisins attrapent `Exception`. Une `IllegalArgumentException` de `CustomRecipe.parse`
    quitte `apply`, abandonne la fin du pack et sort du listener — le magasin étant **déjà** remis à
    zéro (`:48`). `caught(Failure)` garde l'asymétrie en valeur.
-5. **Trois `return` qui veulent dire « abandonne le pack »** (`DiseasesListener.java:145`,
-   `StudyItemListener.java:141`, `RecruitmentItemsListener.java:137`) : ils laissent l'ancienne table
-   entière et jettent tous les fichiers suivants **en silence**. Ailleurs c'est `continue`.
+5. **Quatre `return` qui veulent dire « abandonne le pack »** : `DiseasesListener.java:163`
+   (valeur non-objet), `StudyItemListener.java:96` (idem), et **deux** dans
+   `RecruitmentItemsListener.java` — le pack vide à `:118` et la valeur non-objet à `:125` — ils
+   laissent l'ancienne table entière et jettent tous les fichiers suivants **en silence**. Ailleurs
+   c'est `continue`.
 6. **`remove:false` est une erreur** (`ResearchListener.java:548-552`) — le seul booléen faux qui soit
    une faute.
 7. **Le contrôle de `triggerOrder` compare des nombres, pas des bornes** (`:296-300`) : `"1 || 3"` avec
    2 déclencheurs passe, et `triggerMap.get("3")` rend `null` puis NPE (`:445`). Idem pour l'indice `0`.
+   Et quand le contrôle échoue (`:299`), le `null` est stocké puis **appelé** sans vérification
+   (`QuestTemplate.java:75`) : NPE, pas « quête qui ne se déclenche jamais ».
 8. **`!` est un opérateur à moitié implémenté** : construit (`:335-338`), sans cas dans `evaluate`
-   (`:401-452`) → NPE. Aucun des 4 ordres livrés ne l'utilise.
-9. **`voiceprofile` est lu et jeté** (`:207-210`) : `getVoiceProfile()` sans setter.
+   (`:401-453`) → NPE. Aucun des 19 ordres livrés ne l'utilise.
+9. **`voiceprofile` est lu et jeté** (`CustomVisitorListener.java:265-268`) : `getVoiceProfile()` sans
+   setter.
 10. **L'ordre du pack visiteur décide qui apparaît**, et cet ordre est celui d'une `HashMap`
     (`:87-90`, `:146`) : deux visiteurs à 0,5 ne se partagent pas 50/50, le premier dans l'ordre de
     hachage prend sa moitié d'abord. `visitors::first_chance` rend l'ordre explicite.
 11. **`parts` n'est pas validé** : toute valeur autre que 2 ou 3 donne un nom d'un seul mot
-    (`CitizenData.java:655-658`), et `generateName` se rappelle sans borne quand le nom est pris
-    (`:660-670`) — donc une file de noms trop petite finit en `StackOverflowError`. `room_for` donne
+    (`CitizenData.java:660-662`), et `generateName` se rappelle sans borne quand le nom est pris
+    (`:666-675`) — donc une file de noms trop petite finit en `StackOverflowError`. `room_for` donne
     la borne.
 12. **`CHECKED_NBT_KEYS` a deux producteurs** : le listener côté serveur (`ItemNbtListener.java:47`) et
     le lecteur de paquet côté client (`CompatibilityManager.java:263`). Une clé `null` traverse le

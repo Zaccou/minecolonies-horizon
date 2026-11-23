@@ -2,8 +2,8 @@
 //! replaces them.
 //!
 //! Java reference: three files, 172 lines together —
-//! `MinecoloniesChunkCapabilityProvider` (55), `MinecoloniesWorldCapabilityProvider`
-//! (56), `MinecoloniesWorldColonyManagerCapabilityProvider` (61) — three rows in
+//! `MinecoloniesChunkCapabilityProvider` (56), `MinecoloniesWorldCapabilityProvider`
+//! (55), `MinecoloniesWorldColonyManagerCapabilityProvider` (61) — three rows in
 //! [`super::table`]. Each is the same shape: a value, a `LazyOptional` around it, a
 //! `serializeNBT`/`deserializeNBT` pair that delegates to the capability's own
 //! `Storage`, and a `getCapability` that answers the value for one key and

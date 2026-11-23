@@ -6,15 +6,16 @@
 //! `EntityAIStudy.java:124` (the study action). Two files ship.
 //!
 //! **The clamp is deliberate and the port keeps it.** Both chances are read with
-//! a default of 0 (`:127-128`) and clamped to `0..=100` with a warning naming the
-//! field, the raw value and the clamped one (`:131-143`). That is Java choosing to
-//! accept a wrong value, so [`percent`] returns the clamped value *and* whether it
-//! had to clamp — the caller logs, nothing is refused.
+//! a default of 0 (`:102-103`, the default itself at `:119`) and clamped to
+//! `0..=100` with a warning naming the field, the raw value and the clamped one
+//! (`:117-131`, the clamp at `:120`). That is Java choosing to accept a wrong
+//! value, so [`percent`] returns the clamped value *and* whether it had to clamp —
+//! the caller logs, nothing is refused.
 //!
 //! **The item is not checked, and that is a hole.** `BuiltInRegistries.ITEM.get`
-//! returns `Items.AIR` for an id no registry knows (`:120`), and the row is stored
-//! under its **file's** id anyway (`:146`). `isStudyItem` then asks
-//! `ITEM.getKey(stack.getItem())` (`:84-88`), which for air is
+//! returns `Items.AIR` for an id no registry knows (`:101`), and the row is stored
+//! under its **file's** id anyway (`:105`). `isStudyItem` then asks
+//! `ITEM.getKey(stack.getItem())` (`:80-83`), which for air is
 //! `minecraft:air` — a key the file never claims. So the row exists, is listed by
 //! `getAllStudyItems`, and can never match a stack: a silent no-op where the
 //! author meant a desk that accepts something. [`Refusal::UnknownItem`] refuses it
@@ -29,13 +30,13 @@ use super::Refused;
 
 /// What the library does with one accepted item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the three fields of `StudyItem` (`:66-70`)
+// exhaustive: the three fields of `StudyItem` (`:52-54`)
 pub struct StudyItem {
     /// The item, as the JSON spelled it.
     pub item: &'static str,
-    /// `skill_increase_chance`, 0 to 100 (`:127`).
+    /// `skill_increase_chance`, 0 to 100 (`:102`).
     pub skill_increase_chance: u8,
-    /// `break_chance`, 0 to 100 (`:128`).
+    /// `break_chance`, 0 to 100 (`:103`).
     pub break_chance: u8,
 }
 
@@ -44,7 +45,7 @@ pub struct StudyItem {
 // exhaustive: this port's own refusal set, closed on purpose
 pub enum Refusal {
     /// An item id no registry knows: Java stores an air entry that can never match
-    /// (`:120`, `:84-88`).
+    /// (`:101`, `:80-83`).
     UnknownItem { id: &'static str, item: &'static str },
 }
 
@@ -58,10 +59,10 @@ impl Refused for Refusal {
     }
 }
 
-/// `Mth.clamp(raw, 0, 100)` (`:132`) with the flag Java only writes to a log.
+/// `Mth.clamp(raw, 0, 100)` (`:120`) with the flag Java only writes to a log.
 ///
 /// The second value is `true` when the input was outside the range, i.e. when
-/// `:134-142` warned.
+/// `:121-129` warned.
 pub fn percent(raw: i32) -> (u8, bool) {
     if raw < 0 {
         (0, true)
@@ -104,7 +105,7 @@ mod tests {
         assert_eq!(percent(100), (100, false));
         assert_eq!(percent(150), (100, true));
         assert_eq!(percent(-5), (0, true));
-        // Java's default for an absent field is 0, not 100 (`:127-128`).
+        // Java's default for an absent field is 0, not 100 (`:102-103`).
         assert_eq!(percent(0).0, 0);
     }
 

@@ -2,7 +2,7 @@
 //! layers, and what the file index means.
 //!
 //! Java reference: `core/event/ClientRegistryHandler.doClientStuff`
-//! (`:284-345`, the 47 `registerEntityRenderer` calls),
+//! (`:275-346`, the 47 `registerEntityRenderer` calls),
 //! `apiimp/initializer/EntityInitializer.java` (the 47 registry paths),
 //! and the 27 renderer classes under `core/client/render/` and
 //! `core/client/render/mobs/`.
@@ -10,19 +10,24 @@
 //! **47 entity types, 27 renderers, and 18 of the types are the same mob twice.**
 //! A raid spawns `minecolonies:barbarian`, the barbarian *camp* spawns
 //! `minecolonies:campbarbarian`, and both are drawn by `RendererBarbarian`
-//! (`:299`, `:311`) — one row with two ids, because that is how Java writes it.
+//! (`:286`, `:312`) — one row with two ids, because that is how Java writes it.
 //!
 //! **The texture is a function of `entity.getTextureId()` for four families only.**
-//! `AbstractEntityPirateRaider` sets `textureId = new Random().nextInt(4)`
-//! (`:47`), the norsemen `nextInt(3)` (`AbstractEntityNorsemenRaider.java:29`), and
-//! every other raider keeps the field at its default 0, which is why the mummy
-//! renderer ignores it. Three rules, not one:
+//! The field is drawn once, in the base constructor:
+//! `textureId = MathUtils.RANDOM.nextInt(textureCount)`
+//! (`AbstractEntityMinecoloniesMonster.java:115`). What varies is the count each
+//! family hands it: the pirates 4 (`AbstractEntityPirateRaider.java:31`, and its
+//! own shadowing draw at `:47`), the norsemen 3
+//! (`AbstractEntityNorsemenRaider.java:29`), and the barbarians, mummies, pharaos
+//! and amazons no count at all, so their id stays 0. The mummy renderer ignores
+//! the id because it names one file, not because it cannot be set. Three rules,
+//! not one:
 //!
 //! | Family | Rule | Where |
 //! | --- | --- | --- |
-//! | pirate, drowned pirate | `switch`: 0-2 named, anything else the fourth file | `RendererPirate.java:60-73` |
-//! | norsemen | `== 1 ? second : first` — id 2 **and** 0 draw the first file | `RendererArcherNorsemen.java:51-56` |
-//! | everything else | one file, `textureId` unread | `RendererMummy.java:33-37` |
+//! | pirate, drowned pirate | `switch`: 0-2 named, anything else the fourth file | `RendererPirate.java:35-48` |
+//! | norsemen | `== 1 ? second : first` — id 2 **and** 0 draw the first file | `RendererArcherNorsemen.java:35-39` |
+//! | everything else | one file, `textureId` unread | `RendererMummy.java:30-33` |
 //!
 //! **What is *not* here**: the citizen model and its texture, which is a table of
 //! 42 and lives in [`crate::render::models`] because a job chooses it; and the
@@ -51,14 +56,14 @@ pub enum Texture {
     /// One file for the whole type.
     Single(&'static str),
     /// `switch (getTextureId())` with a `default` that is the last file
-    /// (`RendererPirate.java:60-73`).
+    /// (`RendererPirate.java:37-47`).
     ByIndex(&'static [&'static str]),
     /// `getTextureId() == 1` picks the second file, everything else the first
-    /// (`RendererArcherNorsemen.java:51-56`).
+    /// (`RendererArcherNorsemen.java:35-39`).
     SecondOnOne(&'static str, &'static str),
     /// The 42-model table of [`crate::render::models`].
     Citizen,
-    /// Nothing drawn (`RenderSitting.java:35-40`).
+    /// Nothing drawn (`RenderSitting.java:23-26`).
     None,
 }
 
@@ -128,7 +133,9 @@ pub struct Renderer {
     pub shadow: f32,
     /// How many values `getTextureId()` can take, 0 when nothing reads it.
     pub variants: u8,
-    /// `fichier.java:ligne` of the registration.
+    /// `fichier.java:ligne` of the rule this row copies: the renderer's
+    /// `getTextureLocation` for a mod renderer, the `registerEntityRenderer` call
+    /// for one that borrows a vanilla renderer whole.
     pub source: &'static str,
 }
 
@@ -145,7 +152,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::Armor, Layer::ItemInHand],
         shadow: 0.5,
         variants: 0,
-        source: "RenderBipedCitizen.java:40-47",
+        source: "RenderBipedCitizen.java:40-42",
     },
     Renderer {
         name: "RenderFishHook",
@@ -155,7 +162,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[],
         shadow: 0.0,
         variants: 0,
-        source: "RenderFishHook.java:32",
+        source: "RenderFishHook.java:33",
     },
     Renderer {
         name: "FireArrowRenderer",
@@ -172,7 +179,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[],
         shadow: 0.0,
         variants: 6,
-        source: "projectile/FireArrowRenderer.java:20-42",
+        source: "projectile/FireArrowRenderer.java:35",
     },
     Renderer {
         name: "RendererSpear",
@@ -182,7 +189,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[],
         shadow: 0.0,
         variants: 0,
-        source: "projectile/RendererSpear.java:28-34",
+        source: "projectile/RendererSpear.java:48",
     },
     Renderer {
         name: "TippableArrowRenderer",
@@ -192,7 +199,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[],
         shadow: 0.0,
         variants: 0,
-        source: "ClientRegistryHandler.java:291",
+        source: "ClientRegistryHandler.java:281",
     },
     Renderer {
         name: "ThrownItemRenderer",
@@ -202,7 +209,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[],
         shadow: 1.0,
         variants: 0,
-        source: "ClientRegistryHandler.java:292",
+        source: "ClientRegistryHandler.java:282",
     },
     Renderer {
         name: "RendererBarbarian",
@@ -217,7 +224,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/barbarians/RendererBarbarian.java:19-35",
+        source: "mobs/barbarians/RendererBarbarian.java:31",
     },
     Renderer {
         name: "RendererChiefBarbarian",
@@ -230,7 +237,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/barbarians/RendererChiefBarbarian.java:19-32",
+        source: "mobs/barbarians/RendererChiefBarbarian.java:30",
     },
     Renderer {
         name: "RendererPirate",
@@ -245,7 +252,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 4,
-        source: "mobs/pirates/RendererPirate.java:60-73",
+        source: "mobs/pirates/RendererPirate.java:35",
     },
     Renderer {
         name: "RendererArcherPirate",
@@ -260,7 +267,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 4,
-        source: "mobs/pirates/RendererArcherPirate.java:60-73",
+        source: "mobs/pirates/RendererArcherPirate.java:35",
     },
     Renderer {
         name: "RendererChiefPirate",
@@ -275,7 +282,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 4,
-        source: "mobs/pirates/RendererChiefPirate.java:61-74",
+        source: "mobs/pirates/RendererChiefPirate.java:35",
     },
     Renderer {
         name: "RendererMummy",
@@ -285,7 +292,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/egyptians/RendererMummy.java:24-38",
+        source: "mobs/egyptians/RendererMummy.java:30",
     },
     Renderer {
         name: "RendererArcherMummy",
@@ -295,7 +302,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/egyptians/RendererArcherMummy.java:24-36",
+        source: "mobs/egyptians/RendererArcherMummy.java:30",
     },
     Renderer {
         name: "RendererPharao",
@@ -305,7 +312,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/egyptians/RendererPharao.java:24-36",
+        source: "mobs/egyptians/RendererPharao.java:30",
     },
     Renderer {
         name: "RendererShieldmaidenNorsemen",
@@ -318,7 +325,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 3,
-        source: "mobs/norsemen/RendererShieldmaidenNorsemen.java:50-57",
+        source: "mobs/norsemen/RendererShieldmaidenNorsemen.java:33",
     },
     Renderer {
         name: "RendererArcherNorsemen",
@@ -334,7 +341,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 3,
-        source: "mobs/norsemen/RendererArcherNorsemen.java:51-56",
+        source: "mobs/norsemen/RendererArcherNorsemen.java:35",
     },
     Renderer {
         name: "RendererChiefNorsemen",
@@ -344,7 +351,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/norsemen/RendererChiefNorsemen.java:24-36",
+        source: "mobs/norsemen/RendererChiefNorsemen.java:32",
     },
     Renderer {
         name: "RendererAmazon",
@@ -354,7 +361,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/amazon/RendererAmazon.java:24-36",
+        source: "mobs/amazon/RendererAmazon.java:32",
     },
     Renderer {
         name: "RendererChiefAmazon",
@@ -364,7 +371,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/amazon/RendererChiefAmazon.java:24-36",
+        source: "mobs/amazon/RendererChiefAmazon.java:32",
     },
     Renderer {
         name: "RendererAmazonSpearman",
@@ -377,7 +384,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/amazon/RendererAmazonSpearman.java:24-36",
+        source: "mobs/amazon/RendererAmazonSpearman.java:32",
     },
     Renderer {
         name: "RendererDrownedPirate",
@@ -392,7 +399,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 4,
-        source: "mobs/drownedpirates/RendererDrownedPirate.java:61-74",
+        source: "mobs/drownedpirates/RendererDrownedPirate.java:35",
     },
     Renderer {
         name: "RendererDrownedArcherPirate",
@@ -410,7 +417,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 4,
-        source: "mobs/drownedpirates/RendererDrownedArcherPirate.java:60-73",
+        source: "mobs/drownedpirates/RendererDrownedArcherPirate.java:35",
     },
     Renderer {
         name: "RendererDrownedChiefPirate",
@@ -423,7 +430,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/drownedpirates/RendererDrownedChiefPirate.java:39-44",
+        source: "mobs/drownedpirates/RendererDrownedChiefPirate.java:33",
     },
     Renderer {
         name: "RenderMercenary",
@@ -433,7 +440,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::ItemInHand, Layer::Armor],
         shadow: 0.5,
         variants: 0,
-        source: "mobs/RenderMercenary.java:32-47",
+        source: "mobs/RenderMercenary.java:39",
     },
     Renderer {
         name: "RenderSitting",
@@ -443,7 +450,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[],
         shadow: 0.0,
         variants: 0,
-        source: "RenderSitting.java:35-40",
+        source: "RenderSitting.java:23",
     },
     Renderer {
         name: "MinecartRenderer",
@@ -453,7 +460,7 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[],
         shadow: 0.0,
         variants: 0,
-        source: "ClientRegistryHandler.java:343",
+        source: "ClientRegistryHandler.java:340",
     },
     Renderer {
         name: "HorseRenderer",
@@ -463,12 +470,12 @@ pub const RENDERERS: &[Renderer] = &[
         layers: &[Layer::CavalryReadiness],
         shadow: 0.0,
         variants: 0,
-        source: "ClientRegistryHandler.java:344-348",
+        source: "ClientRegistryHandler.java:341",
     },
 ];
 
 /// The overlay texture a cavalry horse wears, `0` to `5`, from its combat
-/// readiness (`CavalryOverlayLayer.java:44-72`).
+/// readiness (`CavalryOverlayLayer.java:40-58`, the `5` at `:52`).
 pub const CAVALRY_SEGMENTS: u8 = 5;
 
 /// `CavalryHorseEntity.COMBAT_READINESS_THRESHOLD` (`:107`): two thirds of the
@@ -476,15 +483,19 @@ pub const CAVALRY_SEGMENTS: u8 = 5;
 pub const COMBAT_READINESS_THRESHOLD: f32 = 0.66;
 
 /// The overlay's alpha: `0.85`, the fourth colour argument of `renderToBuffer`
-/// (`CavalryOverlayLayer.java:71`).
+/// (`CavalryOverlayLayer.java:57`).
 pub const CAVALRY_ALPHA: f32 = 0.85;
 
 /// Which of the six overlay files a horse wears.
 ///
-/// `readiness = clamp(1 - cooldown / max(0.001, maxHealth * 0.66), 0, 1)` then
-/// `segments = clamp(floor(readiness * 5 + 0.0001), 0, 5)` (`:56-62`), and the
-/// file name is `cavalry_overlay_layer<segments>.png` (`:64`) — **six** files
-/// from a "5", because the counter starts at 0.
+/// `cooldown = max(0, animalDataView == null ? 0 : getCombatCooldown())` (`:49`),
+/// `readiness = clamp(1 - cooldown / max(0.001, maxHealth * 0.66), 0, 1)` (`:50`),
+/// then `segments = clamp(floor(readiness * 5 + 0.0001), 0, 5)` (`:52`), and the
+/// file name is `cavalry_overlay_layer<segments>.png` (`:54`) — **six** files from
+/// a "5", because the counter starts at 0.
+///
+/// The caller does the null substitution: a horse whose data view has not arrived
+/// has a cooldown of `0`, so it is drawn fully lit, not fully dark.
 pub fn cavalry_segments(max_health: f32, cooldown: f32) -> u8 {
     let threshold = max_health * COMBAT_READINESS_THRESHOLD;
     let denominator = if threshold < 0.001 { 0.001 } else { threshold };
@@ -655,7 +666,7 @@ mod tests {
             ]
         );
         // …and the six-file arrow is the odd one: it cycles on `tickCount % 6`
-        // (`FireArrowRenderer.java:41`), not on a random id.
+        // (`FireArrowRenderer.java:37`), not on a random id.
         let arrow = renderer_for("minecolonies:firearrow").expect("a row");
         assert_eq!(arrow.variants, 6);
         assert_eq!(

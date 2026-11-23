@@ -21,7 +21,7 @@
 //! (`WorldUtil.getEntitiesWithinBuilding`, `api/util/WorldUtil.java:321-337`, read
 //! at `AbstractEntityAIHerder.java:598`). Only two jobs of the family state a
 //! distance: the stablemaster hunts mounts within **30 blocks**
-//! (`EntityAIWorkStableMaster.java:738`) and the fisherman looks for a pond within
+//! (`EntityAIWorkStablemaster.java:737`) and the fisherman looks for a pond within
 //! **50, then 150 blocks** (`EntityAIWorkFisherman.java:115`, `:424`, `:443`).
 //!
 //! **Three jobs are not herders at all** and each says so: the farmer works
@@ -63,7 +63,7 @@ macro_rules! rules {
 /// `AbstractEntityAIHerder.XP_PER_ACTION`: what one breeding, one feeding or one
 /// butchering is worth (`AbstractEntityAIHerder.java:103`, granted at `:382`,
 /// `:557`, `:659`). Every herder shares it, including the stablemaster's four
-/// grants (`EntityAIWorkStableMaster.java:289`, `:368`, `:390`, `:600`).
+/// grants (`EntityAIWorkStablemaster.java:289`, `:368`, `:390`, `:600`).
 pub const XP_PER_ACTION: f64 = 0.5;
 
 /// `AbstractEntityAIHerder.NUM_OF_ANIMALS_TO_BREED`: two at a time
@@ -188,7 +188,7 @@ pub const RULES: &[JobRules] = &[
     // The composter. It fills **barrels** — one per barrel of its own schematic, the
     // code has no "layer" constant (`BuildingComposter.java:120-127`) — with up to
     // **64 points** of compostables, and a full barrel becomes **6 compost times a
-    // multiplier** (`TileEntityBarrel.java:316-327`). The multiplier is a roll on
+    // multiplier** (`TileEntityBarrel.java:316-325`). The multiplier is a roll on
     // the secondary skill: `skill/2` percent for **2×**, twice that for **1.5×**,
     // four times it for **1.25×**, otherwise **1×**
     // (`EntityAIWorkComposter.java:359-378`). A full barrel needs **24 000 ticks**
@@ -356,9 +356,9 @@ pub const RULES: &[JobRules] = &[
         "EntityAIWorkShepherd.java:1"
     ),
     // The stablemaster. The odd one out of the herd: it **makes mounts** out of
-    // vanilla horses (`EntityAIWorkStableMaster.java:281`), so its product is an
+    // vanilla horses (`EntityAIWorkStablemaster.java:281`), so its product is an
     // entity and its row says so. It hunts mounts within **30 blocks**
-    // (`:738`, `:754`), trains at 25 % per decision, readies at 40 % and rounds up
+    // (`:737`, `:754`), trains at 25 % per decision, readies at 40 % and rounds up
     // at 15 % (`:66-68`), keeps `level × 2` mounts (`:199`, `:270`), never butchers
     // (`:220-225`) and takes **only a lead** as a tool — at level `-1`, the one row
     // of the port where a tool has no level at all (`:158-170`,
@@ -366,25 +366,25 @@ pub const RULES: &[JobRules] = &[
     // with the `minecolonies:leather` tag (`:431`).
     rules!(
         Stablemaster,
-        &[place(Spot::Stock, Some(30), "EntityAIWorkStableMaster.java:738")],
+        &[place(Spot::Stock, Some(30), "EntityAIWorkStablemaster.java:737")],
         [
-            material("#minecolonies:feed", Role::Food, "EntityAIWorkStableMaster.java:431"),
-            material("#minecolonies:leather", Role::Material, "EntityAIWorkStableMaster.java:431"),
+            material("#minecolonies:feed", Role::Food, "EntityAIWorkStablemaster.java:431"),
+            material("#minecolonies:leather", Role::Material, "EntityAIWorkStablemaster.java:431"),
             material("minecraft:golden_apple", Role::Food, "BuildingStable.java:98"),
-            super::tool(ToolKind::Lead, TOOL_LEVEL_HAND, "EntityAIWorkStableMaster.java:160"),
+            super::tool(ToolKind::Lead, TOOL_LEVEL_HAND, "EntityAIWorkStablemaster.java:160"),
         ],
-        [product(Output::Entity("minecraft:horse"), Work::Ticks(10), "EntityAIWorkStableMaster.java:281")],
+        [product(Output::Entity("minecraft:horse"), Work::Ticks(10), "EntityAIWorkStablemaster.java:281")],
         [
-            constant("HERDER_TRAIN", 10, "EntityAIWorkStableMaster.java:102"),
-            constant("HERDER_READY_FOR_COMBAT", 10, "EntityAIWorkStableMaster.java:103"),
-            constant("HERDER_GATHER_MOUNTS", 10, "EntityAIWorkStableMaster.java:104"),
-            constant("MAX_ROUNDUP_COOLDOWN", 100, "EntityAIWorkStableMaster.java:72"),
-            constant("MAX_TRAINING_COOLDOWN", 50, "EntityAIWorkStableMaster.java:75"),
+            constant("HERDER_TRAIN", 10, "EntityAIWorkStablemaster.java:102"),
+            constant("HERDER_READY_FOR_COMBAT", 10, "EntityAIWorkStablemaster.java:103"),
+            constant("HERDER_GATHER_MOUNTS", 10, "EntityAIWorkStablemaster.java:104"),
+            constant("MAX_ROUNDUP_COOLDOWN", 100, "EntityAIWorkStablemaster.java:72"),
+            constant("MAX_TRAINING_COOLDOWN", 50, "EntityAIWorkStablemaster.java:75"),
         ],
-        [xp(XP_PER_ACTION, "XP_PER_ACTION", "EntityAIWorkStableMaster.java:289")],
+        [xp(XP_PER_ACTION, "XP_PER_ACTION", "EntityAIWorkStablemaster.java:289")],
         dump(ACTIONS_FOR_DUMP, DumpScale::Fixed, "AbstractEntityAIHerder.java:153"),
         SATURATION_DEFAULT,
-        "EntityAIWorkStableMaster.java:1"
+        "EntityAIWorkStablemaster.java:1"
     ),
     // The swineherd. No constant of its own either, and one rule it alone carries:
     // its citizens catch disease twice as fast (`JobSwineHerder.java:53-57`,
@@ -539,7 +539,7 @@ mod tests {
         assert_eq!(
             composter.produces[0].output,
             Output::Fixed { item: "minecolonies:compost", count: 6 },
-            "TileEntityBarrel.java:316-327 gives six"
+            "TileEntityBarrel.java:316-325 gives six"
         );
         assert_eq!(BARREL_CAPACITY, 64);
         assert_eq!(BARREL_TIMER_END, 24_000, "two Minecraft days");

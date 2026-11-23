@@ -12,8 +12,8 @@
 //! **Why observations and not calls.** Every field below is something a hook *saw*.
 //! Nothing here can read a block entity, resolve a recipe or draw a random number: the
 //! caller does it once and writes the answer down, and the decision becomes a pure
-//! function of this struct. That is what makes sixty-nine tests possible with no world,
-//! and it is the same choice `crate::ai::facts` and
+//! function of this struct. That is what lets every test of this module run with no
+//! world, and it is the same choice `crate::ai::facts` and
 //! `crate::ai_build::crafter::CraftFacts` made.
 //!
 //! **What is reused instead of restated.** The sifter is a crafter: its `IDLE` targets
@@ -137,7 +137,11 @@ pub struct SiftFacts {
     /// `InventoryUtils.getItemCountInProvider(worker, i -> i.is(ModTags.meshes))`
     /// (`:135`): a mesh the citizen should not be carrying.
     pub worker_meshes: u32,
-    /// `currentRecipeStorage`, `None` before the module answered (`:125-129`).
+    /// `currentRecipeStorage` (the field read at `:125`, assigned at `:128`, cleared at
+    /// `:168` and `:201`). `None` means the module answered **null to the `:128` lookup**
+    /// — the host performs that lookup before ticking, because `getFirstFulfillableRecipe`
+    /// is a game call this module cannot make. A non-`None` value persists between ticks
+    /// exactly as Java's field does: only `:168` and `:201` clear it.
     pub recipe: Option<SiftRecipe>,
     /// `worker.getInventoryCitizen().hasSpace()` (`:120`).
     pub has_space: bool,
@@ -222,10 +226,16 @@ pub struct OreRecipe {
 /// One registered furnace, as `AbstractEntityAIUsesFurnace` reads it.
 ///
 /// Java reference: `world.getBlockEntity(pos) instanceof FurnaceBlockEntity`
-/// (`:134`, `:162`, `:327`), `furnace.isLit()` (`:140`, `:297`),
+/// (`:134`, `:162`, `:327`, `:401`, `:434`, `:476`), `furnace.isLit()` (`:140`, `:297`),
 /// `getItem(RESULT_SLOT)` / `getItem(SMELTABLE_SLOT)` (`:137-138`, `:402`),
-/// `getItem(FUEL_SLOT)` (`:166`, `:435`) and `world.getBlockState(pos).getBlock()
-/// instanceof FurnaceBlock` (`:340`, `:464`).
+/// `getItem(FUEL_SLOT)` (`:166`, `:435`) and the hut's block question — which Java asks
+/// **twice, not the same way**: `getBlockState(pos).getBlock() instanceof FurnaceBlock`
+/// when it scans the module (`:340`, the branch that drops a position at `:342`), but
+/// `getBlockState(walkTo).getBlock() != Blocks.FURNACE` when it fills a furnace
+/// (`:464`). One field answers both because the two tests cannot disagree on a furnace
+/// this hut can hold: `FurnaceUserModule.onBlockPlacedInBuilding` only registers
+/// `blockState.getBlock() instanceof FurnaceBlock` (`FurnaceUserModule.java:136-139`),
+/// and in vanilla no block other than `Blocks.FURNACE` is a `FurnaceBlock`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Furnace {
     /// Where it stands: the entry of `furnaceModule.getFurnaces()`.
@@ -233,7 +243,16 @@ pub struct Furnace {
     /// `world.getBlockEntity(pos) instanceof FurnaceBlockEntity`.
     pub entity: bool,
     /// `world.getBlockState(pos).getBlock() instanceof FurnaceBlock` (`:340`): when
-    /// this is false the module drops the position (`:342`).
+    /// this is false the module drops the position (`:342`). `fillUpFurnace` asks the
+    /// same question as `!= Blocks.FURNACE` (`:464`); see the note above for why one
+    /// field answers both.
+    ///
+    /// **A position in an unloaded chunk** answers `entity == false`, and `:338-344` then
+    /// asks this second question and, when it answers false, drops the furnace from the
+    /// module (`removeFromFurnaces`, `:342`). The port copies that branch — it reports
+    /// such a position in [`super::smelter::AbleToSmelt::removed`] — rather than deciding
+    /// for the host what an unreadable chunk means: what `getBlockState` answers there is
+    /// the host's observation, not a rule of this module.
     pub block_is_furnace: bool,
     /// `furnace.isLit()`.
     pub lit: bool,
@@ -245,8 +264,15 @@ pub struct Furnace {
     pub input: u32,
     /// `!furnace.getItem(FUEL_SLOT).isEmpty()`, `FUEL_SLOT = 1` (`Constants.java:128`).
     pub fuel_present: bool,
-    /// `!fuelListModule.isItemInList(new ItemStorage(furnace.getItem(FUEL_SLOT)))`
-    /// (`:166`): a fuel the hut's filter does not know, which the worker takes back.
+    /// `fuelListModule.isItemInList(new ItemStorage(furnace.getItem(FUEL_SLOT)))` — the
+    /// **positive** answer, what the hut's filter allows.
+    ///
+    /// Java asks the negation at `:166` (`!furnace.getItem(FUEL_SLOT).isEmpty() &&
+    /// !module.isItemInList(...)`) because what the worker takes back is the fuel its
+    /// hut does *not* allow. That negation belongs to the rule
+    /// ([`super::smelter::oven_to_retrieve_fuel_from`]), not to the observation: filling
+    /// this field with `!isItemInList` would make the worker collect the fuel it is
+    /// supposed to burn and leave the intruder in the slot.
     pub fuel_allowed: bool,
 }
 
@@ -343,16 +369,29 @@ pub struct SmelterFacts {
     /// `!ItemStackUtils.isEmpty(worker.getMainHandItem())`
     /// (`EntityAIWorkSmelter.java:157`): the important job starts by emptying the hand.
     pub main_hand_full: bool,
-    /// `module.getFirstFulfillableRecipe(...)` (`EntityAIWorkSmelter.java:81`).
+    /// `module.getFirstFulfillableRecipe(ItemStackUtils::isEmpty, 1, false)`, asked in
+    /// **two** places of the smelter: `checkForImportantJobs` (`EntityAIWorkSmelter.java:
+    /// 169`, which only compares it to null) and `breakOres` (`:81`, which also takes its
+    /// first cleaned input). Java calls the module twice, one tick apart; the port keeps
+    /// one fact that the caller re-observes on every tick, so the second answer can differ
+    /// from the first exactly as it can in Java.
     pub ore_recipe: Option<OreRecipe>,
-    /// `!allowedItems.isEmpty()` (`EntityAIWorkSmelter.java:208-219`): the hut's `"ores"`
-    /// list is not empty, so the request is a `StackList` of the ores outside it.
-    pub ore_list_allows_any: bool,
+    /// `allowedItems.isEmpty()` (`EntityAIWorkSmelter.java:207-208`): the hut's `"ores"`
+    /// list is empty, so the request is the generic `getSmeltAbleClass()`
+    /// (`SmeltableOre`). **When it is false** the request is a `StackList` of the ores
+    /// the list does *not* already keep (`:212-235`).
+    pub ore_list_empty: bool,
     /// The ores outside the hut's list that could still be asked for
     /// (`EntityAIWorkSmelter.java:219`): zero means `FURNACE_USER_NO_ORE`.
     pub ore_outside_list: u32,
+    /// The first guard of `requestSmeltable` (`EntityAIWorkSmelter.java:202`): the hut
+    /// already holds at least one ore, i.e.
     /// `InventoryUtils.hasBuildingEnoughElseCount(building, s -> new
-    /// SmeltableOre(1).matches(s), 1)` (`EntityAIWorkSmelter.java:202`).
+    /// SmeltableOre(1).matches(s), 1) > 0`.
+    ///
+    /// Java tests the **complement** — the whole method sits under `… <= 0 && …` — so
+    /// `true` here means "no request this tick". The field is the boolean Java builds out
+    /// of that count, not the count itself.
     pub smeltable_request_already_covered: bool,
     /// `building.hasWorkerOpenRequestsOfType(…, getSmeltAbleClass().getClass())`
     /// (`EntityAIWorkSmelter.java:203`) — the two request checks of `:203-205` folded
@@ -372,8 +411,10 @@ pub struct SmelterFacts {
     /// writes the answer here **before** ticking. The port never resets it — a stale
     /// answer is a stale observation, not a rule of this module.
     pub ore_fulfilled: bool,
-    /// `getPrimarySkillLevel()` (`AbstractEntityAIUsesFurnace.java:285`): the furnace
-    /// acceleration is read from it.
+    /// `getCitizenSkillHandler().getLevel(getModuleForJob().getPrimarySkill())`
+    /// (`AbstractEntityAIUsesFurnace.java:285`) — the same value `getPrimarySkillLevel()`
+    /// returns (`AbstractEntityAIBasic.java:650-653`). The furnace acceleration is read
+    /// from it.
     pub primary_skill_level: u8,
     /// `walkToWorkPos(walkTo)` (`:395`, `:428`, `:470`): the citizen stands where it
     /// can reach the position it is walking to. A fact, because arriving is the host's
@@ -409,7 +450,7 @@ impl SmelterFacts {
             has_space: true,
             main_hand_full: false,
             ore_recipe: None,
-            ore_list_allows_any: false,
+            ore_list_empty: false,
             ore_outside_list: 0,
             smeltable_request_already_covered: false,
             open_smeltable_request: false,
@@ -585,6 +626,78 @@ mod tests {
             crate::ai::Refusal::ToolMissing.java(),
             Refusal::NoMesh.java(),
             "the two types cite different files"
+        );
+    }
+
+    #[test]
+    fn the_fuel_flag_is_the_huts_answer_not_its_negation() {
+        // `AbstractEntityAIUsesFurnace.java:166` — the retrieval test is
+        // `!getItem(FUEL_SLOT).isEmpty() && !module.isItemInList(...)`. The fact is the
+        // positive answer (`isItemInList`), so a fuel the filter **allows** stays in the
+        // furnace and only the intruder is taken back. Reading the field the other way
+        // round inverts the rule; this test is what stops that.
+        let allowed = SmelterFacts {
+            furnaces: vec![Furnace {
+                fuel_present: true,
+                fuel_allowed: true,
+                ..Furnace::empty(Pos::new(1, 65, 1))
+            }],
+            ..SmelterFacts::new()
+        };
+        assert_eq!(
+            crate::ai_work_04::smelter::oven_to_retrieve_fuel_from(&allowed),
+            None
+        );
+
+        let intruder = SmelterFacts {
+            furnaces: vec![Furnace {
+                fuel_present: true,
+                fuel_allowed: false,
+                ..Furnace::empty(Pos::new(2, 65, 1))
+            }],
+            ..SmelterFacts::new()
+        };
+        assert_eq!(
+            crate::ai_work_04::smelter::oven_to_retrieve_fuel_from(&intruder),
+            Some(Pos::new(2, 65, 1))
+        );
+
+        // `:166` is a conjunction: an empty fuel slot is never "a fuel to take back",
+        // even when the filter would not allow it.
+        let empty = SmelterFacts {
+            furnaces: vec![Furnace {
+                fuel_present: false,
+                fuel_allowed: false,
+                ..Furnace::empty(Pos::new(3, 65, 1))
+            }],
+            ..SmelterFacts::new()
+        };
+        assert_eq!(
+            crate::ai_work_04::smelter::oven_to_retrieve_fuel_from(&empty),
+            None
+        );
+    }
+
+    #[test]
+    fn a_hut_that_already_holds_an_ore_asks_for_none() {
+        // `EntityAIWorkSmelter.java:202` — `hasBuildingEnoughElseCount(...) <= 0` gates the
+        // whole method, so "covered" (a count above zero) means no request at all.
+        let covered = SmelterFacts {
+            smeltable_request_already_covered: true,
+            ..SmelterFacts::new()
+        };
+        assert_eq!(crate::ai_work_04::smelter::request_smeltable(&covered), None);
+
+        // And the complement really does ask: with no `"ores"` filter, `:208-211` sends
+        // the generic `SmeltableOre`.
+        let uncovered = SmelterFacts {
+            smeltable_request_already_covered: false,
+            ore_list_empty: true,
+            ..SmelterFacts::new()
+        };
+        assert_eq!(
+            crate::ai_work_04::smelter::request_smeltable(&uncovered),
+            Some(crate::ai_work_04::smelter::Demand::SmeltableOre)
         );
     }
 }

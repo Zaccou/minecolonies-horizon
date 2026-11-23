@@ -6,7 +6,7 @@
 //! enchaînant les ticks — l'ordre des états, les rythmes, et les deux métiers de la
 //! pierre qui n'ont pas de but à eux.
 //!
-//! Java reference : `EntityAIWorkPupil.java:72-79` (la table et ses rythmes), `:87-104`
+//! Java reference : `EntityAIWorkPupil.java:72-78` (la table et ses rythmes), `:87-104`
 //! (`decide`), `:111-120` (`recess`), `:127-203` (`study`), `:216-223`
 //! (`startWorkingAtOwnBuilding`).
 
@@ -83,7 +83,7 @@ fn until_rule(
 #[test]
 fn a_pupil_walks_idle_start_study_decide_study() {
     // La suite exacte, tick par tick, d'un écolier qui a une place assise :
-    // `IDLE → START_WORKING` (`:73`), `→ STUDY` (`:222`), `→ DECIDE` (`:130`),
+    // `IDLE → START_WORKING` (`:73`), `→ STUDY` (`:222`), `→ DECIDE` (`:131`),
     // `→ STUDY` (`:103`). Quatre ticks, parce que chaque état nouveau est regardé
     // dès le tick suivant et que son compteur part de zéro.
     let mut ai = PupilAi::new();
@@ -460,7 +460,8 @@ fn the_three_trades_and_what_each_one_really_carries() {
     // séparées.
     assert_ne!(Trade::Pupil.job().path(), Trade::Pupil.building().name());
     // Et le nom d'affichage n'est pas l'identifiant : la pierre taillée s'appelle
-    // « Brickmaker » dans la langue du jeu (`jobs/job.rs:127`).
+    // « Brickmaker » dans la langue du jeu (`jobs/job.rs:128` ; `:127` est le
+    // tailleur de pierre).
     assert_eq!(Trade::StoneSmeltery.job().display(), "Brickmaker");
     assert_ne!(Trade::StoneSmeltery.job().display(), "stonesmeltery");
     assert_eq!(Trade::Stonemason.targets(), 20);
@@ -470,6 +471,82 @@ fn the_three_trades_and_what_each_one_really_carries() {
     assert_eq!(Trade::Pupil.own_table(), Some("EntityAIWorkPupil.java:72-78"));
     assert_eq!(Trade::Stonemason.own_table(), None);
     assert_eq!(Trade::StoneSmeltery.own_table(), None);
+}
+
+#[test]
+fn the_crafter_carries_eight_recipe_outputs_and_eight_craft_outputs() {
+    // Le chiffre que `mod.rs` affirme : `crate::ai_build::crafter` porte **huit**
+    // sorties de `getRecipe` (`AbstractEntityAICrafting.java:328-421`) et **huit** de
+    // `craft` (`:511-572`). Les deux `match` ci-dessous sont exhaustifs et sans
+    // joker : ajouter une sortie au crafter casse ce test à la compilation, donc le
+    // commentaire de `mod.rs` ne peut pas redevenir faux en silence (« quatre » et
+    // « sept » y ont traîné).
+    use crate::ai_build::crafter::{Craft, Recipe};
+
+    fn recipe_name(recipe: Recipe) -> &'static str {
+        match recipe {
+            Recipe::NoTask => "NoTask",             // `:328-331`
+            Recipe::NoModule => "NoModule",         // `:333-339`
+            Recipe::NoRecipe => "NoRecipe",         // `:341-346`
+            Recipe::Dump => "Dump",                 // `:348-353`
+            Recipe::ToolMissing => "ToolMissing",   // `:355-364`
+            Recipe::ShortOfIngredient { .. } => "ShortOfIngredient", // `:403-409`
+            Recipe::DegenerateOutput => "DegenerateOutput", // `:371-372`
+            Recipe::Ready { .. } => "Ready",        // `:419-421`
+        }
+    }
+
+    fn craft_name(craft: Craft) -> &'static str {
+        match craft {
+            Craft::NoWork => "NoWork",               // `:513-516`
+            Craft::NeedRecipe => "NeedRecipe",       // `:518-521`
+            Craft::Walking => "Walking",             // `:523-526`
+            Craft::Cancelled => "Cancelled",         // `:553-559`
+            Craft::Hitting => "Hitting",             // `:561`, `:571`
+            Craft::Execute => "Execute",             // `:563-568`
+            Craft::OutOfItems => "OutOfItems",       // `:563-568`
+            Craft::BadSkill => "BadSkill",           // `:734-738`
+        }
+    }
+
+    let recipes = [
+        Recipe::NoTask,
+        Recipe::NoModule,
+        Recipe::NoRecipe,
+        Recipe::Dump,
+        Recipe::ToolMissing,
+        Recipe::ShortOfIngredient {
+            input: 0,
+            available: 0,
+            remaining: 0,
+        },
+        Recipe::DegenerateOutput,
+        Recipe::Ready {
+            max_crafting_count: 0,
+            craft_counter: 0,
+        },
+    ];
+    let crafts = [
+        Craft::NoWork,
+        Craft::NeedRecipe,
+        Craft::Walking,
+        Craft::Cancelled,
+        Craft::Hitting,
+        Craft::Execute,
+        Craft::OutOfItems,
+        Craft::BadSkill,
+    ];
+    assert_eq!(recipes.len(), 8, "les huit sorties de `getRecipe`");
+    assert_eq!(crafts.len(), 8, "les huit sorties de `craft`");
+    // Un nom par variante : deux variantes confondues se verraient ici.
+    let mut names: Vec<&str> = recipes.into_iter().map(recipe_name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), 8, "huit variantes distinctes dans `Recipe`");
+    let mut names: Vec<&str> = crafts.into_iter().map(craft_name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), 8, "huit variantes distinctes dans `Craft`");
 }
 
 #[test]

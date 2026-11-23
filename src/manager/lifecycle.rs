@@ -69,22 +69,29 @@ impl Attendance {
 
     /// One update, `updateAwayTime` (`ColonyPackageManager.java:141-160`).
     ///
-    /// `watched` is Java's "`importantColonyPlayers` is not empty": a colony
-    /// somebody is watching has its timer reset outright (`:152-158`), an empty one
-    /// counts (`:143-151`).
+    /// `watched` is Java's "`importantColonyPlayers` is not empty": an empty set
+    /// counts the ticks (`:144-153`), a watched colony forgets the absence it had
+    /// counted (`:154-159`). **Both branches are Java's, guards included**: the
+    /// forgetting branch is `else if (lastContactInHours != 0)`, so a visit while
+    /// no hour has been counted yet does **nothing at all** — it does not reset
+    /// `ticksPassed` either, and the part of an hour already spent alone is kept.
     ///
     /// **Java counts the hour one update late, and the port keeps the quirk.** The
-    /// counter is compared to [`TICKS_HOUR`] *before* the interval is added (`:145-151`),
+    /// counter is compared to [`TICKS_HOUR`] *before* the interval is added (`:146-152`),
     /// so the hour lands on the 721st update, not the 720th: 72 000 ticks of updates
     /// give 0 hours and the next one gives 1. Fixing it would move every saved
     /// colony's timer by one update against a running Java server; the test below
     /// pins the behaviour instead.
     pub fn update(&mut self, watched: bool) -> bool {
         if watched {
-            let changed = self.hours != 0 || self.ticks != 0;
+            // `:154` — `else if (lastContactInHours != 0)`: nothing counted, nothing
+            // forgotten, and `ticksPassed` is left standing.
+            if self.hours == 0 {
+                return false;
+            }
             self.hours = 0;
             self.ticks = 0;
-            return changed;
+            return true;
         }
         let mut changed = false;
         if self.ticks >= TICKS_HOUR {
@@ -139,8 +146,11 @@ pub struct Dissolution {
 impl Dissolution {
     /// The record to write where the colony stood, so a later read does not
     /// resurrect it: a colony compound whose `id` is `0`, which `crate::colony`
-    /// reads back as nothing at all (`colony/mod.rs:41-44` in `crate::wiring`
-    /// makes the same choice for a deleted record).
+    /// reads back as nothing at all (`Colony::from_compound` at
+    /// `colony/colonie.rs:468-487` falls back to an id of `0` when the key is
+    /// absent, and `Manager::insert` refuses that id as
+    /// [`super::LookupRefusal::InvalidId`]). `crate::wiring` makes the same choice
+    /// for a deleted record.
     ///
     /// Java renames the colony's file to `colony<id>.dat.deleted` instead
     /// (`BackUpHelper.java:357-372`); the port has no file, and a block entity's
@@ -187,6 +197,34 @@ mod tests {
         assert!(!attendance.update(false), "and the next update changes nothing again");
         assert!(attendance.update(true), "a watcher resetting a non-zero timer is a change");
         assert!(!attendance.update(true), "resetting a zero timer is not");
+    }
+
+    #[test]
+    fn a_watcher_forgets_a_counted_hour_but_keeps_a_partial_one() {
+        // ColonyPackageManager.java:154 — the forgetting branch is
+        // `else if (lastContactInHours != 0)`, so a visit with no hour counted
+        // leaves `ticksPassed` where it stands.
+        let mut attendance = Attendance::new();
+        attendance.advance(false, 500);
+        assert_eq!(attendance.ticks(), 50_000, "500 updates alone");
+        assert!(
+            !attendance.update(true),
+            "no hour was counted, so there is nothing to forget and nothing to save"
+        );
+        assert_eq!(attendance.ticks(), 50_000, "Java does not reset ticksPassed, :154");
+        // 500 + 220 updates: the 720th leaves the counter at exactly an hour and does
+        // not land it (`:146` compares before `:152` adds). Had the visit zeroed the
+        // partial hour, 220 updates would only give 22 000 ticks.
+        attendance.advance(false, 219);
+        assert_eq!(
+            (attendance.hours(), attendance.ticks()),
+            (0, TICKS_HOUR - UPDATE_STATE_INTERVAL),
+            "the visit cost nothing: 71 900 ticks, still no hour"
+        );
+        assert!(!attendance.update(false), "the 720th update only fills the last 100 ticks");
+        assert_eq!((attendance.hours(), attendance.ticks()), (0, TICKS_HOUR));
+        assert!(attendance.update(false), "the 721st update lands the hour");
+        assert_eq!(attendance.hours(), 1);
     }
 
     #[test]

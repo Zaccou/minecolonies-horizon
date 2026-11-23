@@ -122,7 +122,9 @@ pub enum Refusal {
     WrongBuilding,
     /// A player paused this worker (`:251`).
     Paused,
-    /// A paused worker is still walking to its pastime (`:1853-1856`).
+    /// A worker is still walking and has not arrived: a paused one toward its
+    /// pastime (`:1853-1856`), or one that must reach its hut before its chest can be
+    /// searched for a tool (`:1094`, `!walkToBuilding()`).
     Navigating,
     /// The hut has no room left in any chest (`:1167-1188`).
     HutFull,
@@ -218,7 +220,7 @@ impl Refusal {
     }
 }
 
-/// `api/entity/ai/JobStatus.java:3-24` — the three words the building screen shows:
+/// `api/entity/ai/JobStatus.java:3-17` — the three words the building screen shows:
 /// idle, working, or stuck on something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: three statuses in Java
@@ -251,8 +253,8 @@ impl JobStatus {
 /// (`dumpedItems`), `:161` (`walkTo`), `:156` (`needsCurrently`), `:166`
 /// (`alreadyKept`), `:171` (`pickUpCounter`), `:181` (`workPosIndex`). The last four
 /// fields are the structure AI's and the composter's: `pickUpCount`
-/// (`AbstractEntityAIStructure.java:154`), `limitReached` (`:100`?), `workFrom`
-/// (`:130`), `ticksToComplain` and `currentTarget` (`EntityAIWorkComposter.java:
+/// (`AbstractEntityAIStructure.java:154`), `limitReached` (`:96`), `workFrom`
+/// (`:134`), `ticksToComplain` and `currentTarget` (`EntityAIWorkComposter.java:
 /// 54`, `:64`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Memory {
@@ -441,10 +443,10 @@ impl JobProfile {
         actions_until_dumping: 4096,             // EntityAIStructureBuilder.java:50
         after_dump: Some(WorkerState::PickUp),    // :202-205
         after_request_pickup: WorkerState::InventoryFull, // :195-199
-        state_after_pickup: WorkerState::PickUp,  // AbstractEntityAIStructure.java:681-684
+        state_after_pickup: WorkerState::PickUp,  // AbstractEntityAIStructure.java:682-685
         idle: IdleRule::WithoutWorkOrder,         // EntityAIStructureBuilder.java:336-339
         after_dump_pickup: AfterDumpPickup::WithoutWorkOrder, // :137-141
-        needs_item: NeedsItemRule::Structure,     // AbstractEntityAIStructureWithWorkOrder.java:211-217
+        needs_item: NeedsItemRule::Structure,     // AbstractEntityAIStructureWithWorkOrder.java:223-229
         ..JobProfile::BASE
     };
 }
@@ -628,9 +630,19 @@ impl JobAi {
     ///
     /// The refusal is cleared first, so [`Outcome::why_not`] only ever answers about
     /// this tick.
+    ///
+    /// A trap is not silent: `BasicStateMachine.transitionToNext` reports it through
+    /// `onException` **before** resetting (`:220-229`), and
+    /// `AbstractEntityAIBasic.onException` (`:353-390`) turns that into a pause —
+    /// `delay = EXCEPTION_TIMEOUT * exceptionTimer`, the same delay pushed onto the
+    /// transition that led there, then `exceptionTimer *= 2`. So the second trap waits
+    /// twice as long, which is what stops a broken AI from spinning every tick.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
         scene.memory.refusal = None;
         let fired = self.machine.tick(scene);
+        if matches!(fired, Some(trace) if trace.reset) {
+            self.on_exception(scene);
+        }
         Outcome {
             state: self.machine.state(),
             fired,
@@ -638,8 +650,16 @@ impl JobAi {
         }
     }
 
-    /// `AbstractEntityAIBasic.onException` (`:353-390`): wait `EXCEPTION_TIMEOUT ×
-    /// exceptionTimer` ticks, then double the timer. Returns the timeout applied.
+    /// `AbstractEntityAIBasic.onException` (`:353-390`): wait
+    /// `EXCEPTION_TIMEOUT × exceptionTimer` ticks, then double the timer. Returns the
+    /// timeout applied.
+    ///
+    /// Java writes `setDelay(FMLEnvironment.production ? timeout : EXCEPTION_TIMEOUT)`
+    /// (`:360-361`): what is *applied* is the doubled timeout in production and the
+    /// plain `EXCEPTION_TIMEOUT` in a dev world, while what is *logged* is always
+    /// `timeout`. The port keeps the production branch — a worker in a running colony
+    /// is the case that matters — and returns the same number it applied, so a caller
+    /// cannot report a pause the AI did not take.
     pub fn on_exception(&mut self, scene: &mut Scene) -> u32 {
         let timeout = EXCEPTION_TIMEOUT.saturating_mul(scene.memory.exception_timer);
         scene.memory.delay = timeout as i32;
@@ -756,20 +776,36 @@ pub enum ToolCheck {
 ///
 /// It also does what Java does to the AI's own state: `delay += DELAY_RECHECK`
 /// (`:1093`) and `delay = 0` when it asked (`:1000`), so it takes the scene.
+///
+/// **The walk is part of the rule.** `checkForNeededTool` ends on
+/// `return !walkToBuilding() || !retrieveToolInHut(toolType, minimalLevel)`
+/// (`:1094`): while the worker has not arrived at its hut, the chest is **not**
+/// consulted — `||` short-circuits and the answer is "still needed". So a hut that
+/// holds a tool does not hand it over from across the map; the worker walks first and
+/// the next call takes it. [`Refusal::Navigating`] names that case.
 pub fn check_for_tool(scene: &mut Scene) -> ToolCheck {
     let worker_has = scene.facts.building.citizen_has_tool;
     if worker_has {
         return ToolCheck::Have; // :1088-1091
     }
     scene.memory.delay += DELAY_RECHECK as i32; // :1093
-    if scene.facts.building.container_has_tool {
+    let at_hut = scene
+        .facts
+        .worker
+        .at
+        .is_living_at_site(scene.facts.building.position, WOKR_IN_BUILDING_DIST);
+    if at_hut && scene.facts.building.container_has_tool {
         // `retrieveToolInHut` (`:1094`, `:1104-1140`) took one.
         return ToolCheck::Took;
     }
     let created = scene.facts.building.open_tool_requests == 0
         && scene.facts.building.completed_tool_requests == 0; // :995
     scene.memory.delay = 0; // :1000
-    scene.refuse(Refusal::ToolMissing);
+    scene.refuse(if at_hut {
+        Refusal::ToolMissing // :993-1002
+    } else {
+        Refusal::Navigating // :1094, `!walkToBuilding()`
+    });
     ToolCheck::Asked { created }
 }
 
@@ -933,7 +969,7 @@ fn inventory_needs_dump(scene: &Scene, state: WorkerState) -> bool {
 
 /// Target 7: `checkIfNeedsItem`, which every trade may override. The base answer is
 /// [`base_check_if_needs_item`]; a builder narrows it first
-/// (`AbstractEntityAIStructureWithWorkOrder.java:211-217`).
+/// (`AbstractEntityAIStructureWithWorkOrder.java:223-229`).
 fn check_if_needs_item(scene: &Scene, state: WorkerState) -> bool {
     match scene.profile.needs_item {
         NeedsItemRule::Base => base_check_if_needs_item(scene, state),
@@ -1351,6 +1387,29 @@ mod tests {
         let mut trade_scene = scene();
         assert_eq!(trade_ai.tick(&mut trade_scene).state, WorkerState::Idle);
         assert!(trade_ai.machine().can_leave(WorkerState::Idle));
+    }
+
+    #[test]
+    fn a_trap_pauses_the_ai_and_doubles_the_timer_as_java_does() {
+        // `BasicStateMachine.java:220-229` reports the trap through `onException`
+        // *before* `reset()`, and `AbstractEntityAIBasic.onException` (`:353-390`)
+        // turns it into a pause: `setDelay` + `setCurrentDelay` + `exceptionTimer *= 2`.
+        // Without that, a base-table AI would re-trap on every single tick.
+        let mut base_ai = JobAi::base(Job::Builder);
+        let mut base_scene = scene();
+        assert!(base_ai.tick(&mut base_scene).faulted());
+        assert_eq!(base_scene.memory.delay, EXCEPTION_TIMEOUT as i32); // :360
+        assert_eq!(base_scene.memory.exception_timer, 2); // :363
+
+        // The next tick burns the delay instead of trapping again, because
+        // `setCurrentDelay` (`:361`) pushed the same timeout onto the rule that fired.
+        let second = base_ai.tick(&mut base_scene);
+        assert!(!second.faulted(), "it waits instead of re-trapping");
+        assert_eq!(
+            base_scene.memory.delay,
+            EXCEPTION_TIMEOUT as i32 - ENTITY_AI_TICKRATE as i32,
+            "`:509` subtracts the machine's tick rate"
+        );
     }
 
     #[test]
@@ -1966,6 +2025,16 @@ mod tests {
         scene.facts.building.citizen_has_tool = true;
         assert_eq!(check_for_tool(&mut scene), ToolCheck::Have);
         assert_eq!(scene.memory.delay, 0, "no +DELAY_RECHECK when it has one");
+
+        // A hut that holds a tool hands nothing over from a distance: `:1094` is
+        // `!walkToBuilding() || !retrieveToolInHut(...)`, so the chest is only
+        // consulted once the worker has arrived.
+        let mut far = Scene::new(WorldFacts::new());
+        far.facts.building.container_has_tool = true;
+        far.facts.worker.at = Pos::new(200, 64, 200);
+        assert_eq!(check_for_tool(&mut far), ToolCheck::Asked { created: true });
+        assert_eq!(far.memory.refusal, Some(Refusal::Navigating));
+        assert_eq!(far.memory.delay, 0, ":1000 clears it again");
     }
 
     #[test]

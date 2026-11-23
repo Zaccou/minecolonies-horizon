@@ -9,7 +9,7 @@ Compte : **1 paire de fonctions** manquante (§1), **1 famille de distributeurs*
 implémentations** (§4), **2 moitiés client** qui n'ont pas encore de session (§5).
 
 Rien ici n'est contourné en silence : le registre, l'aiguillage, le sens, la portée et le
-découpage sont portés et testés (43 tests) ; ce qui manque est l'octet.
+découpage sont portés et testés (50 tests) ; ce qui manque est l'octet.
 
 ---
 
@@ -56,7 +56,7 @@ et c'est bien le codec NBT qui manque, pas un emballage.
 
 ## 2. Les distributeurs : dimension, tous, entité suivie, chunk
 
-Java a sept façons d'envoyer (`NetworkChannel.java:315-426`) : `sendToServer`,
+Java a **neuf** façons d'envoyer (`NetworkChannel.java:315-426`) : `sendToServer`,
 `sendToPlayer`, `sendToOrigin`, `sendToDimension`, `sendToPosition`, `sendToEveryone`,
 `sendToTrackingEntity`, `sendToTrackingEntityAndSelf`, `sendToTrackingChunk`. Le côté mod du
 SDK n'en a **deux** : `player_send_payload(player, id, bytes)`
@@ -68,9 +68,12 @@ Conséquence pour le canal : `route::Channel` ne décide **pas** qui reçoit. Un
 « à tous ceux du chunk », « dans la dimension » ou « autour de cette position » est une
 boucle sur les joueurs, et cette boucle appartient à la couche session — c'est écrit dans le
 doc de `Channel`. Ce que le canal fournit pour cette décision est la ligne `range` de la
-table : 38 messages à 5 blocs (`AbstractBuildingServerMessage.java:70-74`), 7 à 15
-(`IRangeRestrictedPacket.java:11`), 94 sans portée, et `Routed::in_range` qui applique la
-comparaison inclusive de Java.
+table : 38 messages dont la classe annonce 5 blocs (`AbstractBuildingServerMessage.java:71-74`),
+7 qui annoncent 15 (`IRangeRestrictedPacket.java:28-31`), 94 sans portée, et
+`Routed::in_range` qui applique la comparaison inclusive de Java — **15 blocs pour tout le
+monde**, parce que c'est `DEFAULT_RANGE` que `isInRange` compare
+(`IRangeRestrictedPacket.java:13`, `:18-21`) et que `getMaxRange()` n'a aucun appelant. Le
+détail est dans `RAPPORT_AUDIT.md` §1.
 
 ---
 
@@ -132,11 +135,11 @@ client, et aucune n'est un manque d'API :
 
 | Morceau | État |
 | --- | --- |
-| registre (139 lignes, doublon refusé nommé) | porté, 15 tests |
-| aiguillage (id + corps → ligne, ou refus nommé) | porté, 12 tests |
+| registre (139 lignes, doublon refusé nommé) | porté, 16 tests |
+| aiguillage (id + corps → ligne, ou refus nommé) | porté, 13 tests |
 | sens (86 serveur, 41 client, 12 les deux) | porté, lu dans `getExecutionSide()` |
-| portée (38 × 5 blocs, 7 × 15, 94 sans) | porté, `in_range` inclusif |
-| découpage (fragments, recomposition, trous refusés) | porté, 16 tests |
+| portée (annoncée 38 × 5, 7 × 15, 94 sans ; appliquée 15 partout) | porté, `in_range` inclusif |
+| découpage (fragments, recomposition, trous refusés) | porté, 19 tests |
 | enveloppe (id + compound) | porté, aller-retour testé |
 | `Compound ↔ octets` | **manquant**, §1 |
 | `[[native]]` / câblage du hook | **hors périmètre**, §3 |

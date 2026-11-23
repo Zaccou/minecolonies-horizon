@@ -83,7 +83,7 @@ Ce qu'il faudrait : le port des buts `walkToTaggedWorkPos` / `walkToRandomPosWit
 
 ## 6. Les effets de bord du métier
 
-Trois choses que Java fait et que ce module ne peut pas faire, faute d'entité :
+Quatre choses que Java fait et que ce module ne peut pas faire, faute d'entité :
 
 - `CitizenItemUtils.damageItemInHand(worker, MAIN_HAND, 1)` (`:293`) : user les
   cisailles d'un coup ;
@@ -91,14 +91,25 @@ Trois choses que Java fait et que ce module ne peut pas faire, faute d'entité :
   saturation du citoyen ;
 - `worker.getCitizenData().triggerInteraction(new StandardInteraction(…,
   BAKER_HAS_NO_FURNACES_MESSAGE))` (`:898`, `:1081`, `AbstractEntityAIRequestSmelter.java:
-  444`) : la bulle de dialogue qui dit au joueur qu'il n'a pas de four.
+  444`) : la bulle de dialogue qui dit au joueur qu'il n'a pas de four ;
+- **l'accélération**, `accelerateBrewingStand` (`EntityAIWorkAlchemist.java:471-494`) et
+  `accelerateFurnaces` (`AbstractEntityAIRequestSmelter.java:120-142`) : Java calcule
+  `(secondaire / 10) * 2` ticks (`:473`, `:122`) puis les **applique** au block entity
+  dans la même passe (`stand.brewTime -= …`, `furnace.tick(…)`). Le port porte la
+  formule (`brewing::acceleration_ticks`, `furnace::acceleration_ticks`) et le fait qui
+  la nourrit (`secondary_skill` des deux jeux de faits), mais **aucune décision ne les
+  lit** : les deux `accelerate_action` rendent `getState()` en ignorant la scène
+  (`brewing.rs`, `furnace.rs`). C'est le seul cas de ce module où un fait est déclaré
+  sans consommateur — c'est dit, pas maquillé.
 
 Ce que j'ai fait : `WorkRefusal::NoBrewingStand` et `WorkRefusal::NoFurnace` nomment
 la même situation avec leur clé de message (`ai_work.refusal.no_brewing_stand`), et
 `WorkRefusal::NoShears` nomme la cisaille manquante.
 
-Ce qu'il faudrait : la durabilité et la saturation dans la couche entité, et le
-dialogue dans `crate::citizens`.
+Ce qu'il faudrait : la durabilité et la saturation dans la couche entité, le
+dialogue dans `crate::citizens`, et pour l'accélération un canal d'effet (comme
+`ai_work_12::Effect`) qui dise à l'appelant combien de ticks offrir à quel alambic ou
+quel four.
 
 ## 7. Le tirage aléatoire, assumé comme un fait
 
@@ -109,3 +120,21 @@ Java. Un tirage hors bornes est ramené (`% range`), jamais une panique.
 
 Ce qu'il faudrait pour s'en passer : rien — c'est le prix d'une décision testable, la
 même choix que `crate::ai::facts::WorkerFacts::coin`/`roll`.
+
+## 8. La place libre dans l'inventaire — manquée depuis l'audit du 17/11/2026
+
+`extractFromBrewingStandSlot` (`EntityAIWorkAlchemist.java:832-844`) et
+`extractFromFurnaceSlot` (`AbstractEntityAIRequestSmelter.java:609-625`) appellent
+`transferItemStackIntoNextFreeSlotInItemHandler` et **ignorent le booléen rendu** pour
+l'alambic (`:838`). Le nombre de pas comptés ensuite (`:765-766`) est donc mesuré sur
+l'inventaire, pas sur l'alambic : si l'inventaire du citoyen est plein, Java n'a
+transféré personne et ne compte rien.
+
+`brewing::retrieve_brewed` et `furnace::retrieve_product` comptent à partir des slots du
+block entity, faute d'un fait « l'inventaire a une place libre ». Divergence bornée à ce
+cas.
+
+Ce qu'il faudrait : un fait `citizen_has_free_slot: bool` dans `AlchemistFacts` /
+`BakerFacts`, rempli depuis `InventoryUtils` — ou, mieux, que l'appelant relise la
+quantité réellement transférée et la passe comme fait, ce qui reste la seule mesure
+honnête.

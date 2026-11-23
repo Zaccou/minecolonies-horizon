@@ -163,6 +163,13 @@ pub struct Flags {
 
 /// Who receives one packet, and whether it must be the complete one
 /// (`ColonyView.serializeNetworkData(colony, buf, !newSubscribers.isEmpty())`, `:208`).
+///
+/// **Java carries a second, per-player bit that this does not.** The payload is
+/// serialised **once** with `!newSubscribers.isEmpty()` (`:208`) and every message then
+/// carries `newSubscribers.contains(player)` (`:218`, `ColonyViewMessage.isNewSubscription`)
+/// — one body, two kinds of recipient. `complete` is that body's bit; the per-player one is
+/// `self.fresh.contains(player)` at the call site, which still holds the queue until
+/// [`Subscribers::settle`] clears it. Nothing is lost, it is just not this value's to say.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 // exhaustive: a list of players and the one bit the packet carries
 pub struct Recipients {
@@ -232,7 +239,15 @@ impl Subscribers {
         !self.important.is_empty()
     }
 
-    /// `addCloseSubscriber` (`:265-280`), with Java's two guards and its one silence.
+    /// `addCloseSubscriber` (`:265-280`), with Java's two guards, its one silence, **and
+    /// the pass it triggers**.
+    ///
+    /// `:278` calls `updateColonyViews()` *inside* the `if`, so Java sends the newcomer
+    /// its full view in the same call, before the next tick. The port cannot send:
+    /// [`Admission::Joined`] is the signal, and the caller's next [`plan`](Self::plan) /
+    /// [`settle`](Self::settle) is where the view leaves. A caller that ignores the
+    /// answer sends one tick late, which is the whole of the difference; a caller that
+    /// acts on it is exact.
     pub fn add_close(&mut self, who: Who) -> Result<Admission, Refusal> {
         let Who::Player(id) = who else {
             return Err(Refusal::FakePlayer);

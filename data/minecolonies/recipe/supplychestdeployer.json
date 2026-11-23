@@ -2,9 +2,7 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
-    "B": {
-      "tag": "minecraft:boats"
-    }
+    "B": "#minecraft:boats"
   },
   "pattern": [
     "   ",
@@ -12,7 +10,7 @@
     "BBB"
   ],
   "result": {
-    "item": "minecolonies:supplychestdeployer"
+    "id": "minecolonies:supplychestdeployer"
   },
   "show_notification": true
 }

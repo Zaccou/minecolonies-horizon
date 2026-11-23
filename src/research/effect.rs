@@ -5,10 +5,11 @@
 //!
 //! **A category is a ladder of levels, not a boolean.** Its JSON is
 //! `{"effect": true, "levels": [...]}`; `ResearchEffectCategory` prepends a zero
-//! to that list (`:55-63`), so the *absolute* strength at level `L` is
+//! to that list (`:50-51`), so the *absolute* strength at level `L` is
 //! `levels[L-1]` and the *relative* strength the GUI shows is
-//! `levels[L-1] - levels[L-2]` (`:65-84`). The two are different numbers and
-//! a port that shipped one as the other would be off by the whole previous rung.
+//! `levels[L-1] - levels[L-2]` (`:52-55` builds both ladders, `:65-68` and
+//! `:76-79` read them). The two are different numbers and a port that shipped one
+//! as the other would be off by the whole previous rung.
 //!
 //! **`levels` is optional, and 44 of the 106 files omit it.** Java substitutes
 //! `[1]` (`core/datalistener/ResearchListener.java:39-44`), so a `&[1.0]` row
@@ -18,9 +19,11 @@
 //! **The ladder lengths are not uniform.** 20 categories have five rungs, 6
 //! have four, 2 have six, 5 have two, 2 have three, and 71 have one. A research
 //! that asks for a level above its category's top is *dropped* by Java with a
-//! warning (`ResearchListener.java:437-443`); [`EffectCategory::strength`]
-//! refuses it with [`LevelError::AboveMax`] instead, and [`super::tree`] refuses
-//! the row at load, which is the same decision taken one step earlier.
+//! warning (`ResearchListener.java:461-465`) — the **effect** is dropped and the
+//! research still loads; [`EffectCategory::strength`] refuses it with
+//! [`LevelError::AboveMax`] instead, and [`super::tree`] refuses the row at load,
+//! which is one step stricter and in the direction that cannot ship a wrong
+//! effect.
 //!
 //! **`hut` effects carry a building level, not a bonus.** `blockhutlibrary` has
 //! `levels: [5.0]` and every research that grants it asks for level 1: the
@@ -47,7 +50,8 @@ pub struct EffectCategory {
 // exhaustive: one rule, one reason
 pub enum LevelError {
     /// The category's ladder stops below this level
-    /// (`ResearchListener.java:437-443`).
+    /// (`ResearchListener.java:461-465`: the effect is dropped with a warning and
+    /// the research keeps every other one).
     AboveMax { level: u8, max: u8 },
 }
 
@@ -81,8 +85,8 @@ impl EffectCategory {
 
     /// The absolute strength at `level`: `levels[level - 1]`, and `0.0` at level
     /// 0, which is the zero `ResearchEffectCategory`'s constructor prepends
-    /// (`:55-63`). Above the last rung it is [`LevelError::AboveMax`], where Java
-    /// logs and drops the effect.
+    /// (`:50-51`). Above the last rung it is [`LevelError::AboveMax`], where Java
+    /// logs and drops the effect (`ResearchListener.java:461-465`).
     pub fn strength(&self, level: u8) -> Result<f64, LevelError> {
         if level == 0 {
             return Ok(0.0);
@@ -98,7 +102,8 @@ impl EffectCategory {
     }
 
     /// The relative strength at `level`: this rung minus the one below
-    /// (`:65-74`). Level 1 is `levels[0] - 0`, because the zero rung is real.
+    /// (`:52-55` builds the relative ladder, `:65-68` reads it). Level 1 is
+    /// `levels[0] - 0`, because the zero rung is real.
     pub fn display(&self, level: u8) -> Result<f64, LevelError> {
         let here = self.strength(level)?;
         let below = if level <= 1 {

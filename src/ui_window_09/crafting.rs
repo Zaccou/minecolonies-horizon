@@ -13,7 +13,7 @@
 //! `stack.drawString(font, Component.translatable("container.crafting").getString(), 97, 8,
 //! 4_210_752, false)` (`:255`) — un **appel de dessin** avec la clé `container.crafting`
 //! écrite en dur, qui **ignore le nom que le serveur a mis dans le paquet** (« Crafting
-//! GUI », `OpenCraftingGUIMessage.java:110`). Deux noms existent, un seul est dessiné, et
+//! GUI », `OpenCraftingGUIMessage.java:123`). Deux noms existent, un seul est dessiné, et
 //! le dessiné n'est pas celui du paquet : c'est [`super::Title::Key`], et [`FIELDS`] est
 //! vide parce qu'un panneau sans id n'est pas un panneau.
 //!
@@ -85,7 +85,15 @@ pub const BUTTONS: &[Button] = &[
         id: BUTTON_DONE,
         label: DONE_KEY,
         effect: Effect::Sends("AddRemoveRecipeMessage"),
-        refusals: &[Refusal::CraftingTypeNotTaught, Refusal::NoResult],
+        // L'ordre du corps de Java : `canLearn(SMALL_CRAFTING)` (`:225`), puis la boucle
+        // qui lit la matrice (`:229` — c'est de là que sort `MatrixTooSmall`), puis la
+        // sortie vide (`:241`). `MatrixTooSmall` n'est pas une branche : c'est
+        // l'`IndexOutOfBoundsException` que le port nomme au lieu de la laisser filer.
+        refusals: &[
+            Refusal::CraftingTypeNotTaught,
+            Refusal::MatrixTooSmall { wanted: LARGE_SLOTS, have: SMALL_SLOTS },
+            Refusal::NoResult,
+        ],
         naming: Naming::Ours,
     },
     Button {

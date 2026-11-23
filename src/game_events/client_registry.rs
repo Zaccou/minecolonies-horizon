@@ -1,10 +1,11 @@
 //! `ClientRegistryHandler.java`: 94 model layers, 47 entity renderers, 7 block entity
 //! renderers — and why almost none of it is ported.
 //!
-//! Java reference: `ClientRegistryHandler.java`, 388 lines, 8 branches, all in
+//! Java reference: `ClientRegistryHandler.java`, 388 lines, 9 branches, all in
 //! [`super::table`]. It is the largest file of the fourteen by *scope* and the
-//! smallest by *decision*: seven `register*` methods, each a list of registrations,
-//! and two of them (the render layers and the item properties) are one line each.
+//! smallest by *decision*: five `@SubscribeEvent` methods over 94 `ModelLayerLocation`
+//! fields, and two of the branches (the render layers and the item properties) are one
+//! line each.
 //!
 //! **What the port keeps: the names, because they are data.** [`LAYERS`] is the 94
 //! `ModelLayerLocation`s as Java declares them, and [`layer_id`] is the id they become

@@ -24,7 +24,7 @@ use crate::ai_build::crafter::{self, CraftFacts, CraftState};
 use super::facts::{
     AlchemistFacts, Stack, BREWING_FUEL_SLOT, BREWING_MIN_FUEL_COUNT, INGREDIENT_SLOT, POTION_SLOTS,
 };
-use super::state::{craft_state, Decision, Scene, WorkMemory, WorkRefusal, WorkState};
+use super::state::{craft_state, reset_values, Decision, Scene, WorkMemory, WorkRefusal, WorkState};
 use super::{STANDARD_DELAY, STACKSIZE, TICKS_SECOND};
 
 /// `EntityAIWorkAlchemist.DELAY_TO_HARVEST_NETHERWART` (`:71`) : le diviseur du tirage
@@ -65,6 +65,10 @@ pub fn max_usable_stands(facts: &AlchemistFacts) -> usize {
 /// `getPositionOfBrewingStandToRetrieveFrom` (`:654-685`) : le premier alambic qui ne
 /// brasse plus, qui porte la sortie de la recette et dont le slot d'ingrédient est
 /// vide.
+///
+/// Java lit `world.getBlockEntity(pos)` sans tester `isBlockLoaded` (`:663`) : un
+/// alambic dont le chunk est déchargé rend un block entity nul, donc il n'est **pas**
+/// retenu (et pas retiré non plus). C'est ce que dit `loaded` ici.
 pub fn stand_to_retrieve_from(facts: &AlchemistFacts) -> Option<Pos> {
     if !facts.brewing_recipe {
         return None; // `:656-659`
@@ -73,7 +77,8 @@ pub fn stand_to_retrieve_from(facts: &AlchemistFacts) -> Option<Pos> {
         .stands
         .iter()
         .find(|stand| {
-            stand.output_in_potion_slots(&facts.output) > 0
+            stand.loaded
+                && stand.output_in_potion_slots(&facts.output) > 0
                 && !stand.is_bubbling()
                 && stand.is_empty(INGREDIENT_SLOT)
         })
@@ -163,7 +168,7 @@ pub enum Stoke {
     /// `fuelPos` est nul ou le citoyen n'y est pas encore (`:606-609`).
     Walking,
     /// La poudre est allée dans le slot 4 et l'IA reprend ce qu'elle faisait
-    /// (`:621-631`).
+    /// (`:621-631`). La quantité versée est `BREWING_MIN_FUEL_COUNT` (8, `:622`).
     Stoked {
         /// `preFuelState`, ou `START_WORKING` quand il est resté nul (`:636-639`).
         resume: WorkState,
@@ -370,6 +375,11 @@ pub enum Retrieve {
 }
 
 /// `retrieveBrewableFromBrewingStand` (`:733-794`).
+///
+/// Java vide **les trois slots de potion non vides** (`:756-762`), puis compte ce qui
+/// est arrivé dans l'inventaire pour la pile demandée (`:765-766`). Le port ne dit pas
+/// quel slot sortir — l'extraction est un appel d'hôte — mais il compte les pas sur la
+/// sortie de la recette, comme `:765-766`.
 pub fn retrieve_brewed(
     base: &CraftFacts,
     facts: &AlchemistFacts,
@@ -384,6 +394,9 @@ pub fn retrieve_brewed(
     let Some(stand) = facts.stand_at(at) else {
         return Retrieve::StandGone; // `:740-745`
     };
+    if !stand.loaded {
+        return Retrieve::StandGone; // `:741` : `getBlockEntity(walkTo)` rend `null`
+    }
     if !facts.at_work_pos {
         return Retrieve::Walking; // `:747-750`
     }
@@ -396,7 +409,7 @@ pub fn retrieve_brewed(
                 .is_some_and(|stack: &Stack| stack.key == facts.output)
         })
         .map(|slot| stand.count_at(slot))
-        .sum(); // `:756-762`
+        .sum(); // `:756-762`, `:765-766`
     if extracted == 0 {
         return Retrieve::Nothing; // `:768`
     }
@@ -406,7 +419,14 @@ pub fn retrieve_brewed(
     let steps = extracted / base.output_count; // `:774`
     let counter = base.craft_counter.saturating_add(steps); // `:776`
     let progress = base.progress.saturating_sub(steps); // `:777`
-    if counter >= base.max_crafting_count && progress == 0 {
+    // `:778-781` : `if (job.getMaxCraftingCount() == 0)
+    // job.setMaxCraftingCount(currentRequest.getRequest().getCount());`
+    let max = if base.max_crafting_count == 0 {
+        base.request_count
+    } else {
+        base.max_crafting_count
+    };
+    if counter >= max && progress == 0 {
         return Retrieve::Finalized { steps }; // `:782-789`
     }
     Retrieve::Delivered { steps }
@@ -658,7 +678,10 @@ pub fn craft(base: &CraftFacts, facts: &AlchemistFacts) -> BrewCraft {
             delay: STANDARD_DELAY, // `:1063`
         };
     }
-    if !facts.brewing_recipe {
+    // `:1072` : `currentRecipeStorage != null && intermediate != BREWING_STAND`. Les
+    // deux moitiés comptent : sans recette lue (`currentRecipeStorage == null`) Java
+    // ne délègue **pas**, il continue sur la liste d'alambics (`:1077`).
+    if base.has_recipe && !facts.brewing_recipe {
         return BrewCraft::Delegated; // `:1072-1075`
     }
     if facts.stands.is_empty() {
@@ -871,10 +894,16 @@ fn fill_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
             scene.memory.delay = STANDARD_DELAY; // `:1054`
             Some(craft_state(CraftState::StartWorking)) // `:1055`
         }
-        Fill::Full | Fill::Done => {
+        // `:931-934` et `:998-1001` sont des `return START_WORKING;` nus : ni
+        // `walkTo` remis à zéro, ni `setDelay`. L'alambic visé reste donc la cible du
+        // tick suivant.
+        Fill::Full => Some(craft_state(CraftState::StartWorking)),
+        // `:1049-1055` : la fin de méthode, qui remet `walkTo` à zéro et pose le
+        // délai standard.
+        Fill::Done => {
             scene.memory.walk_to = None; // `:1053`
             scene.memory.delay = STANDARD_DELAY; // `:1054`
-            Some(craft_state(CraftState::StartWorking)) // `:933`, `:1055`
+            Some(craft_state(CraftState::StartWorking)) // `:1055`
         }
         Fill::MissingInput => {
             scene.memory.walk_to = None; // `:986`
@@ -882,6 +911,9 @@ fn fill_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
             Some(craft_state(CraftState::Idle))
         }
         Fill::OutOfSync => {
+            // `:984-987` et `:1042-1045` : `finishRequest(false)`, `resetValues()`,
+            // `walkTo = null`, `IDLE`.
+            reset_values(&mut scene.base); // `:985`
             scene.memory.walk_to = None; // `:986`
             scene.refuse(WorkRefusal::BrewingOutOfSync);
             Some(craft_state(CraftState::Idle)) // `:987`
@@ -899,9 +931,13 @@ fn retrieve_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
         return Some(state);
     };
     match answer {
-        Retrieve::NoWork | Retrieve::StandGone => {
-            scene.memory.walk_to = None; // `:743`, `:751`
-            Some(craft_state(CraftState::StartWorking)) // `:737`, `:744`
+        // `:735-738` : `if (walkTo == null || currentRequest == null) return
+        // START_WORKING;` — `walkTo` n'est **pas** remis à zéro ici ; Java le laisse
+        // tel quel et le relit au tick suivant.
+        Retrieve::NoWork => Some(craft_state(CraftState::StartWorking)),
+        Retrieve::StandGone => {
+            scene.memory.walk_to = None; // `:743`
+            Some(craft_state(CraftState::StartWorking)) // `:744`
         }
         Retrieve::Walking => {
             scene.refuse(WorkRefusal::NotAtWorkPos);
@@ -918,6 +954,10 @@ fn retrieve_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
             Some(craft_state(CraftState::StartWorking)) // `:793`
         }
         Retrieve::Delivered { steps } => {
+            // `:778-781`
+            if scene.base.max_crafting_count == 0 {
+                scene.base.max_crafting_count = scene.base.request_count;
+            }
             scene.memory.walk_to = None; // `:751`
             scene.base.craft_counter = scene.base.craft_counter.saturating_add(steps); // `:776`
             scene.base.progress = scene.base.progress.saturating_sub(steps); // `:777`
@@ -925,10 +965,13 @@ fn retrieve_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
             Some(craft_state(CraftState::StartWorking)) // `:793`
         }
         Retrieve::Finalized { steps } => {
-            scene.memory.walk_to = None; // `:785`
-            scene.base.craft_counter = scene.base.craft_counter.saturating_add(steps); // `:776`
-            scene.base.progress = scene.base.progress.saturating_sub(steps); // `:777`
+            scene.memory.walk_to = None; // `:751`
+            // `:776-777` comptent les pas servis, puis `:785` les efface : les deux
+            // écritures ont bien lieu, dans cet ordre.
+            scene.base.craft_counter = scene.base.craft_counter.saturating_add(steps);
+            scene.base.progress = scene.base.progress.saturating_sub(steps);
             scene.base.has_recipe = false; // `:786`
+            reset_values(&mut scene.base); // `:785`
             Some(craft_state(CraftState::InventoryFull)) // `:788`
         }
     }
@@ -998,7 +1041,12 @@ fn fuel_event_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
             scene.refuse(WorkRefusal::NotBrewingRecipe); // `:532-535`
             Some(state)
         }
-        Fuel::Wait(_) => Some(state), // `:566`, `:583`
+        // `:566`, `:583` : Java rend `getState()` sans rien dire ; le refus nommé que la
+        // variante porte est le diagnostic que ce module ajoute.
+        Fuel::Wait(why) => {
+            scene.refuse(why);
+            Some(state)
+        }
         Fuel::Asked { .. } => Some(state),                // `:543-544`
         Fuel::Gather => {
             scene.memory.need = Some(BREWING_MIN_FUEL_COUNT); // `:561`
@@ -1453,9 +1501,18 @@ mod tests {
             }
         );
         assert_eq!(craft(&busy(), &facts), BrewCraft::NoStand);
+        // `:1072` : la délégation exige une recette **lue** et un intermédiaire qui
+        // n'est pas l'alambic. Sans recette, Java ne délègue pas : il tombe sur la
+        // liste d'alambics vide (`:1077`) et rend `START_WORKING`.
+        assert_eq!(craft(&busy(), &AlchemistFacts::default()), BrewCraft::NoStand);
+        let loaded = CraftFacts {
+            has_recipe: true,
+            ..busy()
+        };
         assert_eq!(
-            craft(&busy(), &AlchemistFacts::default()),
-            BrewCraft::Delegated
+            craft(&loaded, &AlchemistFacts::default()),
+            BrewCraft::Delegated,
+            "`:1074` : une recette de table de travail reste une recette de table"
         );
         let mut with_stand = brewing();
         with_stand.stands.push(Stand::new(Pos::new(1, 64, 1)));

@@ -40,12 +40,15 @@
 //! - the same decision can be reached from two hooks (Java reaches hut permission from
 //!   both the block and the event) without being written twice.
 //!
-//! **Where the port already had the rule.** Six rows are [`table::Carrier::Ported`]:
-//! the hut click and its placement ladder are `src/blocks`, the commands are
-//! `src/commands`, the nine data listeners are `src/data_listeners` in the same order,
-//! and the chunk claim record is `src/network::common::ChunkCap`. Those rows add no
-//! code on purpose: two copies of a permission rule is how a mod ends up refusing a
-//! click it used to accept.
+//! **Where the port already had the rule.** Five rows are [`table::Carrier::Ported`]:
+//! the hut click is `src/blocks`, the commands are `src/commands`, the nine data
+//! listeners are `src/data_listeners`, and the chunk claim record is
+//! `src/network::common::ChunkCap`. Those rows add no code on purpose: two copies of a
+//! permission rule is how a mod ends up refusing a click it used to accept. The hut
+//! **placement** ladder is not one of them: `src/blocks::placement` ports
+//! `canPaste`/`setPlacedBy`, while the placement the right-click handler runs is
+//! `onBlockHutPlaced`, which this module owns as
+//! [`event_handler::hut_placement`].
 //!
 //! **Three findings that are the reason to port an event layer at all**, each with its
 //! source in [`table`] and its consequence in `MANQUANT.md`:
@@ -90,9 +93,9 @@ pub use colony_story::{
 pub use data_pack_sync::{Call, Sequence};
 pub use event_handler::{
     bed_blockers, bed_head, claim_effects, crop_chance, crop_drop_chance, crop_ladder,
-    chunk_entry_due, hut_placement, join_verdict, slowness_factor, spawn_denied,
-    tick_duration_ms, BedHalf, ChunkEntry, ClaimEffects, Hoe, Join, JoinRefusal, Notice,
-    Placement, Verdict,
+    chunk_entry_due, held_hut_click, hut_placement, join_verdict, slowness_factor,
+    spawn_denied, tick_duration_ms, BedHalf, ChunkEntry, ClaimEffects, HeldHut, Hoe, Join,
+    JoinRefusal, Notice, Placement, Verdict,
 };
 pub use fml_event_handler::{Phase, RELOAD_ORDER};
 pub use quest_objectives::{Dispatch, Hold, Owner, QuestMap, Registry};
@@ -106,7 +109,13 @@ mod tests {
     fn the_counts_are_the_ones_the_module_header_describes() {
         let counts = counts();
         // The header says "six rows are Ported"; the number is measured here so a row
-        // that changes carrier cannot leave the prose behind.
+        // that changes carrier cannot leave the prose behind. The audit moved two of
+        // them: the hut-placement row pointed at `src/blocks`, whose `placement` ports
+        // `canPaste`/`setPlacedBy` (`AbstractBlockHut.java:305-338`,
+        // `AbstractColonyBlock.java:249-276`) and not `onBlockHutPlaced`
+        // (`EventHandler.java:709-753`, this module's `hut_placement`); and the
+        // tooltip's crafter map named a function nobody wrote, while the registry walk
+        // it needs is `crate::colony_buildings::catalog::HUTS`. Net: still six.
         assert_eq!(counts.ported, 6, "the ported rows");
         assert_eq!(counts.superseded, 1, "the one the port's design removes");
         assert_eq!(
@@ -139,6 +148,7 @@ mod tests {
         let _: fn(bool) -> f32 = crop_chance;
         let _: fn(f64) -> f64 = slowness_factor;
         let _: fn(&[u64], u64) -> f64 = tick_duration_ms;
+        let _: fn(bool, bool, bool, bool, bool) -> HeldHut = held_hut_click;
         let _: Kind = Carrier::missing("x").kind();
         let _: Side = Side::Server;
         let _: Listener = Listener::EventHandler;
@@ -168,3 +178,5 @@ mod tests {
         assert_eq!(without_hook().count(), counts.missing);
     }
 }
+
+pub mod attacking_player;

@@ -41,7 +41,7 @@ pub const WALK_TO_ITEM_RANGE: i32 = 1;
 
 /// Vrai quand le citoyen est arrivé à `range` blocs de `pos`.
 ///
-/// Java référence : `EntityNavigationUtils.java:169-176` — `BlockPosUtil.dist(pos,
+/// Java référence : `EntityNavigationUtils.java:168-171` — `BlockPosUtil.dist(pos,
 /// desiredPosition) <= distToDesired`, où `dist` est la racine de la somme des carrés
 /// (`BlockPosUtil.java:563-569`). Comparé au carré ici, ce qui évite une racine sans
 /// changer la réponse pour des positions entières.
@@ -60,13 +60,29 @@ pub fn arrived_at(scene: &HerdScene, pos: Pos, range: i32) -> bool {
     arrived(&scene.facts, pos, range)
 }
 
-/// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) : à moins de
-/// `WOKR_IN_BUILDING_DIST` de la hutte.
+/// `EntityNavigationUtils.BUILDING_REACH_DIST` (`EntityNavigationUtils.java:20`) : la
+/// portée que passe `walkToBuilding`.
+///
+/// **Quatre, pas les sept de `WOKR_IN_BUILDING_DIST`.** `AbstractEntityAIBasic.walkToBuilding`
+/// (`:757-766`) délègue à `EntityNavigationUtils.walkToBuilding` (`:115-124`), qui écrit
+/// `walkToPosInBuilding(entity, building.getPosition(), building, BUILDING_REACH_DIST)`
+/// (`:123`) — alors que les sept (`:25`) sont la portée d'un *poste de travail*
+/// (`walkToWorkPos`, `AbstractEntityAIBasic.java:791`, `:807`), une autre règle.
+/// `crate::ai_work_07` fait la même lecture ; `crate::ai::worker` n'expose encore que les
+/// sept et ne peut pas être corrigé d'ici.
+pub const BUILDING_REACH_DIST: i32 = 4;
+
+/// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) : le citoyen est à
+/// [`BUILDING_REACH_DIST`] de la hutte, au sens **inclusif** de `walkToPos`
+/// (`EntityNavigationUtils.java:168`).
 pub fn at_hut(scene: &HerdScene) -> bool {
-    scene.facts.worker.at.is_living_at_site(
-        scene.facts.building.position,
-        crate::ai::worker::WOKR_IN_BUILDING_DIST,
-    )
+    let reach = i64::from(BUILDING_REACH_DIST);
+    scene
+        .facts
+        .worker
+        .at
+        .dist_sqr(scene.facts.building.position)
+        <= reach * reach
 }
 
 /// L'espèce d'un animal de l'enclos, réduite à ce que ces trois métiers distinguent.
@@ -138,6 +154,11 @@ pub struct PenAnimal {
     /// `sheep.isSheared()` (`EntityAIWorkShepherd.java:101`).
     pub sheared: bool,
     /// `sheep.getColor()` (`:145`, `:150`) : l'indice de `DyeColor`, `0` = blanc.
+    ///
+    /// Java le lit **pour choisir l'item de laine** (`ITEM_BY_DYE.get(sheep.getColor())`,
+    /// `:145`) **avant** la teinture de `:151`. [`HerdAct::Sheared`] ne porte pas cette
+    /// couleur : l'appelant la relit sur la brebis, ou applique la laine avant la
+    /// teinture, dans l'ordre de `:143-151`.
     pub dye: u8,
     /// `animal.isLeashed()` (`EntityAIWorkStablemaster.java:589`, `:677`).
     pub leashed: bool,
@@ -240,14 +261,36 @@ pub struct PenFacts {
     /// `searchForAnimals(module::isCompatible)` (`:596-599`), dans l'ordre où le monde
     /// les rend — `gatherMounts` prend le premier (`EntityAIWorkStablemaster.java:640`).
     pub animals: Vec<PenAnimal>,
+    /// `worker.level().getEntitiesOfClass(AbstractHorse.class, searchBox, predicate)`
+    /// (`EntityAIWorkStablemaster.java:746-754`) : les chevaux autour de la hutte, sur
+    /// trente blocs — **pas** `searchForAnimals`.
+    ///
+    /// C'est une requête distincte de [`Self::animals`], et c'est toute la raison d'être
+    /// de `findNearbyUnstabledHorses` : la bête à ramener erre *hors* de l'écurie, donc
+    /// hors du rayon de `WorldUtil.getEntitiesWithinBuilding`
+    /// (`AbstractEntityAIHerder.java:598`), et Java ne filtre **pas** par
+    /// `module::isCompatible` — n'importe quel `AbstractHorse` compte. L'appelant y met la
+    /// réponse de cette requête, telle quelle ; [`PenFacts::by_id`] la consulte, parce que
+    /// Java garde une référence d'entité (`horseToRetrieve`, `:80`) qui survit à la
+    /// sortie du bâtiment.
+    pub nearby_horses: Vec<PenAnimal>,
     /// `searchForItemsInArea()` (`:611-614`), la liste des items au sol de l'enclos.
     pub ground_items: Vec<Pos>,
 }
 
 impl PenFacts {
-    /// L'animal d'identifiant `id`, s'il est encore dans l'enclos.
+    /// L'animal d'identifiant `id`, s'il est encore connu — de l'enclos ou des environs.
+    ///
+    /// Java garde des références d'entité (`horseToConvert`, `horseToGetReady`,
+    /// `horseToRetrieve`, `:78-80`) : une bête suivie continue d'exister pour l'IA même
+    /// quand elle sort du rayon de `searchForAnimals`. Les deux listes sont donc
+    /// consultées, [`Self::animals`] d'abord.
     pub fn by_id(&self, id: u32) -> Option<PenAnimal> {
-        self.animals.iter().find(|animal| animal.id == id).copied()
+        self.animals
+            .iter()
+            .chain(self.nearby_horses.iter())
+            .find(|animal| animal.id == id)
+            .copied()
     }
 
     /// `findShearableSheep()` (`EntityAIWorkShepherd.java:99-103`) : `instanceof Sheep
@@ -417,9 +460,6 @@ pub struct StableFacts {
     /// `stackToUse.getItem() == Items.LEATHER_HORSE_ARMOR` (`:480`) : l'armure pose le
     /// compte à rebours à zéro au lieu de le réduire.
     pub leather_horse_armor: bool,
-    /// `worker` porte un cavalier : `horseToRetrieve` doit être relâché hors de
-    /// `HERDER_GATHER_MOUNTS` (`:120-136`).
-    pub holds_leash: bool,
 }
 
 impl Default for StableFacts {
@@ -440,7 +480,6 @@ impl Default for StableFacts {
             open_stacklist_request: false,
             lead_ok: true,
             leather_horse_armor: false,
-            holds_leash: false,
         }
     }
 }

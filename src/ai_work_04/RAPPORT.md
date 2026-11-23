@@ -1,5 +1,9 @@
 # `src/ai_work_04` — les buts du scieur, du cribleur et du fondeur
 
+> **Relecture de fidélité (17/11/2026)** : ce rapport décrit le portage d'origine. La relecture
+> règle-par-règle contre le Java, ses sept corrections et son tableau de verdicts sont dans
+> [`RAPPORT_FIDELITE.md`](RAPPORT_FIDELITE.md).
+
 Sept fichiers Rust, **3 682 lignes** : **2 207** de code, **1 475** de tests, **69 tests**. Aucune ligne
 écrite hors de `src/ai_work_04/`. Aucun import de `mod_api` : le module ne lit ni n'écrit le monde, il
 décide.

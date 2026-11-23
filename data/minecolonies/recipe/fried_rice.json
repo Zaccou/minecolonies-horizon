@@ -2,29 +2,15 @@
   "type": "minecraft:crafting_shapeless",
   "category": "misc",
   "ingredients": [
-    {
-      "item": "minecolonies:onion"
-    },
-    {
-      "item": "minecolonies:garlic"
-    },
-    {
-      "item": "minecolonies:eggplant"
-    },
-    {
-      "item": "minecraft:carrot"
-    },
-    {
-      "item": "minecolonies:cooked_rice"
-    },
-    {
-      "item": "minecraft:egg"
-    },
-    {
-      "tag": "minecolonies:rawmeat"
-    }
+    "minecolonies:onion",
+    "minecolonies:garlic",
+    "minecolonies:eggplant",
+    "minecraft:carrot",
+    "minecolonies:cooked_rice",
+    "minecraft:egg",
+    "#minecolonies:rawmeat"
   ],
   "result": {
-    "item": "minecolonies:fried_rice"
+    "id": "minecolonies:fried_rice"
   }
 }

@@ -15,7 +15,7 @@
 //!
 //! | Answer | When | What the builder does |
 //! | --- | --- | --- |
-//! | `SUCCESS` | every stack is in the inventory (or nothing is left to ask for) | place the block (`:922`) |
+//! | `SUCCESS` | every stack is in the inventory (or nothing is left to ask for) | place the block: `BuildingStructureHandler.hasRequiredItems` (`BuildingStructureHandler.java:269`) is the `== SUCCESS` test the placer gates its placement on, and `:922` is the value it reads |
 //! | `RECALC` | some stack is in **neither** the inventory **nor** the hut's bucket (`:840-845`) | forget the material list, `LOAD_STRUCTURE` again (`:509-512`) |
 //! | `FAIL` | the list still holds a stack after the inventory pass (`:890-921`) | `NEEDS_ITEM`, and a request exists |
 //!
@@ -179,8 +179,10 @@ impl Need {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the three branches of `:890-921`
 pub enum Because {
-    /// `ItemStackUtils.isEmpty(stack)` (`:893-896`): there is nothing to ask for,
-    /// and the builder cannot go on. Java answers `FAIL` without a message.
+    /// `ItemStackUtils.isEmpty(stack)` (`:893-896`, **force only**): there is nothing
+    /// to ask for, and the builder cannot go on. Java answers `FAIL` without a
+    /// message. With `force` off the same stack is filtered out at `:883` and the
+    /// answer is `SUCCESS`.
     EmptyStack,
     /// Neither an open nor a completed request matched, so Java creates one
     /// (`:901-907`).
@@ -226,9 +228,15 @@ pub enum Resolution {
 
 /// `hasListOfResInInvOrRequest(placer, itemList, force)` (`:816-923`).
 ///
-/// `force` is the second argument of the Java call: `structureStep` passes
-/// `result.getBlockResult().getRequiredItems().size() > 1` (`:509`), i.e. `true`
-/// when the blueprint wants more than one stack at this position.
+/// Two call sites, and they pass different `force` **and** different lists:
+///
+/// - `structureStep`, on `MISSING_ITEMS`, with `result.getBlockResult()
+///   .getRequiredItems()` and `force = that list's size > 1` (`:509`) — the answer it
+///   reads is `RECALC`, everything else goes to `NEEDS_ITEM`;
+/// - `BuildingStructureHandler.hasRequiredItems` (`BuildingStructureHandler.java:
+///   253-270`), with the list the placer is about to place and the same `size > 1`
+///   rule, after dropping nothing but checking the flint-and-steel tool (`:258-264`).
+///   This is the site that reads `SUCCESS`, and the one that gates the placement.
 pub fn resolve(needs: &[Need], force: bool) -> Resolution {
     // `:821-836` — merge by identity, skipping the free blocks at `:824`.
     let mut merged: Vec<Need> = Vec::new();
@@ -264,19 +272,31 @@ pub fn resolve(needs: &[Need], force: bool) -> Resolution {
 
     // `:847-886` — drop what the worker really carries, or subtract it.
     if force {
-        for need in &mut merged {
-            if need.carried >= need.count {
+        // Java walks `localMap` — the stacks the worker **carries** — and compares each
+        // with the amount the same entry wants: `req = requestedMap.getOrDefault(key,
+        // 0)`, and `if (req != 0)` (`:866-867`). An entry that wants **nothing** is
+        // therefore never touched by this pass, which is exactly how an empty stack
+        // survives to `:890` and answers `FAIL` at `:893`.
+        let mut kept: Vec<Need> = Vec::with_capacity(merged.len());
+        for mut need in merged {
+            if need.count == 0 {
+                // `:867` — `req == 0`, the guard's false branch: left alone.
+                kept.push(need);
+            } else if need.carried >= need.count {
                 // `:869-871` — covered, so it leaves the map.
-                need.count = 0;
             } else {
                 // `:873-876` — partially covered, the rest is still wanted.
                 need.count -= need.carried;
+                kept.push(need);
             }
         }
-        merged.retain(|need| need.count > 0);
+        merged = kept;
     } else {
-        // `:880-886` — a single carried item drops the entry, whatever the count.
-        merged.retain(|need| need.carried == 0);
+        // `:880-886` — a single carried item drops the entry, whatever the count; and
+        // `:883` drops an **empty** stack before the loop below ever sees it. That is
+        // the non-force half of the pair: with `force` off, Java answers `SUCCESS` on
+        // an empty stack, and only `force` can reach the `FAIL` of `:893`.
+        merged.retain(|need| need.carried == 0 && !need.empty);
     }
 
     // `:890-921` — the first stack left decides, and the loop returns there.
@@ -329,8 +349,10 @@ pub fn registration(key: &NeedKey) -> Need {
 /// amount a request should carry.
 ///
 /// Java answers `null` for an empty stack (the caller then asks for nothing, `:515-518`),
-/// the known amount clamped to [`STACKSIZE`] when the hut knows the resource
-/// (`:534`), and the stack itself otherwise.
+/// re-runs `requestMaterials()` once when the hut does not know the resource yet
+/// (`:523-527`), the known amount clamped to [`STACKSIZE`] when it does (`:534`), and
+/// the stack itself otherwise. `known` is the value after that retry, so the port
+/// needs no side effect here.
 pub fn total_amount(known: Option<u32>, count: u32) -> u32 {
     match known {
         Some(amount) => amount.min(STACKSIZE),
@@ -348,11 +370,20 @@ pub fn amount_of_resources(previous: u32, current: u32) -> u32 {
     }
 }
 
-/// `reduceNeededResources` (`:473-477` → `building.reduceNeededResource(stack, 1)`):
-/// one item used for a placement.
+/// `reduceNeededResources` (`:473-477` → `AbstractBuildingStructureBuilder.java:
+/// 342-345` → `building.reduceNeededResource(stack, 1)`): one item used for a
+/// placement.
 ///
-/// `None` means the entry is gone: Java's `BuildingBuilderResource` is removed when
-/// its amount reaches zero, which is why the caller must not keep a zero entry.
+/// `None` means the entry is gone: `BuildingResourcesModule.reduceNeededResource`
+/// removes it as soon as the amount reaches zero (`BuildingResourcesModule.java:
+/// 290-293`), which is why the caller must not keep a zero entry.
+///
+/// **Java does not always consume.** `StructurePlacer` only collects and spends the
+/// required items when the world does *not* already hold the same block
+/// (`StructurePlacer.java:352` for the request, `:394-397` for the spend); and a
+/// position the iterator skipped because it already matches the blueprint never gets
+/// here at all (`AbstractBlueprintIterator.java:109`). The caller owns that fact, so
+/// this function answers the decrement only.
 pub fn reduced(count: u32) -> Option<u32> {
     match count.checked_sub(1) {
         Some(left) if left > 0 => Some(left),
@@ -362,22 +393,23 @@ pub fn reduced(count: u32) -> Option<u32> {
 
 /// The five stages of the material request, in the order Java declares them.
 ///
-/// Java reference: `AbstractEntityAIStructureWithWorkOrder.java:47-62`. The
-/// declaration order **is** the walking order here (unlike the placement stages,
-/// which follow the array each work order gets): `requestMaterials` advances with
-/// `RequestStage.values()[requestState.ordinal() + 1]` (`:340`).
+/// Java reference: `AbstractEntityAIStructureWithWorkOrder.java:55-62` — the nested
+/// `RequestStage` enum, whose declaration order **is** the walking order here (unlike
+/// the placement stages, which follow the array each work order gets):
+/// `requestMaterials` advances with `RequestStage.values()[requestState.ordinal() +
+/// 1]` (`:340`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 // exhaustive: the five values of the Java enum
 pub enum RequestStage {
-    /// `SOLID_FRAME` (`:49`): the frame tags of the blueprint, if it has any.
+    /// `SOLID_FRAME` (`:57`): the frame tags of the blueprint, if it has any.
     SolidFrame,
-    /// `SOLID` (`:51`): everything `isAnySolid`.
+    /// `SOLID` (`:58`): everything `isAnySolid`.
     Solid,
-    /// `WEAK_SOLID` (`:53`): panes, fences, leaves that tick.
+    /// `WEAK_SOLID` (`:59`): panes, fences, leaves that tick.
     WeakSolid,
-    /// `DECO` (`:58`): the decoration items.
+    /// `DECO` (`:60`): the decoration items.
     Deco,
-    /// `ENTITIES` (`:60`): the blueprint's entities.
+    /// `ENTITIES` (`:61`): the blueprint's entities.
     Entities,
 }
 
@@ -669,19 +701,22 @@ mod tests {
     }
 
     /// `:890-897`: an entry whose stack is empty stops the builder without a
-    /// request. Java has no message for it — the port names the reason.
+    /// request — but only in the `force` pass, because `:883` removes the same entry
+    /// when `force` is off. Java has no message for it; the port names the reason.
     #[test]
     fn an_empty_stack_fails_without_a_request() {
         let mut need = Need::new(key("minecraft:barrier"), 0);
         need.empty = true;
         need.in_inventory = true;
         assert_eq!(
-            resolve(&[need], false),
+            resolve(&[need.clone()], true),
             Resolution::Failed(Failed {
                 need: key("minecraft:barrier"),
                 because: Because::EmptyStack,
             })
         );
+        // `:883` — the non-force pass drops it first, and the list is then empty.
+        assert_eq!(resolve(&[need], false), Resolution::Success);
     }
 
     /// `:829-836`: two stacks of the same identity are one entry whose amount is the

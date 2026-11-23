@@ -60,13 +60,36 @@ pub fn positions(entries: &[[i32; 3]]) -> Tag {
 }
 
 /// `BlockPosUtil.readPosListFromNBT` (`:251-262`): every compound of the list, in
-/// file order, each read as a position. A list holding something that is not a
-/// position contributes nothing rather than a wrong coordinate.
+/// file order, each read as a position — and each coordinate read with `getInt`
+/// through `readFromListNBT` (`:271-279`), which answers **0** for a key that is
+/// absent or of another type. So a half-written position is `(x, 0, z)` here as it
+/// is in Java, and only an element that is not a compound contributes nothing
+/// (`getList(key, Tag.TAG_COMPOUND)` answers an empty list when the tag is a list
+/// of anything else, `:255`).
 pub fn positions_in(data: &Compound, key: &str) -> Vec<[i32; 3]> {
     match tag(data, key) {
-        Some(Tag::List(items)) => items.iter().filter_map(position_of).collect(),
+        Some(Tag::List(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Tag::Compound(coords) => Some([
+                    coordinate(coords, "x"),
+                    coordinate(coords, "y"),
+                    coordinate(coords, "z"),
+                ]),
+                _ => None,
+            })
+            .collect(),
         _ => Vec::new(),
     }
+}
+
+/// One coordinate of a position compound, Java's `getInt` (`:275-277`): the value,
+/// or **0** when the key is absent, of another type, or outside an `int`.
+fn coordinate(coords: &Compound, key: &str) -> i32 {
+    tag(coords, key)
+        .and_then(as_i64)
+        .and_then(|value| i32::try_from(value).ok())
+        .unwrap_or(0)
 }
 
 /// `CompoundTag.putIntArray`: the tag `FarmField.serializeNBT` writes the radii
@@ -113,6 +136,25 @@ mod tests {
         // A list of something else is empty, not a list of origins.
         let junk = Compound::from([("workingPositions".into(), Tag::List(vec![Tag::Int(3)]))]);
         assert_eq!(positions_in(&junk, "workingPositions"), Vec::<[i32; 3]>::new());
+    }
+
+    #[test]
+    fn a_half_written_position_reads_zero_for_the_coordinate_it_lacks() {
+        // `BlockPosUtil.readFromListNBT` (`:271-279`) reads each of the three keys
+        // with `getInt`, which is **0** when the key is absent or of another type.
+        // Dropping the entry instead would lose a working position Java keeps (at a
+        // wrong place), and that is the kind of default this port must not invent.
+        let partial = Tag::compound([("x", Tag::Int(4)), ("z", Tag::Int(-2))]);
+        let wrong = Tag::compound([
+            ("x", Tag::Int(1)),
+            ("y", Tag::String("seventy".into())),
+            ("z", Tag::Int(3)),
+        ]);
+        let data = Compound::from([("workingPositions".into(), Tag::List(vec![partial, wrong]))]);
+        assert_eq!(
+            positions_in(&data, "workingPositions"),
+            vec![[4, 0, -2], [1, 0, 3]]
+        );
     }
 
     #[test]

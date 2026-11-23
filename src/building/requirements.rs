@@ -28,7 +28,7 @@ use mod_api::{Compound, Tag};
 use super::instance::Building;
 use super::kind::Kind;
 use super::nbt;
-use super::{LEVEL_MIN, MAX_BUILDING_LEVEL, Refusal};
+use super::{LEVEL_MIN, Refusal};
 
 /// The table's keys in a compound: one record per kind.
 pub const KEY_REQUIREMENTS: &str = "requirements";
@@ -347,25 +347,32 @@ impl Standing {
 
     /// May this building grow one level? Java's condition
     /// (`AbstractBuilding.java:803-814`): a level-0 hut is a build, not an
-    /// upgrade; the level stops at [`MAX_BUILDING_LEVEL`]; and a hut may not
-    /// pass its parent unless the parent is already at the top.
+    /// upgrade; the level stops at the **kind's** ceiling, which is
+    /// `getMaxBuildingLevel()` and not always five; and a hut may not pass its
+    /// parent unless the parent is already at the top of **its own** range —
+    /// `parentBuilding.getBuildingLevel() >= parentBuilding.getMaxBuildingLevel()`
+    /// (`:807`), so a gatehouse parent at 3 frees its child, and a stash at 0 is
+    /// already at the top.
     pub fn check_upgrade(&self, building: &Building, rules: &Rules) -> Result<(), Refusal> {
         if building.level() < LEVEL_MIN {
             // "A building placed and not built is a BUILD work order"
             // (AbstractBuilding.java:803-805).
             return Err(Refusal::NotBuilt);
         }
-        if building.level() >= MAX_BUILDING_LEVEL {
+        if building.level() >= super::behaviour::max_level(building.kind()) {
             return Err(Refusal::AlreadyMaxLevel {
                 level: building.level(),
             });
         }
         let needs = rules.of(building.kind());
         // Java reads the parent out of the colony and skips the test entirely
-        // when it finds none (:801, :807).
+        // when it finds none (:801, :807). A parent that no longer stands is
+        // **no parent** for this test, because `getParent()` maps an invalid link
+        // to `BlockPos.ZERO` (`AbstractSchematicProvider.java:309-311`) — it is
+        // not a refusal, whatever the placement rules say about a missing parent.
         if let Some(parent_at) = building.parent() {
             let Some(parent) = self.at(parent_at) else {
-                return Err(Refusal::ParentMissing { at: parent_at });
+                return Ok(());
             };
             if parent.level() < needs.parent_level {
                 return Err(Refusal::ParentLevelTooLow {
@@ -374,7 +381,9 @@ impl Standing {
                     required: needs.parent_level,
                 });
             }
-            if building.level() >= parent.level() && parent.level() < MAX_BUILDING_LEVEL {
+            if building.level() >= parent.level()
+                && parent.level() < super::behaviour::max_level(parent.kind())
+            {
                 return Err(Refusal::ParentLevelAhead {
                     level: building.level(),
                     parent: parent.level(),
@@ -622,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn an_upgrade_waits_for_its_parent_and_stops_at_five() {
+    fn an_upgrade_waits_for_its_parent_and_stops_at_the_kinds_ceiling() {
         let mut standing = standing();
         let mut tower = Building::new(Kind::BarracksTower, TOWER);
         tower.complete(1).expect("a tower");
@@ -654,6 +663,54 @@ mod tests {
         // A hut nobody built is a build, not an upgrade.
         let fresh = Building::new(Kind::BarracksTower, TOWER);
         assert_eq!(standing.check_upgrade(&fresh, &rules), Err(Refusal::NotBuilt));
+
+        // The ceiling is the kind's, not always five: a tavern stops at 3 and a
+        // quarry at 1 (`ModBuildingsInitializer.java:521`, `:631`), which is
+        // `getBuildingLevel() < getMaxBuildingLevel()` (`:807`).
+        for (kind, ceiling) in [(Kind::Tavern, 3), (Kind::SimpleQuarry, 1)] {
+            let mut hut = Building::new(kind, TOWER);
+            hut.complete(ceiling).expect("its own top level");
+            assert_eq!(
+                standing.check_upgrade(&hut, &rules),
+                Err(Refusal::AlreadyMaxLevel { level: ceiling }),
+                "{kind}"
+            );
+        }
+
+        // A parent already at its own ceiling does not hold the child back even
+        // when it is below five: a stash answers 0 (`Stash.java:52-56`), so it is
+        // always at the top — `parent.getBuildingLevel() >= parent.getMaxBuildingLevel()`
+        // (`AbstractBuilding.java:807`), which a flat "compare to five" would miss.
+        let mut with_stash = Standing::new();
+        with_stash.insert(Building::new(Kind::Stash, BARRACKS));
+        let mut stash_rules = Rules::new();
+        stash_rules.set(
+            Kind::BarracksTower,
+            Requirements {
+                parent: ParentRule::Inside(Kind::Stash),
+                parent_level: 0,
+                footprint: [1, 1, 1],
+            },
+        );
+        let mut child = Building::new(Kind::BarracksTower, TOWER);
+        child.complete(1).expect("a tower");
+        child.set_parent(Some(BARRACKS)).expect("inside the stash");
+        assert_eq!(with_stash.check_upgrade(&child, &stash_rules), Ok(()));
+    }
+
+    #[test]
+    fn a_parent_that_does_not_stand_is_no_parent_for_an_upgrade() {
+        // `getParent()` maps an invalid link to `BlockPos.ZERO`
+        // (`AbstractSchematicProvider.java:309-311`), so `requestUpgrade` sees
+        // `parentBuilding == null` and takes the "no parent" arm
+        // (`AbstractBuilding.java:807`). The port keeps the link and must read it
+        // the same way — a hut whose barracks was removed is not stuck.
+        let standing = Standing::new();
+        let mut orphan = Building::new(Kind::BarracksTower, TOWER);
+        orphan.complete(2).expect("a tower");
+        orphan.set_parent(Some(BARRACKS)).expect("a dangling link");
+        assert_eq!(standing.at(BARRACKS), None);
+        assert_eq!(standing.check_upgrade(&orphan, &nested()), Ok(()));
     }
 
     #[test]

@@ -104,8 +104,11 @@ pub const RESIZE_MESSAGE: &str = "FarmFieldPlotResizeMessage";
 /// (`:215`).
 pub const SEED_MESSAGE: &str = "FarmFieldUpdateSeedMessage";
 /// La largeur d'une case : `FarmField.MAX_RANGE` (`FarmField.java:40`), déjà nommée par le
-/// port dans [`crate::network::building_modules::MAX_FIELD_RANGE`] — c'est la même valeur,
-/// et elle n'est écrite qu'une fois.
+/// port dans [`crate::network::building_modules::MAX_FIELD_RANGE`] — c'est la même valeur.
+/// Elle est déclarée deux fois dans le crate, [`crate::ai_gather::farmer::MAX_RANGE`] a la
+/// sienne : le test
+/// [`tests::the_default_field_is_already_full_so_the_first_click_shrinks_it`] épingle
+/// l'égalité au lieu de la supposer.
 pub const MAX_RANGE: i32 = crate::network::building_modules::MAX_FIELD_RANGE;
 /// La largeur d'ouverture : `FarmField.DEFAULT_RANGE` (`FarmField.java:41`), posée quatre
 /// fois par `TileEntityScarecrow.java:47` et `FarmField.java:58`.
@@ -118,15 +121,18 @@ pub const BUTTON_SELECT_SEED: &str = "select-seed";
 /// La clé du module de ferme, quand un appelant en a besoin.
 pub const MODULE_KEY: &str = "farmer";
 
-/// Le panneau de l'exploitant (`:84`).
+/// Le panneau de l'exploitant : `CURRENT_FARMER_TEXT_ID` (`:84`).
 pub const PANE_FARMER: &str = "current-farmer";
-/// Le panneau du biome (`:79`).
+/// Le panneau du biome. Pas de constante dans Java : l'id est écrit en clair au moment de
+/// la pose (`findPaneOfTypeByID("biome", Text.class)`, `:127`).
 pub const PANE_BIOME: &str = "biome";
-/// Le panneau du climat (`:82`).
+/// Le panneau du climat, écrit en clair lui aussi (`:143`), après la boucle des tags
+/// (`:131-142`).
 pub const PANE_CLIMATE: &str = "climate";
-/// L'icône de la graine (`:80`).
+/// L'icône de la graine : `CURRENT_SEED_TEXT_ID` (`:79`).
 pub const PANE_SEED: &str = "current-seed";
-/// L'icône constante du centre (`:70`), posée par le XML (`windowfield.xml:19`).
+/// L'icône constante du centre : `DIRECTIONAL_BUTTON_CENTER_ICON_ID` (`:69`), posée par le
+/// XML (`windowfield.xml:19`).
 pub const PANE_CENTER: &str = "dir-center";
 
 /// Les neuf panneaux de la fenêtre, dans l'ordre du XML (`windowfield.xml:10-27`) : cinq
@@ -164,14 +170,24 @@ pub const BUTTONS: &[Button] = &[
         id: "dir-resize-north",
         label: "",
         effect: Effect::Sends(RESIZE_MESSAGE),
-        refusals: &[Refusal::ButtonDisabled, Refusal::FieldSizeDivideByZero { face: Face::North }],
+        // Les trois refus de ce clic, dans l'ordre de Java : `isEnabled` (`:171-174`),
+        // puis la direction introuvable (`:179-182`), puis le modulo (`:189`).
+        refusals: &[
+            Refusal::ButtonDisabled,
+            Refusal::UnknownDirection,
+            Refusal::FieldSizeDivideByZero { face: Face::North },
+        ],
         naming: Naming::Xml,
     },
     Button {
         id: "dir-resize-south",
         label: "",
         effect: Effect::Sends(RESIZE_MESSAGE),
-        refusals: &[Refusal::ButtonDisabled, Refusal::FieldSizeDivideByZero { face: Face::South }],
+        refusals: &[
+            Refusal::ButtonDisabled,
+            Refusal::UnknownDirection,
+            Refusal::FieldSizeDivideByZero { face: Face::South },
+        ],
         naming: Naming::Xml,
     },
     Button {
@@ -403,7 +419,9 @@ impl Snapshot {
         }
     }
 
-    /// L'état d'une fenêtre ouverte sans colonie : six panneaux restent, quatre se cachent.
+    /// L'état d'une fenêtre ouverte sans colonie : six des neuf panneaux restent ; les
+    /// quatre choses que `updateElementStates` cache (`:253-256`) sont trois panneaux et
+    /// le bouton de graine.
     pub fn without_colony(biome: &'static str) -> Snapshot {
         Snapshot {
             sizes: DEFAULT_SIZES,

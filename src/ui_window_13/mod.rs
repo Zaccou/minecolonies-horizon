@@ -23,9 +23,11 @@
 //! | [`refusal`] | huit refus en trois especes, dont quatre sont des plantages |
 //!
 //! Les comptes, mesures : **4 sources → 3 fenetres + 1 moteur de page**, 3 XML,
-//! **17 panneaux** (5 + 2 + 10) dont 5 listes, **7 boutons** (2 + 1 + 2 fleches + 2
-//! localisateurs), 1 liste deroulante de 4 etats, 3 pages, **0 message serveur**, 8 refus,
-//! et 4 des 12 valeurs de `src/ui` employees (`Row`, `Icon`, `Text`, `Name`).
+//! **17 panneaux de valeur** (5 + 2 + 10, dont 5 listes), **7 boutons** (2 + 1 + 2
+//! fleches + 2 localisateurs), 1 liste deroulante de 4 etats — decrite par
+//! [`stats::Interval::ALL`] et non comme un panneau, puisque `WindowStatsModule.java:89`
+//! ne lie que `hidezero` —, 3 pages, **0 message serveur**, 8 refus, et 4 des 12 valeurs
+//! de `src/ui` employees (`Row`, `Icon`, `Text`, `Name`).
 //!
 //! # Les trois premisses du brief que le source contredit
 //!
@@ -99,7 +101,9 @@ pub enum By {
 pub enum Returns {
     /// Rien n'est rendu.
     Nothing,
-    /// La requete de la ligne cliquee (`WindowSelectRequest.java:136`).
+    /// La requete de l'indice clique, lue dans la **collecte fraiche** et pas dans la
+    /// ligne dessinee (`WindowSelectRequest.java:132-136`) : les deux listes peuvent
+    /// designer deux requetes, [`select_request::chosen`] porte ce desaccord.
     Request,
     /// **Rien**, explicitement : l'appelant s'en sert pour effacer la requete courante
     /// et n'afficher aucune recette (`WindowCrafting.java:212-221`).
@@ -146,8 +150,11 @@ impl Button {
         }
     }
 
-    /// Vrai quand le clic envoie un message au serveur — **faux partout ici** : les sept
-    /// boutons agissent dans la fenetre, aucun n'appelle `Network.sendToServer`.
+    /// Vrai quand le clic de **ce bouton** envoie un message au serveur — **faux
+    /// partout ici** : les sept boutons agissent dans la fenetre, aucun n'appelle
+    /// `Network.sendToServer` de lui-meme. La nuance compte : la classe mere en envoie
+    /// un pour **tout** clic enregistre (`AbstractWindowSkeleton.java:196`), quel que
+    /// soit le bouton ; c'est [`GENERIC_TRIGGERS`], pas un message de ces fenetres.
     pub fn sends_message(&self) -> bool {
         matches!(self.effect, Effect::Sends(_))
     }
@@ -158,7 +165,7 @@ impl Button {
 // exhaustive: trois portes dans ces trois fenetres
 pub enum Opened {
     /// Un bouton d'une autre fenetre, par **classe et ligne** : celui de l'atelier n'a
-    /// aucun id, c'est un `ImageButton` vanilla (`WindowCrafting.java:176-186`).
+    /// aucun id, c'est un `ImageButton` vanilla (`WindowCrafting.java:181-186`).
     Button { from: &'static str, at: u32 },
     /// Un onglet de la barre laterale d'un batiment, par cle de module
     /// (`AbstractBuildingWindow.java:67-83` appelle `view.getWindow()`).

@@ -25,7 +25,7 @@
 //! | `rust` | the port's type, `module::Type` from [`crate::network`]'s census, or `""` |
 //! | `file` | the `.java` file, see the path rule below |
 //! | `direction` | `getExecutionSide()` — `null` is `Bidirectional` |
-//! | `range` | `IRangeRestrictedPacket.getMaxRange()`: `Some(15)`, `Some(5)` for a building message, `None` |
+//! | `range` | `IRangeRestrictedPacket.getMaxRange()`: `Some(15)`, `Some(5)` for a building message, `None`. **Not the gate** — see below |
 //!
 //! **The path rule, one sentence.** A `file` that starts with `core/` is relative to
 //! `com/minecolonies/` — those are the six classes that live outside
@@ -39,15 +39,26 @@
 //! null (for both)" (`api/network/IMessage.java:27-36`). `AbstractColonyServerMessage`
 //! overrides it `final` returning `SERVER` (`:110-113`), and every server message
 //! inherits that through both bases; the client messages that override it return
-//! `CLIENT`; the ten that override nothing are `Bidirectional` here and were `null`
-//! there. The numbers are 86, 41 and 12, and a test states them.
+//! `CLIENT`; the **twelve** that override nothing are `Bidirectional` here and were
+//! `null` there. The numbers are 86, 41 and 12, and a test states them.
+//!
+//! **The `range` column is `getMaxRange()`, and Java never reads it.** That method is
+//! declared once more (`IRangeRestrictedPacket.java:28-31`) and answered `5` once
+//! (`AbstractBuildingServerMessage.java:71-74`), and neither has a caller in the tree:
+//! what Java enforces is `isInRange`, the interface's default method, which compares
+//! against `DEFAULT_RANGE` — **fifteen** — for every implementor, building messages
+//! included (`IRangeRestrictedPacket.java:13`, `:18-21`; nine call sites, listed on
+//! [`Entry::enforced_range`]). So the column is a fact about a class, not the gate: a
+//! building message is accepted from ten blocks away by Java, and a port that refused
+//! past five would drop messages Java serves. [`Entry::enforced_range`] is the gate.
 //!
 //! **Two messages are server-bound by what they do and `null` by what they say** —
 //! `FarmFieldPlotResizeMessage` and `ItemSettingMessage` implement `IMessage` directly
 //! (`server/colony/building/fields/FarmFieldPlotResizeMessage.java:22`,
-//! `server/ItemSettingMessage.java:13`). The table says `Bidirectional`, because that
-//! is what the Java says; the reader who needs the intent should see the file's own
-//! `server/` folder and the `RAPPORT.md` note, not a guess in a column.
+//! `server/ItemSettingMessage.java:13`). The table says `Bidirectional`, because that is
+//! what the Java says; the reader who needs the intent should see the file's own `server/`
+//! folder, not a guess in a column. The other five classes that override nothing are all
+//! under `client/`, and their `null` and their folder agree.
 
 use std::collections::BTreeMap;
 
@@ -104,6 +115,11 @@ pub struct Entry {
     /// travels to. `Bidirectional` is Java's `null`.
     pub direction: PayloadDirection,
     /// `IRangeRestrictedPacket.getMaxRange()` in blocks, when the message has one.
+    ///
+    /// **Announced, not enforced.** Java's comparison never reads this number — see
+    /// [`Entry::enforced_range`] and the module note. It is kept because it is what the
+    /// class says about itself, and because the `5` on the 38 building messages is a
+    /// fact worth being able to see.
     pub range: Option<i32>,
 }
 
@@ -125,6 +141,25 @@ impl Entry {
             PayloadDirection::ToServer => Some(LogicalSide::Server),
             PayloadDirection::Bidirectional => None,
         }
+    }
+
+    /// The range Java's gate applies, which is **not** [`Entry::range`].
+    ///
+    /// `range` is `getMaxRange()`, and no class in the tree calls it. The gate is
+    /// `isInRange`, one default method on the interface, and it compares the squared
+    /// distance against `DEFAULT_RANGE * DEFAULT_RANGE` — `15 * 15`
+    /// (`IRangeRestrictedPacket.java:13`, `:18-21`). Nothing overrides it: the nine
+    /// call sites are `AbstractBuildingServerMessage.java:81`, `CreateColonyMessage.java:110`,
+    /// `GetColonyInfoMessage.java:75`, `ReactivateBuildingMessage.java:84`,
+    /// `PickUpTownhallMessage.java:76`, `TeleportToColonyMessage.java:73`,
+    /// `OpenInventoryMessage.java:145` and `:161`, `FarmFieldPlotResizeMessage.java:63`,
+    /// and every one of them gets fifteen blocks. So a building message is accepted from
+    /// ten blocks away, and `Some(5)` as a gate would refuse messages Java serves.
+    ///
+    /// `None` stays `None`: a message that does not implement `IRangeRestrictedPacket`
+    /// is never distance-checked.
+    pub fn enforced_range(self) -> Option<i32> {
+        self.range.map(|_| crate::network::common::RANGE)
     }
 
     /// Whether a message with this row may travel **from** `origin`.
@@ -176,10 +211,11 @@ pub const SPLIT_PACKET: Entry = entry(
 
 /// Every message the channel knows, `id` ascending, in Java's registration order.
 ///
-/// Read a row's `direction` as "where it runs", its `range` as "how far from what it
-/// is about the sender must stand", and `rust` as "open this module to read the
-/// fields". The six rows with no `rust` are the ones Java registers and this port has
-/// not typed yet; [`Registry::ported`] refuses them by name instead of pretending.
+/// Read a row's `direction` as "where it runs", its `range` as "what the class
+/// announces about distance" — [`Entry::enforced_range`] is what is applied — and
+/// `rust` as "open this module to read the fields". The six rows with no `rust` are the
+/// ones Java registers and this port has not typed yet; [`Registry::ported`] refuses
+/// them by name instead of pretending.
 pub const ALL: &[Entry] = &[
     entry(0, "SplitPacketMessage", "debug::SplitPacket", "splitting/SplitPacketMessage.java", Both, None),
     entry(1, "ColonyViewMessage", "views::ColonyView", "client/colony/ColonyViewMessage.java", Client, None),
@@ -489,6 +525,9 @@ mod tests {
 
     #[test]
     fn the_ranges_are_38_buildings_7_places_and_94_none() {
+        // These are `getMaxRange()` values — what each class announces. The gate Java
+        // runs is fifteen for all of them (`IRangeRestrictedPacket.java:18-21`), see
+        // `the_gate_is_fifteen_for_every_ranged_row_and_the_announcement_is_not`.
         let five = ALL.iter().filter(|entry| entry.range == Some(5)).count();
         let fifteen = ALL.iter().filter(|entry| entry.range == Some(15)).count();
         let none = ALL.iter().filter(|entry| entry.range.is_none()).count();
@@ -500,10 +539,40 @@ mod tests {
 
     #[test]
     fn the_two_ranges_are_the_java_constants() {
-        assert_eq!(crate::network::common::RANGE, 15, "IRangeRestrictedPacket.java:11");
+        assert_eq!(crate::network::common::RANGE, 15, "IRangeRestrictedPacket.java:13");
         assert_eq!(
             crate::network::common::BUILDING_RANGE, 5,
-            "AbstractBuildingServerMessage.java:70-74"
+            "AbstractBuildingServerMessage.java:71-74"
+        );
+    }
+
+    /// `getMaxRange()` is what the rows carry; `DEFAULT_RANGE` is what is applied.
+    /// `IRangeRestrictedPacket.java:18-21` compares against `DEFAULT_RANGE` (`:13`), and
+    /// nothing in the tree overrides that method — so the 38 building rows announce 5 and
+    /// are gated at 15, and the 7 explicit implementors announce and are gated at 15.
+    #[test]
+    fn the_gate_is_fifteen_for_every_ranged_row_and_the_announcement_is_not() {
+        let registry = Registry::new();
+        let mut announced_five = 0;
+        let mut gated = 0;
+        for entry in ALL {
+            match entry.enforced_range() {
+                None => assert_eq!(entry.range, None, "{} is not range restricted", entry.java),
+                Some(range) => {
+                    assert_eq!(range, crate::network::common::RANGE, "{} is gated at 15", entry.java);
+                    gated += 1;
+                    if entry.range == Some(crate::network::common::BUILDING_RANGE) {
+                        announced_five += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(gated, 45, "38 building messages plus the 7 explicit implementors");
+        assert_eq!(announced_five, 38, "every AbstractBuildingServerMessage says 5");
+        assert_eq!(
+            registry.get(MessageId::of(20)).expect("BuildRequestMessage").enforced_range(),
+            Some(15),
+            "a building message Java accepts from ten blocks away"
         );
     }
 
@@ -597,7 +666,7 @@ mod tests {
     #[test]
     fn the_permissions_file_carries_nine_rows_and_only_one_is_a_view() {
         let rows: Vec<_> = ALL.iter().filter(|entry| entry.file == "PermissionsMessage.java").collect();
-        assert_eq!(rows.len(), 9, "PermissionsMessage.java:35-723 holds nine classes");
+        assert_eq!(rows.len(), 9, "PermissionsMessage.java:35-724 holds nine classes");
         assert_eq!(rows[0].java, "PermissionsMessage.View");
         assert_eq!(rows[0].rust, "permissions::PermissionsView");
         assert_eq!(rows[0].direction, PayloadDirection::ToClient);

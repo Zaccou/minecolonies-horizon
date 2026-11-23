@@ -112,14 +112,22 @@ impl Furnace {
         }
     }
 
-    /// Le stack d'un slot, quel qu'il soit.
+    /// Le stack d'un slot, quel qu'il soit — `None` quand le slot est **vide**.
+    ///
+    /// `getItem(slot)` rend un `ItemStack` qui peut être vide sans être absent, et
+    /// `ItemStackUtils.isEmpty` (`ItemStackUtils.java:245-248`) répond sur
+    /// `stack.isEmpty()`, vrai dès que `count <= 0`. Un stack de quantité nulle est donc
+    /// un slot vide ici : sans cette règle, `isEmpty(getItem(RESULT_SLOT))` de Java
+    /// (`:235`, `:516-519`, `:559`) et [`Furnace::is_empty`] ne répondraient pas la même
+    /// chose sur les mêmes faits.
     pub fn slot(&self, slot: usize) -> Option<&FurnaceStack> {
-        match slot {
+        let stack = match slot {
             SMELTABLE_SLOT => self.smeltable.as_ref(),
             FUEL_SLOT => self.fuel.as_ref(),
             RESULT_SLOT => self.result.as_ref(),
             _ => None,
-        }
+        };
+        stack.filter(|stack| stack.count > 0)
     }
 
     /// `ItemStackUtils.isEmpty(getItem(slot))` — un slot hors bornes est vide, pas une
@@ -178,11 +186,38 @@ pub struct SmelterFacts {
     /// produit, à comparer avec ce qui sort du four.
     pub output: Option<NeedKey>,
     /// `InventoryUtils.hasItemInItemHandler(worker.getInventoryCitizen(),
-    /// isCorrectFuel(possibleFuels))`.
+    /// isCorrectFuel(possibleFuels))`, **avec la liste active** — celle de
+    /// `getActivePossibleFuels` (`:105`, `:180`), donc la liste déclarée moins la sortie
+    /// et l'entrée de la recette courante. C'est la lecture de `:107` et de `:181`.
+    ///
+    /// Ce n'est **pas** la liste que `:477` interroge : celle-là est brute, voir
+    /// [`SmelterFacts::raw_fuel_in_inventory`].
     pub fuel_in_inventory: bool,
-    /// `InventoryUtils.hasBuildingEnoughElseCount(building, isCorrectFuel(...), 1)` :
-    /// combien la hutte en tient.
+    /// La valeur rendue par
+    /// `InventoryUtils.hasBuildingEnoughElseCount(building, isCorrectFuel(...), 1)` — et
+    /// **pas** le total de la hutte : cette fonction ne lit que les **racks** de la hutte
+    /// (`TileEntityRack`, `InventoryUtils.java:782-805`) et s'arrête dès que le cumul
+    /// atteint son troisième argument pour rendre ce cumul. Avec `1`, elle rend donc le
+    /// compte du premier rack qui suffit, ce qui explique les trois comparaisons de Java
+    /// sur la même valeur : `< 1` (`:108`), `>= 1` (`:183`) et `> 1` (`:477`) — la
+    /// dernière n'est pas une coquille, elle demande qu'un seul rack en porte déjà plus
+    /// d'un.
+    ///
+    /// Comme [`SmelterFacts::fuel_in_inventory`], ce fait est calculé avec la **liste
+    /// active** (`:108`, `:183`).
     pub fuel_in_building: u32,
+    /// Le même `hasItemInItemHandler`, mais avec la liste **brute**
+    /// (`getAllowedFuel()`, `:455`) : c'est celle que `:477` interroge, alors que
+    /// `:181` interroge l'active. Les deux listes ne coïncident pas dès que le joueur a
+    /// déclaré comme carburant l'entrée ou la sortie de la recette courante — Java
+    /// retire ces deux-là de l'active (`:715-719`) et les garde dans la brute.
+    ///
+    /// Les deux faits ont donc deux domiciles : celui-ci pour `:477`, les deux
+    /// précédents pour `:107-108` et `:181-183`.
+    pub raw_fuel_in_inventory: bool,
+    /// La même valeur de `hasBuildingEnoughElseCount(..., 1)`, calculée avec la liste
+    /// **brute** (`getAllowedFuel()`, `:455`) : la seconde moitié du `||` de `:477`.
+    pub raw_fuel_in_building: u32,
     /// `building.hasWorkerOpenRequestsOfType(citizenId, TypeToken.of(StackList.class))`
     /// (`:109`) : une requête de carburant est déjà en vol, on n'en crée pas une
     /// seconde.
@@ -222,7 +257,7 @@ pub struct SmelterFacts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 // exhaustive: the three trades of this slice
 pub enum Trade {
-    /// `EntityAIWorkFletcher` (`core/entity/ai/workers/crafting/EntityAIWorkFletcher.java:11`).
+    /// `EntityAIWorkFletcher` (`core/entity/ai/workers/crafting/EntityAIWorkFletcher.java:10`).
     Fletcher,
     /// `EntityAIWorkGlassblower` (`.../EntityAIWorkGlassblower.java:11`).
     Glassblower,
@@ -256,9 +291,9 @@ impl Trade {
     /// La ligne du `@Override` qui nomme cette hutte.
     pub fn expected_building_java(self) -> &'static str {
         match self {
-            Trade::Fletcher => "EntityAIWorkFletcher.java:21-25",
-            Trade::Glassblower => "EntityAIWorkGlassblower.java:24-28",
-            Trade::Mechanic => "EntityAIWorkMechanic.java:24-28",
+            Trade::Fletcher => "EntityAIWorkFletcher.java:22-26",
+            Trade::Glassblower => "EntityAIWorkGlassblower.java:23-27",
+            Trade::Mechanic => "EntityAIWorkMechanic.java:23-27",
         }
     }
 
@@ -299,8 +334,8 @@ impl Trade {
     /// La ligne qui pose cette compétence.
     pub fn craft_speed_java(self) -> &'static str {
         match self {
-            Trade::Fletcher => "BuildingModules.java:306",
-            Trade::Glassblower => "BuildingModules.java:320",
+            Trade::Fletcher => "BuildingModules.java:308",
+            Trade::Glassblower => "BuildingModules.java:322",
             Trade::Mechanic => "BuildingModules.java:333",
         }
     }
@@ -311,9 +346,11 @@ impl Trade {
     /// (`AbstractEntityAICrafting.java:612-616`).
     pub fn recipe_improvement_skill(self) -> Skill {
         match self {
-            Trade::Fletcher => Skill::Dexterity,    // `BuildingModules.java:307`
-            Trade::Glassblower => Skill::Creativity, // `BuildingModules.java:321`
-            Trade::Mechanic => Skill::Agility,       // `BuildingModules.java:334`
+            Trade::Fletcher => Skill::Dexterity, // `BuildingModules.java:309`
+            Trade::Glassblower => Skill::Creativity, // `BuildingModules.java:323`
+            // Le constructeur à cinq arguments pose l'amélioration à la secondaire
+            // (`CraftingWorkerBuildingModule.java:42`) : une seule ligne, `:333`.
+            Trade::Mechanic => Skill::Agility, // `BuildingModules.java:333`
         }
     }
 
@@ -421,20 +458,24 @@ impl Default for Skills {
 ///
 /// Référence Java : `furnacePos` (`AbstractEntityAIRequestSmelter.java:61`), `delay` et
 /// `hasDelayed` (`AbstractEntityAIBasic.java:121`, `:126`) et
-/// `job.getSecondaryOutputs()` vu comme un simple drapeau « il y en a »
-/// (`AbstractEntityAIRequestSmelter.java:271`, `:314`, lu par
-/// `AbstractEntityAICrafting.afterDump` `:691`).
+/// `job.getSecondaryOutputs()` réduit à sa quantité totale, faute de la clé par item
+/// (`AbstractEntityAIRequestSmelter.java:271`, `:314`, relu par
+/// `AbstractEntityAICrafting.afterDump` `:697-718`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Memory {
     /// `delay` (`AbstractEntityAIBasic.java:121`) : les ticks restants avant la
-    /// prochaine action. Écrit par `setDelay` (`:446`, `:489`).
+    /// prochaine action. Écrit par `setDelay`, qui ne pose que ce champ
+    /// (`AbstractEntityAIBasic.java:397-400`), depuis
+    /// `AbstractEntityAIRequestSmelter.java:446` et `:489`.
     pub delay: i32,
     /// `hasDelayed` (`:126`).
     pub has_delayed: bool,
     /// `furnacePos` (`:61`) : le four choisi par un scan au tick précédent, que
     /// l'action du tick suivant consomme. `None` = aucun four en cours.
     pub furnace_pos: Option<Pos>,
-    /// Combien de stacks la tâche a mis en sortie secondaire (`:271-272`, `:314`).
+    /// Combien d'**items** la tâche a mis en sortie secondaire : Java ajoute
+    /// `stack.getCount()` à une entrée de `getSecondaryOutputs()`, pas un stack
+    /// (`:271-272`, `:314`).
     pub secondary_outputs: u32,
 }
 
@@ -562,6 +603,23 @@ mod tests {
         let furnace = Furnace::empty(Pos::new(0, 64, 0));
         assert!(furnace.is_empty(7));
         assert_eq!(furnace.count(7), 0);
+    }
+
+    #[test]
+    fn a_stack_of_zero_items_is_an_empty_slot() {
+        // `ItemStackUtils.java:245-248` — `isEmpty(stack)` répond sur `stack.isEmpty()`,
+        // qui est vrai dès que `count <= 0` : un `ItemStack` vide n'est pas un slot
+        // absent, et `Furnace::slot` doit répondre comme lui.
+        let mut furnace = Furnace::empty(Pos::new(0, 64, 0));
+        furnace.smeltable = Some(FurnaceStack::new(NeedKey::plain("minecraft:sand"), 0));
+        assert!(furnace.is_empty(SMELTABLE_SLOT), "zero items is empty");
+        assert_eq!(furnace.count(SMELTABLE_SLOT), 0);
+        assert!(!furnace.is_burning(), "an unlit furnace anyway");
+        furnace.fuel = Some(FurnaceStack::new(NeedKey::plain("minecraft:coal"), 0));
+        assert!(
+            !furnace.has_fuel_and_no_smeltable(),
+            "`:745-746` — `!isEmpty(FUEL_SLOT)` is false"
+        );
     }
 
     #[test]

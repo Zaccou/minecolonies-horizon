@@ -8,7 +8,7 @@
 //! [`Capacity::at`].
 //!
 //! **Level 0 is a real level and it holds nothing.** A hut placed and not built
-//! is level 0 (`core/colony/buildings/AbstractSchematicProvider.java:64`), and
+//! is level 0 (`core/colony/buildings/AbstractSchematicProvider.java:52`), and
 //! every formula below answers 0 there except [`Capacity::Flat`] — Java's
 //! `(b) -> 1` lambda really does answer 1 for an unbuilt hut, and the rule that
 //! stops a worker arriving then is elsewhere (`canAssignCitizens`,
@@ -22,7 +22,8 @@
 //! | `3 * level` | the tavern's visitors | `modules/TavernBuildingModule.java:162` |
 //! | `4` once built | the tavern's beds | `TavernLivingBuildingModule.java:15-18` |
 //! | `5 * level * (1 + minimumstockmultiplier)` | minimum stock | `modules/MinimumStockModule.java:56-61` |
-//! | `5 * level` | the restaurant menu | `modules/RestaurantMenuModule.java:45`, `:98` |
+//! | `5 * level` | the restaurant menu **add limit** | `modules/RestaurantMenuModule.java:45`, `:98` |
+//! | `level`, `1` | the stock kept of **each dish** (not a capacity) | `modules/RestaurantMenuModule.java:212-215` |
 //! | `2^level * (1 + recipesmultiplier)` | every crafter's recipe list | `modules/AbstractCraftingBuildingModule.java:171-179` |
 //! | `5 ×` the recipe count, for every crafter but the two simple ones | builder, miner | `:87`, `:1001-1004`, `SimpleCraftingModule.java:46-49` |
 //! | `ceil(level / 2)`, `+1` with `plantationlarge` | the plantation's fields | `workerbuildings/BuildingPlantation.java:246-252` |
@@ -90,6 +91,8 @@ pub enum Capacity {
     /// (`MinimumStockModule.java:56-61`).
     StockPerLevel,
     /// Five per level, **not** scaled by any research (`RestaurantMenuModule.java:98`).
+    /// This is the **add limit** of `addMenuItem`, not the stock the module keeps:
+    /// see [`expected_stock`].
     MenuPerLevel,
     /// `2^level`, scaled by the `recipesmultiplier` research
     /// (`AbstractCraftingBuildingModule.java:178`).
@@ -153,7 +156,7 @@ impl Capacity {
             Capacity::ManyRecipes => scaled(5 * 2i32.saturating_pow(level as u32), strength),
             // `(int) Math.ceil(level / 2D)`, `+1` when the effect is above 0 —
             // BuildingPlantation.java:248-251. `level` is already `max(0)`
-            // (`AbstractSchematicProvider.java:64` has no negative level), so the
+            // (`AbstractSchematicProvider.java:52` has no negative level), so the
             // integer form of a ceiling is `(level + 1) / 2`; `div_ceil` is still
             // unstable for signed integers and the CI refuses it.
             Capacity::HalfLevel => {
@@ -216,8 +219,13 @@ pub const CAPACITIES: &[(ModuleKey, Capacity)] = &[
     (ModuleKey::MinStockPostbox, Capacity::StockPerLevel),
     // RestaurantMenuModule.java:45, :98 — 5 per level, not research-scaled
     (ModuleKey::RestaurantMenu, Capacity::MenuPerLevel),
-    // BuildingModules.java:88-89 — `new RestaurantMenuModule(false, building -> 1)`
-    (ModuleKey::NetherMinerMenu, Capacity::Flat(1)),
+    // :98 again, and there is no override for the nether's menu: `addMenuItem`
+    // tests `menu.size() >= level * STOCK_PER_LEVEL` on the one class, whether the
+    // producer was built with `canCook = true` or `false`
+    // (`BuildingModules.java:85-89`). The `building -> 1` of `:88-89` is
+    // `expectedStock`, the stock kept **of each dish** — `expected_stock` below —
+    // and not the number of dishes the menu may hold.
+    (ModuleKey::NetherMinerMenu, Capacity::MenuPerLevel),
     // LivingBuildingModule.java:103-106
     (ModuleKey::Living, Capacity::PerLevel),
     // HomeBuildingModule.java:19-22 — `Math.max(prev, building.getBuildingLevel())`
@@ -255,6 +263,31 @@ pub fn capacity(key: ModuleKey) -> Capacity {
         .find(|(held, _)| *held == key)
         .map(|(_, capacity)| *capacity)
         .unwrap_or(Capacity::Uncounted)
+}
+
+/// The stock a menu keeps of **each dish**, which is a second, smaller number the
+/// same module reads: `getExpectedStock()` returns
+/// `expectedStock.apply(building)` (`modules/RestaurantMenuModule.java:212-215`),
+/// and the two producers pass different lambdas —
+/// `ICommonBuilding::getBuildingLevel` for the cook (`BuildingModules.java:85-86`)
+/// and `building -> 1` for the nether worker's menu (`:88-89`).
+///
+/// It is not a capacity: `RoomFor`/`seats` answer "how many entries", this answers
+/// "how many of each entry", which `alterItemsToBeKept` multiplies by the stack
+/// size (`:222`, `:226`).
+pub const EXPECTED_STOCK: &[(ModuleKey, Capacity)] = &[
+    // BuildingModules.java:86 — `ICommonBuilding::getBuildingLevel`
+    (ModuleKey::RestaurantMenu, Capacity::PerLevel),
+    // BuildingModules.java:89 — `building -> 1`
+    (ModuleKey::NetherMinerMenu, Capacity::Flat(1)),
+];
+
+/// The per-dish stock of a menu key, or `None` for a key that is not a menu.
+pub fn expected_stock(key: ModuleKey) -> Option<Capacity> {
+    EXPECTED_STOCK
+        .iter()
+        .find(|(menu, _)| *menu == key)
+        .map(|(_, capacity)| *capacity)
 }
 
 /// The count of a module **on a hut**: the worker table first, then the table
@@ -483,6 +516,42 @@ mod tests {
         assert!(Capacity::StockPerLevel.effect().is_some());
         assert_eq!(Capacity::MenuPerLevel.effect(), None);
         assert_eq!(Capacity::StockPerLevel.at(3), Capacity::MenuPerLevel.at(3));
+    }
+
+    #[test]
+    fn both_menus_take_five_dishes_a_level_and_keep_one_level_of_each_dish() {
+        // One class, one `addMenuItem`: the nether worker's menu takes `5 * level`
+        // dishes exactly like the cook's (`RestaurantMenuModule.java:98-101`), and
+        // the `building -> 1` of `BuildingModules.java:89` is `expectedStock`, the
+        // stock kept of each dish, not the number of dishes.
+        assert_eq!(
+            capacity_on(Kind::Cook, ModuleKey::RestaurantMenu),
+            Capacity::MenuPerLevel
+        );
+        assert_eq!(
+            capacity_on(Kind::NetherWorker, ModuleKey::NetherMinerMenu),
+            Capacity::MenuPerLevel
+        );
+        assert_eq!(Capacity::MenuPerLevel.at(3), 15, "three levels, five dishes each");
+        // The second number, from `getExpectedStock` (`:212-215`), whose two
+        // lambdas disagree: level for the cook, a flat 1 for the nether's menu.
+        assert_eq!(
+            expected_stock(ModuleKey::RestaurantMenu),
+            Some(Capacity::PerLevel)
+        );
+        assert_eq!(
+            expected_stock(ModuleKey::NetherMinerMenu),
+            Some(Capacity::Flat(1))
+        );
+        assert_eq!(
+            expected_stock(ModuleKey::RestaurantMenu).map(|stock| stock.at(4)),
+            Some(4)
+        );
+        assert_eq!(
+            expected_stock(ModuleKey::NetherMinerMenu).map(|stock| stock.at(4)),
+            Some(1)
+        );
+        assert_eq!(expected_stock(ModuleKey::MinStock), None, "a stock list is not a menu");
     }
 
     #[test]

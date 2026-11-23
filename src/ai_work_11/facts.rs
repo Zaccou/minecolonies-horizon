@@ -235,8 +235,10 @@ pub struct CookFacts {
     pub furnace: SmelterFacts,
     /// `building.getBuildingLevel()` (`:143`, `:231`, `:350`, `:436`).
     pub building_level: u32,
-    /// `menuModule.getMenu().isEmpty()` (`:153`) : sans menu, il n'y a rien à cuisiner
-    /// ni à servir, et la requête de nourriture ne peut pas être formulée.
+    /// `menuModule.getMenu().isEmpty()` (`:153`) : la seule chose qui décide du message
+    /// `FURNACE_USER_NO_FOOD` (`cook::Start::complain_no_food`). La requête de
+    /// nourriture, elle, part même avec un menu rempli (`AbstractEntityAIUsesFurnace.java:
+    /// 237-240`) — les deux ne se confondent pas.
     pub menu_empty: bool,
     /// Un plat du menu est un `IMinecoloniesFoodItem` (`:352-360`), testé seulement au
     /// niveau 3 et plus.
@@ -363,6 +365,11 @@ impl CookMemory {
     /// `citizenToServe.peek()` (`:172`, `:179`).
     pub fn first_citizen(&self) -> Option<u32> {
         self.citizens_to_serve.first().copied()
+    }
+
+    /// `playerToServe.peek()` (`:263`, `:270`).
+    pub fn first_player(&self) -> Option<u32> {
+        self.players_to_serve.first().copied()
     }
 
     /// `citizenToServe.clear()` (`:225`).

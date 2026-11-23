@@ -19,9 +19,9 @@
 use crate::ai::Pos;
 use crate::ai_build::crafter::{CraftFacts, CraftState};
 
-use super::facts::{BakerFacts, Furnace, FUEL_SLOT, RESULT_SLOT, SMELTABLE_SLOT};
-use super::state::{craft_state, Scene, WorkRefusal, WorkState};
-use super::{STANDARD_DELAY, STACKSIZE, TICKS_SECOND};
+use super::facts::{BakerFacts, FUEL_SLOT, Furnace, RESULT_SLOT, SMELTABLE_SLOT};
+use super::state::{Scene, WorkRefusal, WorkState, craft_state, reset_values};
+use super::{STACKSIZE, STANDARD_DELAY, TICKS_SECOND};
 
 /// `accelerateFurnaces`'s formula (`:122`) : `(second métier / 10) * 2` ticks de four
 /// offerts par seconde.
@@ -31,7 +31,10 @@ pub fn acceleration_ticks(secondary_skill: u8) -> u32 {
 
 /// `countOfBurningFurnaces` (`:648-665`).
 pub fn count_of_burning(facts: &BakerFacts) -> usize {
-    facts.loaded().filter(|furnace| furnace.is_burning()).count()
+    facts
+        .loaded()
+        .filter(|furnace| furnace.is_burning())
+        .count()
 }
 
 /// `getMaxUsableFurnaces` (`:673-692`) : `min(niveau / 10 + 1, fours qui ont du
@@ -55,8 +58,7 @@ pub fn furnace_to_retrieve_output_from(facts: &BakerFacts) -> Option<Pos> {
     facts
         .loaded()
         .find(|furnace| {
-            (!furnace.lit || furnace.is_empty(SMELTABLE_SLOT))
-                && furnace.count_at(RESULT_SLOT) > 0
+            (!furnace.lit || furnace.is_empty(SMELTABLE_SLOT)) && furnace.count_at(RESULT_SLOT) > 0
         })
         .map(|furnace| furnace.at)
 }
@@ -85,28 +87,41 @@ pub fn empty_furnace_with_fuel(facts: &BakerFacts) -> Option<Pos> {
 
 /// `getFurnaceToRetrieveUnrelatedInputFrom` (`:581-606`) : un four qui tient autre
 /// chose que l'entrée de la recette courante.
-pub fn furnace_with_unrelated_input(facts: &BakerFacts) -> Option<Pos> {
-    facts
-        .loaded()
-        .find(|furnace| {
-            !furnace.is_empty(SMELTABLE_SLOT)
-                && furnace.key_at(SMELTABLE_SLOT) != Some(&facts.input)
-        })
-        .map(|furnace| furnace.at)
+///
+/// Deux détails que Java impose et qu'on ne peut pas lire de travers :
+/// - `currentRecipeStorage == null` rend **toute** matière première un reste
+///   (`:589-590`) : d'où `recipe_loaded` ;
+/// - un four déchargé (donc un block entity nul) est retiré de la hutte et la recherche
+///   **s'arrête** là (`:595-599`, `return null`), elle ne saute pas au suivant.
+pub fn furnace_with_unrelated_input(facts: &BakerFacts, recipe_loaded: bool) -> Option<Pos> {
+    for furnace in &facts.furnaces {
+        if !furnace.loaded {
+            return None; // `:595-599`
+        }
+        if !furnace.is_empty(SMELTABLE_SLOT)
+            && (!recipe_loaded || furnace.key_at(SMELTABLE_SLOT) != Some(&facts.input))
+        {
+            return Some(furnace.at); // `:588-592`
+        }
+    }
+    None
 }
 
-/// `getActivePossibleFuels` (`:710-731`) : les carburants autorisés, **moins** la
-/// sortie et l'entrée de la recette courante (« pour éviter toute interférence »,
-/// `:705`). La liste vide est [`WorkRefusal::NoAllowedFuel`].
+/// `getActivePossibleFuels` (`:710-731`) : le compte des carburants autorisés, **moins**
+/// la sortie et l'entrée de la recette courante (« pour éviter toute interférence »,
+/// `:705`).
+///
+/// C'est [`BakerFacts::active_fuels`], et **pas** `allowed_fuels` : la liste brute ne
+/// filtrée est celle de `:456` (voir [`execute`]). Prendre la brute ici ferait croire
+/// alimenté un four qui cuit du charbon avec du charbon pour carburant.
+/// La liste vide est [`WorkRefusal::NoAllowedFuel`].
 pub fn active_possible_fuels(facts: &BakerFacts) -> u32 {
-    // Les deux `removeIf` de `:723-728` retirent des stacks, pas un compte : un fait
-    // qui dit combien de carburants restent est donc la seule réponse honnête ici.
-    facts.allowed_fuels as u32 // `:710-720`
+    facts.active_fuels as u32 // `:710-731`
 }
 
 /// Ce que `checkForLeftOvers` (`:89-98`) demande : la condition de l'événement.
-pub fn left_overs(facts: &BakerFacts) -> Option<Pos> {
-    furnace_with_unrelated_input(facts) // `:91-95`
+pub fn left_overs(facts: &BakerFacts, recipe_loaded: bool) -> Option<Pos> {
+    furnace_with_unrelated_input(facts, recipe_loaded) // `:91-95`
 }
 
 /// Ce que `checkFurnaceFuel` (`:103-115`) décide.
@@ -124,7 +139,7 @@ pub enum FuelCheck {
 
 /// `checkFurnaceFuel` (`:103-115`).
 pub fn check_furnace_fuel(facts: &BakerFacts) -> FuelCheck {
-    if facts.allowed_fuels == 0 {
+    if active_possible_fuels(facts) == 0 {
         // `getActivePossibleFuels` plaint le joueur (`:712-720`) : rien à demander.
         return FuelCheck::Nothing;
     }
@@ -148,7 +163,8 @@ pub enum Stoke {
     NoFurnace,
     /// Pas encore au four (`:196-199`).
     Walking,
-    /// Le stack est allé dans le slot 1 (`:201-220`).
+    /// Le stack est allé dans le slot 1 (`:201-220`), `STACKSIZE` (64) items au plus
+    /// (`:211`).
     Stoked,
 }
 
@@ -215,6 +231,14 @@ pub fn retrieve_product(
     let Some(furnace) = facts.furnace_at(at) else {
         return Product::FurnaceGone; // `:234-239`
     };
+    // `:234-239` relit `world.getBlockEntity(furnacePos)` : un chunk déchargé rend un
+    // block entity nul, donc `!(entity instanceof FurnaceBlockEntity)` est vrai, et
+    // Java remet `furnacePos = null` puis rend `START_WORKING`. Sans ce test, le port
+    // lisait les slots **périmés** d'un four qu'il ne peut pas voir et pouvait livrer
+    // une sortie fantôme.
+    if !furnace.loaded {
+        return Product::FurnaceGone;
+    }
     if furnace.is_empty(RESULT_SLOT) {
         return Product::FurnaceGone; // `:235-238`
     }
@@ -261,17 +285,29 @@ pub enum Unrelated {
 }
 
 /// `retrieveUnrelatedProductFromFurnace` (`:285-325`).
-pub fn retrieve_unrelated(facts: &BakerFacts, memory: &super::state::WorkMemory) -> Unrelated {
+pub fn retrieve_unrelated(
+    facts: &BakerFacts,
+    memory: &super::state::WorkMemory,
+    recipe_loaded: bool,
+) -> Unrelated {
     let Some(at) = memory.furnace_pos else {
         return Unrelated::NoWork; // `:287-290`
     };
     let Some(furnace) = facts.furnace_at(at) else {
         return Unrelated::NoLeftOver; // `:292-297`
     };
+    // `:292-297` relit `world.getBlockEntity(furnacePos)` : nulle part un block entity
+    // nul n'est un `FurnaceBlockEntity`, donc Java remet `furnacePos = null` et rend
+    // `START_WORKING`. Même règle que dans `retrieve_product`.
+    if !furnace.loaded {
+        return Unrelated::NoLeftOver;
+    }
     if furnace.is_empty(SMELTABLE_SLOT) {
         return Unrelated::NoLeftOver; // `:294-297`
     }
-    if furnace.key_at(SMELTABLE_SLOT) == Some(&facts.input) {
+    // `:295-296` : la comparaison n'a lieu que si une recette est chargée. Sans
+    // recette (`currentRecipeStorage == null`), toute matière première est un reste.
+    if recipe_loaded && furnace.key_at(SMELTABLE_SLOT) == Some(&facts.input) {
         return Unrelated::NoLeftOver; // `:298-302`
     }
     if !facts.at_work_pos {
@@ -331,11 +367,7 @@ pub fn fill_up(base: &CraftFacts, facts: &BakerFacts, memory: &super::state::Wor
         .first()
         .map(|input| input.in_inventory)
         .unwrap_or(0); // `:341-342`
-    let smeltable_in_furnaces = base
-        .inputs
-        .first()
-        .map(|input| input.extended)
-        .unwrap_or(0); // `:344`
+    let smeltable_in_furnaces = base.inputs.first().map(|input| input.extended).unwrap_or(0); // `:344`
     let result_in_furnaces = base.in_progress_output; // `:345`
     let pending = i64::from(max) - i64::from(base.craft_counter); // `:348`, `:372`
     if pending - i64::from(smeltable_in_furnaces) - i64::from(result_in_furnaces) <= 0 {
@@ -359,10 +391,21 @@ pub fn fill_up(base: &CraftFacts, facts: &BakerFacts, memory: &super::state::Wor
     if left <= 0 {
         return Fill::Pending; // `:372-376`
     }
-    let available = u32::try_from(left).unwrap_or(u32::MAX).min(smeltable_in_inventory); // `:378`
+    let available = u32::try_from(left)
+        .unwrap_or(u32::MAX)
+        .min(smeltable_in_inventory); // `:378`
+    // `:380-382` : Java relit le block entity ; s'il n'est plus un four, le
+    // `if (entity instanceof FurnaceBlockEntity)` tombe et la méthode rend `CRAFT`
+    // (`:423`) — pas `START_WORKING`.
     let Some(furnace) = facts.furnace_at(at) else {
-        return Fill::Pending; // `:380-382`
+        return Fill::NoTransfer; // `:380-382`, `:423`
     };
+    // `:380-382` : `world.getBlockEntity(furnacePos)` sur un chunk déchargé rend nul,
+    // `entity instanceof FurnaceBlockEntity` tombe, et la méthode rend `CRAFT` (`:423`)
+    // — le même `CRAFT` que le four disparu, pas `START_WORKING`.
+    if !furnace.loaded {
+        return Fill::NoTransfer;
+    }
     if !furnace.has_fuel_and_no_smeltable() {
         return Fill::NoTransfer; // `:389`
     }
@@ -440,16 +483,24 @@ pub fn execute(base: &CraftFacts, facts: &BakerFacts) -> Execute {
     if !facts.furnaces_loaded {
         return Execute::NotLoaded; // `:455-458`
     }
-    if active_possible_fuels(facts) == 0 {
+    // `:455-463` : `final List<ItemStack> possibleFuels = getAllowedFuel();` — la liste
+    // **brute**, pas l'active. Le joueur qui a déclaré comme carburant l'ingrédient de
+    // sa recette courante garde donc un four qui cuît : `getActivePossibleFuels` serait
+    // vide (les deux `removeIf` de `:717-719`), `getAllowedFuel` ne l'est pas, et Java
+    // ne plaint pas.
+    if facts.allowed_fuels == 0 {
         return Execute::NoFuel; // `:462-470`
     }
     if let Some(at) = furnace_to_retrieve_output_from(facts) {
         return Execute::Retrieve { at }; // `:472-476`
     }
-    if let Some(at) = furnace_with_unrelated_input(facts) {
+    if let Some(at) = furnace_with_unrelated_input(facts, base.has_recipe) {
         return Execute::ClearOut { at }; // `:478-482`
     }
-    if facts.fuel_in_hut > 1 || facts.fuel_in_inventory {
+    // `:471` relit la même liste **brute** (`possibleFuels` de `:455`) : c'est
+    // `raw_fuel_in_hut` / `raw_fuel_in_inventory`, pas les deux faits actifs que
+    // `checkFurnaceFuel` et `addFuelToFurnace` lisent.
+    if facts.raw_fuel_in_hut > 1 || facts.raw_fuel_in_inventory {
         if let Some(at) = furnace_without_fuel(facts) {
             return Execute::Stoke { at }; // `:484-491`
         }
@@ -467,9 +518,7 @@ pub fn execute(base: &CraftFacts, facts: &BakerFacts) -> Execute {
 /// Applique [`execute`] : c'est ici que les positions entrent dans la mémoire et que
 /// les refus sont nommés.
 pub fn execute_crafting_action(scene: &mut Scene) -> Option<WorkState> {
-    let answer = scene
-        .baker()
-        .map(|facts| execute(&scene.base, facts));
+    let answer = scene.baker().map(|facts| execute(&scene.base, facts));
     let Some(answer) = answer else {
         scene.refuse(WorkRefusal::NoFactsForTrade);
         return None;
@@ -481,9 +530,7 @@ pub fn execute_crafting_action(scene: &mut Scene) -> Option<WorkState> {
             if let Some(refusal) = decision.refusal {
                 scene.refuse(refusal);
             }
-            decision
-                .next
-                .or(Some(craft_state(CraftState::Craft)))
+            decision.next.or(Some(craft_state(CraftState::Craft)))
         }
         Execute::NoRecipe => Some(craft_state(CraftState::StartWorking)), // `:431`
         Execute::NoFurnace => {
@@ -582,7 +629,7 @@ pub fn register(machine: &mut crate::ai::Machine<WorkState, Scene>) {
         "AbstractEntityAIRequestSmelter.java:75",
         TICKS_SECOND * 10,
         |scene: &Scene, _: WorkState| match scene.baker() {
-            Some(facts) => left_overs(facts).is_some(),
+            Some(facts) => left_overs(facts, scene.base.has_recipe).is_some(),
             None => false,
         },
         crate::ai::Action::Run(left_overs_action),
@@ -591,7 +638,11 @@ pub fn register(machine: &mut crate::ai::Machine<WorkState, Scene>) {
 
 /// `:75` — `checkForLeftOvers`.
 fn left_overs_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
-    let Some(at) = scene.baker().and_then(left_overs) else {
+    let recipe_loaded = scene.base.has_recipe;
+    let Some(at) = scene
+        .baker()
+        .and_then(|facts| left_overs(facts, recipe_loaded))
+    else {
         return Some(state);
     };
     scene.memory.furnace_pos = Some(at); // `:94`
@@ -625,6 +676,15 @@ fn fill_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
         scene.refuse(WorkRefusal::NoFactsForTrade);
         return Some(state);
     };
+    if !matches!(answer, Fill::NoWork) {
+        // `:334-337` : `if (job.getMaxCraftingCount() == 0)
+        // job.setMaxCraftingCount(currentRequest.getRequest().getCount());` — Java
+        // l'écrit dans le job, donc le tick suivant le relit. Le `fill_up` ci-dessus a
+        // lu la même valeur sans la poser.
+        if scene.base.max_crafting_count == 0 {
+            scene.base.max_crafting_count = scene.base.request_count;
+        }
+    }
     match answer {
         Fill::NoWork => Some(craft_state(CraftState::StartWorking)), // `:331`
         Fill::NothingLeft => {
@@ -643,16 +703,14 @@ fn fill_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
             Some(state)
         }
         Fill::Pending => Some(craft_state(CraftState::StartWorking)), // `:375`
-        Fill::Fed { .. } => Some(craft_state(CraftState::Craft)), // `:423`
-        Fill::NoTransfer => Some(craft_state(CraftState::Craft)), // `:389`, `:423`
+        Fill::Fed { .. } => Some(craft_state(CraftState::Craft)),     // `:423`
+        Fill::NoTransfer => Some(craft_state(CraftState::Craft)),     // `:389`, `:423`
     }
 }
 
 /// `:81` — `addFuelToFurnace`.
 fn stoke_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
-    let answer = scene
-        .baker()
-        .map(|facts| add_fuel(facts, &scene.memory));
+    let answer = scene.baker().map(|facts| add_fuel(facts, &scene.memory));
     let Some(answer) = answer else {
         scene.refuse(WorkRefusal::NoFactsForTrade);
         return Some(state);
@@ -704,7 +762,11 @@ fn product_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
             }
             scene.memory.furnace_pos = None; // `:246`
             if finalized {
-                Some(craft_state(CraftState::InventoryFull)) // `:268-272`
+                // `:266-268` → `finalizeCraftingTask()` (`:636-646`) : la recette est
+                // lâchée et les compteurs remis à zéro avant `INVENTORY_FULL`.
+                scene.base.has_recipe = false; // `:638`
+                reset_values(&mut scene.base); // `:639`
+                Some(craft_state(CraftState::InventoryFull)) // `:645`
             } else {
                 Some(craft_state(CraftState::StartWorking)) // `:282`
             }
@@ -720,7 +782,7 @@ fn product_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
 fn unrelated_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
     let answer = scene
         .baker()
-        .map(|facts| retrieve_unrelated(facts, &scene.memory));
+        .map(|facts| retrieve_unrelated(facts, &scene.memory, scene.base.has_recipe));
     let Some(answer) = answer else {
         scene.refuse(WorkRefusal::NoFactsForTrade);
         return Some(state);
@@ -770,6 +832,15 @@ mod tests {
         facts
     }
 
+    /// Une scène où `executeCraftingAction` est déjà au-delà des trois premières
+    /// sorties : recette chargée et de four.
+    fn busy_recipe() -> CraftFacts {
+        CraftFacts {
+            has_recipe: true,
+            ..busy()
+        }
+    }
+
     /// `:655-692` : le plafond du niveau, puis le nombre de fours **qui ont du
     /// carburant** — pas le nombre de fours.
     #[test]
@@ -803,7 +874,11 @@ mod tests {
         facts.furnaces[0].slots[SMELTABLE_SLOT] = Some(Stack::new(input, 1));
         assert_eq!(count_of_burning(&facts), 1);
         facts.furnaces[0].loaded = false;
-        assert_eq!(count_of_burning(&facts), 0, "`:508`, un four déchargé n'est pas lu");
+        assert_eq!(
+            count_of_burning(&facts),
+            0,
+            "`:508`, un four déchargé n'est pas lu"
+        );
     }
 
     /// `:508-606` : les quatre chercheurs de position, un par question.
@@ -824,7 +899,7 @@ mod tests {
             Some(Pos::new(1, 64, 1))
         );
         assert_eq!(
-            furnace_with_unrelated_input(&facts),
+            furnace_with_unrelated_input(&facts, true),
             Some(Pos::new(2, 64, 1)),
             "`:589-592`"
         );
@@ -833,14 +908,41 @@ mod tests {
             Some(Pos::new(1, 64, 1)),
             "`!lit` et carburant vide (`:533`)"
         );
-        assert_eq!(
-            empty_furnace_with_fuel(&facts),
-            Some(Pos::new(3, 64, 1))
-        );
+        assert_eq!(empty_furnace_with_fuel(&facts), Some(Pos::new(3, 64, 1)));
         // Le four qui tient l'entrée de la recette n'est pas un reste (`:298-302`).
         let recipe_input = facts.input.clone();
         facts.furnaces[1].slots[SMELTABLE_SLOT] = Some(Stack::new(recipe_input, 3));
-        assert_eq!(furnace_with_unrelated_input(&facts), None);
+        assert_eq!(furnace_with_unrelated_input(&facts, true), None);
+        // `:589-590` : sans recette chargée, la même matière première **est** un reste.
+        assert_eq!(
+            furnace_with_unrelated_input(&facts, false),
+            Some(Pos::new(2, 64, 1)),
+            "`currentRecipeStorage == null` rend toute entrée étrangère"
+        );
+    }
+
+    /// `:595-599` : un four déchargé retire la hutte de la recherche et rend `null`
+    /// tout de suite — le four suivant n'est pas examiné.
+    #[test]
+    fn an_unloaded_furnace_stops_the_left_over_scan() {
+        let mut facts = facts();
+        let mut unloaded = Furnace::new(Pos::new(1, 64, 1));
+        unloaded.loaded = false;
+        facts.furnaces.push(unloaded);
+        let mut later = Furnace::new(Pos::new(2, 64, 1));
+        later.slots[SMELTABLE_SLOT] = Some(Stack::new(foreign_key(), 4));
+        facts.furnaces.push(later);
+        assert_eq!(
+            furnace_with_unrelated_input(&facts, true),
+            None,
+            "`:596-598` : `removeFromFurnaces(pos); return null;`"
+        );
+        // Chargé, le second four est bien trouvé.
+        facts.furnaces[0].loaded = true;
+        assert_eq!(
+            furnace_with_unrelated_input(&facts, true),
+            Some(Pos::new(2, 64, 1))
+        );
     }
 
     /// `:107-114` : la demande de carburant part quand ni le citoyen, ni la hutte,
@@ -861,13 +963,68 @@ mod tests {
         facts.fuel_in_hut = 1;
         assert_eq!(check_furnace_fuel(&facts), FuelCheck::Nothing);
         let no_fuel_listed = BakerFacts {
-            allowed_fuels: 0,
+            active_fuels: 0,
             ..facts
         };
         assert_eq!(
             check_furnace_fuel(&no_fuel_listed),
             FuelCheck::Nothing,
-            "une hutte sans liste de carburant n'en demande pas (`:712-720`)"
+            "une hutte dont la liste **active** est vide n'en demande pas (`:103`, `:712-720`)"
+        );
+    }
+
+    /// `:103` contre `:455` : `checkFurnaceFuel` lit `getActivePossibleFuels()`, la
+    /// liste brute moins l'entrée et la sortie de la recette ; `executeCraftingAction`
+    /// lit `getAllowedFuel()`. Les deux comptes diffèrent dès qu'un joueur a déclaré
+    /// comme carburant l'un des deux items de sa recette — et chaque site doit lire le
+    /// sien.
+    #[test]
+    fn the_two_fuel_lists_are_read_by_the_two_sites_that_name_them() {
+        // Le joueur a déclaré un seul carburant, et c'est l'entrée de la recette :
+        // `active_fuels` vaut 0 (les deux `removeIf` de `:717-719`), `allowed_fuels` 1.
+        let split = BakerFacts {
+            furnace_recipe: true,
+            allowed_fuels: 1,
+            active_fuels: 0,
+            fuel_in_hut: 2,
+            raw_fuel_in_hut: 2,
+            ..with_furnace(Pos::new(1, 64, 1))
+        };
+        // `:103-115` : liste active vide, aucune requête (et surtout pas une `StackList`
+        // vide de `:111`).
+        assert_eq!(check_furnace_fuel(&split), FuelCheck::Nothing);
+        // `:455-463` : la liste **brute** n'est pas vide, donc Java ne s'arrête pas là
+        // et continue sa chaîne — c'est un `Execute::Retrieve`/`Fill`, jamais `NoFuel`.
+        assert_ne!(execute(&busy_recipe(), &split), Execute::NoFuel);
+        // Le même couple, mais brut vide : `:456` refuse.
+        let raw_empty = BakerFacts {
+            allowed_fuels: 0,
+            ..split.clone()
+        };
+        assert_eq!(execute(&busy_recipe(), &raw_empty), Execute::NoFuel);
+        // Et `:471` lit la liste brute : la hutte en a plus d'un → le four sans
+        // carburant est ravitaillé. Les faits **actifs** disent zéro, et ne doivent pas
+        // compter ici.
+        let mut stoke = split.clone();
+        stoke.furnaces[0].slots[FUEL_SLOT] = None;
+        stoke.fuel_in_hut = 0;
+        stoke.fuel_in_inventory = false;
+        stoke.raw_fuel_in_hut = 2;
+        assert_eq!(
+            execute(&busy_recipe(), &stoke),
+            Execute::Stoke {
+                at: Pos::new(1, 64, 1)
+            },
+            "`:471` interroge la liste brute"
+        );
+        stoke.raw_fuel_in_hut = 1;
+        stoke.raw_fuel_in_inventory = false;
+        assert_ne!(
+            execute(&busy_recipe(), &stoke),
+            Execute::Stoke {
+                at: Pos::new(1, 64, 1)
+            },
+            "`:471` demande `> 1` : un seul stack dans un rack ne suffit pas"
         );
     }
 
@@ -879,10 +1036,7 @@ mod tests {
         assert_eq!(add_fuel(&facts, &WorkMemory::default()), Stoke::Restart);
         let mut in_hand = facts.clone();
         in_hand.fuel_in_inventory = true;
-        assert_eq!(
-            add_fuel(&in_hand, &WorkMemory::default()),
-            Stoke::NoFurnace
-        );
+        assert_eq!(add_fuel(&in_hand, &WorkMemory::default()), Stoke::NoFurnace);
         let memory = WorkMemory {
             furnace_pos: Some(at),
             ..WorkMemory::default()
@@ -894,6 +1048,87 @@ mod tests {
         let mut hut = facts.clone();
         hut.fuel_in_hut = 4;
         assert_eq!(add_fuel(&hut, &memory), Stoke::Gather);
+    }
+
+    /// `:234-239`, `:292-302`, `:380-382` : un four dont le chunk est déchargé rend un
+    /// block entity **nul** — Java ne le voit pas et le traite comme disparu, il ne lit
+    /// pas ses slots. Les trois lectures de position doivent donc filtrer `loaded` :
+    /// sans ça le port livrait la sortie d'un four qu'il ne peut pas voir.
+    #[test]
+    fn an_unloaded_furnace_is_gone_for_the_three_position_reads() {
+        let at = Pos::new(1, 64, 1);
+        let memory = WorkMemory {
+            furnace_pos: Some(at),
+            ..WorkMemory::default()
+        };
+        let base = CraftFacts {
+            has_recipe: true,
+            has_request: true,
+            max_crafting_count: 4,
+            ..busy()
+        };
+        let mut facts = with_furnace(at);
+        // Des slots **périmés** qui promettent une sortie et une matière : c'est
+        // exactement ce que le port croyait avant de tester `loaded`.
+        let output = facts.output.clone();
+        facts.furnaces[0].slots[RESULT_SLOT] = Some(Stack::new(output, 4));
+        facts.furnaces[0].slots[SMELTABLE_SLOT] = Some(Stack::new(foreign_key(), 3));
+        facts.furnaces[0].slots[FUEL_SLOT] = Some(Stack::new(NeedKey::plain("minecraft:coal"), 8));
+        facts.furnaces[0].loaded = false;
+        assert_eq!(
+            retrieve_product(&base, &facts, &memory),
+            Product::FurnaceGone,
+            "`:234-239` : block entity nul → `furnacePos = null; return START_WORKING`"
+        );
+        assert_eq!(
+            retrieve_unrelated(&facts, &memory, true),
+            Unrelated::NoLeftOver,
+            "`:292-302` : même null, même sortie"
+        );
+        // `fillUpFurnace` sur ce même four. L'ordre de Java compte : `:353-358` sort en
+        // `GATHERING_REQUIRED_MATERIALS` **avant** toute lecture du block entity
+        //
+        //   if (smeltableInInventory == 0) { needsCurrently = …; furnacePos = null;
+        //                                    return GATHERING_REQUIRED_MATERIALS; }
+        //
+        // et c'est seulement à `:380` qu'il relit le four (`final BlockEntity entity =
+        // world.getBlockEntity(furnacePos);`). Il faut donc de la matière en inventaire
+        // pour que l'appel atteigne cette lecture — sinon la réponse est `Gather`, et le
+        // déchargement n'a même pas été regardé. `Input::item(amount, in_building,
+        // in_inventory)` : la matière est en troisième position.
+        let mut fed_scene = facts.clone();
+        fed_scene.furnaces[0].slots[SMELTABLE_SLOT] = None;
+        let with_smeltable = CraftFacts {
+            inputs: vec![Input::item(1, 0, 9)],
+            max_crafting_count: 9,
+            ..busy_recipe()
+        };
+        assert_eq!(
+            fill_up(&with_smeltable, &fed_scene, &memory),
+            Fill::NoTransfer,
+            "`:380-382` : `instanceof` tombe, la méthode rend `CRAFT` (`:423`)"
+        );
+        // Chargé, le four retrouve sa sortie et son reste étranger.
+        facts.furnaces[0].loaded = true;
+        assert_eq!(
+            retrieve_product(&base, &facts, &memory),
+            Product::Delivered {
+                count: 4,
+                finalized: true
+            }
+        );
+        assert_eq!(
+            retrieve_unrelated(&facts, &memory, true),
+            Unrelated::Full { count: 3 }
+        );
+        // Le même four, chargé et vide de matière, reçoit son stack : `:413-418` —
+        // c'est la preuve que le refus ci-dessus venait du `loaded` et non du partage.
+        let mut fed = facts.clone();
+        fed.furnaces[0].slots[SMELTABLE_SLOT] = None;
+        assert_eq!(
+            fill_up(&with_smeltable, &fed, &memory),
+            Fill::Fed { amount: 9 }
+        );
     }
 
     /// `:229-278` : la sortie de la recette se compte en une fois, une autre sortie
@@ -955,14 +1190,23 @@ mod tests {
             ..WorkMemory::default()
         };
         assert_eq!(
-            retrieve_unrelated(&facts, &memory),
+            retrieve_unrelated(&facts, &memory, true),
             Unrelated::Full { count: 3 }
         );
         let recipe_input = facts.input.clone();
         facts.furnaces[0].slots[SMELTABLE_SLOT] = Some(Stack::new(recipe_input, 3));
-        assert_eq!(retrieve_unrelated(&facts, &memory), Unrelated::NoLeftOver);
         assert_eq!(
-            retrieve_unrelated(&facts, &WorkMemory::default()),
+            retrieve_unrelated(&facts, &memory, true),
+            Unrelated::NoLeftOver
+        );
+        // `:295-296` : sans recette chargée, la comparaison n'a pas lieu et la matière
+        // première est sortie comme un reste.
+        assert_eq!(
+            retrieve_unrelated(&facts, &memory, false),
+            Unrelated::Full { count: 3 }
+        );
+        assert_eq!(
+            retrieve_unrelated(&facts, &WorkMemory::default(), true),
             Unrelated::NoWork
         );
     }
@@ -987,19 +1231,13 @@ mod tests {
             ..busy()
         };
         // Un seul four utilisable : tout ce qui reste part d'un coup (`:399-402`).
-        assert_eq!(
-            fill_up(&base, &facts, &memory),
-            Fill::Fed { amount: 64 }
-        );
+        assert_eq!(fill_up(&base, &facts, &memory), Fill::Fed { amount: 64 });
         // Rien en main : la hutte est sollicitée (`:353-358`).
         let empty = CraftFacts {
             inputs: vec![Input::item(1, 0, 0)],
             ..base.clone()
         };
-        assert_eq!(
-            fill_up(&empty, &facts, &memory),
-            Fill::Gather { need: 64 }
-        );
+        assert_eq!(fill_up(&empty, &facts, &memory), Fill::Gather { need: 64 });
         // Les fours tiennent déjà tout (`:344-351`).
         let covered = CraftFacts {
             inputs: vec![Input::item(1, 0, 100).extended(64)],
@@ -1048,7 +1286,8 @@ mod tests {
         );
         // `:499-502` : un four vide qui a du carburant.
         let mut fuelled = with.clone();
-        fuelled.furnaces[0].slots[FUEL_SLOT] = Some(Stack::new(NeedKey::plain("minecraft:coal"), 8));
+        fuelled.furnaces[0].slots[FUEL_SLOT] =
+            Some(Stack::new(NeedKey::plain("minecraft:coal"), 8));
         assert_eq!(
             execute(&working, &fuelled),
             Execute::Fill {

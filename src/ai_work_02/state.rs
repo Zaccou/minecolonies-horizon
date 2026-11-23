@@ -15,12 +15,13 @@
 //!
 //! **Pourquoi la table est réécrite quand même.** `Machine<S, F>` est monophorme en
 //! `S` **et** en `F` : une machine ne peut pas *contenir* celle du crafter, qui tique
-//! sur `CraftFacts`. Ce fichier redéclare donc les sept cibles de
+//! sur `CraftFacts`. Ce fichier redéclare donc les six cibles de
 //! `AbstractEntityAICrafting.java:164-169` sur [`Scene`], mais **chaque action
 //! appelle** `crafter::decide`, `crafter::check_for_items`, `crafter::get_recipe`,
 //! `crafter::craft` et `crafter::execute` : la règle n'a qu'un domicile, seule la
-//! cible est dite deux fois. Le test `the_shared_table_answers_like_the_crafter`
-//! tient ce contrat.
+//! cible est dite deux fois. Les tests `a_chef_walks_the_java_state_suite` et
+//! `every_state_a_trade_can_enter_can_be_left` exercent cette délégation ; aucun test
+//! n'affirme l'égalité des deux tables, seulement le comportement de celle-ci.
 //!
 //! **La dispatch des méthodes virtuelles.** En Java, `decide`, `craft` et
 //! `executeCraftingAction` sont surchargées par le concasseur
@@ -230,16 +231,13 @@ pub struct Transfer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: ce port refuse pour ces raisons, et pas d'autres
 pub enum TradeRefusal {
-    /// Aucune tâche et plus de quota : `hasWorkToDo` est faux
-    /// (`EntityAIWorkCrusher.java:91-94`).
+    /// Aucune tâche à faire : `decide` rend `IDLE` (`AbstractEntityAICrafting.java:273-276`).
     NothingToDo,
     /// Le métier a reçu les faits d'un autre (un cuisinier sans fours).
     NoFactsForTrade,
     /// Le module `FURNACE` est vide : `BAKER_HAS_NO_FURNACES_MESSAGE`
     /// (`AbstractEntityAIRequestSmelter.java:439-448`).
     NoFurnaces,
-    /// Un bloc du module n'est plus un four : il est retiré du module (`:595-599`).
-    StaleFurnace,
     /// Un chunk de four n'est pas chargé (`:450-453`, `:631-641`).
     FurnacesNotLoaded,
     /// `FURNACE_USER_NO_FUEL` : la liste autorisée est vide (`:455-463`, `:713-718`).
@@ -256,7 +254,12 @@ pub enum TradeRefusal {
     DailyLimitReached,
     /// `requestQty <= 0` (`EntityAIWorkCrusher.java:158-161`).
     RequestQuantityZero,
-    /// L'outil s'est cassé pendant le coup (`AbstractEntityAICrafting.java:621-631`).
+    /// L'outil manque à la lecture de la recette
+    /// (`AbstractEntityAICrafting.java:355-364`) : `checkForToolOrWeapon` a répondu
+    /// vrai, la recette est abandonnée. C'est **avant** le coup, et ce n'est pas
+    /// [`TradeRefusal::ToolBroken`] (`:621-631`).
+    ToolMissing,
+    /// L'outil s'est cassé pendant le coup (`:621-631`).
     ToolBroken,
     /// `finalizeCraftingTask` a répondu `INVENTORY_FULL` (`:636-646`).
     InventoryFull,
@@ -283,10 +286,9 @@ pub enum TradeRefusal {
 impl fmt::Display for TradeRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            TradeRefusal::NothingToDo => f.write_str("aucune tâche et plus de quota"),
+            TradeRefusal::NothingToDo => f.write_str("aucune tâche à faire"),
             TradeRefusal::NoFactsForTrade => f.write_str("les faits d'un autre métier"),
             TradeRefusal::NoFurnaces => f.write_str("aucun four dans le module"),
-            TradeRefusal::StaleFurnace => f.write_str("un bloc du module n'est plus un four"),
             TradeRefusal::FurnacesNotLoaded => f.write_str("un chunk de four est déchargé"),
             TradeRefusal::NoFuel => f.write_str("aucun carburant autorisé"),
             TradeRefusal::FurnacesBusy => f.write_str("tous les fours utilisables tournent"),
@@ -295,6 +297,7 @@ impl fmt::Display for TradeRefusal {
             TradeRefusal::NoModeRecipe => f.write_str("le mode du bâtiment ne donne aucune recette"),
             TradeRefusal::DailyLimitReached => f.write_str("le quota du jour est atteint"),
             TradeRefusal::RequestQuantityZero => f.write_str("la demande calculée est nulle"),
+            TradeRefusal::ToolMissing => f.write_str("l'outil que la recette demande manque"),
             TradeRefusal::ToolBroken => f.write_str("l'outil s'est cassé"),
             TradeRefusal::InventoryFull => f.write_str("l'inventaire doit être vidé"),
             TradeRefusal::ShortOfIngredient {
@@ -461,6 +464,14 @@ pub struct TradeMemory {
     pub finished: Option<bool>,
     /// `job.getSecondaryOutputs()` (`:271`, `:314`, `AbstractEntityAICrafting.java:599`).
     pub secondary_outputs: Vec<(NeedKey, u32)>,
+    /// Les sorties secondaires que `afterDump` a retirées de
+    /// [`TradeMemory::secondary_outputs`] pour les envoyer à l'entrepôt
+    /// (`AbstractEntityAICrafting.java:697-718`).
+    ///
+    /// Java crée une `Delivery` par tranche de `maxStackSize`
+    /// (`:708-712`) ; le découpage est une propriété de l'item, que ce fait ne porte
+    /// pas, donc le port laisse le compte entier et l'appelant découpe.
+    pub deliveries: Vec<(NeedKey, u32)>,
     /// L'expérience gagnée pendant la tranche (`:622`, `:691`, `EntityAIWorkCrusher.java:151`).
     pub experience: f64,
     /// `checkFurnaceFuel` a créé une demande de carburant (`:103-115`).
@@ -652,10 +663,10 @@ pub fn abandon(scene: &mut Scene) {
 /// `finalizeCraftingTask` (`AbstractEntityAICrafting.java:636-646`) : vider la
 /// recette, remettre les compteurs à zéro, et dire si la tâche donne de l'expérience.
 ///
-/// Java remet les compteurs à zéro **avant** de les tester (`:648-654`), donc les
-/// trois conditions `== 0` du test sont toujours vraies ; il ne reste que
-/// `inventoryNeedsDump()` et `currentRequest != null`, et c'est
-/// `crafter::completion_experience` qui le dit.
+/// Java remet les compteurs à zéro **avant** de les tester — `resetValues()`
+/// (`:639`, défini `:668-676`) — donc les trois conditions `== 0` du test sont
+/// toujours vraies ; il ne reste que `inventoryNeedsDump()` et `currentRequest != null`,
+/// et c'est `crafter::completion_experience` qui le dit.
 pub fn finalize_crafting_task(scene: &mut Scene) -> Decision {
     let request_count = scene.craft.request_count;
     let inventory_needs_dump = scene.craft.inventory_needs_dump;
@@ -699,7 +710,11 @@ fn decide_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
         return decision.into_option(state);
     }
     match crafter::decide(&scene.crafting_facts()) {
-        crafter::Decide::Idle => Some(WorkState::base(CraftState::Idle)), // `:275`
+        // `:273-276` — `if (!hasWorkToDo()) { return IDLE; }`
+        crafter::Decide::Idle => {
+            scene.memory.refusal = Some(TradeRefusal::NothingToDo);
+            Some(WorkState::base(CraftState::Idle))
+        }
         // `:281` rend `START_WORKING` et `:287` rend `getState()` : les deux sont
         // l'état où l'on est, donc le tick s'arrête sans bouger.
         crafter::Decide::Walking | crafter::Decide::WaitingForDump => Some(state),
@@ -733,7 +748,11 @@ fn recipe_action(scene: &mut Scene, _: WorkState) -> Option<WorkState> {
             available,
             remaining,
         } => {
-            abandon(scene); // `:405-408`
+            // `:405-408` — `currentRecipeStorage = null; job.finishRequest(false);
+            // incrementActionsDone(...)`. L'action comptée est ce qui fera vider
+            // l'inventaire avant de reprendre.
+            abandon(scene);
+            scene.memory.actions_done = scene.memory.actions_done.saturating_add(1);
             scene.memory.refusal = Some(TradeRefusal::ShortOfIngredient {
                 input,
                 available,
@@ -741,34 +760,61 @@ fn recipe_action(scene: &mut Scene, _: WorkState) -> Option<WorkState> {
             });
             Some(WorkState::base(CraftState::StartWorking))
         }
-        // `:330`, `:338`, `:345`, `:362` et le `DegenerateOutput` du port : tous
-        // `START_WORKING`, la recette oubliée.
-        crafter::Recipe::NoTask
-        | crafter::Recipe::NoModule
-        | crafter::Recipe::NoRecipe
-        | crafter::Recipe::ToolMissing
-        | crafter::Recipe::DegenerateOutput => {
+        // `:330` — `currentTask == null` : Java ne touche à rien et rend
+        // `START_WORKING`. Ce n'est pas un échec, donc ni recette oubliée ni action
+        // comptée.
+        crafter::Recipe::NoTask => Some(WorkState::base(CraftState::StartWorking)),
+        // `:333-339`, `:341-346`, `:355-364` — trois sorties qui oublient la recette
+        // **et** comptent une action (`incrementActionsDone`, une par défaut) : le
+        // citoyen vide son inventaire avant de relire une recette.
+        crafter::Recipe::NoModule | crafter::Recipe::NoRecipe | crafter::Recipe::ToolMissing => {
             abandon(scene);
+            scene.memory.actions_done = scene.memory.actions_done.saturating_add(1);
             let refusal = match answer {
-                crafter::Recipe::NoModule | crafter::Recipe::NoRecipe => Some(TradeRefusal::NoRecipe),
-                crafter::Recipe::ToolMissing => Some(TradeRefusal::ToolBroken),
-                _ => None,
+                // `:337`, `:344`
+                crafter::Recipe::NoModule | crafter::Recipe::NoRecipe => TradeRefusal::NoRecipe,
+                // `:361` — l'outil manque à la lecture de la recette, ce n'est pas
+                // `:621` où il casse pendant le coup.
+                _ => TradeRefusal::ToolMissing,
             };
-            if let Some(refusal) = refusal {
-                scene.memory.refusal = Some(refusal);
-            }
+            scene.memory.refusal = Some(refusal);
+            Some(WorkState::base(CraftState::StartWorking))
+        }
+        // Le `DegenerateOutput` est une invention du port (`getPrimaryOutput().getCount()`
+        // vaut zéro, `:371-372` diviserait par zéro) : aucune ligne Java ne le décrit,
+        // donc aucune action n'est comptée.
+        crafter::Recipe::DegenerateOutput => {
+            abandon(scene);
             Some(WorkState::base(CraftState::StartWorking))
         }
     }
 }
 
+/// La demande qu'une réponse de `checkForItems` a posée.
+///
+/// Java l'écrit **dans** `checkForItems` — `needsCurrently = new Tuple<>(predicate,
+/// remaining)` (`AbstractEntityAICrafting.java:494`) — donc pour **tous** ses appelants :
+/// `queryItems` (`:453`), `craft` (`:563`) et le concasseur, qui l'appelle dans son
+/// propre `crush` (`EntityAIWorkCrusher.java:126`) et rend parfois sa réponse telle
+/// quelle (`:169`). Un état `GATHERING_REQUIRED_MATERIALS` atteint sans cette écriture
+/// enverrait le citoyen au coffre sans dire quoi prendre.
+pub fn need_for(items: &crafter::Items) -> Option<Need> {
+    match *items {
+        crafter::Items::Gather { input, remaining } => Some(Need::input(input, remaining)),
+        _ => None,
+    }
+}
+
 /// `queryItems` (`AbstractEntityAICrafting.java:446-454`).
 fn query_action(scene: &mut Scene, _: WorkState) -> Option<WorkState> {
-    match crafter::check_for_items(&scene.crafting_facts()) {
+    let items = crafter::check_for_items(&scene.crafting_facts());
+    // `:494` — la demande est écrite par `checkForItems` lui-même, pas par l'état.
+    if let Some(need) = need_for(&items) {
+        scene.memory.needed = Some(need);
+    }
+    match items {
         crafter::Items::NoRecipe => Some(WorkState::base(CraftState::StartWorking)), // `:450`
-        crafter::Items::Gather { input, remaining } => {
-            // `:494` — `needsCurrently = new Tuple<>(predicate, remaining)`.
-            scene.memory.needed = Some(Need::input(input, remaining));
+        crafter::Items::Gather { .. } => {
             Some(WorkState::base(CraftState::GatheringRequiredMaterials)) // `:495`
         }
         crafter::Items::ReRead => {
@@ -783,11 +829,12 @@ fn query_action(scene: &mut Scene, _: WorkState) -> Option<WorkState> {
 /// `craft` (`AbstractEntityAICrafting.java:511-572`), surchargée par le concasseur
 /// (`EntityAIWorkCrusher.java:188-249`).
 ///
-/// **L'ordre compte, et il est celui de Java.** Les quatre sorties qui précèdent
-/// `job.setProgress(getProgress() + 1)` (`:513-526`, `:553-559`) sont décidées sur le
-/// compte du début de tick ; l'incrément vient ensuite (`:528`), et c'est le compte
-/// **incrémenté** que `:561` compare au nombre de coups requis. Le port fait donc les
-/// deux lectures, dans cet ordre.
+/// **L'ordre compte, et il est celui de Java.** Les trois sorties de `:513-526`
+/// (pas de recette ou plus de tâche, pas de requête, pas encore au poste de travail)
+/// sont décidées sur le compte du début de tick ; l'incrément vient ensuite (`:528`),
+/// puis l'annulation (`:553-559`), et c'est le compte **incrémenté** que `:561` compare
+/// au nombre de coups requis. Le port fait donc les deux lectures, dans cet ordre, et lit
+/// l'annulation dans la seconde.
 fn craft_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
     if matches!(scene.job, TradeJob::Crusher(_)) {
         // `EntityAIWorkCrusher.craft` (`:188-249`), la seconde méthode virtuelle.
@@ -857,8 +904,8 @@ pub fn base_execute(scene: &mut Scene) -> Option<WorkState> {
             Some(WorkState::base(CraftState::StartWorking))
         }
         crafter::Execution::Again => {
-            scene.memory.progress = 0; // `:635`
-            Some(WorkState::base(CraftState::GetRecipe)) // `:636`
+            scene.memory.progress = 0; // `:631`
+            Some(WorkState::base(CraftState::GetRecipe)) // `:632`
         }
     }
 }
@@ -889,7 +936,7 @@ pub fn store(scene: &mut Scene, decision: &Decision) {
 
 // ----------------------------------------------------------------- la table
 
-/// Les sept cibles de `AbstractEntityAICrafting.java:160-170`, plus les deux sorties
+/// Les six cibles de `AbstractEntityAICrafting.java:164-169`, plus les deux sorties
 /// que la classe de base ajoute.
 ///
 /// Chaque action délègue à `crate::ai_build::crafter` ; ce qui est écrit ici, c'est la
@@ -946,6 +993,25 @@ pub fn register_base(machine: &mut Machine<WorkState, Scene>) {
     ));
 }
 
+/// `afterDump` (`AbstractEntityAICrafting.java:679-721`, qui rend la main à
+/// `AbstractEntityAIBasic.afterDump` `:1213-1222`) : la seule règle de la table qui
+/// touche aux sorties secondaires.
+///
+/// Java envoie chaque sortie secondaire à l'entrepôt le plus proche
+/// (`:699-716`) puis vide la liste (`:717`), **même** quand aucun entrepôt n'a été
+/// trouvé — les items sont alors perdus, et c'est ce que Java fait. Le port dit
+/// lesquelles partent et laisse l'appelant créer les requêtes, comme pour le
+/// carburant ([`super::smelter`]).
+pub fn after_dump(scene: &mut Scene, _: WorkState) -> Option<WorkState> {
+    if !scene.memory.secondary_outputs.is_empty() {
+        let drained = core::mem::take(&mut scene.memory.secondary_outputs);
+        scene.memory.deliveries.extend(drained); // `:703-715` puis `:717`
+    }
+    // `:720` — `return super.afterDump()`, qui rend `IDLE` hors pause
+    // (`AbstractEntityAIBasic.java:1221`).
+    Some(WorkState::base(CraftState::Idle))
+}
+
 /// La couture avec la table de base : les deux états que ces métiers traversent sans
 /// les conduire.
 ///
@@ -953,15 +1019,17 @@ pub fn register_base(machine: &mut Machine<WorkState, Scene>) {
 /// cibles de `AbstractEntityAIBasic` sur `WorkerState`, et cette machine ne peut pas
 /// les héberger (autre type d'état). Ce qui est écrit ici est seulement le chemin du
 /// retour : `INVENTORY_FULL` rend la main à `IDLE` après le vidage
-/// (`AbstractEntityAIBasic.java:1213-1222`), et `GATHERING_REQUIRED_MATERIALS` rend la
-/// main à `START_WORKING` (`AbstractEntityAICrafting.java:436-439`).
+/// (`AbstractEntityAIBasic.java:1213-1222`, surchargé par
+/// `AbstractEntityAICrafting.java:679-721` pour les sorties secondaires), et
+/// `GATHERING_REQUIRED_MATERIALS` rend la main à `START_WORKING`
+/// (`AbstractEntityAICrafting.java:436-439`).
 pub fn register_handover(machine: &mut Machine<WorkState, Scene>) {
-    machine.add(Transition::goto(
+    machine.add(Transition::target(
         WorkState::base(CraftState::InventoryFull),
-        WorkState::base(CraftState::Idle),
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
+        "AbstractEntityAIBasic.java:1213-1222 · AbstractEntityAICrafting.java:679-721",
         STANDARD_DELAY,
+        Action::Run(after_dump),
     ));
     machine.add(Transition::goto(
         WorkState::base(CraftState::GatheringRequiredMaterials),

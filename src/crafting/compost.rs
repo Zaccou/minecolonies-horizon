@@ -8,8 +8,15 @@
 //! **Why it has no `result`.** A `CompostRecipe` builds its output in the
 //! constructor — six `minecolonies:compost`, `COMPOST_RESULT`
 //! (`CompostRecipe.java:31`, `:44`) — so the file says nothing about it. What the
-//! file says is *how strong* the input is: `strength` 8 means eight compost per
-//! barrel-load, 2 means two (`:63-69`).
+//! file says is *how strong the input is*, and strength counts **input items**,
+//! never compost: "A higher strength means fewer input items are required to
+//! craft the same quantity of output compost/dirt" (`:63-69`).
+//!
+//! The barrel spends a budget of `MAX_ITEMS` points (`AbstractTileEntityBarrel.java:14`)
+//! and charges each item `strength` points (`TileEntityBarrel.java:163-175`), so
+//! `strength` 8 fills a barrel with eight items, 4 with sixteen, 2 with thirty-two
+//! — and every one of those loads yields the same six compost (`:31`, `:44`). Read
+//! as a compost count, `strength` says the exact opposite of what it does.
 //!
 //! **The three shipped files, and what separates them.**
 //!
@@ -25,12 +32,14 @@
 //! An item with exactly 0.5 saturation falls in the ordinary file and not in the
 //! poor one; an item with exactly 1.0 is rich and not ordinary.
 //!
-//! **The one number Java would throw on.** `strength` is a divisor —
-//! `MAX_ITEMS / strength` (`:127-130`, `MAX_ITEMS = 64` at
-//! `AbstractTileEntityBarrel.java:14`) — and the reader takes any integer,
-//! including zero. Java does not validate it: it throws `ArithmeticException` on
-//! the first barrel tick. [`Refusal::StrengthNotPositive`] is this port saying so
-//! at load instead.
+//! **The one number Java would throw on.** `strength` is a divisor at **two**
+//! sites: `MAX_ITEMS / strength` for the JEI ingredient count
+//! (`CompostRecipe.java:127-130`) and `itemsToRemove /= factor` when a barrel is
+//! filled (`TileEntityBarrel.java:174`), with `MAX_ITEMS = 64` at
+//! `AbstractTileEntityBarrel.java:14`. The reader takes any integer, including
+//! zero, and Java validates neither: the first site throws `ArithmeticException`
+//! for a recipe viewer, the second on the first right-click on the barrel.
+//! [`Refusal::StrengthNotPositive`] is this port saying so at load instead.
 
 use super::ingredient::Ingredient;
 use super::{Facts, Refusal};
@@ -38,6 +47,8 @@ use mod_api::serde_json::Value;
 
 /// `CompostRecipe.FERMENT_TIME` (`:30`): ticks a barrel takes. Informational —
 /// Java's comment says it is "not configurable (nor actually used)" (`:71-76`).
+/// The barrel keeps its own copy, `TIMER_END = 24000`, and *that* one is used
+/// (`TileEntityBarrel.java:50`, `:101` where it is divided by `AVERAGE_TICKS`).
 pub const FERMENT_TIME: i32 = 24_000;
 
 /// `CompostRecipe.COMPOST_RESULT` (`:31`): what one operation makes.
@@ -46,15 +57,20 @@ pub const COMPOST_RESULT: u32 = 6;
 /// The item one operation makes (`CompostRecipe.java:44`).
 pub const COMPOST_ITEM: &str = "minecolonies:compost";
 
-/// `AbstractTileEntityBarrel.MAX_ITEMS` (`:14`): the barrel holds 64 items, and
-/// that is the numerator of the per-item count.
+/// `AbstractTileEntityBarrel.MAX_ITEMS` (`:14`): the barrel's budget is 64
+/// **points**, and that is the numerator of the per-item count. It is not "64
+/// items": one item spends `strength` of the points, so a strength-8 load is
+/// eight items and a strength-1 load is sixty-four.
 pub const BARREL_CAPACITY: u32 = 64;
 
 /// One `minecolonies:composting` file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Composting {
-    /// How many compost one barrel-load is worth: 2, 4 or 8 in the three shipped
-    /// files, any positive number in principle.
+    /// How many barrel **points** one input item is worth, not how much compost
+    /// comes out: `TileEntityBarrel.consumeNeededItems` charges `strength` points
+    /// per item and spends them against a 64-point budget
+    /// (`TileEntityBarrel.java:163-175`, `AbstractTileEntityBarrel.java:14`). 2, 4
+    /// or 8 in the three shipped files, any positive number in principle.
     pub strength: u32,
     /// The ingredients that count, as alternatives.
     pub input: Ingredient,
@@ -82,10 +98,15 @@ impl Composting {
 
     /// How many items of this recipe's input one operation consumes:
     /// `MAX_ITEMS / strength`, truncated like Java's integer division
-    /// (`:127-130`).
+    /// (`CompostRecipe.java:127-130`). The barrel charges items at
+    /// `strength` points each against the same 64-point budget
+    /// (`TileEntityBarrel.java:163-175`), so the two agree on a full load.
     ///
     /// 8 → 8 items, 4 → 16, 2 → 32, 1 → 64. A strength that does not divide 64
-    /// truncates: 3 → 21, which leaves three items of the barrel unused.
+    /// truncates: 3 → 21 items, which is only 63 of the 64 points. The barrel then
+    /// asks for one more point, and `itemsToRemove /= factor` (`:174`) rounds the
+    /// charge for that last item down to **zero**: the twenty-second item costs
+    /// nothing. The count here is Java's JEI figure, not a per-fill charge.
     pub fn per_item(&self) -> u32 {
         match BARREL_CAPACITY.checked_div(self.strength) {
             Some(items) => items,
@@ -210,6 +231,31 @@ mod tests {
             input: Ingredient::Plant,
         };
         assert_eq!(odd.per_item(), 21);
+    }
+
+    /// The invariant the field docs rest on: strength is *input points per item*
+    /// against a 64-point budget, and the compost output is six whatever it is
+    /// (`CompostRecipe.java:44`, `:127-130`; `TileEntityBarrel.java:163-175`).
+    ///
+    /// Pinned because the module header used to say "strength 8 means eight
+    /// compost per barrel-load", which is `strength` read backwards: eight is the
+    /// number of *items* that fill the barrel, and the load still makes six.
+    #[test]
+    fn strength_spends_input_points_and_never_multiplies_the_compost() {
+        for (strength, items) in [(1u32, 64u32), (2, 32), (4, 16), (8, 8)] {
+            let recipe = Composting {
+                strength,
+                input: Ingredient::Plant,
+            };
+            assert_eq!(recipe.per_item(), items, "strength {strength}");
+            assert_eq!(
+                recipe.per_item() * strength,
+                BARREL_CAPACITY,
+                "strength {strength}: a full load is {} points",
+                BARREL_CAPACITY
+            );
+            assert_eq!(recipe.output(), (COMPOST_ITEM, 6), "strength {strength}");
+        }
     }
 
     #[test]

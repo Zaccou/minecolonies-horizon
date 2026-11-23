@@ -6,9 +6,9 @@
 //! `:207-214`, `pickUpMaterial` at `:221-268`, `completeBuild` at `:275-282`,
 //! `startBuilding` at `:292-299`, `structureStep` at `:334-535`, `loadStructure` at
 //! `:749-797`, `doMining` at `:704-734`, `isThereAStructureToBuild` at `:1055-1062`),
-//! `AbstractEntityAIStructureWithWorkOrder.java` (`loadRequirements` at `:113-136`,
-//! `requestMaterialsState` at `:203-224`, the `checkIfNeedsItem` override at
-//! `:211-217`, `checkIfCanceled` at `:480-497`) and
+//! `AbstractEntityAIStructureWithWorkOrder.java` (`loadRequirements` at `:113-171`,
+//! `requestMaterialsState` at `:203-221`, the `checkIfNeedsItem` override at
+//! `:223-229`, `checkIfCanceled` at `:480-497`) and
 //! `builder/EntityAIStructureBuilder.java` (`checkForWorkOrder` at `:96-123`,
 //! `startWorkingAtOwnBuilding` at `:144-161`, `isAfterDumpPickupAllowed` at
 //! `:137-141`, `afterRequestPickUp`/`afterDump` at `:195-205`,
@@ -281,7 +281,7 @@ pub fn mining_decision(scene: &Scene) -> MiningOutcome {
     if !builder.placer {
         return MiningOutcome::NoStructure; // :711-714
     }
-    if scene.facts.blocks.at(block).needs_no_mining() || scene.facts.blocks.at(block).is_fluid() {
+    if scene.facts.blocks.at(block).needs_no_mining() || scene.facts.blocks.at(block).is_water() {
         return MiningOutcome::AlreadyGone; // :716-720
     }
     if !builder.at_construction_site {
@@ -305,12 +305,20 @@ pub fn stages_for(order: Option<WorkOrder>) -> Stages {
 }
 
 /// The builder's `checkIfNeedsItem` override
-/// (`AbstractEntityAIStructureWithWorkOrder.java:211-217`).
+/// (`AbstractEntityAIStructureWithWorkOrder.java:223-229`).
 ///
 /// It narrows the base rule to false while a structure is loaded but its materials
 /// have not been asked for yet: the builder is about to request them itself through
 /// `PICK_UP`, and asking the request system for the same stacks twice would be
 /// wasted.
+///
+/// **Which counter.** The override reads `!building.hasCitizenCompletedRequests(...)`
+/// (`:225`) — *every* completed request of the citizen, async included
+/// (`AbstractBuilding.java:1559-1562`), not the non-async
+/// `hasCitizenCompletedRequestsToPickup` the base rule reads (`:271`,
+/// `AbstractBuilding.java:1565-1579`). So this module tests
+/// [`BuildingFacts::completed_requests`], not `completed_sync`: a completed async
+/// request is enough to make the builder ask.
 pub fn structure_check_if_needs_item(scene: &Scene, state: WorkerState) -> bool {
     let Some(builder) = scene.facts.builder() else {
         return false;
@@ -319,15 +327,15 @@ pub fn structure_check_if_needs_item(scene: &Scene, state: WorkerState) -> bool 
         None => false,
         Some(order) => {
             builder.needed_resources_empty
-                && scene.facts.building.completed_sync == 0
+                && scene.facts.building.completed_requests == 0 // :225
                 && !builder.recalculate
                 && (!builder.placer || !order.has_blueprint || !order.requested)
         }
     };
     if quiet {
-        return false; // :213-216
+        return false; // :227
     }
-    // `super.checkIfNeedsItem()` (`:217`) — the base predicate.
+    // `super.checkIfNeedsItem()` (`:229`) — the base predicate.
     super::worker::base_check_if_needs_item(scene, state)
 }
 
@@ -1017,7 +1025,7 @@ mod tests {
 
     #[test]
     fn the_builder_narrows_the_base_needs_item_rule() {
-        // `AbstractEntityAIStructureWithWorkOrder.java:211-217`.
+        // `AbstractEntityAIStructureWithWorkOrder.java:223-229`.
         let mut builder = ready(WorkOrder::new_build(Pos::new(1, 64, 1)));
         builder.needed_resources_empty = true;
         let mut scene = builder_scene(builder.clone());
@@ -1027,10 +1035,26 @@ mod tests {
             "an order with nothing needed stays quiet"
         );
         scene.facts.building.has_open_sync_request = false;
+        // `:225` reads `!building.hasCitizenCompletedRequests(...)`: *any* completed
+        // request, async included (`AbstractBuilding.java:1559-1562`) — not the
+        // non-async `hasCitizenCompletedRequestsToPickup` the base rule reads (`:271`).
+        // The base rule still decides the answer, so the sync one is set too.
+        scene.facts.building.completed_requests = 1;
         scene.facts.building.completed_sync = 1;
         assert!(
             structure_check_if_needs_item(&scene, WorkerState::BuildingStep),
-            "a completed request defeats the narrowing (:213 `!hasCitizenCompletedRequests`)"
+            "a completed request defeats the narrowing (:225)"
+        );
+        // Where the two counters differ: an open sync request plus a completed
+        // *async* one. The narrowing is already defeated, so the base rule answers —
+        // the builder asks. Reading `completed_sync` here would have returned false.
+        let mut async_only = builder_scene(builder.clone());
+        async_only.facts.building.has_open_sync_request = true;
+        async_only.facts.building.completed_requests = 1;
+        async_only.facts.building.completed_async = 1;
+        assert!(
+            structure_check_if_needs_item(&async_only, WorkerState::BuildingStep),
+            ":225 counts the async requests, :271 does not"
         );
         // A completed request with materials to fetch does need the state.
         if let JobFacts::Builder(builder) = &mut scene.facts.job {

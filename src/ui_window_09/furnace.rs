@@ -13,7 +13,7 @@
 //!    rend qu'une recette pour une entrée.
 //! 2. **Pas de `renderLabels`.** La classe ne redéfinit que `renderBg` (`:182-186`) :
 //!    c'est `AbstractContainerScreen` qui dessine `this.title`, donc le **littéral du
-//!    paquet** (`"Furnace Crafting GUI"`, `OpenCraftingGUIMessage.java:82`) — alors que
+//!    paquet** (`"Furnace Crafting GUI"`, `OpenCraftingGUIMessage.java:84`) — alors que
 //!    l'établi dessine une clé en dur et ignore le sien (`WindowCrafting.java:255`). Deux
 //!    écrans voisins, deux provenances de titre.
 //! 3. **Une grille d'une case.** `gridSize` vaut `1` (`:149`) et le bloc intermédiaire est
@@ -25,9 +25,9 @@
 //!
 //! `getSlots()` répond `3` (`ContainerCraftingFurnace.java:99-102`) mais `getStackInSlot`
 //! et `insertItem` ne connaissent que **deux** cases : tout index différent de `0` écrit
-//! et relit la **sortie** (`:106-116`, `:118-133`). Aucune des deux n'est ajoutée au menu
-//! (`:163`, `:191`), et `FURNACE_SLOTS` vaut `2` (`InventoryConstants.java:96`) : la
-//! troisième est inatteignable sur l'écran et n'existe que pour le handler. Le compte de
+//! et relit la **sortie** (`:106-116`, `:118-133`). Le menu n'ajoute que les deux
+//! premières (`:163`, `:191`), et `FURNACE_SLOTS` vaut `2` (`InventoryConstants.java:96`) :
+//! la troisième est inatteignable sur l'écran et n'existe que pour le handler. Le compte de
 //! l'écran est [`MENU_SLOTS`], celui du handler [`HANDLER_SLOTS`], et
 //! [`tests::the_handler_declares_one_more_slot_than_the_menu_adds`] épingle l'écart.
 
@@ -39,7 +39,7 @@ use crate::crafting::Teaching;
 /// La classe Java.
 pub const JAVA: &str = "WindowFurnaceCrafting";
 /// Le titre, **du paquet** : `Component.literal("Furnace Crafting GUI")`
-/// (`OpenCraftingGUIMessage.java:82`), dessiné par la classe de base faute de
+/// (`OpenCraftingGUIMessage.java:84`), dessiné par la classe de base faute de
 /// `renderLabels` dans celle-ci.
 pub const TITLE: &str = "Furnace Crafting GUI";
 /// La texture (`:45`).
@@ -79,7 +79,9 @@ pub const BUTTONS: &[Button] = &[
         id: BUTTON_DONE,
         label: DONE_KEY,
         effect: Effect::Sends("AddRemoveRecipeMessage"),
-        refusals: &[Refusal::CraftingTypeNotTaught, Refusal::NoResult, Refusal::NoFurnaceInput],
+        // L'ordre du corps de Java, et il compte : `canLearn(SMELTING)` (`:141`), puis
+        // l'entrée lue sans être testée (`:144`), puis la sortie vide (`:147`).
+        refusals: &[Refusal::CraftingTypeNotTaught, Refusal::NoFurnaceInput, Refusal::NoResult],
         naming: Naming::Ours,
     },
     Button {
@@ -227,7 +229,9 @@ mod tests {
         assert_eq!(storage.primary, "minecraft:iron_ingot");
         assert_eq!(storage.module_id, 9);
         assert!(!storage.remove);
-        // Le bloc intermédiaire est **passé**, pas déduit : `AddRemoveRecipeMessage.java:149`.
+        // Le bloc intermédiaire est **passé**, pas déduit : c'est le constructeur à sept
+        // arguments qui le prend en paramètre (`AddRemoveRecipeMessage.java:112-125`),
+        // là où celui de l'établi le déduit de la grille (`:96`).
         assert_eq!(storage.intermediate, Some(INTERMEDIATE));
         assert_eq!(INTERMEDIATE, "minecraft:furnace");
         // Aucune sortie secondaire : le constructeur du four n'en a pas.

@@ -33,7 +33,8 @@ use mod_api::Compound;
 /// The eleven citizen skills, in Java's declaration order
 /// (`api/entity/citizen/Skill.java:10-150`).
 ///
-/// Java writes the ordinal (`AdjustSkillCitizenMessage.java:66`, `:74`); the port
+/// Java writes the ordinal (`AdjustSkillCitizenMessage.java:74`) and reads it back
+/// through `Skill.values()` (`:66`); the port
 /// writes the name and says why in `common`'s note. `Skill` is a domain value here —
 /// raising a skill is a rule the port will have to honour — so it earns a type
 /// rather than an integer.
@@ -89,21 +90,26 @@ impl Skill {
         Skill::ALL.into_iter().find(|skill| skill.name() == name)
     }
 
-    /// The skill that complements this one (`Skill.java:12-13` and each block after
-    /// it). A rule of the citizen layer, kept here because the enum is here.
-    pub fn complementary(self) -> Skill {
+    /// The skill that complements this one, block by block of Java's enum
+    /// (`api/entity/citizen/Skill.java:13-15`, `:27-29`, `:41-43`, `:55-57`,
+    /// `:69-71`, `:83-85`, `:97-99`, `:111-113`, `:125-127`, `:139-141`).
+    ///
+    /// **`None` for `Intelligence`**: Java's `getComplimentary()` returns `null`
+    /// there (`:153-155`) and the method is `@Nullable` (`:170-171`). A rule of the
+    /// citizen layer, kept here because the enum is here.
+    pub fn complementary(self) -> Option<Skill> {
         match self {
-            Skill::Athletics => Skill::Strength,
-            Skill::Dexterity => Skill::Agility,
-            Skill::Strength => Skill::Dexterity,
-            Skill::Agility => Skill::Dexterity,
-            Skill::Stamina => Skill::Athletics,
-            Skill::Mana => Skill::Knowledge,
-            Skill::Adaptability => Skill::Focus,
-            Skill::Focus => Skill::Adaptability,
-            Skill::Creativity => Skill::Knowledge,
-            Skill::Knowledge => Skill::Intelligence,
-            Skill::Intelligence => Skill::Knowledge,
+            Skill::Athletics => Some(Skill::Strength),
+            Skill::Dexterity => Some(Skill::Agility),
+            Skill::Strength => Some(Skill::Athletics),
+            Skill::Agility => Some(Skill::Dexterity),
+            Skill::Stamina => Some(Skill::Knowledge),
+            Skill::Mana => Some(Skill::Focus),
+            Skill::Adaptability => Some(Skill::Creativity),
+            Skill::Focus => Some(Skill::Mana),
+            Skill::Creativity => Some(Skill::Adaptability),
+            Skill::Knowledge => Some(Skill::Stamina),
+            Skill::Intelligence => None,
         }
     }
 }
@@ -399,9 +405,11 @@ mod tests {
     fn the_skill_table_is_java_order_and_pairs_each_complement() {
         assert_eq!(Skill::ALL.len(), 11);
         assert_eq!(Skill::Athletics.name(), "Athletics", "Java capitalises the constant");
-        assert_eq!(Skill::Athletics.complementary(), Skill::Strength);
+        // `Skill.java:13-15`, and `:153-155` for the one skill with no complement.
+        assert_eq!(Skill::Athletics.complementary(), Some(Skill::Strength));
+        assert_eq!(Skill::Intelligence.complementary(), None);
         for skill in Skill::ALL {
-            assert_ne!(skill.complementary(), skill, "{skill:?} complements itself");
+            assert_ne!(skill.complementary(), Some(skill), "{skill:?} complements itself");
         }
         assert_eq!(CENSUS.len(), 6);
         let mut names: Vec<&str> = Skill::ALL.iter().map(|skill| skill.name()).collect();

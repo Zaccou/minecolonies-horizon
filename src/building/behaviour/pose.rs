@@ -1,6 +1,6 @@
 //! Putting a hut down: the checks first, then the writes **in Java's order**.
 //!
-//! Java reference: `core/colony/managers/RegisteredStructureManager.java:556-619`
+//! Java reference: `core/colony/managers/RegisteredStructureManager.java:562-620`
 //! (`addNewBuilding`, the method a hut block's registration runs),
 //! `core/colony/buildings/AbstractBuilding.java:305-313` (`onPlacement`) and
 //! `:789-830` (`requestUpgrade`'s sibling, `requestRemoval`),
@@ -21,13 +21,21 @@
 //!
 //! | # | [`Write`] | Java |
 //! | ---: | --- | --- |
-//! | 1 | `Record` | `RegisteredStructureManager.java:562-570` — `createFrom`, then the map insert |
-//! | 2 | `SideList` | `:573-590` — `addBuilding`'s three lists |
-//! | 3 | `Level` | `:571` — `upgradeBuildingLevelToSchematicData` |
+//! | 1 | `Record` | `RegisteredStructureManager.java:563-571` — `createFrom`, then `addBuilding` |
+//! | 2 | `SideList` | `:767-787` — `addBuilding`'s map insert and its two lists |
+//! | 3 | `Level` | `:573` — `upgradeBuildingLevelToSchematicData` |
 //! | 4 | `Parent` | `AbstractSchematicProvider.java:309-321` |
 //! | 5 | `ClaimChunks` | `AbstractBuilding.java:307-313` — `onPlacement` |
-//! | 6 | `RegisterResolvers` | `:606` — `onProviderAddedToColony` |
-//! | 7 | `ExtendExtent` | `:611` — `setMaxChunk` |
+//! | 6 | `RegisterResolvers` | `:600` — `onProviderAddedToColony` |
+//! | 7 | `ExtendExtent` | `:602` — `setMaxChunk` |
+//!
+//! **Java's eighth step is the caller's.** `addNewBuilding` ends with
+//! `calculateMaxCitizens()` (`:612`) and a `updateSubscribers()` (`:613`); the
+//! port leaves the first to [`super::amelioration::census`], which answers the
+//! same number from the buildings that stand, and the second to whatever syncs a
+//! colony. Placing a level-0 hut cannot move the census — a hut nobody built
+//! houses nobody (`CitizenManager.java:431`) — and a hut whose level came from a
+//! blueprint is the case `amelioration` covers.
 //!
 //! **A refusal costs nothing, by construction.** Every check runs before the
 //! journal is built and before the colony record is touched; the colony is taken
@@ -38,7 +46,7 @@
 //! **What is deliberately not a check here.** The player's right to place a hut
 //! (`Action::PlaceHuts`, `AbstractBlockHut.java:331-336`) belongs to the hook that
 //! has a player, and `founding::placement` says the same about its own layer. The
-//! world's height limits (`AbstractBuilding.java:473-486`) belong to the caller
+//! world's height limits (`AbstractBuilding.java:474-485`) belong to the caller
 //! that has a world.
 
 use std::collections::BTreeMap;
@@ -47,10 +55,10 @@ use crate::building::{self, Building, Footprint, Kind, Site};
 use crate::colony::{Building as Record, Colony};
 use crate::founding::{self, Ground};
 
-use super::{Refusal, claim_box, claim_radius, chunk_of, modules};
+use super::{Refusal, claim_radius, chunk_of, modules};
 
 /// The three side lists `addBuilding` keeps beside the position map
-/// (`RegisteredStructureManager.java:573-590`).
+/// (`RegisteredStructureManager.java:767-787`).
 ///
 /// They are not decoration: `hasTownHall`, `hasWareHouse` and `hasMysticalSite`
 /// are read on the colony tick, and the colony's town hall is *how* its centre is
@@ -81,7 +89,7 @@ impl SideList {
 // exhaustive: the seven writes of addNewBuilding, closed on purpose
 pub enum Write {
     /// The building joins the colony's list. Its identity is its position, so
-    /// this is the map insert of `RegisteredStructureManager.java:564`.
+    /// this is the map insert of `RegisteredStructureManager.java:769`.
     Record { at: [i32; 3], kind: Kind },
     /// A town hall, a warehouse or a mystical site also joins its side list.
     SideList { at: [i32; 3], list: SideList },
@@ -93,19 +101,22 @@ pub enum Write {
     /// (`BuildingBarracks.java:112-126`, `AbstractSchematicProvider.java:309-321`).
     Parent { at: [i32; 3], parent: [i32; 3] },
     /// The chunks the hut holds: `claimBuildingChunks(colony, true, position,
-    /// getClaimRadius(level), corners)` (`AbstractBuilding.java:307-313`), read
-    /// with [`claim_box`].
+    /// getClaimRadius(level), corners)` (`AbstractBuilding.java:307-313`). Two
+    /// claims in one call (`ChunkDataHelper.java:152-162`): the `(2r+1)²` chunks
+    /// around the hut, and the chunks the schematic's `corners` span — which is
+    /// the `plot`, the building's own box, **not** the guard-coverage box the
+    /// module calls `claim_box` (`BlockPosUtil.getChunkAlignedBB`).
     ClaimChunks {
         at: [i32; 3],
         radius: i32,
         plot: Footprint,
     },
     /// The hut's request resolvers are added to the colony's request manager
-    /// (`RegisteredStructureManager.java:606`). Without it the hut can ask for
+    /// (`RegisteredStructureManager.java:600`). Without it the hut can ask for
     /// nothing, which is why it is a write and not a formality.
     RegisterResolvers { at: [i32; 3] },
     /// The colony's chunk extent grows to include the hut's chunk
-    /// (`RegisteredStructureManager.java:613`, `setMaxChunk` at `:729-748`).
+    /// (`RegisteredStructureManager.java:602`, `setMaxChunk` at `:222-250`).
     ExtendExtent { chunk: [i32; 2] },
 }
 
@@ -276,16 +287,16 @@ pub fn pose(colony: &mut Colony, plan: &Plan<'_>) -> Result<Journal, Refusal> {
     let level = accepted.building.level();
     let mut writes = Vec::with_capacity(7);
 
-    // 1. The record (RegisteredStructureManager.java:562-570).
+    // 1. The record (RegisteredStructureManager.java:563-571).
     writes.push(Write::Record {
         at,
         kind: plan.kind,
     });
-    // 2. The side list, when the kind has one (:573-590).
+    // 2. The side list, when the kind has one (:767-787).
     if let Some(list) = SideList::of(plan.kind) {
         writes.push(Write::SideList { at, list });
     }
-    // 3. The level from the schematic (:571). A hut placed as a block has none.
+    // 3. The level from the schematic (:573). A hut placed as a block has none.
     writes.push(Write::Level { at, level });
     // 4. The parent (AbstractSchematicProvider.java:309-321).
     if let Some(parent) = accepted.building.parent() {
@@ -295,12 +306,17 @@ pub fn pose(colony: &mut Colony, plan: &Plan<'_>) -> Result<Journal, Refusal> {
     //    (AbstractBuilding.java:307-313). A nested hut claims nothing of its own,
     //    and neither does a hut whose level came from a blueprint — the upgrade
     //    hook claims for that one (:940-947).
+    //
+    //    The claim is two things (`ChunkDataHelper.java:152-162`): the chunk
+    //    square of `radius`, and the box the schematic covers — `getCorners()`,
+    //    which the caller handed us as `site.footprint`. It is *not* the
+    //    guard-coverage box of `claim_box`.
     if level == 0 && accepted.building.parent().is_none() {
         let radius = claim_radius(plan.kind, level);
         writes.push(Write::ClaimChunks {
             at,
             radius,
-            plot: claim_box(at, radius),
+            plot: plan.site.footprint,
         });
     }
     // 6. The resolvers (:606).
@@ -411,7 +427,7 @@ mod tests {
         ));
         assert!(
             matches!(journal.writes()[1], Write::Level { level: 0, .. }),
-            "a hut placed as a block is level 0 (AbstractSchematicProvider.java:64)"
+            "a hut placed as a block is level 0 (AbstractSchematicProvider.java:52)"
         );
         assert!(matches!(
             journal.writes()[2],
@@ -651,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn the_claim_a_hut_makes_is_the_chunk_it_stands_in_and_nothing_more() {
+    fn the_claim_is_a_chunk_radius_and_the_box_the_schematic_covers() {
         let mut colony = colony_fixture();
         let requirements = building::Rules::new();
         let gates = Gates::new();
@@ -666,10 +682,12 @@ mod tests {
         assert_eq!(radius, 0, "a level-0 hut claims a radius of zero chunks");
         assert_eq!(
             plot,
-            claim_box([110, 70, 110], 0),
-            "which is still a chunk-aligned box, 16 blocks on each axis"
+            Site::alone([110, 70, 110], [5, 5, 5]).footprint,
+            "and the box its schematic covers — `getCorners()`, the second half of \
+             `claimBuildingChunks` (ChunkDataHelper.java:152-162), not the guard \
+             box of `claim_box`"
         );
-        assert_eq!(plot.size(), [16, 16, 16]);
+        assert_eq!(plot.size(), [5, 5, 5]);
         assert!(matches!(
             journal.writes()[4],
             Write::ExtendExtent {

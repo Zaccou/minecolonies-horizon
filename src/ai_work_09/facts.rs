@@ -125,8 +125,12 @@ impl FieldWork {
         }
     }
 
-    /// `new Builder().plant(position)` avec un reset de position (`:361-366`), la
-    /// combinaison la plus courante d'un module de plantation.
+    /// `new Builder().plant(position).pickNewPosition()` : les quatre modules de
+    /// croissance qui plantent chaînent tous `pickNewPosition()` après `plant`
+    /// (`PercentageHarvestPlantModule.java:60-61`, `TreeSidePlantModule.java:60-61`,
+    /// `UpwardsGrowingPlantModule.java:67-68`, `DownwardsGrowingPlantModule.java:67-68`).
+    /// Attention : `plant` seul (`:361-366`) laisse `resetState` à `NONE` — c'est
+    /// `pickNewPosition` (`:371-375`) qui pose `POSITION`.
     pub fn plant(working_position: Pos, at: Pos) -> FieldWork {
         FieldWork {
             working_position,
@@ -220,6 +224,17 @@ pub struct PlanterMemory {
     pub current_field_action_count: u32,
     /// `activeModuleResult` (`:66`) : la réponse du module pour l'action en cours.
     pub active_result: Option<FieldWork>,
+    /// `activeModuleResult.getModule()` (`:208`) réduit à la seule question que
+    /// `workField` lui pose : `getActionLimit()` (`:239`).
+    ///
+    /// Le résultat Java **porte** son module (`PlantationModuleResult.module`,
+    /// `IPlantationModule.java:56-59`), donc la limite d'une action en cours ne vient
+    /// pas du champ courant mais du module qui a répondu. Les deux coïncident tant que
+    /// le champ reste affecté, et divergent quand il est dé-affecté au milieu d'une
+    /// action — le cas que `:127-130` décrit. C'est pour ce cas que la limite est
+    /// mémorisée avec la réponse au lieu d'être relue sur le champ : la relire sur un
+    /// champ disparu donnait `0` et rendait le champ à chaque tick.
+    pub active_action_limit: u32,
     /// `currentDeliverable` (`:68`) : ce qui a été demandé quand un item manquait, et
     /// que `getStateAfterPickUp` renvoie au système de requêtes (`:430-438`).
     pub deliverable: Option<Deliverable>,
@@ -230,6 +245,21 @@ impl PlanterMemory {
     /// d'actions du champ sont rendus au module.
     pub fn reset_active_field(&mut self) {
         self.current_field_action_count = 0;
+    }
+
+    /// `activeModuleResult = result.build(planterModule, position)` (`:196-197`) : la
+    /// réponse et la limite du module qui l'a donnée, qui ne se posent jamais l'une
+    /// sans l'autre.
+    pub fn set_active_result(&mut self, work: FieldWork, action_limit: u32) {
+        self.active_result = Some(work);
+        self.active_action_limit = action_limit;
+    }
+
+    /// `activeModuleResult = null` (`:246`, `:251`) : la réponse et sa limite tombent
+    /// ensemble.
+    pub fn clear_active_result(&mut self) {
+        self.active_result = None;
+        self.active_action_limit = 0;
     }
 }
 
@@ -368,9 +398,17 @@ pub struct HerdFacts {
     pub game_time: u64,
     /// `getPrimarySkillLevel()` : la portée d'attaque du cowboy (`EntityAIWorkCowboy.java:
     /// 254`).
+    ///
+    /// **Aucune décision de ce module ne le lit** : `butchering_attack_damage` prend le
+    /// niveau en paramètre et le coup lui-même est un effet d'hôte (`animal.hurt`,
+    /// `:254`). L'appelant applique.
     pub primary_skill: u32,
     /// `getSecondarySkillLevel()` (`:270`, `:548`) : le seuil de nourrissage des
     /// petits, et le tirage de l'éleveur de poulets.
+    ///
+    /// **Aucune décision de ce module ne le lit** non plus : il nourrit les deux règles
+    /// exportées `HerdAnimal::is_feed_able` (`:268-271`, que Java n'appelle jamais) et
+    /// [`super::herder::chicken_hit_lands`] (`EntityAIWorkChickenHerder.java:67`).
     pub secondary_skill: u32,
     /// `!ItemStackUtils.isEmpty(worker.getMainHandItem())`
     /// (`EntityAIWorkChickenHerder.java:63`) : sans objet en main, l'éleveur de poulets

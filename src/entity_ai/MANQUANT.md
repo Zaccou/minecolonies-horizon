@@ -108,7 +108,8 @@ aucune méthode ne liste les entités d'une zone. Recherche `Entities`, `nearest
 `line_of_sight`, `raycast` dans `host/` → zéro.
 
 **Fait à la place.** Le résultat du balayage est un **fait** :
-`CombatFacts::entities`, `CombatFacts::nearest_valid`,
+`CombatFacts::entities`, `CombatFacts::valid_seen` (tous les candidats retenus, dans
+l'ordre du balayage — Java ajoute de la menace à chacun, `TargetAI.java:150-166`),
 `CombatFacts::threat_target`, `MournFacts::nearest_citizen`,
 `LookFacts::nearest`, `FleeFacts::closest`. La **forme** de la boîte de recherche est
 portée exactement ([`combat::search_box`] reproduit le losange de `:188-201`, y
@@ -207,10 +208,14 @@ sans ça, aucun test de `shouldSleep` ni de `tryGrowUp` ne pourrait exister.
 `get_entities`, pas de `teleport`, pas de `set_entity_pos` sur une entité arbitraire.
 
 **Fait à la place.** La portée de l'appel est calculée
-([`combat::notifies_guards`] : raider **et** moins de quarante blocs au carré) et
-l'intention est un booléen : `avoid::Scene::called_for_help`,
-`combat::Scene::woke_comrades`, `guard::Scene::memory.last_action_pos` pour le
-téléport de suivi.
+([`combat::notifies_guards`] : raider **et** moins de quarante blocs au carré, ce qui
+est la **branche 2** de `notifyGuardsOfTarget`, `:114-125`) et l'intention est un
+booléen : `avoid::Scene::called_for_help`, `combat::Scene::woke_comrades`,
+`combat::Scene::notify` (les entités auxquelles l'appelant doit ajouter 0 de menace),
+`guard::Scene::memory.last_action_pos` pour le téléport de suivi. La **branche 1**
+(`:108-111`, chaque citoyen du même hut qui ne se bat pas encore reçoit le
+`addThreat(target, 0)`, **sans aucun test de distance**) est
+[`combat::comrade_gets_target`]`(false)` — elle manquait.
 
 **Coût.** La boucle sur les gardes du hut est à l'appelant. Le seuil, lui, est porté :
 `PATROL_DEVIATION_RAID_POINT = 1600` est une distance **au carré**, pas quarante

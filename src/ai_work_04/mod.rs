@@ -38,7 +38,7 @@
 //! | 2 | `IDLE` | `idle` (pastimes, `NO_CHANGE`) | 20 | `:165` |
 //! | 3 | `START_WORKING` | `decide` → `SIFT` | 5 | `:166`, `EntityAIWorkSifter.java:91-94` |
 //! | 4 | `SIFT` | `sift` | 10 | `EntityAIWorkSifter.java:73` |
-//! | — | `INVENTORY_FULL` | base `afterDump` → `IDLE` | — | `AbstractEntityAIBasic.java:1213-1222` |
+//! | — | `INVENTORY_FULL` | base `dumpInventory` → `afterDump` → `IDLE` | 20 | `AbstractEntityAIBasic.java:226`, `:1213-1222` |
 //!
 //! | # | Pass / state | Rule | Rate | Java |
 //! | ---: | --- | --- | ---: | --- |
@@ -49,7 +49,7 @@
 //! | 5 | `RETRIEVING_END_PRODUCT_FROM_FURNACE` | `retrieveSmeltableFromFurnace` | 5 | `:81` |
 //! | 6 | `RETRIEVING_USED_FUEL_FROM_FURNACE` | `retrieveUsedFuel` | 5 | `:82` |
 //! | 7 | `BREAK_ORES` | `breakOres` | 20 | `EntityAIWorkSmelter.java:69` |
-//! | — | `INVENTORY_FULL`, `GATHERING_REQUIRED_MATERIALS` | base `afterDump`, `getStateAfterPickUp` | — | `AbstractEntityAIBasic.java:1213-1222`, `:323-326` |
+//! | — | `INVENTORY_FULL`, `GATHERING_REQUIRED_MATERIALS` | base `dumpInventory` → `afterDump`, `getNeededItem` → `getStateAfterPickUp` | 20 / 20 | `AbstractEntityAIBasic.java:226`, `:1213-1222`, `:242`, `:323-326` |
 //!
 //! **The smelter's `IDLE` has no condition.** The sifter's first target is
 //! `AITarget(IDLE, this::hasWorkToDo, () -> START_WORKING, TICKS_SECOND)` because a
@@ -64,9 +64,10 @@
 //!   four passes, the tick-rate countdowns, the trap rule. Not copied.
 //! - **The AI's working memory**: `crate::ai::worker::Memory` (`delay`, `walk_to`, …) is
 //!   taken whole by [`facts::Scene`], and `AbstractEntityAIBasic.STANDARD_DELAY` (5) is
-//!   the rate of three of the seven furnace targets. The base table's own `Refusal` is
-//!   **not** reused: none of the reasons below is one of its twenty (see
-//!   [`states::Refusal`]).
+//!   the rate of **four** of the seven furnace targets — `IDLE` (`:77`),
+//!   `FILL_UP_FURNACES` (`:79`) and the two retrievals (`:81`, `:82`). The base table's
+//!   own `Refusal` is **not** reused: none of the reasons below is one of its twenty
+//!   (see [`states::Refusal`]).
 //! - **The crafter's rules**: `crate::ai_build::crafter::{CraftFacts, CraftState,
 //!   idle, has_work_to_do, decide, …}` — the sifter *composes* them
 //!   ([`facts::SiftFacts::craft`]) instead of restating them.

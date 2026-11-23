@@ -27,11 +27,28 @@
 //! **Three columns are the module's, not the job's.** `primary`/`secondary` are
 //! the two skills whose XP the worker earns
 //! (`core/colony/buildings/modules/WorkerBuildingModule.java:44-45`, consumed at
-//! `core/entity/citizen/citizenhandlers/CitizenExperienceHandler.java:99-124`),
-//! `rain` is `canWorkingDuringRain` (`WorkerBuildingModule.java:55`), and the
-//! head count is `sizeLimit` (`:60`). That is why they hang off [`Employment`] and
-//! not off [`Job`]: a knight at a gatehouse is two heads, the same knight in a
-//! tower is one per level.
+//! `core/entity/citizen/citizenhandlers/CitizenExperienceHandler.java:103-124`),
+//! `rain` is the declared flag `canWorkingDuringRain` (`WorkerBuildingModule.java:55`),
+//! and the head count is `sizeLimit` (`:60`). That is why they hang off
+//! [`Employment`] and not off [`Job`]: a knight at a gatehouse is two heads, the
+//! same knight in a tower is one.
+//!
+//! **The rain column is the flag, not the answer.** Java's rule is wider than the
+//! field: a hut that has reached its own top level lets its workers work in the
+//! rain whatever the module says —
+//!
+//! ```java
+//! public boolean canWorkDuringTheRain()
+//! {
+//!     return building.getBuildingLevel() >= building.getMaxBuildingLevel() || canWorkingDuringRain;
+//! }
+//! ```
+//!
+//! (`WorkerBuildingModule.java:263-266`, read by `CitizenAI.java:322`). So a
+//! level-5 farm whose module declares `false` *does* work in the rain, and
+//! [`Employment::works_in_rain`] alone would answer `false` where Java answers
+//! `true`. [`Employment::works_in_rain_at`] is the whole rule; the flag is kept
+//! separate because it is what the table can state without a building.
 //!
 //! **Three modules are not `WorkerBuildingModule`s**, so they state no skills and
 //! no rain rule: the two quarry modules
@@ -140,11 +157,17 @@ impl Skill {
     }
 }
 
-/// The two skills a worker module levels, and whether it may work in the rain.
+/// The two skills a worker module levels, and whether the module itself declares
+/// that it may work in the rain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Worker {
     pub primary: Skill,
     pub secondary: Skill,
+    /// The module's own `canWorkingDuringRain` flag (`WorkerBuildingModule.java:55`).
+    ///
+    /// **Not the answer to "does this worker work in the rain"**: Java ORs it with
+    /// "the hut is at its top level" (`:263-266`). [`Employment::works_in_rain_at`]
+    /// is the answer; this is the half a table can hold.
     pub rain: bool,
 }
 
@@ -153,6 +176,12 @@ pub struct Worker {
 /// Java writes it as a lambda over the building (`WorkerBuildingModule.java:60`,
 /// `:67-79`), and the data uses exactly four shapes: `(b) -> 1`, `(b) -> 2`,
 /// `ICommonBuilding::getBuildingLevel`, and `(b) -> 2 * b.getBuildingLevel()`.
+///
+/// **A guard tower is the `(b) -> 1` shape, not the per-level one**: its four
+/// modules are declared with `(b) -> 1` (`BuildingModules.java:570-578`), and
+/// `GuardBuildingModule.isFull` compares against the **building's** total
+/// (`GuardBuildingModule.java:77-80`), so a tower holds one guard at any level.
+/// The per-level shape belongs to the barracks tower (`:549-563`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the four shapes Java's data uses
 pub enum Capacity {
@@ -160,8 +189,9 @@ pub enum Capacity {
     One,
     /// Two heads, at any level — a gatehouse (`BuildingModules.java:580-585`).
     Two,
-    /// One head per building level: guards, the university, the two training
-    /// grounds (`:421`, `:491-494`, `:538-547`).
+    /// One head per building level: the guards of a **barracks tower**, the
+    /// university, the two training grounds (`:421`, `:491-494`, `:538-547`) — and
+    /// the stable's cavalry (`:565-567`).
     PerLevel,
     /// Two heads per building level: the school (`:405-412`) and the warehouse's
     /// couriers (`CourierAssignmentModule.java:98-100`).
@@ -213,9 +243,29 @@ impl Employment {
         self.worker.map(|w| (w.primary, w.secondary))
     }
 
-    /// Whether the module may work in the rain, `None` when it declares nothing.
+    /// The flag the module declares about rain, `None` when it declares nothing
+    /// (`canWorkingDuringRain`, `WorkerBuildingModule.java:55`).
+    ///
+    /// **`Some(false)` is not "never works in the rain".** A hut at its own top
+    /// level works in the rain anyway (`:263-266`): use [`Self::works_in_rain_at`]
+    /// for the rule, this accessor for the declared value.
     pub fn works_in_rain(&self) -> Option<bool> {
         self.worker.map(|w| w.rain)
+    }
+
+    /// Whether the worker of this module works in the rain in a hut of
+    /// `building_level`, `None` for a module that declares nothing
+    /// (`WorkerBuildingModule.java:263-266`).
+    ///
+    /// ```java
+    /// return building.getBuildingLevel() >= building.getMaxBuildingLevel() || canWorkingDuringRain;
+    /// ```
+    ///
+    /// A module that is not a `WorkerBuildingModule` declares nothing and answers
+    /// `None`; so does a module whose hut cannot be described by these two numbers.
+    pub fn works_in_rain_at(&self, building_level: i32, max_building_level: i32) -> Option<bool> {
+        self.works_in_rain()
+            .map(|rain| building_level >= max_building_level || rain)
     }
 
     /// How many citizens the module holds at `level`.
@@ -316,12 +366,13 @@ employments! {
     Glassblower: "glassblower_work" => Glassblower, (Creativity, Focus, false), One;
     // :616-619
     Graveyard: "graveyard_work" => Undertaker, (Strength, Mana, false), One;
-    // :569-578 — four of the five guard types; `druid_tower_work` exists at :573
-    // but no building lists it, so a guard tower never hires a druid
-    GuardTower: "knight_tower_work" => Knight, (Adaptability, Stamina, true), PerLevel;
-    GuardTower: "ranger_tower_work" => Ranger, (Agility, Adaptability, true), PerLevel;
-    GuardTower: "marksman_tower_work" => Marksman, (Agility, Adaptability, true), PerLevel;
-    GuardTower: "huscarl_tower_work" => Huscarl, (Adaptability, Stamina, true), PerLevel;
+    // :569-578 — four of the five guard types, **one head each**: the tower's
+    // modules are `(b) -> 1`, not per level (`:570-578`). `druid_tower_work` exists
+    // at :573 but no building lists it, so a guard tower never hires a druid
+    GuardTower: "knight_tower_work" => Knight, (Adaptability, Stamina, true), One;
+    GuardTower: "ranger_tower_work" => Ranger, (Agility, Adaptability, true), One;
+    GuardTower: "marksman_tower_work" => Marksman, (Agility, Adaptability, true), One;
+    GuardTower: "huscarl_tower_work" => Huscarl, (Adaptability, Stamina, true), One;
     // :481-484
     Hospital: "healer_work" => Healer, (Mana, Knowledge, true), One;
     // :450-457
@@ -564,7 +615,7 @@ mod tests {
         assert_eq!(
             Capacity::PerLevel.at(3),
             3,
-            "a tower holds one guard per level"
+            "a barracks tower holds one guard per level"
         );
         assert_eq!(
             Capacity::TwiceLevel.at(2),
@@ -580,13 +631,22 @@ mod tests {
             assert!(shape.at(0) <= 2, "nothing holds more than two at level 0");
         }
         // The hut's own row decides, not the job's: the same knight is two heads
-        // at a gatehouse and one per level in a tower.
+        // at a gatehouse and **one** in a tower, whatever the tower's level is —
+        // the tower's modules are `(b) -> 1` (`BuildingModules.java:570-578`).
         assert_eq!(
             employ(Kind::GateHouse, Job::Knight).unwrap().capacity_at(4),
             2
         );
         assert_eq!(
             employ(Kind::GuardTower, Job::Knight)
+                .unwrap()
+                .capacity_at(4),
+            1,
+            "a tower's knight module holds one, not one per level"
+        );
+        // The per-level guard shape is the barracks tower's (`:549-563`).
+        assert_eq!(
+            employ(Kind::BarracksTower, Job::Knight)
                 .unwrap()
                 .capacity_at(4),
             4
@@ -632,6 +692,35 @@ mod tests {
             employ(Kind::Warehouse, Job::Deliveryman)
                 .unwrap()
                 .works_in_rain(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_hut_at_its_top_level_works_in_the_rain_whatever_its_module_declares() {
+        // `building.getBuildingLevel() >= building.getMaxBuildingLevel() || canWorkingDuringRain`
+        // (`WorkerBuildingModule.java:263-266`).
+        let farm = employ(Kind::Farmer, Job::Farmer).unwrap();
+        assert_eq!(farm.works_in_rain_at(0, 5), Some(false));
+        assert_eq!(farm.works_in_rain_at(4, 5), Some(false));
+        assert_eq!(
+            farm.works_in_rain_at(5, 5),
+            Some(true),
+            "a top-level farm works in the rain although the module says no"
+        );
+        // A module that already says yes says yes at every level.
+        let cook = employ(Kind::Cook, Job::Cook).unwrap();
+        assert_eq!(cook.works_in_rain_at(0, 5), Some(true));
+        assert_eq!(cook.works_in_rain_at(5, 5), Some(true));
+        // A hut whose own range is not the standard five still opens at its top:
+        // the comparison is against `getMaxBuildingLevel()`, not against 5.
+        assert_eq!(farm.works_in_rain_at(4, 4), Some(true));
+        assert_eq!(farm.works_in_rain_at(3, 4), Some(false));
+        // And a module that declares nothing still declares nothing.
+        assert_eq!(
+            employ(Kind::Warehouse, Job::Deliveryman)
+                .unwrap()
+                .works_in_rain_at(5, 5),
             None
         );
     }

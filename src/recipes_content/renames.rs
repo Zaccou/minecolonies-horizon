@@ -26,16 +26,31 @@
 //! exactly as on the block side. The test that reads the export re-derives both,
 //! and skips when the file is not on the machine rather than pretending.
 //!
-//! # The recipe pack's own measurement
+//! # The recipe pack's own measurement, in the form the pack is delivered in
 //!
-//! Walking the 154 files of `data/minecolonies/recipe/` and counting every `item`
-//! / `tag` value gives **603 references to 233 distinct ids** — 144
-//! `minecolonies`, 78 `minecraft`, 2 `structurize`, 9 tags. Of the 78 vanilla
-//! items, **exactly two** are names 26.3 does not hold, and they are the two rows
-//! of [`RECIPE_USES`]: six references over five files. The other 597 are already
-//! 26.3 names or belong to a mod. This count is per pack and is never reused for
-//! the blueprint pack, where the same raw walk finds 238 because entity data also
-//! names armour.
+//! The pack is 26.3 now — a key is `"minecraft:x"` or `"#minecraft:planks"`, a
+//! result is `{"id": …}` or a bare id — so the walk reads those four slots and
+//! nothing else: `key.*`, `ingredients[]`, a cooking `ingredient`, and `result`.
+//! On the 154 files that is **623 references to 238 distinct ids**: 145
+//! `minecolonies`, 82 `minecraft`, 2 `structurize`, 9 tags.
+//!
+//! Of the 82 vanilla ids, **exactly one** is a name 26.3 does not hold, and it is
+//! the [`Use::Pending`] row of [`RECIPE_USES`]: `minecraft:grass`, two references
+//! in one file (`doublegrass.json`, a shapeless of two grass giving
+//! `minecraft:tall_grass`). As delivered, that recipe names an item the pinned
+//! client's registry does not have, so it resolves to nothing — the fix is a row
+//! in `convertir_recettes.py`, which is the converter's business and not this
+//! module's (see [`RECIPE_USES`]).
+//!
+//! The other row, `minecraft:chain`, is [`Use::Applied`]: the converter already
+//! rewrote the four chainmail files to `minecraft:iron_chain`, so the pack makes
+//! **zero** references to the old name and its four references now name the 26.3
+//! one. That is what « the rename is not deleted, the measurement moves » means
+//! here: the compat row stays, the count follows the files.
+//!
+//! This count is per pack and is never reused for the blueprint pack, where a raw
+//! scan of the NBT finds 238 `minecraft:` ids that are not palette blocks because
+//! entity data also names armour (`crate::compat::table`).
 
 use crate::compat::{namespace_of, resolve, Resolution, Rename};
 
@@ -148,24 +163,50 @@ pub fn row(id: &str) -> Option<&'static Rename> {
     crate::compat::table::find(id)
 }
 
+/// Whether the shipped pack still writes the 1.20.1 name, or the converter has
+/// already rewritten it.
+///
+/// The distinction is the whole point of keeping a row after the rename has been
+/// applied: without it, a row with zero references looks like a stale row, and the
+/// only way to keep the table green would be to delete the rename. A row is never
+/// deleted — it changes state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// The pack still names the old id. In 26.3 that file resolves to nothing,
+    /// so this state is a defect waiting for the converter.
+    Pending,
+    /// The converter has rewritten every reference: the old name is gone from the
+    /// pack and the 26.3 name is there instead.
+    Applied,
+}
+
 /// How much of the recipe pack one rename touches.
 #[derive(Clone, Copy, Debug)]
 pub struct RecipeUse {
-    /// The 1.20.1 id, as the recipe files write it.
+    /// The 1.20.1 id, as the 1.20.1 recipe files wrote it.
     pub id: &'static str,
-    /// `item` values naming it, counts included: 2 in one file is two references.
+    /// References naming it, counts included: 2 in one file is two references.
+    /// **Zero** for an [`Use::Applied`] row, by definition of applied.
     pub references: u32,
-    /// Files naming it at least once.
+    /// Files naming it at least once. Zero for an [`Use::Applied`] row.
     pub files: u32,
-    /// Where those references are, so a reader can check without a scan.
+    /// Where those references are — or, for an applied row, where they were and
+    /// what they name now — so a reader can check without a scan.
     pub sites: &'static str,
+    /// Whether the pack still has to be rewritten.
+    pub state: Use,
 }
 
-/// The renames the recipe pack needs — the whole of it.
+/// The renames the recipe pack needs — the whole of it, applied or not.
 ///
 /// Both rows are **ingredients**, never results: a result is what the recipe
 /// makes, and none of the 154 files makes either of these two. That matters,
 /// because a rename on a result would change what a player receives.
+///
+/// `minecraft:grass` is still there, in `doublegrass.json`, so 26.3 cannot craft
+/// that recipe until the converter renames it (`minecraft:short_grass` is the
+/// 26.3 side of the compat row). `minecraft:chain` is not: the four chainmail
+/// files name `minecraft:iron_chain` already, which is why its row counts zero.
 pub const RECIPE_USES: &[RecipeUse] = &[
     RecipeUse {
         id: "minecraft:grass",
@@ -173,22 +214,29 @@ pub const RECIPE_USES: &[RecipeUse] = &[
         files: 1,
         sites: "data/minecolonies/recipe/doublegrass.json, both `ingredients[]` entries; the \
                 result is `minecraft:tall_grass`, which kept its name",
+        state: Use::Pending,
     },
     RecipeUse {
         id: "minecraft:chain",
-        references: 4,
-        files: 4,
+        references: 0,
+        files: 0,
         sites: "data/minecolonies/recipe/chainmail{boots,chestplate,helmet,leggings}.json, \
-                `key.C` of each",
+                `key.C` of each — already rewritten to `minecraft:iron_chain` by \
+                `convertir_recettes.py` (`IDS_RENOMMES`, l. 62), so the pack names the 26.3 id",
+        state: Use::Applied,
     },
 ];
 
 /// The recipe pack as measured, as numbers a test re-derives from the files.
+///
+/// Read the pack in the form it is delivered in — see the module doc for the four
+/// slots counted. A conversion that moves an id from one slot to another therefore
+/// moves this measurement, which is what the digest is for.
 #[derive(Clone, Copy, Debug)]
 pub struct MeasuredRecipes {
     /// `data/minecolonies/recipe/*.json` — the four excluded files are not here.
     pub files: usize,
-    /// `item` and `tag` values counted, duplicates included.
+    /// Item and tag references counted, duplicates included.
     pub references: usize,
     /// Distinct ids, tags written with a leading `#`.
     pub distinct: usize,
@@ -202,13 +250,13 @@ pub struct MeasuredRecipes {
 
 pub const MEASURED_RECIPES: MeasuredRecipes = MeasuredRecipes {
     files: 154,
-    references: 603,
-    distinct: 233,
-    minecraft: 78,
-    minecolonies: 144,
+    references: 623,
+    distinct: 238,
+    minecraft: 82,
+    minecolonies: 145,
     structurize: 2,
     tags: 9,
-    digest: 0x4e95_79ee_aa55_4b84,
+    digest: 0x8483_a9c4_98e6_295e,
 };
 
 /// The row of [`RECIPE_USES`] for `id`, if the pack uses this 1.20.1 name.
@@ -238,22 +286,43 @@ mod tests {
         out
     }
 
-    /// Every `item` and `tag` value of one file, recursively — the form the
-    /// loader reads them in, and the form a rename on an item has to reach.
-    fn collect_refs(value: &Value, out: &mut BTreeMap<String, usize>) {
-        match value {
-            Value::Object(object) => {
-                if let Some(item) = object.get("item").and_then(Value::as_str) {
-                    *out.entry(item.to_owned()).or_default() += 1;
-                }
-                if let Some(tag) = object.get("tag").and_then(Value::as_str) {
-                    *out.entry(format!("#{tag}")).or_default() += 1;
-                }
-                for nested in object.values() {
-                    collect_refs(nested, out);
+    /// Every item or tag reference of one file, in the form the pack is delivered
+    /// in — the four slots a recipe names an id in, and no other string (a
+    /// `pattern` row is `"XTX"`, not an id):
+    ///
+    /// | slot | shape | a shaped file | a shapeless | a cooking |
+    /// | --- | --- | --- | --- | --- |
+    /// | `key.*` | id, `#tag`, or a list of those | yes | — | — |
+    /// | `ingredients[]` | id or `#tag` per entry | — | yes | — |
+    /// | `ingredient` | id, `#tag` or a list | — | — | yes |
+    /// | `result` | `{"id": …}` or a bare id | yes | yes | yes |
+    ///
+    /// The 1.20.1 shape (`{"item": …}` / `{"tag": …}`) is **not** read here: a
+    /// file that came back to it must show up, not be counted as if it were fine.
+    fn collect_refs(recipe: &Value, out: &mut BTreeMap<String, usize>) {
+        fn ingredient(value: &Value, out: &mut BTreeMap<String, usize>) {
+            match value {
+                Value::String(id) => *out.entry(id.clone()).or_default() += 1,
+                Value::Array(items) => items.iter().for_each(|item| ingredient(item, out)),
+                _ => {}
+            }
+        }
+        if let Some(Value::Object(keys)) = recipe.get("key") {
+            keys.values().for_each(|value| ingredient(value, out));
+        }
+        if let Some(Value::Array(list)) = recipe.get("ingredients") {
+            list.iter().for_each(|value| ingredient(value, out));
+        }
+        if let Some(value) = recipe.get("ingredient") {
+            ingredient(value, out);
+        }
+        match recipe.get("result") {
+            Some(Value::String(id)) => *out.entry(id.clone()).or_default() += 1,
+            Some(Value::Object(stack)) => {
+                if let Some(Value::String(id)) = stack.get("id") {
+                    *out.entry(id.clone()).or_default() += 1;
                 }
             }
-            Value::Array(items) => items.iter().for_each(|item| collect_refs(item, out)),
             _ => {}
         }
     }
@@ -299,8 +368,27 @@ mod tests {
             let proof = row(used.id).unwrap_or_else(|| panic!("{} has no compat row", used.id));
             assert_eq!(proof.to_26_3, renamed(Target::Item, used.id), "{}", used.id);
             assert!(used.sites.contains(".json"), "{} cites no file", used.id);
-            assert!(used.references >= used.files, "{}: refs < files", used.id);
-            assert!(used.files > 0, "{} is not used at all", used.id);
+            match used.state {
+                Use::Pending => {
+                    assert!(used.references >= used.files, "{}: refs < files", used.id);
+                    assert!(used.files > 0, "{} is pending and used by no file", used.id);
+                }
+                Use::Applied => {
+                    // An applied row is a rename that has already reached the pack:
+                    // nothing old left to count, and the row must say where the id
+                    // went, or it is unreadable as evidence.
+                    assert_eq!(used.references, 0, "{} is applied and still counted", used.id);
+                    assert_eq!(used.files, 0, "{} is applied and still counted", used.id);
+                    let target = renamed(Target::Item, used.id)
+                        .unwrap_or_else(|| panic!("{} is applied and not renamed", used.id));
+                    assert!(
+                        used.sites.contains(target),
+                        "{} does not name its 26.3 id {target}: {}",
+                        used.id,
+                        used.sites
+                    );
+                }
+            }
         }
     }
 
@@ -412,16 +500,25 @@ mod tests {
             "the four namespaces account for every distinct id"
         );
 
-        // The two rows of `RECIPE_USES` are exactly the references the pack makes
-        // to an id the table renames.
+        // The rows of `RECIPE_USES`: a pending one is still counted, an applied one
+        // is counted at zero and its 26.3 name is what the pack holds instead.
         for row in RECIPE_USES {
             let counted = refs.get(row.id).copied().unwrap_or(0);
             assert_eq!(counted, row.references as usize, "{}", row.id);
+            if row.state == Use::Applied {
+                let target = renamed(Target::Item, row.id)
+                    .unwrap_or_else(|| panic!("{} is applied and not renamed", row.id));
+                assert!(
+                    refs.contains_key(target),
+                    "{} is applied but the pack never names {target}: the row is stale",
+                    row.id
+                );
+            }
         }
     }
 
     #[test]
-    fn only_the_two_tabulated_ids_are_missing_from_26_3_on_the_item_side() {
+    fn only_the_pending_row_is_missing_from_26_3_on_the_item_side() {
         let Some(registry) = registry_keys("minecraft:item") else {
             return;
         };
@@ -440,11 +537,84 @@ mod tests {
                 }
             }
         }
-        let tabulated: BTreeSet<String> = RECIPE_USES.iter().map(|row| row.id.to_owned()).collect();
+        // A `Pending` row is exactly a rename the pack still has to receive; the
+        // `Applied` one was rewritten and its old name must not come back here.
+        let pending: BTreeSet<String> = RECIPE_USES
+            .iter()
+            .filter(|row| row.state == Use::Pending)
+            .map(|row| row.id.to_owned())
+            .collect();
         assert_eq!(
-            absent, tabulated,
+            absent, pending,
             "an id 26.3 lacks without a row is a recipe that cannot be crafted"
         );
+        for row in RECIPE_USES.iter().filter(|row| row.state == Use::Applied) {
+            assert!(!absent.contains(row.id), "{} is back in the pack", row.id);
+            let target = renamed(Target::Item, row.id)
+                .unwrap_or_else(|| panic!("{} is applied and not renamed", row.id));
+            assert!(registry.contains(target), "{target} is not an item of 26.3");
+        }
+    }
+
+    #[test]
+    fn no_file_of_the_pack_is_still_written_in_the_1_20_1_shape() {
+        // The other half of the conversion: the engine reads `"id"`, `"#tag"`,
+        // `["id", …]` and never `{"item": …}` / `{"tag": …}`
+        // (`crates/horizon-port-pack/src/carry.rs:285-313` is that rewrite, and
+        // `crates/horizon-world/src/loot.rs:443-444` says the `item` key is not
+        // read). A file that came back to the old shape loads and crafts nothing,
+        // so it is named here instead of being counted as a reference.
+        fn ingredient_ok(value: &Value) -> bool {
+            match value {
+                Value::String(_) => true,
+                Value::Array(items) => items.iter().all(ingredient_ok),
+                _ => false,
+            }
+        }
+        for path in recipe_paths() {
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let value: Value = mod_api::serde_json::from_str(&text)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let name = path.display();
+
+            let result = value
+                .get("result")
+                .unwrap_or_else(|| panic!("{name}: no result"));
+            let result_ok = match result {
+                Value::String(_) => true,
+                Value::Object(stack) => stack.get("id").is_some_and(Value::is_string),
+                _ => false,
+            };
+            assert!(result_ok, "{name}: `result` is not 26.3's shape: {result}");
+            assert!(
+                result.as_object().is_none_or(|stack| !stack.contains_key("item")),
+                "{name}: `result.item` is the 1.20.1 key, which the engine ignores"
+            );
+
+            if let Some(Value::Object(keys)) = value.get("key") {
+                for (symbol, key) in keys {
+                    assert!(
+                        ingredient_ok(key),
+                        "{name}: key {symbol} is not 26.3's shape: {key}"
+                    );
+                }
+            }
+            if let Some(Value::Array(list)) = value.get("ingredients") {
+                for entry in list {
+                    assert!(
+                        ingredient_ok(entry),
+                        "{name}: an `ingredients` entry is not 26.3's shape: {entry}"
+                    );
+                }
+            }
+            if let Some(entry) = value.get("ingredient") {
+                assert!(
+                    ingredient_ok(entry),
+                    "{name}: `ingredient` is not 26.3's shape: {entry}"
+                );
+            }
+        }
     }
 
     #[test]

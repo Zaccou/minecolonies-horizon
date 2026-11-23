@@ -93,3 +93,15 @@ du pack pour toutes. C'est le dossier d'un bâtiment, que `crate::building` tien
 donne `Request::placing` (le chemin est `Placing::id`) et la comparaison `at == Placing::at`
 (l'ancrage). Rien n'est réimplémenté, et c'est volontaire : deux écritures du même chemin
 divergeraient.
+
+## 7. L'enregistrement d'un waypoint
+
+`WayPointBlockPlacementHandler.java:44-47` ne fait pas que vider la cellule : dans une colonie
+et en construction, il appelle `colony.addWayPoint(pos, Blocks.AIR.defaultBlockState())`,
+c'est-à-dire qu'il **inscrit le point dans la colonie** (le pathfinder s'en sert). Le port
+répond `Verdict::Clears` — la cellule, oui — et n'a aucun moyen de dire « et enregistre ce
+point » : `Verdict` ne porte pas d'effet de colonie, et `crate::colony` n'expose pas
+`addWayPoint`. Coût : un waypoint de blueprint laisse bien un trou au bon endroit, mais la
+colonie ne connaît pas le point. **Ce qu'il faudrait :** une variante de verdict
+(`ClearsAndRecords`) ou un `Change` de colonie ; le jour où elle existe, elle se pose ici et
+nulle part ailleurs.

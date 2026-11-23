@@ -121,3 +121,52 @@ entité vivante (`EntityLocation`). C'est pourquoi je ne les réduis pas à `[i3
 - **`ItemStorage` → `common::ItemStack`** (`buildings::AssignFilterableItem`). Java
   enveloppe la pile dans un `ItemStorage` dont les deux booléens sont `false` sur ce
   chemin (`:62`, `:71`) ; le fil ne transporte que la pile.
+
+---
+
+## 7. Six messages enregistrés que ce module ne porte pas (audit du 17/11/2026)
+
+`NetworkChannel.registerCommonMessages()` enregistre **139 identifiants** (`0` pour
+`SplitPacketMessage`, puis `++idx` de `:114` à `:279`). **Six de ces classes ne vivent
+pas dans `core/network/messages/`** et n'ont pas de type dans ce module :
+
+| Message | Fichier Java | Champs écrits | Ce qu'il faudrait |
+| --- | --- | --- | --- |
+| `GlobalResearchTreeMessage` | `core/research/GlobalResearchTreeMessage.java` | `writeBytes(treeBuffer)` | le chargeur d'arbres de recherche |
+| `CustomRecipeManagerMessage` | `core/colony/crafting/CustomRecipeManagerMessage.java` | `writeBytes(managerBuffer)` | le gestionnaire de recettes |
+| `QueryCitizenAIHistoryMessage` | `core/debug/messages/QueryCitizenAIHistoryMessage.java` | `writeInt(id)` | rien : portable en une struct |
+| `DebugEnablePathfindingMessage` | `core/debug/messages/DebugEnablePathfindingMessage.java` | `writeInt(id)`, `writeBoolean(enable)` | rien : portable en une struct |
+| `DebugOutputMessage` | `core/debug/messages/DebugOutputMessage.java` | `writeComponent(debugInfo)`, `writeBoolean(clear)` | `common::Component` existe déjà |
+| `DebugEnableMessage` | `core/debug/messages/DebugEnableMessage.java` | `writeBoolean(enable)` | rien : portable en un champ |
+
+Elles ne sont pas portées ici parce que cette passe est une **relecture** : porter un
+message neuf est un autre travail. Le recensement (`census.rs`) ne les compte pas, et
+c'est exact : il ne mesure que `core/network/messages/`. Trois d'entre elles
+(`QueryCitizenAIHistory`, `DebugEnablePathfinding`, `DebugEnable`) n'auraient besoin
+d'aucune API pour être écrites ; les trois autres portent un buffer opaque de plus.
+
+---
+
+## 8. Les bornes du protocole qui ne sont pas dans un message
+
+Trois constantes de la couche réseau décident de ce qui passe, et aucune n'est ici :
+
+| Constante | Valeur | Où | Pourquoi elle manque |
+| --- | --- | --- | --- |
+| Taille d'un fragment | `943718` octets (90 % du maximum) | `NetworkChannel.java:452` | c'est le découpeur, pas un message |
+| Durée de vie du cache de réassemblage | 1 minute, `expireAfterAccess` | `NetworkChannel.java:82-85` | idem |
+| Portée d'un message de hut | 5 blocs (`getMaxRange`), 15 par défaut | `AbstractBuildingServerMessage.java:70-73`, `IRangeRestrictedPacket.java:13` | la valeur est portée (`common::RANGE`, `common::BUILDING_RANGE`), **le contrôle ne l'est pas** : `isInRange` compare `ctxIn.getSender().blockPosition()` à la position de la hut et jette le message hors portée (`AbstractBuildingServerMessage.java:81-84`). Le port n'a pas de joueur, donc pas de contrôle à faire — mais il ne faut pas croire que `Rule::allows` le remplace. |
+
+Deux autres branches de filtrage ne sont pas modélisées : `getExecutionSide()`
+(l'effet ne s'exécute que d'un côté) et `errorIfCastFails()` (le seul message qui le met
+à `false` est `AssignUnassignMessage.java:99`). Elles appartiennent à la couche qui
+possède le joueur et les bâtiments.
+
+---
+
+## 9. Ce que le domaine des compétences ne porte pas
+
+`citizens::Skill` porte `complementary()`, corrigé contre `Skill.java` pendant l'audit,
+mais **pas `getAdverse()`** (`api/entity/citizen/Skill.java:179`, posé par chaque bloc, `:144-163`) : l'adversaire
+n'est lu par aucun message réseau, donc il n'a pas été porté ici. Il appartient à la
+couche citoyen, avec le reste du calcul d'XP.

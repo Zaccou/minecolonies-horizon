@@ -4,7 +4,7 @@
 //! `api/research/costs/{SimpleItemCost,ListItemCost,TagItemCost}.java` (the
 //! three cost types), `api/research/requirements/Building*ResearchRequirement.java`
 //! and `ResearchResearchRequirement.java`, and the registry names in
-//! `ModResearchCosts.java:17-19` / `ModResearchRequirements.java:17-20`.
+//! `ModResearchCosts.java:15-17` / `ModResearchRequirements.java:15-18`.
 //!
 //! **The three costs, and which ones the data uses.** `costs` is an array whose
 //! entries carry a `type`: `minecolonies:item_simple` (item + quantity),
@@ -15,8 +15,8 @@
 //! one type no shipped row exercises.
 //!
 //! **A quantity is at least 1, by construction.** All three readers take
-//! `Math.max(quantity, 1)` (`SimpleItemCost.java:63`, `:84`,
-//! `ListItemCost.java:74`), so a `quantity: 0` in a data pack costs one item, not
+//! `Math.max(quantity, 1)` — `SimpleItemCost.java:61`, `TagItemCost.java:62`,
+//! `ListItemCost.java:71` — so a `quantity: 0` in a data pack costs one item, not
 //! zero. [`Cost`] stores the number it was given and the loader refuses a zero
 //! rather than reproducing that clamp silently: a row that says 0 is a data bug
 //! worth seeing.
@@ -25,13 +25,13 @@
 //! This is the one rule that is easy to get wrong and it changes what the data
 //! means: `hasBuilding(id, level, singleBuilding)` adds up
 //! `getBuildingLevel()` over all buildings of the id and compares the **sum**
-//! (`api/colony/managers/interfaces/ICommonRegisteredStructureManager.java:207-231`).
+//! (`api/colony/managers/interfaces/ICommonRegisteredStructureManager.java:207-232`).
 //! So `combat/cleave`'s `guardtower` at level 10 is *not* impossible: a guard
 //! tower's own maximum is 5 (`core/colony/buildings/workerbuildings/BuildingGuardTower.java:24`),
 //! and two of them at 5 satisfy 10. `minecolonies:single-building` is the other
-//! reading — one building at or above the level — and
+//! reading — one building at or above the level (`:218-226` in the same method).
 //! `minecolonies:alternate-building` is the same sum, tried on each of the
-//! listed kinds (`BuildingAlternatesResearchRequirement.java:150-160`).
+//! listed kinds (`BuildingAlternatesResearchRequirement.java:143-154`).
 
 use std::collections::BTreeMap;
 
@@ -40,7 +40,7 @@ use crate::inventory::{Inventory, ItemName};
 
 /// One entry of a research's `costs` array.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the three registry types, `ModResearchCosts.java:17-19`
+// exhaustive: the three registry types, `ModResearchCosts.java:15-17`
 pub enum Cost {
     /// `minecolonies:item_simple`: `quantity` of one item (`SimpleItemCost`).
     Item {
@@ -57,7 +57,7 @@ pub enum Cost {
 
 /// One entry of a research's `requirements` array.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the four registry types, `ModResearchRequirements.java:17-20`
+// exhaustive: the four registry types, `ModResearchRequirements.java:15-18`
 pub enum Requirement {
     /// `minecolonies:building`: the **sum** of the levels of every building of
     /// that kind is at least `level`.
@@ -313,8 +313,8 @@ impl Requirement {
 /// A flat list, because [`Requirement::Building`] sums and
 /// [`Requirement::SingleBuilding`] takes the maximum — a map from kind to one
 /// level could not answer both. `crate::colony::Colony` keeps its buildings in a
-/// map keyed by position and exposes only `building_at`
-/// (`src/colony/colonie.rs:216-219`), so the caller builds this view; the report
+/// `Vec` and exposes only `building_at`, a linear search
+/// (`src/colony/colonie.rs:283-285`), so the caller builds this view; the report
 /// says so instead of adding an accessor to a module this agent does not own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Buildings(BTreeMap<String, Vec<i32>>);

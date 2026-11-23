@@ -10,7 +10,7 @@
 //! | --- | --- | ---: | --- |
 //! | fermier | `EntityAIWorkFarmer.java:136-142` | 3 + 4 de base | `crate::ai_gather::farmer` |
 //! | pêcheur | `EntityAIWorkFisherman.java:168-176` | 4 + 4 de base | `crate::ai_gather::fisherman` |
-//! | fleuriste | `EntityAIWorkFlorist.java:128-134` | 2 + 6 de base | **ici**, [`florist`] |
+//! | fleuriste | `EntityAIWorkFlorist.java:128-134` | 2 + 7 de base | **ici**, [`florist`] |
 //!
 //! ## Ce que ce module ajoute, et ce qu'il ne refait pas
 //!
@@ -92,7 +92,7 @@ pub enum AgriTrade {
     Farmer,
     /// `EntityAIWorkFisherman` (`:65`).
     Fisherman,
-    /// `EntityAIWorkFlorist` (`:48`).
+    /// `EntityAIWorkFlorist` (`:45`).
     Florist,
 }
 
@@ -236,7 +236,7 @@ impl AgriAi {
         }
     }
 
-    /// `AbstractAISkeleton.resetAI` (`:145-152`).
+    /// `AbstractAISkeleton.resetAI` (`:134-138`).
     pub fn reset(&mut self) {
         match self {
             AgriAi::Gather(ai) => ai.reset(),
@@ -323,7 +323,7 @@ impl AgriAi {
 /// une décision se lit en trois questions — où suis-je, pourquoi, et que faut-il faire.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgriOutcome {
-    /// L'état en vigueur après le tick (`AbstractAISkeleton.getState`, `:120-126`).
+    /// L'état en vigueur après le tick (`AbstractAISkeleton.getState`, `:106-109`).
     pub state: AgriState,
     /// La phase de cet état pour ce tick ([`cycle::phase_of`]).
     pub phase: Phase,

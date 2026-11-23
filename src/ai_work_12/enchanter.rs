@@ -127,8 +127,17 @@ pub fn decide(facts: &WorldFacts, trade: &EnchanterFacts, memory: &mut ServiceMe
                 .effect(Effect::Crafted { state: other }),
         };
     }
-    if dump_due(facts, trade) {
-        return decision.because(ServiceRefusal::DumpDue); // `:135-139`
+    if trade.want_inventory_dumped {
+        // `:135-139` — `if (wantInventoryDumped())`, et **seulement** elle : la classe de
+        // base rend `false` (`AbstractEntityAIBasic.java:434-438`) et l'enchanteur
+        // n'écrase pas la méthode, donc la branche est morte en Java. `inventoryNeedsDump`
+        // (`AbstractEntityAIBasic.java:409-416`), qui ajoute l'inventaire plein et le
+        // compteur d'actions, est une **autre** méthode, lue par la cible `IDLE` de la
+        // table de base (`crate::ai::worker::inventory_needs_dump`) et exposée pour les
+        // trois métiers par `crate::ai_work_12::dump_due` ; la confondre avec celle-ci
+        // ferait refuser l'atelier et le drain à chaque action comptée, seuil du métier
+        // étant 1.
+        return decision.because(ServiceRefusal::DumpDue);
     }
     if trade.needs_drain() {
         return drain_or_idle(trade, decision); // `:141-175`
@@ -184,19 +193,14 @@ fn drain_or_idle(trade: &EnchanterFacts, decision: Decision) -> Decision {
             .going(ServiceState::Base(WorkerState::Idle)); // `:164-165`
     }
     match trade.random_drain_building() {
-        None => decision.because(ServiceRefusal::NoGatherableBuilding), // `:168-171`
+        // `:168-172` — `if (posToDrainFrom == null) { return IDLE; }`.
+        None => decision
+            .because(ServiceRefusal::NoGatherableBuilding)
+            .going(ServiceState::Base(WorkerState::Idle)),
         Some(at) => decision
             .effect(Effect::SetDrainTarget { at })
             .going(ServiceState::EnchanterDrain), // `:173-174`
     }
-}
-
-/// `inventoryNeedsDump` pour l'enchanteur (`AbstractEntityAIBasic.java:406-417`) : son
-/// seuil est d'**une** action (`:214-218`) et `wantInventoryDumped()` rend faux.
-pub fn dump_due(facts: &WorldFacts, trade: &EnchanterFacts) -> bool {
-    facts.inventory.full // `:412`
-        || facts.inventory.actions_done >= ACTIONS_UNTIL_DUMPING // `:413`
-        || trade.want_inventory_dumped // `:414`
 }
 
 /// `enchant()` (`:225-288`).
@@ -204,6 +208,10 @@ pub fn dump_due(facts: &WorldFacts, trade: &EnchanterFacts) -> bool {
 /// `progressTicks++ < MAX_ENCHANTMENT_TICKS / niveau` : Java **post-incrémente**, donc la
 /// comparaison porte sur l'ancienne valeur et le budget est exactement
 /// `MAX_ENCHANTMENT_TICKS / niveau` ticks (`:235`).
+///
+/// Le paiement est sous la garde `if (loot != null)` (`:272`) : sans butin, Java remet
+/// `progressTicks` à zéro et rend `IDLE` sans retirer de mana ni compter d'action
+/// (`:285-287`).
 pub fn enchant(facts: &WorldFacts, trade: &EnchanterFacts, memory: &mut ServiceMemory) -> Decision {
     let _ = facts;
     if !trade.enchant_recipe_available {
@@ -220,9 +228,15 @@ pub fn enchant(facts: &WorldFacts, trade: &EnchanterFacts, memory: &mut ServiceM
     if ticked < budget {
         return Decision::stay().because(ServiceRefusal::Enchanting); // `:235-266`
     }
-    // `:268-283` — le butin, la mana retirée, l'action comptée, puis `:285-287`.
-    memory.enchanter.progress_ticks = 0; // `:286`
-    Decision::go(ServiceState::Base(WorkerState::Idle)) // `:287`
+    // `:285-287` — `currentRecipeStorage = null; progressTicks = 0; return IDLE`.
+    memory.enchanter.progress_ticks = 0;
+    let decision = Decision::go(ServiceState::Base(WorkerState::Idle));
+    if !trade.loot_obtained {
+        // `:272` — `if (loot != null)` : rien à payer, rien à compter.
+        return decision;
+    }
+    // `:274-281` — le niveau retiré de la mana, puis l'action comptée.
+    decision
         .effect(Effect::Enchanted {
             mana_spent: trade.enchant_mana_cost,
         })
@@ -476,18 +490,25 @@ mod tests {
 
         // 2. `wantInventoryDumped()` (`:135-139`) : la branche que Java rend morte, parce
         // que `AbstractEntityAIBasic.wantInventoryDumped()` rend faux (`:435-438`).
-        let mut facts = WorldFacts::new();
+        let facts = WorldFacts::new();
         let mut wished = trade();
         wished.want_inventory_dumped = true;
         assert_eq!(
             decide(&facts, &wished, &mut ServiceMemory::default()).refusal,
             Some(ServiceRefusal::DumpDue)
         );
-        // Le seuil de vidage de l'enchanteur est d'une action (`:214-218`).
-        assert!(!dump_due(&facts, &trade()), "zero action");
-        facts.inventory.actions_done = 1;
-        assert!(dump_due(&facts, &trade()));
-        facts.inventory.actions_done = 0;
+        // `:135` lit `wantInventoryDumped()`, **pas** `inventoryNeedsDump()`
+        // (`AbstractEntityAIBasic.java:409-416`) : une action comptée, fût-elle le seuil
+        // du métier (`:214-218`), ne fait pas refuser ici — c'est la cible `IDLE` de la
+        // table de base qui vide (`crate::ai::worker::inventory_needs_dump`), et
+        // `crate::ai_work_12::dump_due` ne fait que l'exposer pour les trois métiers.
+        let mut counted = WorldFacts::new();
+        counted.inventory.actions_done = 1;
+        assert_eq!(
+            decide(&counted, &trade(), &mut ServiceMemory::default()).refusal,
+            Some(ServiceRefusal::NoAncientTome),
+            "une action comptée ne déclenche pas `:135`"
+        );
 
         // 3. Aucune station (`:145-153`).
         let no_station = EnchanterFacts {
@@ -549,14 +570,18 @@ mod tests {
         assert_eq!(decision.next, Some(ServiceState::EnchanterDrain));
         assert_eq!(decision.effects.last(), Some(&Effect::SetDrainTarget { at }));
 
-        // 7. Toutes les stations sont deja drainees (`:168-171`).
+        // 7. Toutes les stations sont deja drainees (`:168-172`) : Java rend `IDLE`.
         let gathered = EnchanterFacts {
             drainable: Vec::new(),
             ..ready
         };
         let decision = decide(&facts, &gathered, &mut ServiceMemory::default());
         assert_eq!(decision.refusal, Some(ServiceRefusal::NoGatherableBuilding));
-        assert_eq!(decision.next, None, "reste dans START_WORKING");
+        assert_eq!(
+            decision.next,
+            Some(ServiceState::Base(WorkerState::Idle)),
+            "`:171` est `return IDLE`, pas `return getState()`"
+        );
     }
 
     #[test]
@@ -795,6 +820,7 @@ mod tests {
         let trade = EnchanterFacts {
             building_level: 1,
             enchant_recipe_available: true,
+            loot_obtained: true,
             enchant_mana_cost: 2,
             ..EnchanterFacts::default()
         };
@@ -808,8 +834,29 @@ mod tests {
         assert_eq!(memory.enchanter.progress_ticks, MAX_ENCHANTMENT_TICKS);
         let done = enchant(&facts, &trade, &mut memory);
         assert_eq!(done.next, Some(ServiceState::Base(WorkerState::Idle)));
-        assert!(done.effects.contains(&Effect::Enchanted { mana_spent: 2 }));
+        assert_eq!(
+            done.effects,
+            vec![
+                Effect::Enchanted { mana_spent: 2 },
+                Effect::ActionsDone { count: 1 },
+            ],
+            "`:274-281` : la mana puis l'action comptée"
+        );
         assert_eq!(memory.enchanter.progress_ticks, 0, "`:286` remet a zero");
+
+        // `:272` — `if (loot != null)` : sans butin, ni mana ni action, mais le même
+        // retour (`:285-287`).
+        let no_loot = EnchanterFacts {
+            loot_obtained: false,
+            ..trade.clone()
+        };
+        let mut memory = ServiceMemory::default();
+        memory.enchanter.progress_ticks = MAX_ENCHANTMENT_TICKS;
+        let barren = enchant(&facts, &no_loot, &mut memory);
+        assert_eq!(barren.next, Some(ServiceState::Base(WorkerState::Idle)));
+        assert!(barren.effects.is_empty(), "rien à payer, rien à compter");
+        assert_eq!(memory.enchanter.progress_ticks, 0);
+
         // A niveau 4, le meme enchantement coute 75 ticks.
         let quick = EnchanterFacts {
             building_level: 4,

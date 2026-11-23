@@ -13,7 +13,7 @@
 //!
 //! **Two flags, one level, three stages.** Java keeps `buildingLevel`,
 //! `isBuilt` and `isDeconstructed` apart: a hut placed but not built is level 0
-//! (`AbstractSchematicProvider.java:64`), the builder sets `isBuilt` when it
+//! (`AbstractSchematicProvider.java:52`), the builder sets `isBuilt` when it
 //! finishes (`AbstractBuilding.java:951`), and a pickup sets `isDeconstructed`
 //! (`AbstractSchematicProvider.java:142-145`). [`Stage`] is those last two
 //! flags, named; the level stays a number, because 0 is a real level here and
@@ -54,6 +54,13 @@ pub const KEY_BUILT: &str = "isBuilt";
 pub const KEY_DECONSTRUCTED: &str = "deconstructed";
 pub const KEY_PARENT: &str = "parent";
 pub const KEY_MODULES: &str = "building_modules";
+/// The name the player gave the hut (`TAG_CUSTOM_NAME`,
+/// `api/util/constant/NbtTagConstants.java:76`), written by
+/// `AbstractBuilding.serializeNBT` (`:382`) and read back at `:340-343`.
+pub const KEY_CUSTOM_NAME: &str = "customName";
+/// The hut's prestige score (`TAG_PRESTIGE`, `NbtTagConstants.java:105`),
+/// written at `AbstractBuilding.java:383` and read at `:344-347`.
+pub const KEY_PRESTIGE: &str = "prestige";
 /// The module's own level, inside the compound its key holds. Java's modules
 /// save their own data there and none of them has a level; this one does.
 pub const KEY_MODULE_LEVEL: &str = "level";
@@ -71,7 +78,7 @@ pub const NO_PARENT: [i32; 3] = [0, 0, 0];
 /// A module a building carries: an assignment, a work order view, a list of
 /// settings — Java declares **157** of them in one table
 /// (`core/colony/buildings/modules/BuildingModules.java`). The **key** is
-/// Java's serialisation key (`api/colony/buildings/registry/BuildingEntry.java:204-220`),
+/// Java's serialisation key (`api/colony/buildings/registry/BuildingEntry.java:216-233`),
 /// never its runtime id, which is a counter that changes between builds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
@@ -135,11 +142,20 @@ pub struct Building {
     /// order is what makes `PartialEq` usable.
     modules: Vec<Module>,
     worker: Option<i32>,
+    /// The player's name for the hut, empty when none was given: Java writes it
+    /// unconditionally (`AbstractBuilding.java:382`) and an empty string is its
+    /// "no name" (`getCustomName` returns it as is, `:227-231`).
+    custom_name: String,
+    /// The prestige the hut was saved with. The port carries it and never
+    /// computes one — the score is a reading of the blueprint
+    /// (`AbstractBuilding.java:979-991`), which needs `SchemAnalyzerUtil`
+    /// (`behaviour/MANQUANT.md` §3). Java reads it back at `:344-347`.
+    prestige: i32,
 }
 
 impl Building {
     /// A hut just placed: level 0, not built, no module, no worker
-    /// (`AbstractSchematicProvider.java:64`).
+    /// (`AbstractSchematicProvider.java:52`).
     pub fn new(kind: Kind, at: [i32; 3]) -> Building {
         Building {
             kind,
@@ -150,6 +166,8 @@ impl Building {
             parent: None,
             modules: Vec::new(),
             worker: None,
+            custom_name: String::new(),
+            prestige: 0,
         }
     }
 
@@ -185,6 +203,31 @@ impl Building {
 
     pub fn worker(&self) -> Option<i32> {
         self.worker
+    }
+
+    /// The name the player gave this hut, empty when none: `getCustomName`
+    /// (`AbstractBuilding.java:227-231`, `api/colony/buildings/IBuilding.java`).
+    pub fn custom_name(&self) -> &str {
+        &self.custom_name
+    }
+
+    /// Names the hut, or clears the name with an empty string. Java's
+    /// `setCustomBuildingName` also renames the work orders of the hut
+    /// (`AbstractBuilding.java:747-764`), which is the colony's business, not
+    /// this record's.
+    pub fn set_custom_name(&mut self, name: &str) {
+        self.custom_name = name.to_owned();
+    }
+
+    /// The prestige this hut was saved with. **Never computed here**: see the
+    /// field and `behaviour/MANQUANT.md` §3.
+    pub fn prestige(&self) -> i32 {
+        self.prestige
+    }
+
+    /// Records a prestige score the caller computed from the blueprint.
+    pub fn set_prestige(&mut self, prestige: i32) {
+        self.prestige = prestige;
     }
 
     pub fn stage(&self) -> Stage {
@@ -339,6 +382,15 @@ impl Building {
     }
 
     /// Takes the worker away and gives back its id.
+    ///
+    /// Java's removal is a chain and this is only its first link:
+    /// `removeCitizen` drops the citizen from the module's list and calls
+    /// `onRemoval` (`AbstractAssignedCitizenModule.java:41-52`), which for a
+    /// worker cancels the citizen's job, its requests and its visible status
+    /// (`WorkerBuildingModule.java:217-226`), and for a worker who sleeps at work
+    /// also clears its bed (`WorkAtHomeBuildingModule.java:78-81`). A building
+    /// record with no citizen cannot do any of it; `behaviour/MANQUANT.md` §11
+    /// says what a caller still has to do.
     pub fn fire(&mut self) -> Result<i32, Refusal> {
         self.worker.take().ok_or(Refusal::Vacant)
     }
@@ -360,6 +412,13 @@ impl Building {
             (KEY_BUILT.into(), nbt::boolean_tag(self.built)),
             (KEY_DECONSTRUCTED.into(), nbt::boolean_tag(self.deconstructed)),
             (KEY_MODULES.into(), Tag::Compound(modules)),
+            // Written unconditionally, as Java writes them
+            // (`AbstractBuilding.java:382-383`).
+            (
+                KEY_CUSTOM_NAME.into(),
+                Tag::String(self.custom_name.as_str().into()),
+            ),
+            (KEY_PRESTIGE.into(), Tag::Int(self.prestige)),
         ]);
         if let Some(at) = self.parent {
             data.insert(KEY_PARENT.into(), nbt::position(at));
@@ -379,24 +438,35 @@ impl Building {
     /// Everything else is tolerant: a level out of range is clamped, a module
     /// that outranks its building is dropped (the building survives, which Java
     /// does not do — it drops the whole building on any exception), and a
-    /// missing `isBuilt` reads as built, as Java reads it for a legacy save
-    /// (`AbstractBuilding.java:332-339`).
+    /// missing `isBuilt` reads as **built only if the level is above zero**:
+    ///
+    /// ```java
+    /// if (compound.contains(TAG_IS_BUILT)) { isBuilt = compound.getBoolean(TAG_IS_BUILT); }
+    /// else if (getBuildingLevel() > 0) { isBuilt = true; }
+    /// ```
+    ///
+    /// (`AbstractBuilding.java:332-339`: a legacy save without the flag is built
+    /// when it has a level, and stays a construction site at level 0.)
     pub fn from_compound(data: &Compound) -> Option<Building> {
         let kind = Kind::from_path(&nbt::text(data, KEY_TYPE)?)?;
         let mut building = Building {
             kind,
             at: nbt::position_in(data, KEY_AT).unwrap_or([0, 0, 0]),
             level: 0,
-            built: true,
+            built: false,
             deconstructed: false,
             parent: None,
             modules: Vec::new(),
             worker: nbt::int(data, KEY_WORKER),
+            custom_name: nbt::text(data, KEY_CUSTOM_NAME).unwrap_or_default(),
+            prestige: nbt::int(data, KEY_PRESTIGE).unwrap_or(0),
         };
         // The level goes through the guard, so the rest of the port may assume
         // the range; then the two flags, which `set_level` has just cleared.
         let _ = building.set_level(clamp_level(nbt::int(data, KEY_LEVEL).unwrap_or(0)));
-        building.built = nbt::boolean(data, KEY_BUILT).unwrap_or(true);
+        // `isBuilt` absent: built when a level was read, and not otherwise
+        // (`AbstractBuilding.java:332-339`).
+        building.built = nbt::boolean(data, KEY_BUILT).unwrap_or(building.level > 0);
         building.deconstructed = nbt::boolean(data, KEY_DECONSTRUCTED).unwrap_or(false);
         // Java saves the modules as **one compound keyed by module key**
         // (`AbstractBuilding.java:385-393`), not as a list: the key is the
@@ -565,6 +635,8 @@ mod tests {
         building.attach_module(module("work", 4)).expect("four of four");
         building.attach_module(module("settings", 0)).expect("no level at all");
         building.hire(31).expect("a built hut hires");
+        building.set_custom_name("The Long House");
+        building.set_prestige(37);
 
         let data = building.to_compound();
         assert_eq!(nbt::text(&data, KEY_TYPE).as_deref(), Some("minecolonies:builder"));
@@ -573,6 +645,13 @@ mod tests {
         assert_eq!(nbt::boolean(&data, KEY_BUILT), Some(true));
         assert_eq!(nbt::int(&data, KEY_WORKER), Some(31));
         assert_eq!(nbt::position_in(&data, KEY_PARENT), Some([12, 64, -3]));
+        // `customName` and `prestige` are written even when empty or zero
+        // (`AbstractBuilding.java:382-383`).
+        assert_eq!(
+            nbt::text(&data, KEY_CUSTOM_NAME).as_deref(),
+            Some("The Long House")
+        );
+        assert_eq!(nbt::int(&data, KEY_PRESTIGE), Some(37));
         assert_eq!(nbt::compounds(&data, KEY_MODULES).len(), 0, "modules are a compound");
         assert_eq!(
             data.get(&KEY_MODULES.into()),
@@ -618,9 +697,22 @@ mod tests {
         data.insert(KEY_LEVEL.into(), Tag::Int(9));
         let read = Building::from_compound(&data).expect("a builder");
         assert_eq!(read.level(), 5, "clamped, as the colony record clamps its own level");
-        assert_eq!(read.stage(), Stage::Built, "a legacy save without isBuilt reads as built");
+        assert_eq!(read.stage(), Stage::Built, "a legacy save with a level reads as built");
         data.insert(KEY_LEVEL.into(), Tag::Int(-4));
         assert_eq!(Building::from_compound(&data).map(|b| b.level()), Some(0));
+        // …and the same save without the flag and without a level is a hut
+        // nobody built: `else if (getBuildingLevel() > 0)` (`AbstractBuilding.java:336-339`).
+        let unbuilt = nbt::without(&Building::new(Kind::Builder, AT).to_compound(), KEY_BUILT);
+        assert_eq!(
+            Building::from_compound(&unbuilt).map(|b| b.stage()),
+            Some(Stage::Unbuilt)
+        );
+        let built = nbt::without(&hut().to_compound(), KEY_BUILT);
+        assert_eq!(
+            Building::from_compound(&built).map(|b| b.stage()),
+            Some(Stage::Built),
+            "level 3 and no flag is a legacy built hut"
+        );
     }
 
     #[test]

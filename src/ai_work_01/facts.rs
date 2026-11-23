@@ -326,7 +326,13 @@ pub struct AlchemistFacts {
     pub shears_missing: bool,
     /// `getModuleForJob().getPrimarySkill()` (`:644`).
     pub primary_skill: u8,
-    /// Le second métier, celui que `accelerateBrewingStand` lit (`:473`).
+    /// Le second métier, celui dont `accelerateBrewingStand` calcule les ticks
+    /// (`:473`).
+    ///
+    /// **Aucune décision de ce module ne le lit** : Java applique le résultat tout de
+    /// suite (`stand.brewTime -= accelerationTicks`, `:474-492`), ce que le port ne peut
+    /// pas faire — voir `MANQUANT.md` §6. Ce fait est lu par l'appelant via
+    /// [`super::brewing::acceleration_ticks`], avec `:473` pour seule règle.
     pub secondary_skill: u8,
 }
 
@@ -405,15 +411,39 @@ pub struct BakerFacts {
     pub input: NeedKey,
     /// `getIntermediate() == Blocks.FURNACE` (`:147`, `:434`).
     pub furnace_recipe: bool,
-    /// `getAllowedFuel().size()` (`:695-708`) : zéro veut dire que la hutte ne liste
-    /// aucun carburant, et `getActivePossibleFuels` (`:710-720`) plaint alors le
-    /// joueur.
+    /// `getAllowedFuel().size()` (`:455`, `:690-707`) : la liste **brute**, celle que le
+    /// joueur a déclarée dans le module `ITEMLIST_FUEL`. Zéro veut dire qu'il n'a rien
+    /// déclaré, et c'est **cette** liste que `executeCraftingAction` teste à `:456`
+    /// avant de plaindre le joueur (`:462-470`).
+    ///
+    /// Ce n'est pas le compte de `getActivePossibleFuels()` : voir
+    /// [`BakerFacts::active_fuels`], qui en diffère dès que l'entrée ou la sortie de la
+    /// recette courante figure dans la liste déclarée.
     pub allowed_fuels: usize,
-    /// `hasItemInItemHandler(inv, isCorrectFuel(...))` (`:107`, `:180`, `:471`).
+    /// `getActivePossibleFuels().size()` (`:103`, `:180`, `:710-731`) : la liste brute
+    /// **moins** la sortie (`:717`) et l'entrée (`:719`) de la recette courante, que
+    /// Java retire « to avoid interference » (`:705`).
+    ///
+    /// C'est le compte que lit `checkFurnaceFuel` (`:103-115`) et que construit la
+    /// requête `StackList` de `:111`. Il ne peut être plus grand que
+    /// [`BakerFacts::allowed_fuels`], et il l'est souvent plus petit.
+    pub active_fuels: usize,
+    /// `hasItemInItemHandler(inv, isCorrectFuel(...))` (`:107`, `:180`) : calculé avec
+    /// la liste **active**.
     pub fuel_in_inventory: bool,
-    /// `hasBuildingEnoughElseCount(building, isCorrectFuel(...), 1)` (`:108`, `:183`,
-    /// `:471`).
+    /// `hasBuildingEnoughElseCount(building, isCorrectFuel(...), 1)` (`:108`, `:183`) :
+    /// calculé avec la liste **active**.
     pub fuel_in_hut: u32,
+    /// Le même `hasItemInItemHandler`, mais calculé avec la liste **brute**
+    /// (`getAllowedFuel()`, `:455`) : c'est la première moitié du `||` de `:471`.
+    ///
+    /// Java calcule cette condition **deux fois** avec deux listes différentes — active
+    /// à `:107`/`:181`, brute à `:455`/`:471`. Deux faits, donc, et celui-ci est celui
+    /// de `:471`.
+    pub raw_fuel_in_inventory: bool,
+    /// La même `hasBuildingEnoughElseCount(..., 1)`, calculée avec la liste **brute**
+    /// (`:455`) : la seconde moitié du `||` de `:471`, dont la comparaison est `> 1`.
+    pub raw_fuel_in_hut: u32,
     /// `building.hasWorkerOpenRequestsOfType(..., StackList.class)` (`:109`).
     pub open_fuel_request: bool,
     /// `areFurnacesLoaded()` (`:455-458`).
@@ -423,7 +453,13 @@ pub struct BakerFacts {
     pub at_work_pos: bool,
     /// `getModuleForJob().getPrimarySkill()` (`:675`).
     pub primary_skill: u8,
-    /// `getModuleForJob().getSecondarySkill()` (`:122`).
+    /// `getModuleForJob().getSecondarySkill()` (`:122`) : l'entrée des ticks
+    /// d'accélération des fours.
+    ///
+    /// **Aucune décision de ce module ne le lit** — Java appelle `furnace.tick(...)`
+    /// dans la même passe (`:124-141`), ce que le port ne peut pas faire (voir
+    /// `MANQUANT.md` §6). C'est l'appelant qui applique le résultat de
+    /// [`super::furnace::acceleration_ticks`].
     pub secondary_skill: u8,
 }
 
@@ -436,8 +472,11 @@ impl Default for BakerFacts {
             input: NeedKey::plain("minecraft:wheat"),
             furnace_recipe: false,
             allowed_fuels: 1,
+            active_fuels: 1,
             fuel_in_inventory: false,
             fuel_in_hut: 0,
+            raw_fuel_in_inventory: false,
+            raw_fuel_in_hut: 0,
             open_fuel_request: false,
             furnaces_loaded: true,
             at_work_pos: true,
@@ -562,10 +601,16 @@ mod tests {
         furnace.slots[FUEL_SLOT] = Some(Stack::new(key("minecraft:coal"), 8));
         assert!(furnace.has_fuel_and_no_smeltable());
         furnace.lit = true;
-        assert!(!furnace.is_burning(), "`allumé` sans smeltable ne cuit rien (`:657`)");
+        assert!(
+            !furnace.is_burning(),
+            "`allumé` sans smeltable ne cuit rien (`:657`)"
+        );
         furnace.slots[SMELTABLE_SLOT] = Some(Stack::new(key("minecraft:wheat"), 4));
         assert!(furnace.is_burning());
-        assert_eq!(furnace.key_at(SMELTABLE_SLOT), Some(&key("minecraft:wheat")));
+        assert_eq!(
+            furnace.key_at(SMELTABLE_SLOT),
+            Some(&key("minecraft:wheat"))
+        );
         assert!(furnace.is_empty(RESULT_SLOT));
     }
 
@@ -596,9 +641,15 @@ mod tests {
         stand.brew_time = 100;
         assert!(stand.is_bubbling());
         stand.loaded = false;
-        assert!(stand.is_bubbling(), "le fait reste vrai, c'est `loaded` qui décide");
+        assert!(
+            stand.is_bubbling(),
+            "le fait reste vrai, c'est `loaded` qui décide"
+        );
         let mut facts = AlchemistFacts::default();
         facts.stands.push(stand);
-        assert_eq!(facts.stand_at(Pos::new(3, 64, 3)).map(|s| s.loaded), Some(false));
+        assert_eq!(
+            facts.stand_at(Pos::new(3, 64, 3)).map(|s| s.loaded),
+            Some(false)
+        );
     }
 }

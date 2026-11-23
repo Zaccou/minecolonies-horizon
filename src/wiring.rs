@@ -671,11 +671,16 @@ mod tests {
     }
 
     #[test]
-    fn a_colony_command_answers_from_the_record_under_the_source() {
+    fn a_colony_command_from_the_console_is_refused_through_the_wiring() {
         let mut host = world();
-        // The source stands in the main building's block. The console runs at
-        // level 4, which is what a stock server gives `here`: its switch
-        // (`canPlayerUseHomeTPCommand`) is off by default (`Config::default`).
+        // The source stands in the main building's block, and it is a **player**:
+        // `here` teleports, and `CommandHomeTeleport.java:33` (as
+        // `CommandTeleport.java:43`) casts the source to `ServerPlayer` — a
+        // console is not a source Java can move. Level 4 is kept because
+        // `IMCColonyOfficerCommand.checkPreCondition:24-27` lets an operator
+        // through before it reads any rank, and `rules::gate` does the same, so
+        // `Config::default()` (where `canPlayerUseHomeTPCommand` is `false`,
+        // `ServerConfiguration.java:154`) still lets him reach the record.
         let invocation = CommandInvocation::new(
             vec![ROOT.to_owned(), "here".to_owned()],
             Vec::new(),
@@ -694,8 +699,12 @@ mod tests {
             command: &invocation,
             cancelled: false,
         };
-        // `here` teleports, and the fake host has no teleport: the console has no
-        // entity to move, so the answer is all this test reads.
+        // `here` teleports, and a console has nobody to move: `CommandHomeTeleport.java:33`
+        // casts the source to `ServerPlayer` (as `CommandTeleport.java:43`), and
+        // `IMCCommand.checkPreConditionAndExecute:73-78` swallows the exception, so Java
+        // sends nothing at all. The port names the rule instead. The teleport itself is
+        // not exercised here: the harness has no landing, and `entity_teleport_to_level`
+        // is unavailable during `Packages` — the sentence is all this test reads.
         assert_eq!(run(&mut host, &mut event), Flow::Cancel);
         let told: Vec<String> = host
             .calls()
@@ -705,7 +714,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(told, ["Teleported to Bridgewater"]);
+        assert_eq!(told, ["Only a player can run this command"]);
     }
 
     #[test]

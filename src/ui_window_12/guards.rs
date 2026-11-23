@@ -189,13 +189,22 @@ pub fn max_guards(level: i32) -> i32 {
 }
 
 /// L'état d'un bouton de ligne, tel que `updateElement` le décide (`:161-189`).
+///
+/// Java a **six** branches et cinq d'entre elles seulement sont représentables ici : le
+/// citoyen chargé dont le bâtiment de travail n'est **pas** une tour de garde
+/// (`:157`, le `if (building instanceof AbstractBuildingGuards.View)`) ne reçoit **aucune**
+/// écriture — ni nom, ni libellé, ni état —, donc la ligne garde entièrement celle de la
+/// ligne précédente. Le port construit ses lignes **depuis les tours** ([`Tower`]), donc
+/// cette branche ne peut pas se produire chez lui ; elle est nommée ici pour que l'absence
+/// de variante soit une décision et pas un oubli.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: les cinq branches de Java, plus le trou
+// exhaustive: les cinq branches que la donnée distingue, la sixième est dite ci-dessus
 pub enum ButtonState {
     /// La tour ne surveille aucune mine et il reste de la place : « assigner »
     /// (`:162-172`).
     CanAssign,
-    /// La tour surveille **cette** mine : « désassigner » (`:174-177`).
+    /// La tour surveille **cette** mine : « désassigner » (`:174-177`). Java y écrit le
+    /// libellé et **pas** l'état du bouton.
     CanUnassign,
     /// Elle ne surveille rien mais la mine est pleine : grisé (`:165-168`).
     FullOfGuards,
@@ -207,6 +216,10 @@ pub enum ButtonState {
 
 impl ButtonState {
     /// Le libellé écrit dans le bouton, `None` quand Java n'écrit rien.
+    ///
+    /// Java écrit un libellé dans **chaque** branche qui en a un : `:164` et `:180` pour
+    /// « assigner », `:176` pour « désassigner ». La branche du citoyen non chargé
+    /// (`:185-189`) n'écrit que l'état, et le panneau garde donc le libellé d'avant.
     pub fn label(self) -> Option<&'static str> {
         match self {
             ButtonState::CanAssign | ButtonState::FullOfGuards | ButtonState::AnotherMine => {
@@ -217,9 +230,25 @@ impl ButtonState {
         }
     }
 
-    /// Le bouton est-il cliquable ?
+    /// L'état que le **port** donne au bouton : cliquable, ou pas.
+    ///
+    /// [`ButtonState::CanUnassign`] répond `true` sans que Java l'écrive : voir
+    /// [`Self::writes_enabled`]. Un widget qui recrée ses panes n'a pas d'état précédent à
+    /// hériter, et répondre `false` interdirait de retirer un garde de la mine.
     pub fn is_enabled(self) -> bool {
         matches!(self, ButtonState::CanAssign | ButtonState::CanUnassign)
+    }
+
+    /// Vrai quand Java écrit lui-même l'état du bouton dans cette branche.
+    ///
+    /// `:165-172` et `:181` appellent `setEnabled` ; la branche « désassigner »
+    /// (`:174-177`) ne l'appelle **pas** — elle n'écrit que le libellé, et le panneau
+    /// réutilisé par `ScrollingList` garde l'état de la ligne précédente. Un bouton
+    /// « désassigner » qui suit une ligne grisée reste donc grisé dans Java, jusqu'à ce
+    /// qu'une autre branche le rallume. C'est un état que le port ne peut pas reproduire :
+    /// il n'a pas de panneau à recycler.
+    pub fn writes_enabled(self) -> bool {
+        !matches!(self, ButtonState::CanUnassign)
     }
 
     /// Pourquoi il ne l'est pas, quand il ne l'est pas.
@@ -384,13 +413,29 @@ impl Guards {
             .get(row)
             .ok_or(Refusal::NoSuchRow { row, rows: self.rows.len() })?;
         let index = line.tower;
-        let state = line.button;
+        let id = line.id;
+        // Java's handler branches on the tower's **live** state, not on what the last render
+        // wrote: `guardbuilding.getMinePos()` (`:58`, `:68`) and
+        // `assignedGuards < getMaxGuards()` (`:60`). A row drawn before the server's update
+        // can therefore be clicked with a state the data no longer has, and Java would take
+        // the branch the data now says. Recomputing says the same thing here.
+        let state = {
+            let slot = self
+                .towers
+                .get(index)
+                .and_then(|tower| tower.guards.iter().find(|slot| slot.id() == id))
+                .cloned();
+            match slot {
+                Some(slot) => self.state_of(index, &slot),
+                None => ButtonState::UnknownGuard,
+            }
+        };
         match state {
             ButtonState::CanUnassign => {
                 let tower = self
                     .towers
                     .get_mut(index)
-                    .ok_or(Refusal::GuardUnknown { id: line.id })?;
+                    .ok_or(Refusal::GuardUnknown { id })?;
                 tower.mine = None;
                 let _ = self.refresh();
                 Ok(None)
@@ -404,7 +449,7 @@ impl Guards {
                 let tower = self
                     .towers
                     .get_mut(index)
-                    .ok_or(Refusal::GuardUnknown { id: line.id })?;
+                    .ok_or(Refusal::GuardUnknown { id })?;
                 tower.mine = Some(hut);
                 let _ = self.refresh();
                 Ok(Some(hut))
@@ -417,7 +462,7 @@ impl Guards {
                 let at = self.towers.get(index).and_then(|tower| tower.mine).unwrap_or([0, 0, 0]);
                 Err(Refusal::MinePostTakenElsewhere { at })
             }
-            ButtonState::UnknownGuard => Err(Refusal::GuardUnknown { id: line.id }),
+            ButtonState::UnknownGuard => Err(Refusal::GuardUnknown { id }),
         }
     }
 }
@@ -527,6 +572,26 @@ mod tests {
         assert_eq!(ButtonState::CanUnassign.label(), Some(UNASSIGN_KEY));
         assert_eq!(ButtonState::UnknownGuard.label(), None, "Java writes no label");
         assert!(!ButtonState::FullOfGuards.is_enabled());
+        // The label is written in all three branches (:164, :176, :180); the enabled state
+        // in two of them, and not in the unassign one (:174-177). That is the state Java
+        // leaves to the recycled pane, and the port has to answer something.
+        for state in [
+            ButtonState::CanAssign,
+            ButtonState::CanUnassign,
+            ButtonState::FullOfGuards,
+            ButtonState::AnotherMine,
+        ] {
+            assert!(state.label().is_some(), "{state:?} carries a label");
+        }
+        assert!(!ButtonState::CanUnassign.writes_enabled());
+        assert!(ButtonState::CanAssign.writes_enabled());
+        assert!(ButtonState::FullOfGuards.writes_enabled());
+        assert!(ButtonState::AnotherMine.writes_enabled());
+        assert!(ButtonState::UnknownGuard.writes_enabled(), ":188 disables it");
+        assert!(
+            ButtonState::CanUnassign.is_enabled() && !ButtonState::CanUnassign.writes_enabled(),
+            "the port enables it because it has no pane to inherit from"
+        );
         assert_eq!(
             ButtonState::FullOfGuards.refusal(),
             Some(Kind::MineAtCapacity)
@@ -548,6 +613,34 @@ mod tests {
         assert_eq!(
             elsewhere.rows()[0].button.refusal(),
             Some(Kind::MinePostTakenElsewhere)
+        );
+    }
+
+    #[test]
+    fn a_click_decides_on_the_live_tower_and_not_on_the_row_it_was_drawn_with() {
+        // Row 1 was drawn disabled at level 1 (`:165-168`). The hut then reaches level 5, and
+        // Java's handler still reads `assignedGuards < getMaxGuards()` at click time (`:60`)
+        // — not the state `updateElement` wrote on the previous frame. So the click assigns.
+        let mut guards = scene();
+        assert_eq!(guards.rows()[1].button, ButtonState::FullOfGuards, "drawn at level 1");
+        guards.set_level(5);
+        assert_eq!(
+            guards.rows()[1].button,
+            ButtonState::FullOfGuards,
+            "the row keeps the state of the last refresh"
+        );
+        assert_eq!(guards.click(1), Ok(Some(mine())));
+        assert_eq!(guards.assigned(), 2);
+        assert_eq!(guards.rows()[1].button, ButtonState::CanUnassign);
+        // The other way round: a row drawn disabled, whose tower has since been pointed at
+        // another mine, takes the branch the data now says (`:68`, else `:178-182`).
+        let mut guards = scene();
+        guards.set_level(5);
+        guards.towers[1].mine = Some([9, 9, 9]);
+        assert_eq!(guards.rows()[1].button, ButtonState::FullOfGuards, "still the stale row");
+        assert_eq!(
+            guards.click(1),
+            Err(Refusal::MinePostTakenElsewhere { at: [9, 9, 9] })
         );
     }
 

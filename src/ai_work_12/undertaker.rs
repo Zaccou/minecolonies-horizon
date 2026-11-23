@@ -215,11 +215,16 @@ pub fn empty_grave(facts: &WorldFacts, trade: &UndertakerFacts, memory: &mut Ser
         // `:219-222` — le transfert a réussi, la résurrection suit.
         return Decision::go(ServiceState::TryResurrect).effect(Effect::EmptiedGrave { at: grave });
     }
-    Decision::go(ServiceState::Base(WorkerState::Idle)).because(ServiceRefusal::NotAGrave) // `:225`
+    // `:225` — le transfert a échoué : Java retombe sur son `return IDLE`, que ce refus
+    // nomme faute d'un variant propre.
+    Decision::go(ServiceState::Base(WorkerState::Idle)).because(ServiceRefusal::NotAGrave)
 }
 
 /// `digGrave()` (`:233-277`) avec `digIfAble` (`:286-301`) : casser la tombe.
-pub fn dig_grave(facts: &WorldFacts, trade: &UndertakerFacts, memory: &mut ServiceMemory) -> Decision {
+///
+/// `memory` n'est pas touché : Java ne lit ni n'écrit `effortCounter` dans `digGrave`,
+/// qui n'est pas un geste à effort (`mineBlock` avance tout seul).
+pub fn dig_grave(facts: &WorldFacts, trade: &UndertakerFacts, _memory: &mut ServiceMemory) -> Decision {
     let _ = facts;
     if trade.shovel_missing {
         return Decision::go(ServiceState::Base(WorkerState::Idle))
@@ -240,7 +245,8 @@ pub fn dig_grave(facts: &WorldFacts, trade: &UndertakerFacts, memory: &mut Servi
         // `digIfAble` a rendu faux : `return getState()` (`:264-267`).
         return Decision::stay().because(ServiceRefusal::EffortPending);
     }
-    memory.undertaker.effort_counter = 0;
+    // `:269-273` — Java ne touche **pas** `effortCounter` ici : il appartient aux trois
+    // gestes à effort (vider, ressusciter, enterrer) et creuser n'en est pas un.
     Decision::go(ServiceState::BuryCitizen) // `:273`
         .effect(Effect::Dug { at: grave, xp: XP_PER_DIG }) // `:269-271`
         .effect(Effect::ClearCurrentGrave) // `:295`
@@ -652,7 +658,7 @@ mod tests {
         }));
         assert!(won.effects.contains(&Effect::ForgetGraveData));
         assert!(memory.undertaker.should_dump_inventory);
-        // Une chance de 0,021 perd contre un tirage de 0,5.
+        // Une chance plafonnée à 0,025 perd contre un tirage de 0,5.
         trade.resurrect_roll = 0.5;
         let mut memory = ServiceMemory::default();
         memory.undertaker.effort_counter = EFFORT_RESURRECT;

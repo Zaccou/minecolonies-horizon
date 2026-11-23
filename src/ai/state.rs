@@ -2,25 +2,27 @@
 //! they are checked in, and how long each one waits between two checks.
 //!
 //! Java reference: `api/entity/ai/statemachine/basestatemachine/BasicStateMachine.java:
-//! 152-175` (the tick order of a plain machine), `:199-236` (`transitionToNext`, the
-//! trap-state reset), `:100-131` (`addTransition`, `addTransitionGroup` — a group goes
-//! **first** in every state it covers), `api/entity/ai/statemachine/tickratestatemachine/
-//! TickRateStateMachine.java:73-105` (the three global lists, then the current state's,
-//! first hit wins), `TickingTransition.java:40-67` (`tickRate` clamped to `1..
-//! MAX_AI_TICKRATE`), `:118-127` (`countdownTicksToUpdate`, `setTicksToUpdate`),
-//! `TickRateConstants.java:11-21` (the three constants),
+//! 149-172` (the tick order of a plain machine), `:198-246` (`transitionToNext`, the
+//! trap-state reset at `:220-228`), `:99-132` (`addTransition`, `addTransitionGroup` —
+//! a group goes **first** in every state it covers), `api/entity/ai/statemachine/
+//! tickratestatemachine/TickRateStateMachine.java:72-106` (the three global lists,
+//! then the current state's, first hit wins), `TickingTransition.java:40-60`
+//! (`tickRate` clamped to `1..MAX_AI_TICKRATE`), `:117-127`
+//! (`countdownTicksToUpdate`, `setTicksToUpdate`),
+//! `TickRateConstants.java:11-21` (the AI's two constants; the third, `MAX_TICKRATE`,
+//! caps world ticks and no AI transition reads it),
 //! `api/entity/ai/statemachine/states/AIWorkerState.java` (the states and their
 //! `isOkayToEat` flag) and `AbstractEntityCitizen.java:64` (`ENTITY_AI_TICKRATE`).
 //!
 //! **One tick, four passes, first hit wins.** `TickRateStateMachine.tick`
-//! (`:73-105`) walks the `AI_BLOCKING` list, then the `EVENT` list, then the
+//! (`:72-106`) walks the `AI_BLOCKING` list, then the `EVENT` list, then the
 //! `STATE_BLOCKING` list, then the list of the state we are in, and *returns* at the
 //! first transition that moves the machine. [`Machine::tick`] is that loop, and
 //! [`Blocking::ORDER`] is the pass order written down once.
 //!
 //! **A transition that returns no state does not win.** Java's
 //! `checkTransition` answers `transitionToNext(...)`, which is `true` only when the
-//! supplier returned a non-null state (`BasicStateMachine.java:199-236`): an action
+//! supplier returned a non-null state (`BasicStateMachine.java:198-246`): an action
 //! that returns `null` ("I did my work, no state change") lets the *next* transition
 //! of the same tick run. That is why [`Action::Fixed`] has a `None` case and why
 //! [`Fired`] is only produced for a real `Some(state)`.
@@ -32,11 +34,11 @@
 //! [`Transition`], so `tick` twice with no game time and the second call is a no-op.
 //!
 //! **What is dropped, and why.** `TickingTransition`'s static `tickOffsetVariant`
-//! (`:26-37`, `:63-70`) spreads a new transition's first check over the next fifty
-//! ticks, so that fifty AIs built in the same tick do not all wake on the same one.
-//! It is load spreading, not a rule any decision depends on, and a hidden static
+//! (`:29-30`, `:52-59`, `:80-87`) spreads a new transition's first check over the next
+//! fifty ticks, so that fifty AIs built in the same tick do not all wake on the same
+//! one. It is load spreading, not a rule any decision depends on, and a hidden static
 //! would make a test's result depend on how many transitions other tests built —
-//! so every ported transition starts at `0`. `slownessFactor` (`:22`) is the
+//! so every ported transition starts at `0`. `slownessFactor` (`:19`) is the
 //! lag-compensation knob (a server running slow divides the next delay); the port
 //! runs it at `1.0`, its default, and says so here rather than silently ignoring it.
 //! Java also catches `RuntimeException` around a condition and a supplier
@@ -49,18 +51,22 @@ use core::fmt;
 /// how many game ticks one AI tick covers.
 pub const ENTITY_AI_TICKRATE: u32 = 5;
 
-/// `TickRateConstants.MAX_AI_TICKRATE` (`:14`): `20 * 60 * 10`, ten minutes of ticks.
+/// `TickRateConstants.MAX_AI_TICKRATE` (`:16`): `20 * 60 * 10`, ten minutes of ticks.
 /// A `tickRate` above this is clamped down to it (`TickingTransition.java:49-50`).
 pub const MAX_AI_TICKRATE: u32 = 20 * 60 * 10;
 
-/// `TickRateConstants.MAX_TICKRATE_VARIANT` (`:19`), the spread Java uses for the
+/// `TickRateConstants.MAX_TICKRATE_VARIANT` (`:21`), the spread Java uses for the
 /// first check of each transition. Kept as a number because it is cited; see the
 /// module note for why it is not applied.
+///
+/// The third constant of that file, `MAX_TICKRATE = 500` (`:11`), is the cap for
+/// *world* ticks (`TickRateStateMachine` is built with `ENTITY_AI_TICKRATE`); no AI
+/// transition reads it, so the port does not define it.
 pub const MAX_TICKRATE_VARIANT: u32 = 50;
 
 /// Which of the three global passes a transition belongs to.
 ///
-/// Java reference: `api/entity/ai/statemachine/states/AIBlockingEventType.java:7-24`.
+/// Java reference: `api/entity/ai/statemachine/states/AIBlockingEventType.java:6-23`.
 /// `AI_BLOCKING` is "checked regardless of the current state, and if it runs it stops
 /// the tick"; `STATE_BLOCKING` is the same but checked *after* the state-less events;
 /// `EVENT` is the one that may consume itself. The port keeps the three names and the
@@ -160,7 +166,11 @@ pub enum WorkerState {
 }
 
 impl WorkerState {
-    /// Every state this port names, in `AIWorkerState`'s declaration order.
+    /// Every state this port names, in `AIWorkerState`'s declaration order — which is
+    /// **not** the order of the domains: `PICK_UP` (`:141`) sits between `PAUSED`
+    /// (`:63`) and `GATHERING_REQUIRED_MATERIALS` (`:310`), because the enum declares
+    /// it there. Anything that reads this array as "roughly grouped" is reading it
+    /// wrong; the grouping is the `###Section###` comments, the array is the enum.
     pub const ALL: [WorkerState; 18] = [
         WorkerState::Idle,
         WorkerState::Init,
@@ -175,8 +185,8 @@ impl WorkerState {
         WorkerState::CompleteBuild,
         WorkerState::Decide,
         WorkerState::Paused,
-        WorkerState::GatheringRequiredMaterials,
         WorkerState::PickUp,
+        WorkerState::GatheringRequiredMaterials,
         WorkerState::ComposterFill,
         WorkerState::ComposterHarvest,
         WorkerState::GetMaterials,
@@ -479,7 +489,8 @@ impl<S: Copy, F> Transition<S, F> {
 /// One transition that ran, and where it sent the machine.
 ///
 /// Java logs the same thing into a twenty-entry ring buffer
-/// (`BasicStateMachine.java:66-70`, `:340-370`) that `onException` prints
+/// (`BasicStateMachine.java:66-68`, written at `:232-239`, printed at `:292-310`)
+/// that `onException` prints
 /// (`AbstractEntityAIBasic.java:381`); the port returns it instead, so a test can
 /// name the rule that decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -549,7 +560,7 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         }
     }
 
-    /// `BasicStateMachine.addTransition` (`:55-70`): a state transition joins its
+    /// `BasicStateMachine.addTransition` (`:99-110`): a state transition joins its
     /// state's list, a global one joins its pass's list.
     pub fn add(&mut self, transition: Transition<S, F>) {
         let index = self.transitions.len();
@@ -562,7 +573,7 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         self.transitions.push(transition);
     }
 
-    /// `BasicStateMachine.addTransitionGroup` (`:76-95`): the transition covers
+    /// `BasicStateMachine.addTransitionGroup` (`:112-132`): the transition covers
     /// every state of the group and goes **in front** of each list, so a group rule
     /// is checked before the state's own rules.
     pub fn add_group(&mut self, states: &[S], transition: Transition<S, F>) {
@@ -612,7 +623,7 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         }
     }
 
-    /// The state the machine is in (`AbstractAISkeleton.getState`, `:120-126`).
+    /// The state the machine is in (`AbstractAISkeleton.getState`, `:106-109`).
     pub fn state(&self) -> S {
         self.state
     }
@@ -622,13 +633,19 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         self.tick_rate
     }
 
-    /// `TickRateStateMachine.setTickRate` (`:128-132`).
+    /// `TickRateStateMachine.setTickRate` (`:134-138`).
+    ///
+    /// Java stores the value as given (`this.tickRate = tickRate;`). The port floors it
+    /// at `1`: a machine rate of `0` makes `countdownTicksToUpdate` subtract nothing,
+    /// so a transition whose counter is positive would never come due again — the AI
+    /// would freeze instead of running. No caller passes `0` (`AbstractAISkeleton`
+    /// passes `ENTITY_AI_TICKRATE`), so the floor only turns a hang into a slow tick.
     pub fn set_tick_rate(&mut self, tick_rate: u32) {
         self.tick_rate = tick_rate.max(1);
     }
 
-    /// `AbstractAISkeleton.resetAI` (`:145-152`) → `BasicStateMachine.reset`
-    /// (`:373-380`). Note what it does **not** clear: the transitions' countdowns
+    /// `AbstractAISkeleton.resetAI` (`:134-138`) → `BasicStateMachine.reset`
+    /// (`:274-278`). Note what it does **not** clear: the transitions' countdowns
     /// and `executed`, exactly like Java.
     pub fn reset(&mut self) {
         self.state = self.init;
@@ -640,7 +657,7 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         self.init
     }
 
-    /// `TickRateStateMachine.setCurrentDelay` (`:132-136`): push the transition that
+    /// `TickRateStateMachine.setCurrentDelay` (`:140-144`): push the transition that
     /// ran last, so that it does not run again for `ticks`.
     ///
     /// Returns the rule it was applied to, or `None` when nothing has run yet — Java
@@ -651,7 +668,7 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         Some(self.transitions[index].rule)
     }
 
-    /// The trap `BasicStateMachine.transitionToNext` reports (`:344-356`), if the
+    /// The trap `BasicStateMachine.transitionToNext` reports (`:220-228`), if the
     /// last tick fell into one.
     pub fn missing(&self) -> Option<MissingTransition<S>> {
         self.missing
@@ -667,7 +684,7 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         self.list(state).map(|list| !list.is_empty()).unwrap_or(false)
     }
 
-    /// One tick: `TickRateStateMachine.tick` (`:95-150`).
+    /// One tick: `TickRateStateMachine.tick` (`:72-106`).
     ///
     /// The three global passes in [`Blocking::ORDER`], then the current state's own
     /// list; the first transition that produces a state wins and stops the tick.
@@ -696,7 +713,7 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
     }
 
     /// `TickRateStateMachine.checkTransition` (`:114-125`) on top of
-    /// `BasicStateMachine.checkTransition` (`:283-322`).
+    /// `BasicStateMachine.checkTransition` (`:174-196`).
     fn step(&mut self, index: usize, facts: &mut F) -> Option<Fired<S>> {
         let rate = self.tick_rate;
         {
@@ -805,6 +822,16 @@ mod tests {
         assert_eq!(names.len(), 18, "two states share a name");
         assert_eq!(WorkerState::GatheringRequiredMaterials.java_name(),
             "GATHERING_REQUIRED_MATERIALS");
+        // The array is the enum's declaration order, not its domain grouping:
+        // `PICK_UP` is declared at `AIWorkerState.java:141` and
+        // `GATHERING_REQUIRED_MATERIALS` at `:310`, so the former comes first.
+        let pickup = WorkerState::ALL
+            .iter()
+            .position(|state| *state == WorkerState::PickUp);
+        let gathering = WorkerState::ALL
+            .iter()
+            .position(|state| *state == WorkerState::GatheringRequiredMaterials);
+        assert!(pickup < gathering, "AIWorkerState.java:141 precedes :310");
     }
 
     #[test]
@@ -859,7 +886,7 @@ mod tests {
     #[test]
     fn an_action_that_returns_no_state_does_not_stop_the_tick() {
         // `BasicStateMachine.checkTransition` answers `transitionToNext`, which is
-        // false for a null supplier result (`:199-236`).
+        // false for a null supplier result (`:198-246`).
         let mut machine: Machine<WorkerState, Facts> =
             Machine::new(WorkerState::Idle, ENTITY_AI_TICKRATE);
         machine.add(Transition::target(
@@ -951,8 +978,8 @@ mod tests {
 
     #[test]
     fn set_current_delay_pushes_the_transition_that_just_ran() {
-        // `TickRateStateMachine.setCurrentDelay` (`:132-136`) on the executed
-        // transition. `AbstractEntityAIBasic.whenException` uses it (`:361`).
+        // `TickRateStateMachine.setCurrentDelay` (`:140-144`) on the executed
+        // transition. `AbstractEntityAIBasic.onException` uses it (`:361`).
         let mut machine: Machine<WorkerState, Facts> =
             Machine::new(WorkerState::Idle, ENTITY_AI_TICKRATE);
         machine.add(Transition::target(
@@ -1076,7 +1103,7 @@ mod tests {
 
     #[test]
     fn reset_goes_back_to_init_without_forgetting_the_countdowns() {
-        // `BasicStateMachine.reset` (`:373-380`) sets the state and the list only.
+        // `BasicStateMachine.reset` (`:274-278`) sets the state and the list only.
         let mut machine: Machine<WorkerState, Facts> =
             Machine::new(WorkerState::Init, ENTITY_AI_TICKRATE);
         machine.add(Transition::goto(

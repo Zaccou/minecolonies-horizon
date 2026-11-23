@@ -4,7 +4,7 @@
 //! Java reference: `core/colony/buildings/AbstractBuilding.java` (2 150 lines),
 //! `AbstractSchematicProvider.java` (the level, the parent, the two flags) and
 //! `core/colony/managers/RegisteredStructureManager.java` (the map a colony keeps,
-//! `addNewBuilding` at `:556-619`, `removeBuilding` at `:620-689`), plus the two
+//! `addNewBuilding` at `:562-620`, `removeBuilding` at `:623-681`), plus the two
 //! concrete buildings the brief names — `workerbuildings/BuildingBuilder.java` and
 //! `workerbuildings/BuildingFarmer.java` — and the module table
 //! `core/colony/buildings/modules/BuildingModules.java` with the initialiser that
@@ -66,29 +66,36 @@ pub const BLOCKS_PER_CHUNK: i32 = founding::BLOCKS_PER_CHUNK;
 
 /// The top level a kind may reach, which is **not** always five.
 ///
-/// Java's `getMaxBuildingLevel` is overridden eleven times and the overrides
-/// matter:
+/// Java overrides `getMaxBuildingLevel` in 44 classes outside `AbstractBuilding`
+/// (41 `workerbuildings`, `BuildingMysticalSite`, `AbstractBuildingStructureBuilder`
+/// and `DefaultBuildingInstance`), and they all answer `5` **except six kinds**:
 ///
 /// | Kind | Max | Where |
 /// | --- | ---: | --- |
-/// | gatehouse | 3 | `BuildingGateHouse.java:34`, `:55` |
+/// | gatehouse | 3 | `BuildingGateHouse.java:34` (`MAX_LEVEL`), returned at `:55-57` |
+/// | tavern | 3 | `DefaultBuildingInstance.java:37-39`, built with `3` at `ModBuildingsInitializer.java:521` |
 /// | postbox | 1 | `PostBox.java:63-68` (forced, see below) |
+/// | simple quarry | 1 | `DefaultBuildingInstance.java:37-39`, built with `1` at `ModBuildingsInitializer.java:631` |
+/// | medium quarry | 1 | `DefaultBuildingInstance.java:37-39`, built with `1` at `ModBuildingsInitializer.java:638` |
 /// | stash | 0 | `Stash.java:52-56` |
 /// | every other kind | 5 | `AbstractBuilding.java:1154` → `BuildingConstants.java:11` |
 ///
-/// `building::MAX_BUILDING_LEVEL` is that fifth constant, and
-/// `building::Refusal::AlreadyMaxLevel` can only ever mean "five". A gatehouse at
-/// three is refused here instead, with its own name, which is what Java's
+/// The residence takes the same default instance with `5`
+/// (`ModBuildingsInitializer.java:247`), which is the ordinary ceiling.
+///
+/// `building::MAX_BUILDING_LEVEL` is that fifth constant. A kind whose ceiling is
+/// lower is refused here instead, with its own name, which is what Java's
 /// `getBuildingLevel() < getMaxBuildingLevel()` test does
-/// (`AbstractBuilding.java:807`).
+/// (`AbstractBuilding.java:807`) — and, since the audit, the same ceiling is the
+/// one `requirements::Standing::check_upgrade` applies, so the two agree.
 ///
 /// The postbox is the odd one: it answers **1 for its maximum and 1 for its
 /// current level** (`PostBox.java:63-75`), so it can never be built *or* upgraded
 /// — its level is a fiction that exists to enable the minimum-stock module.
 pub fn max_level(kind: Kind) -> i32 {
     match kind {
-        Kind::GateHouse => 3,
-        Kind::Postbox => 1,
+        Kind::GateHouse | Kind::Tavern => 3,
+        Kind::Postbox | Kind::SimpleQuarry | Kind::MediumQuarry => 1,
         Kind::Stash => 0,
         _ => crate::building::MAX_BUILDING_LEVEL,
     }
@@ -97,7 +104,7 @@ pub fn max_level(kind: Kind) -> i32 {
 /// The chunks a building holds, as a radius in chunks around its own chunk.
 ///
 /// Java's `getClaimRadius(int newLevel)` (`AbstractBuilding.java:654-670`) and
-/// its six overrides. The default is the table every kind shares:
+/// its **five** overrides. The default is the table every kind shares:
 ///
 /// | Level | Radius | Where |
 /// | ---: | ---: | --- |
@@ -172,13 +179,23 @@ pub fn claim_radius_with_towers(level: i32, tower_levels: &[i32]) -> i32 {
     }
 }
 
-/// The chunk-aligned box a building's claim covers:
-/// `BlockPosUtil.getChunkAlignedBB` (`api/util/BlockPosUtil.java:591-600`).
+/// The chunk-aligned box around a position: `BlockPosUtil.getChunkAlignedBB`
+/// (`api/util/BlockPosUtil.java:591-600`).
+///
+/// **This is the guard-coverage box, not the claim of a hut.** Java uses it to
+/// answer "is this building inside a guard building's reach"
+/// (`RegisteredStructureManager.java:701`, `:715`); a hut's own claim is a square
+/// of chunks — `claimBuildingChunks(colony, add, center, claimRadius(level),
+/// corners)` (`core/util/ChunkDataHelper.java:152-162`), which claims
+/// `(2r+1)²` chunks around the hut **and** the chunks the schematic's corners
+/// span, in two dimensions. The port keeps the function for the coverage test a
+/// caller may make; [`crate::building::behaviour::pose`] writes the schematic box,
+/// not this one.
 ///
 /// The position is rounded **down** to its chunk corner, then the box grows by
 /// `radius * 16` on every side and by 15 to reach the far edge of the last
 /// chunk. Note what it does with the height: `y` is chunk-aligned too
-/// (`y1 & ~15`), so a claim is a box in three dimensions and a hut at y=70 claims
+/// (`y1 & ~15`), so the box is a box in three dimensions and a hut at y=70 covers
 /// from y=64-…, not from the world floor. The port keeps that, because it is what
 /// the guard-coverage test compares against (`RegisteredStructureManager.java:701`).
 pub fn claim_box(at: [i32; 3], radius: i32) -> crate::building::Footprint {
@@ -257,13 +274,13 @@ pub enum Refusal {
     /// (`AbstractBuilding.java:803-805`).
     ParentNotBuilt { at: [i32; 3] },
     /// A hut nested in another one cannot be picked up
-    /// (`AbstractBuilding.java:845-849`, `WARNING_BUILDING_PICKUP_DENIED`).
+    /// (`AbstractBuilding.java:833-836`, `WARNING_BUILDING_PICKUP_DENIED`).
     NestedPickup { at: [i32; 3] },
     /// This kind refuses to be deconstructed: a barracks tower is taken down with
     /// its barracks (`BuildingBarracksTower.java:88-92`).
     CannotDeconstruct { kind: Kind },
     /// Nowhere to put the hut block the pickup gives back
-    /// (`AbstractBuilding.java:855-859`, `WARNING_BUILDING_PICKUP_PLAYER_INVENTORY_FULL`).
+    /// (`AbstractBuilding.java:849-852`, `WARNING_BUILDING_PICKUP_PLAYER_INVENTORY_FULL`).
     InventoryFull { item: String },
     /// Nothing stands at that position, so there is nothing to take away.
     NoBuilding { at: [i32; 3] },
@@ -346,12 +363,25 @@ mod tests {
     }
 
     #[test]
-    fn the_level_ceiling_is_five_except_for_three_kinds() {
-        // AbstractBuilding.java:654-670 for the default, and the three overrides.
+    fn the_level_ceiling_is_five_except_for_six_kinds() {
+        // AbstractBuilding.java:654-670 is the claim radius, not the ceiling; the
+        // ceiling is `getMaxBuildingLevel` (:1154) and its overrides.
         assert_eq!(max_level(Kind::Builder), 5);
         assert_eq!(max_level(Kind::TownHall), 5);
+        assert_eq!(max_level(Kind::Residence), 5, "ModBuildingsInitializer.java:247");
         assert_eq!(max_level(Kind::GateHouse), 3, "BuildingGateHouse.java:34");
+        assert_eq!(max_level(Kind::Tavern), 3, "ModBuildingsInitializer.java:521");
         assert_eq!(max_level(Kind::Postbox), 1, "PostBox.java:63-68");
+        assert_eq!(
+            max_level(Kind::SimpleQuarry),
+            1,
+            "ModBuildingsInitializer.java:631"
+        );
+        assert_eq!(
+            max_level(Kind::MediumQuarry),
+            1,
+            "ModBuildingsInitializer.java:638"
+        );
         assert_eq!(max_level(Kind::Stash), 0, "Stash.java:52-56");
         let odd: Vec<Kind> = Kind::ALL
             .iter()
@@ -360,8 +390,15 @@ mod tests {
             .collect();
         assert_eq!(
             odd,
-            vec![Kind::GateHouse, Kind::Postbox, Kind::Stash],
-            "three overrides, in Kind's own order"
+            vec![
+                Kind::GateHouse,
+                Kind::MediumQuarry,
+                Kind::Postbox,
+                Kind::SimpleQuarry,
+                Kind::Stash,
+                Kind::Tavern,
+            ],
+            "six overrides that do not answer five, in Kind's own order"
         );
     }
 

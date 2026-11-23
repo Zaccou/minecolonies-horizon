@@ -11,7 +11,7 @@
 //! (`effects/*.json`) and **217** researches — `technology/` 76, `civilian/` 69,
 //! `combat/` 68, `unlockable/` 4. `effects/` and `unlockable/` are *folders* that
 //! hold researches, not extra files: the 4 unlockables are a branch like any
-//! other, only `hidden` and `autostart`.
+//! other, only `hidden`, `autostart` and `instant`, and with no cost at all.
 //!
 //! | File | Question |
 //! | --- | --- |
@@ -45,8 +45,8 @@
 //!   to the client on join; a colony here runs on one side and the tree is a
 //!   compile-time constant.
 //! - **no reset cost.** Undoing a finished research costs
-//!   `server.researchResetCost` (`GlobalResearchTree.java:302-344`), a server
-//!   config list of item ids with NBT; the port has no config and [`gate`] says
+//!   `server.researchResetCost` (`GlobalResearchTree.java:295-343`, a server
+//!   config list of item ids with NBT); the port has no config and [`gate`] says
 //!   so rather than pricing it at zero.
 //! - **no random pick.** Java's researcher picks *any* in-progress research at
 //!   random (`EntityAIWorkResearcher.java:86`); [`progress::Progress::advance`]
@@ -98,8 +98,10 @@ pub const BASE_RESEARCH_TIME: u32 = 60 * 60 / 25 / 2;
 /// The top built level of a university, `CONST_DEFAULT_MAX_BUILDING_LEVEL`
 /// (`api/util/constant/BuildingConstants.java:11`; `BuildingUniversity` does not
 /// override `AbstractBuilding.getMaxBuildingLevel`, `:1154-1158`). It matters
-/// twice: a research of depth `d` needs a university of level `d`, and depth 6
-/// is out of reach of a level-6 check — see [`gate::university_level`].
+/// twice: a research of depth `d` needs a university of level `d`, and since no
+/// university is ever level 6, reaching depth 6 depends entirely on Java's
+/// substitution of `Integer.MAX_VALUE` at the top level — see
+/// [`gate::university_level`].
 pub const MAX_UNIVERSITY_LEVEL: i32 = 5;
 
 /// The delay between two study actions, `STUDY_DELAY`

@@ -13,26 +13,28 @@
 //!
 //! **Measured on the 216 block models and the 170 item models** (re-run
 //! `python3 src/client_model/generer_table.py --audit-modeles`): 2 105 elements,
-//! **1 540 of them carrying a `rotation`**, and **912 of those are `axis: y,
-//! angle: 0`** - a rotation that does nothing. Blockbench writes one for every
-//! pivot an author sets, so 43 % of all elements and 59 % of the rotation records
-//! are no-ops. The angles are 22.5° steps (its default grid) - 109 at −45°,
-//! 168 at −22.5°, 203 at 22.5°, 132 at 45° - never the 90° the blockstate uses:
-//! **the two never mix** - no blockstate names a quarter turn that an element
-//! rotation would undo.
+//! **1 540 of them carrying a `rotation`**, and **928 of those have `angle: 0`**
+//! (912 of them on the `y` axis) - a rotation that does nothing. Blockbench writes
+//! one for every pivot an author sets, so 44 % of all elements and 60 % of the
+//! rotation records are no-ops. The angles are 22.5° steps (its default grid) -
+//! 109 at −45°, 168 at −22.5°, 203 at 22.5°, 132 at 45° - never the 90° the
+//! blockstate uses: **the two never mix** - no blockstate names a quarter turn
+//! that an element rotation would undo.
 //!
 //! **The convention, in one line.** A variant's turn is *negative* and applied X
-//! then Y then Z about the block's centre (`hooks/standalone_models.rs:2307`,
-//! "centered negative XYZ quarter-turns"; `client/types.rs:662`, the same words
-//! for the standalone form). So `"y": 90` brings +X to +Z, which is the
-//! clockwise turn seen from above that every blockstate in this mod relies on.
-//! [`turn_point`] does that exactly, in integers: no trigonometry, so four turns
-//! are the identity bit for bit.
+//! then Y then Z about the block's centre (`hooks/notes.rs:2307`, "centered
+//! negative XYZ quarter-turns"; `client/types.rs:662`, the same words for the
+//! standalone form). So `"y": 90` brings +X to +Z, which is the clockwise turn
+//! seen from above that every blockstate in this mod relies on. [`turn_point`]
+//! does that exactly, in integers: no trigonometry, so four turns are the
+//! identity bit for bit.
 //!
-//! **What this file refuses to do**: apply `rescale` on an element rotation. One
-//! element of the mod sets it (`y: 45`, 22 occurrences, the same element repeated
-//! through the huts), and the factor belongs to the game's baker, not to the mod -
-//! `MANQUANT.md` §3 says so rather than guessing a scale.
+//! **What this file refuses to do**: apply `rescale` on an element rotation. Seven
+//! files set it - `models/block/crops/rice/stage0..6.json`, 22 rotations of
+//! `axis: y, angle: 45, origin: [8, 7, 8]` (recount with
+//! `generer_table.py --audit-modeles`, which now prints them) - and the factor
+//! belongs to the game's baker, not to the mod: `MANQUANT.md` §3 says so rather
+//! than guessing a scale.
 
 use mod_api::serde_json::{Map, Value};
 
@@ -248,8 +250,9 @@ pub struct ElementRotation {
 }
 
 impl ElementRotation {
-    /// Whether the rotation changes nothing: `angle` 0. 912 of the mod's 1 540
-    /// rotated elements are this, because Blockbench records a pivot of its own.
+    /// Whether the rotation changes nothing: `angle` 0. 928 of the mod's 1 540
+    /// rotated elements are this (912 of them on the `y` axis), because Blockbench
+    /// records a pivot of its own.
     pub fn is_noop(&self) -> bool {
         self.angle == 0.0
     }
@@ -330,15 +333,18 @@ pub enum Context {
 }
 
 impl Context {
-    /// The eight, in the order vanilla reads them.
+    /// The eight, in the order the game declares them: `ItemDisplayContext`
+    /// (`crates/horizon-assets/src/model.rs:207-216` `DISPLAY_CONTEXTS`, the same
+    /// order in `item_model.rs:183-190`). A caller may index [`Displays::slots`]
+    /// by this order.
     pub const ALL: [Context; 8] = [
-        Context::ThirdPersonRightHand,
         Context::ThirdPersonLeftHand,
-        Context::FirstPersonRightHand,
+        Context::ThirdPersonRightHand,
         Context::FirstPersonLeftHand,
-        Context::Ground,
-        Context::Gui,
+        Context::FirstPersonRightHand,
         Context::Head,
+        Context::Gui,
+        Context::Ground,
         Context::Fixed,
     ];
 
@@ -403,11 +409,13 @@ impl Display {
 
     /// Place a point of the model for this display context.
     ///
-    /// Vanilla's `ItemTransform` builds `translation(t/16) · scale(s) ·
-    /// rotateXYZ(r)`, so a point is scaled, then turned about Z, then Y, then X,
-    /// then moved. The order is the game's, kept here so a caller can compare two
-    /// entries: a scale followed by a translation is not a translation followed by
-    /// a scale.
+    /// The game's `ItemTransform.apply` is `translation(t/16) · rotationXYZ(r) ·
+    /// scale(s)` - the matrix it builds translate-then-rotate-then-scale, so a
+    /// point is **scaled first, turned about Z then Y then X, and moved last**
+    /// (`crates/horizon-assets/src/item_bake.rs:94-111`, `item_transform_matrix`,
+    /// whose doc names `ItemTransform.apply`). The order is kept here so a caller
+    /// can compare two entries: a scale followed by a rotation is not a rotation
+    /// followed by a scale.
     pub fn apply(&self, point: [f32; 3]) -> [f32; 3] {
         let mut out = [
             point[0] * self.scale[0],
@@ -716,7 +724,11 @@ mod tests {
     }
 
     #[test]
-    fn an_angle_of_zero_is_the_noop_nine_hundred_and_twelve_elements_are() {
+    fn an_angle_of_zero_is_a_noop() {
+        // 928 of the mod's 1 540 rotated elements are `angle: 0` (912 of them on
+        // the `y` axis): `generer_table.py --audit-modeles` counts them on the 216
+        // block models and the 170 item models. No file is read here, so the test
+        // owns the rule and the audit owns the count.
         let rotation = ElementRotation {
             angle: 0.0,
             axis: Axis::Y,
@@ -725,6 +737,10 @@ mod tests {
         };
         assert!(rotation.is_noop());
         assert_eq!(rotation.rotate([1.0, 2.0, 3.0]), [1.0, 2.0, 3.0]);
+        // An `angle: 0` record on the x or z axis is just as much a no-op.
+        for axis in [Axis::X, Axis::Z] {
+            assert!(ElementRotation { axis, ..rotation }.is_noop(), "{axis:?}");
+        }
         // The measured shapes of this mod's angles: 22.5° steps, never a quarter.
         for angle in [-45.0, -22.5, 0.0, 22.5, 45.0] {
             assert!(!ElementRotation { angle, ..rotation }.is_noop() || angle == 0.0);
@@ -742,12 +758,15 @@ mod tests {
         assert_eq!(rotation.axis, Axis::Y);
         assert_eq!(rotation.origin, [8.0, 7.5, 8.0]);
         assert!(!rotation.rescale);
-        // The one element of the mod that rescales.
+        // The only files of the mod that rescale: `models/block/crops/rice/
+        // stage0..6.json`, 22 rotations, verbatim from `stage0.json`.
         let rescaling = ElementRotation::parse(&map(
-            r#"{"angle": 45, "axis": "y", "origin": [8, 8, 8], "rescale": true}"#,
+            r#"{"angle": 45, "axis": "y", "origin": [8, 7, 8], "rescale": true}"#,
         ))
         .expect("valid");
         assert!(rescaling.rescale);
+        assert_eq!(rescaling.axis, Axis::Y);
+        assert_eq!(rescaling.origin, [8.0, 7.0, 8.0]);
         assert_eq!(
             ElementRotation::parse(&map(r#"{"angle": 0, "axis": "w", "origin": [0,0,0]}"#))
                 .expect_err("no such axis")
@@ -793,6 +812,44 @@ mod tests {
         };
         let turned = display.apply([1.0, 0.0, 0.0]);
         assert!(close(turned, [0.0, 0.0, -1.0]), "{turned:?}");
+    }
+
+    #[test]
+    fn the_scale_comes_before_the_rotation_in_a_display_entry() {
+        // `crates/horizon-assets/src/item_bake.rs:94-111` (`ItemTransform.apply`):
+        // the matrix is translate · rotate · scale, so the point is scaled first.
+        // A non-uniform scale tells the two orders apart: scale-then-rotate sends
+        // (1, 0, 0) to (0, 0, -2), rotate-then-scale would send it to (0, 0, -1).
+        let display = Display {
+            rotation: [0.0, 90.0, 0.0],
+            translation: [0.0, 0.0, 0.0],
+            scale: [2.0, 1.0, 1.0],
+        };
+        let placed = display.apply([1.0, 0.0, 0.0]);
+        assert!(close(placed, [0.0, 0.0, -2.0]), "{placed:?}");
+    }
+
+    #[test]
+    fn the_eight_contexts_are_in_the_order_the_game_declares_them() {
+        // The game's order (`crates/horizon-assets/src/model.rs:207-216`,
+        // `DISPLAY_CONTEXTS`): thirdperson_lefthand first, `head` before `gui`
+        // before `ground`. A caller may index `Displays::slots` by it.
+        let order: Vec<&str> = Context::ALL.iter().map(|context| context.key()).collect();
+        assert_eq!(
+            order,
+            vec![
+                "thirdperson_lefthand",
+                "thirdperson_righthand",
+                "firstperson_lefthand",
+                "firstperson_righthand",
+                "head",
+                "gui",
+                "ground",
+                "fixed",
+            ]
+        );
+        assert_eq!(Context::ThirdPersonLeftHand.index(), 0);
+        assert_eq!(Context::Fixed.index(), 7);
     }
 
     #[test]

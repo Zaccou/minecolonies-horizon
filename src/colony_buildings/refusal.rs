@@ -35,12 +35,12 @@ pub enum Refusal {
     /// The hut's registry entry does not register this module, so there is
     /// nothing to ask. Java's `getModule(producer)` returns `null` and the caller
     /// either checks first or throws
-    /// (`api/colony/buildings/registry/BuildingEntry.java:148-160` is the list;
+    /// (`api/colony/buildings/registry/BuildingEntry.java:139-145` is the list;
     /// `core/colony/buildings/AbstractBuilding.java:196-200` is the unchecked
     /// getter).
     ModuleNotOnThisHut { kind: Kind, key: ModuleKey },
     /// The hut is placed and not built, so nothing in it is live: the level is 0
-    /// (`AbstractSchematicProvider.java:64`), `canAssignCitizens` is false
+    /// (`AbstractSchematicProvider.java:52`), `canAssignCitizens` is false
     /// (`api/colony/buildings/IBuilding.java:464-467`) and the tavern's own tick
     /// returns on `level <= 0` (`modules/TavernBuildingModule.java:98-101`).
     ///
@@ -61,8 +61,10 @@ pub enum Refusal {
     /// The module's own feature is not switched on yet at this level: the
     /// warehouse sorts from level 3 (`workerbuildings/BuildingWareHouse.java:194-197`),
     /// the baker accepts crafting types from level 3
-    /// (`workerbuildings/BuildingBaker.java:161-165`), the florist filters a
-    /// second flower from level 4 (`moduleviews/FloristFlowerListModuleView.java:56-58`).
+    /// (`workerbuildings/BuildingBaker.java:161-165`).
+    ///
+    /// **Not the florist's filter**: that one never "switches on", it grows — the
+    /// second flower is a size refusal, and it has its own two names below.
     LevelTooLow {
         kind: Kind,
         key: ModuleKey,
@@ -122,13 +124,28 @@ pub enum Refusal {
         strength: f64,
         needed: i32,
     },
+    /// The florist's flower filter is not open at all: Java refuses **every**
+    /// flower at level 1 and below, before it counts anything
+    /// (`moduleviews/FloristFlowerListModuleView.java:49-53`,
+    /// `TOO_LOW_LEVEL_TO_FILTER_FLORIST`).
+    ///
+    /// This is the third of the three messages that one `addItem` can send; the
+    /// port had only the other two before the audit, and let a level-1 florist
+    /// filter one flower.
+    FlowersNotFilterableYet { level: i32 },
     /// The florist's flower filter holds one flower up to level 3, and Java
     /// refuses the second with `TOO_MANY_FILTERED_BELOW_LVL4_FLORIST`
-    /// (`moduleviews/FloristFlowerListModuleView.java:56-58`).
+    /// (`moduleviews/FloristFlowerListModuleView.java:56-60`).
     FlowersNotSortedYet { level: i32 },
-    /// The florist's flower filter holds five flowers up to level 4, and Java
-    /// refuses the sixth with `TOO_MANY_FILTERED_FLORIST` (`:62-66`).
+    /// The florist's flower filter holds five flowers at level 4, and Java
+    /// refuses the sixth with `TOO_MANY_FILTERED_FLORIST` (`:62-66`). Level 5 has
+    /// no bound, so this refusal cannot come from a level-5 florist.
     FlowersNotFilteredAtThisLevel { level: i32, limit: i32 },
+    /// The stack is not food, so it cannot go on a menu whatever the room:
+    /// `addMenuItem` tests `!FoodUtils.EDIBLE.test(itemStack)` first, logs
+    /// `"Tried to add nonedible food stack"` and returns
+    /// (`modules/RestaurantMenuModule.java:92-96`).
+    NotEdible,
     /// A rule `crate::building` already names: an unknown module, a duplicate, a
     /// module above its building, a level out of range. Passed through so the two
     /// enums never spell the same refusal twice.
@@ -153,10 +170,14 @@ impl Refusal {
             Self::NotSortable { .. } => "building.module.refusal.not_sortable",
             Self::LevelAboveHutMax { .. } => "building.hut.refusal.level_above_max",
             Self::HutResearchTooLow { .. } => "building.hut.refusal.research_too_low",
+            Self::FlowersNotFilterableYet { .. } => {
+                "building.module.refusal.flowers_not_filterable_yet"
+            }
             Self::FlowersNotSortedYet { .. } => "building.module.refusal.flowers_not_sorted_yet",
             Self::FlowersNotFilteredAtThisLevel { .. } => {
                 "building.module.refusal.flowers_not_filtered_at_this_level"
             }
+            Self::NotEdible => "building.module.refusal.not_edible",
             Self::Building(inner) => inner.name(),
         }
     }
@@ -175,8 +196,10 @@ impl Refusal {
             | Self::NotSortable { .. }
             | Self::LevelAboveHutMax { .. }
             | Self::HutResearchTooLow { .. }
+            | Self::FlowersNotFilterableYet { .. }
             | Self::FlowersNotSortedYet { .. }
             | Self::FlowersNotFilteredAtThisLevel { .. }
+            | Self::NotEdible
             | Self::Building(_) => None,
         }
     }
@@ -257,8 +280,10 @@ mod tests {
                 strength: 0.0,
                 needed: 1,
             },
+            Refusal::FlowersNotFilterableYet { level: 1 },
             Refusal::FlowersNotSortedYet { level: 3 },
             Refusal::FlowersNotFilteredAtThisLevel { level: 4, limit: 5 },
+            Refusal::NotEdible,
             Refusal::Building(BuildingRefusal::ModuleDuplicate {
                 key: "work".to_owned(),
             }),
@@ -326,14 +351,17 @@ mod tests {
     }
 
     #[test]
-    fn the_two_florist_refusals_are_the_two_messages_java_sends() {
+    fn the_three_florist_refusals_are_the_three_messages_java_sends() {
+        let too_low = Refusal::FlowersNotFilterableYet { level: 1 };
         let below = Refusal::FlowersNotSortedYet { level: 3 };
         let above = Refusal::FlowersNotFilteredAtThisLevel { level: 4, limit: 5 };
+        assert_ne!(too_low.name(), below.name());
         assert_ne!(below.name(), above.name());
+        assert_ne!(too_low, below);
         assert_ne!(below, above);
-        // `TOO_MANY_FILTERED_BELOW_LVL4_FLORIST` names no limit, because at that
-        // level the limit is one and the message says "level 4" instead
-        // (`FloristFlowerListModuleView.java:56-58`).
+        // `TOO_LOW_LEVEL_TO_FILTER_FLORIST` names no limit, because at levels 0
+        // and 1 the answer is "not at all", not "one" (`:49-53`).
+        assert_eq!(too_low.module(), None);
         assert_eq!(below.module(), None);
         assert_eq!(above.module(), None);
         // The refusal says which level it happened at, which is what a log needs.
@@ -343,5 +371,22 @@ mod tests {
             }
             _ => unreachable!("the variant just built"),
         }
+    }
+
+    #[test]
+    fn a_menu_refuses_a_stack_that_is_not_food_before_it_counts() {
+        // `RestaurantMenuModule.java:92-96` — the edibility test is the first
+        // branch, and it does not look at the size.
+        assert_eq!(Refusal::NotEdible.name(), "building.module.refusal.not_edible");
+        assert_ne!(
+            Refusal::NotEdible.name(),
+            Refusal::Full {
+                key: ModuleKey::RestaurantMenu,
+                capacity: 0,
+                held: 0
+            }
+            .name()
+        );
+        assert_eq!(Refusal::NotEdible.module(), None, "a menu line is not a module");
     }
 }

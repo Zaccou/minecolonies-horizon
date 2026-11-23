@@ -158,7 +158,7 @@ pub fn survey_within(
                 }
                 match blocks.at(cell) {
                     // Empty, or water the `CLEAR_WATER` stage pumps out.
-                    Block::Air | Block::Fluid => {}
+                    Block::Air | Block::Water | Block::Fluid => {}
                     // `CLEAR`/`CLEAR_NON_SOLIDS`: the builder removes it.
                     Block::Solid | Block::Barrel => {
                         report.blocked += 1;
@@ -188,7 +188,7 @@ pub fn survey_within(
             }
             match blocks.at(under) {
                 // Nothing bears: `BUILD_SOLID` fills the column first.
-                Block::Air | Block::Fluid => {
+                Block::Air | Block::Water | Block::Fluid => {
                     report.foundation += 1;
                     if report.first_foundation.is_none() {
                         report.first_foundation = Some(under);

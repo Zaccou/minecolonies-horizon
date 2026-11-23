@@ -5,8 +5,10 @@
 //! (`skipDecorate` `:606-610`, `skipBuilding` `:620-626`, `skipClearing` `:636-648`,
 //! `skipRemoval` `:658-672`), the weak-solid iterator (`:403-413`), the
 //! non-solids iterator (`:418-425`), the fluid iterators (`:414-417`, `:443-448`),
-//! `DONT_TOUCH_PREDICATE` (`:121-130`), `isDecoItem` (`:324-327`) and the three stage
-//! arrays `loadStructure` picks from (`:762-786`).
+//! `DONT_TOUCH_PREDICATE` (`:121-130`), `isDecoItem` (`:324-327`), the three stage
+//! arrays `loadStructure` picks from (`:762-786`), and — the rule that decides a
+//! position whose block is **already in the world** — the second test every iterator
+//! runs after its skip predicate (`AbstractBlueprintIterator.java:105-114`).
 //!
 //! ## What this file adds to what already exists
 //!
@@ -50,11 +52,27 @@
 //! entity type, neither of which a fact can carry. So the caller computes it and
 //! hands it over as one boolean ([`StepFacts::dont_touch`]); every predicate that
 //! Java combines with it does the same here.
+//!
+//! **A block the world already holds is skipped, and it costs nothing.** After a
+//! stage's skip predicate has answered `false`, every iterator runs one more test
+//! before it hands the position to the placer (`AbstractBlueprintIterator.java:109`):
+//! if the world state *matches the blueprint state* and the position carries no
+//! entity, the iterator calls `triggerSuccess(..., false)` and moves on. The
+//! `false` is the whole point: `BuildingStructureHandler.triggerSuccess` only adds
+//! experience and calls `reduceNeededResources` when that flag is true (`:240-249`),
+//! and `StructurePlacer` never reaches `hasRequiredItems` for a position the
+//! iterator skipped — so **no item is asked for and none is consumed**. That is
+//! [`Skip::AlreadyPlaced`], and it is why a builder that restarts a half-finished
+//! wall does not re-request its bricks. `StructurePlacer` repeats the same test once
+//! more, after the iterator, at `StructurePlacer.java:342-345`; `sameBlockInWorld`
+//! (`:249-254`) is its weaker cousin — same block, no tile-entity data — and it only
+//! suppresses the *consumption* (`:352`, `:394`), not the placement.
 
 use crate::ai::{OrderKind, Stage};
 
 /// Where this file's rules come from, as one string a log line can print.
-pub const SOURCE: &str = "AbstractEntityAIStructure.java:121-130,:324-327,:334-535,:606-672,:762-786";
+pub const SOURCE: &str = "AbstractEntityAIStructure.java:121-130,:324-327,:334-535,:606-672,:762-786 · \
+AbstractBlueprintIterator.java:105-114 · StructurePlacer.java:196-197,:249-254,:342-345";
 
 /// One world block or one blueprint block, as the five skip predicates see it.
 ///
@@ -199,8 +217,9 @@ impl BlockFacts {
 
 /// The two facts a position needs that are not a block.
 ///
-/// Java reference: `DONT_TOUCH_PREDICATE` (`:121-130`) and
-/// `placer.getHandler().getBluePrint().getEntities().length` (`:432`).
+/// Java reference: `DONT_TOUCH_PREDICATE` (`:121-130`),
+/// `placer.getHandler().getBluePrint().getEntities().length` (`:432`) and the two
+/// terms of the iterator's own test (`AbstractBlueprintIterator.java:109`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StepFacts {
     /// `DONT_TOUCH_PREDICATE.test(info, worldPos, handler)`: the world block there
@@ -208,6 +227,15 @@ pub struct StepFacts {
     pub dont_touch: bool,
     /// The blueprint holds at least one entity (`:432-435`).
     pub blueprint_has_entities: bool,
+    /// **This position** carries at least one entity: `info.getEntities().length != 0`
+    /// (`AbstractBlueprintIterator.java:109`). Different from
+    /// [`StepFacts::blueprint_has_entities`], which is the `SPAWN` stage's whole-
+    /// blueprint test at `:432`.
+    pub entities_here: bool,
+    /// `IPlacementHandler.doesWorldStateMatchBlueprintState(info.getBlockInfo(),
+    /// worldPos, handler)` (`AbstractBlueprintIterator.java:109`,
+    /// `StructurePlacer.java:342`): the world already holds what the blueprint wants.
+    pub world_matches_blueprint: bool,
 }
 
 /// Why a position is left alone at this stage. One variant per predicate Java
@@ -249,12 +277,20 @@ pub enum Skip {
     NoEntity,
     /// `REMOVE_WATER` (`:447`): the blueprint block carries no fluid.
     NoFluidInBlueprint,
+    /// The world already holds what the blueprint wants, and the position carries no
+    /// entity (`AbstractBlueprintIterator.java:109`): the iterator answers
+    /// `triggerSuccess(..., false)` and moves on — nothing is placed, nothing is asked
+    /// for, nothing is consumed. All placement stages and `CLEAR` take this test; the
+    /// two stages that call `setRemoving()` (`:445`, `:450`) and the layer sweep of
+    /// `CLEAR_WATER` do not.
+    AlreadyPlaced,
 }
 
 /// What the placer does at a position when the stage does not skip it.
 ///
 /// Java reference: the `StructurePlacer.Operation` each stage passes
-/// (`:395-457`).
+/// (`:395-457`), mirrored one for one — including the fact that `CLEAR_NON_SOLIDS`
+/// passes `BLOCK_PLACEMENT` (`:420`) even though what it places is air.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the four operations `structureStep` passes to the placer
 pub enum Operation {
@@ -350,12 +386,14 @@ pub fn skip_clearing(blueprint: BlockFacts, world: BlockFacts) -> Option<Skip> {
 }
 
 /// `skipRemoval` (`:658-672`): the `REMOVE` stage's predicate.
+///
+/// Java's blueprint half is `isAir()` plus the **three** substitution blocks of
+/// Structurize (`:662-665`): `blockSolidSubstitution`, `blockSubstitution` and
+/// `blockFluidSubstitution`. The decoration placeholder is *not* one of them — it
+/// belongs to `isBlockFree` (`:1005`), which is a different predicate, read at a
+/// different time (see [`super::materials::is_block_free`], the port's `isBlockFree`).
 pub fn skip_removal(blueprint: BlockFacts, world: BlockFacts) -> Option<Skip> {
-    if blueprint.air
-        || blueprint.substitution
-        || blueprint.fluid_substitution
-        || blueprint.decoration_placeholder
-    {
+    if blueprint.air || blueprint.substitution || blueprint.fluid_substitution {
         return Some(Skip::NothingToRemove); // `:661-668`
     }
     if world.air || world.undestroyable || world.water {
@@ -366,8 +404,14 @@ pub fn skip_removal(blueprint: BlockFacts, world: BlockFacts) -> Option<Skip> {
 
 /// What `structureStep` does at one position (`:379-459`), stage by stage.
 ///
-/// The match is the switch, in the same order, and each arm names the iterator Java
-/// builds for it.
+/// Two passes, in Java's order, and then the operation:
+///
+/// 1. the stage's own skip predicate (`:606-672`, plus the two inline ones at `:411`
+///    and `:421-424` and the two `DONT_TOUCH` terms of `:440` and `:625`);
+/// 2. the iterator's own test (`AbstractBlueprintIterator.java:109`) — a position the
+///    world already matches is dropped here, unless the placer is removing or the
+///    position carries an entity;
+/// 3. the [`Operation`] the stage passes to the placer (`:395-457`).
 pub fn decide(stage: Stage, blueprint: BlockFacts, world: BlockFacts, step: StepFacts) -> Decision {
     if step.dont_touch {
         // `DONT_TOUCH_PREDICATE` is part of four of the five predicates; `CLEAR_WATER`
@@ -377,76 +421,110 @@ pub fn decide(stage: Stage, blueprint: BlockFacts, world: BlockFacts, step: Step
             _ => return Decision::Skip(Skip::DontTouch),
         }
     }
-    match stage {
-        // `:454-458` — `decrement(this::skipClearing)`, `BLOCK_REMOVAL`.
-        Stage::Clear => match skip_clearing(blueprint, world) {
-            Some(skip) => Decision::Skip(skip),
-            None => Decision::Act(Operation::Remove),
-        },
+    // `:105` — the stage's predicate first. `None` means "the placer gets this
+    // position".
+    let skipped = match stage {
+        // `:454-458` — `decrement(this::skipClearing)`.
+        Stage::Clear => skip_clearing(blueprint, world),
         // `:381-397` — `frameIterator.increment(this::skipBuilding)`.
-        Stage::BuildFrame => match skip_building(blueprint, step) {
-            Some(skip) => Decision::Skip(skip),
-            None => Decision::Act(Operation::Place),
-        },
+        Stage::BuildFrame => skip_building(blueprint, step),
         // `:398-402` — `increment(this::skipBuilding)`.
-        Stage::BuildSolid => match skip_building(blueprint, step) {
-            Some(skip) => Decision::Skip(skip),
-            None => Decision::Act(Operation::Place),
-        },
+        Stage::BuildSolid => skip_building(blueprint, step),
         // `:403-413` — `increment(!isWeakSolidBlock || DONT_TOUCH)`.
         Stage::WeakSolid => {
             if step.dont_touch {
-                Decision::Skip(Skip::DontTouch) // `:411`
+                Some(Skip::DontTouch) // `:411`
             } else if !blueprint.weak_solid {
-                Decision::Skip(Skip::NotWeakSolid)
+                Some(Skip::NotWeakSolid)
             } else {
-                Decision::Act(Operation::Place)
+                None
             }
         }
-        // `:414-417` — `clearWaterStep`, no predicate at all.
-        Stage::ClearWater => Decision::Act(Operation::ClearWater),
+        // `:414-417` — `clearWaterStep`, no predicate at all. It is also the one stage
+        // that does not go through the iterator, so :109 does not apply to it either.
+        Stage::ClearWater => None,
         // `:418-425` — `decrement(!air || world empty || DONT_TOUCH)`.
         Stage::ClearNonSolids => {
             if step.dont_touch {
-                Decision::Skip(Skip::DontTouch) // `:424`
+                Some(Skip::DontTouch) // `:424`
             } else if !blueprint.air {
-                Decision::Skip(Skip::NotAirInBlueprint) // `:422`
+                Some(Skip::NotAirInBlueprint) // `:422`
             } else if world.air {
-                Decision::Skip(Skip::WorldEmpty) // `:423`
+                Some(Skip::WorldEmpty) // `:423`
             } else {
-                Decision::Act(Operation::Remove)
+                None
             }
         }
         // `:426-430` — `increment(this::skipDecorate)`.
-        Stage::Decorate => match skip_decorate(blueprint, step) {
-            Some(skip) => Decision::Skip(skip),
-            None => Decision::Act(Operation::Place),
-        },
+        Stage::Decorate => skip_decorate(blueprint, step),
         // `:431-442` — `increment(info.getEntities().length == 0 || DONT_TOUCH)`;
         // an empty blueprint finishes the stage at once (`:432-435`).
         Stage::Spawn => {
             if step.dont_touch {
-                Decision::Skip(Skip::DontTouch) // `:440`
+                Some(Skip::DontTouch) // `:440`
             } else if !step.blueprint_has_entities {
-                Decision::Skip(Skip::NoEntity)
+                Some(Skip::NoEntity)
             } else {
-                Decision::Act(Operation::SpawnEntity)
+                None
             }
         }
-        // `:449-453` — `decrement(this::skipRemoval)`, `BLOCK_REMOVAL`, removing.
-        Stage::Remove => match skip_removal(blueprint, world) {
-            Some(skip) => Decision::Skip(skip),
-            None => Decision::Act(Operation::Remove),
-        },
-        // `:443-448` — `decrement(blueprint has no fluid)`, `WATER_REMOVAL`.
+        // `:449-453` — `decrement(this::skipRemoval)`.
+        Stage::Remove => skip_removal(blueprint, world),
+        // `:443-448` — `decrement(blueprint has no fluid)`.
         Stage::RemoveWater => {
             if blueprint.fluid {
-                Decision::Act(Operation::ClearWater)
+                None
             } else {
-                Decision::Skip(Skip::NoFluidInBlueprint) // `:447`
+                Some(Skip::NoFluidInBlueprint) // `:447`
             }
         }
+    };
+    if let Some(skip) = skipped {
+        return Decision::Skip(skip);
     }
+    // `AbstractBlueprintIterator.java:109` — the world already holds it, and this
+    // position carries no entity: the iterator reports a success without a placement.
+    if goes_through_the_iterator(stage)
+        && step.world_matches_blueprint
+        && !step.entities_here
+    {
+        return Decision::Skip(Skip::AlreadyPlaced);
+    }
+    match stage {
+        // `:457` — `BLOCK_REMOVAL`.
+        Stage::Clear => Decision::Act(Operation::Remove),
+        // `:451-452` — `BLOCK_REMOVAL`, after `setRemoving()` (`:450`).
+        Stage::Remove => Decision::Act(Operation::Remove),
+        // `:420` — a **placement** of the blueprint state, which here is air. The
+        // placer's default branch writes that state (`PlacementHandlers` /
+        // `StructurePlacer.java:196-197`), so the leftover block is cleared without
+        // the `BREAK_BLOCK` the two `BLOCK_REMOVAL` stages ask for — no drops.
+        Stage::ClearNonSolids => Decision::Act(Operation::Place),
+        // `:395`, `:400`, `:408`, `:428` — `BLOCK_PLACEMENT`.
+        Stage::BuildFrame | Stage::BuildSolid | Stage::WeakSolid | Stage::Decorate => {
+            Decision::Act(Operation::Place)
+        }
+        // `:416` — `clearWaterStep`; `:446` — `WATER_REMOVAL`.
+        Stage::ClearWater | Stage::RemoveWater => Decision::Act(Operation::ClearWater),
+        // `:439` — `SPAWN_ENTITY`.
+        Stage::Spawn => Decision::Act(Operation::SpawnEntity),
+    }
+}
+
+/// Does this stage walk its blueprint with the shared iterator
+/// (`AbstractBlueprintIterator.iterateWithCondition`, `:91-119`)?
+///
+/// Three stages do not: `CLEAR_WATER` uses `clearWaterStep`
+/// (`StructurePlacer.java:507-557`), and `REMOVE_WATER` / `REMOVE` call
+/// `setRemoving()` first (`:445`, `:450`), which makes the iterator's own test at
+/// `:109` answer false by its first term. `CLEAR` is **not** one of them: it never
+/// calls `setRemoving()`, so a position whose world block already matches the
+/// blueprint is left alone even while clearing.
+pub fn goes_through_the_iterator(stage: Stage) -> bool {
+    !matches!(
+        stage,
+        Stage::ClearWater | Stage::RemoveWater | Stage::Remove
+    )
 }
 
 /// Which way the placer's cursor moves during a stage.
@@ -747,7 +825,8 @@ mod tests {
     }
 
     /// `:418-425`: `CLEAR_NON_SOLIDS` only touches a position the blueprint leaves
-    /// empty **and** the world fills.
+    /// empty **and** the world fills — and it does so by placing the blueprint's air
+    /// (`:420`), not by breaking the block.
     #[test]
     fn clear_non_solids_only_empties_the_positions_the_blueprint_leaves_air() {
         assert_eq!(
@@ -757,7 +836,7 @@ mod tests {
                 BlockFacts::solid(),
                 step()
             ),
-            Decision::Act(Operation::Remove)
+            Decision::Act(Operation::Place)
         );
         assert_eq!(
             decide(
@@ -802,7 +881,8 @@ mod tests {
                 BlockFacts::undestroyable(),
                 StepFacts {
                     dont_touch: true,
-                    blueprint_has_entities: false
+                    blueprint_has_entities: false,
+                    ..StepFacts::default()
                 }
             ),
             Decision::Act(Operation::ClearWater)
@@ -815,6 +895,7 @@ mod tests {
         let with = StepFacts {
             dont_touch: false,
             blueprint_has_entities: true,
+            ..StepFacts::default()
         };
         assert_eq!(
             decide(Stage::Spawn, BlockFacts::air(), BlockFacts::air(), with),
@@ -833,6 +914,7 @@ mod tests {
         let guarded = StepFacts {
             dont_touch: true,
             blueprint_has_entities: true,
+            ..StepFacts::default()
         };
         for stage in [
             Stage::Clear,
@@ -871,6 +953,7 @@ mod tests {
         let with = StepFacts {
             dont_touch: false,
             blueprint_has_entities: true,
+            ..StepFacts::default()
         };
         assert_eq!(
             decide(Stage::BuildSolid, blueprint, world, with),
@@ -886,10 +969,123 @@ mod tests {
             decide(Stage::RemoveWater, blueprint, world, with).operation(),
             Some(Operation::ClearWater)
         );
+        // `:420` — `CLEAR_NON_SOLIDS` passes `BLOCK_PLACEMENT` like the four placement
+        // stages; what it places is the blueprint's air (`StructurePlacer.java:196-197`).
         assert_eq!(
             decide(Stage::ClearNonSolids, blueprint, world, with).operation(),
-            Some(Operation::Remove)
+            Some(Operation::Place)
         );
         assert!(SOURCE.contains(":606-672"));
+    }
+
+    /// `AbstractBlueprintIterator.java:109`: a position whose world block already
+    /// matches the blueprint is dropped by the iterator itself, with
+    /// `triggerSuccess(..., false)` — so `BuildingStructureHandler.triggerSuccess`
+    /// never reaches `reduceNeededResources` (`:240-249`) and `StructurePlacer` never
+    /// asks for the item (`:352`). The three stages that do not run the shared
+    /// iterator — the layer sweep and the two that call `setRemoving()` — keep their
+    /// answer.
+    #[test]
+    fn a_block_the_world_already_holds_is_left_alone() {
+        let matching = StepFacts {
+            world_matches_blueprint: true,
+            ..StepFacts::default()
+        };
+        // `CLEAR` is one of them too: it never calls `setRemoving()`.
+        assert_eq!(
+            decide(Stage::Clear, BlockFacts::solid(), BlockFacts::solid(), matching),
+            Decision::Skip(Skip::AlreadyPlaced)
+        );
+        for stage in [Stage::BuildFrame, Stage::BuildSolid] {
+            assert_eq!(
+                decide(stage, BlockFacts::solid(), BlockFacts::solid(), matching),
+                Decision::Skip(Skip::AlreadyPlaced),
+                "{stage:?} must not place a block the world already holds"
+            );
+        }
+        assert_eq!(
+            decide(
+                Stage::WeakSolid,
+                BlockFacts::weak_solid(),
+                BlockFacts::weak_solid(),
+                matching
+            ),
+            Decision::Skip(Skip::AlreadyPlaced)
+        );
+        // `CLEAR_NON_SOLIDS` places air over a leftover; matching means the leftover is
+        // already gone.
+        assert_eq!(
+            decide(
+                Stage::ClearNonSolids,
+                BlockFacts::air(),
+                BlockFacts::solid(),
+                matching
+            ),
+            Decision::Skip(Skip::AlreadyPlaced)
+        );
+        assert_eq!(
+            decide(Stage::Decorate, BlockFacts::deco(), BlockFacts::deco(), matching),
+            Decision::Skip(Skip::AlreadyPlaced)
+        );
+        // `CLEAR_WATER` sweeps a layer (`StructurePlacer.java:416`), and `REMOVE_WATER`
+        // / `REMOVE` set the iterator's removing flag (`:445`, `:450`): none of the
+        // three runs the test at `:109`.
+        assert_eq!(
+            decide(Stage::ClearWater, BlockFacts::air(), BlockFacts::water(), matching),
+            Decision::Act(Operation::ClearWater)
+        );
+        assert_eq!(
+            decide(Stage::RemoveWater, BlockFacts::water(), BlockFacts::water(), matching),
+            Decision::Act(Operation::ClearWater)
+        );
+        assert_eq!(
+            decide(Stage::Remove, BlockFacts::solid(), BlockFacts::solid(), matching),
+            Decision::Act(Operation::Remove)
+        );
+    }
+
+    /// The third term of that same test: `info.getEntities().length == 0`. A position
+    /// that carries an entity is never skipped by the match rule — the entity still
+    /// has to be spawned.
+    #[test]
+    fn a_position_carrying_an_entity_is_never_skipped_by_the_match_rule() {
+        let with_entity = StepFacts {
+            world_matches_blueprint: true,
+            entities_here: true,
+            ..StepFacts::default()
+        };
+        assert_eq!(
+            decide(Stage::BuildSolid, BlockFacts::solid(), BlockFacts::solid(), with_entity),
+            Decision::Act(Operation::Place)
+        );
+    }
+
+    /// `:662-665`: `skipRemoval`'s blueprint half is air plus the **three**
+    /// substitution blocks. The decoration placeholder is not one of them — it is
+    /// `isBlockFree`'s term (`:1005`), so a deconstruction does take it out.
+    #[test]
+    fn the_decoration_placeholder_is_not_a_skip_removal_term() {
+        let placeholder = BlockFacts {
+            decoration_placeholder: true,
+            ..BlockFacts::default()
+        };
+        assert_eq!(skip_removal(placeholder, BlockFacts::solid()), None);
+        assert_eq!(
+            decide(Stage::Remove, placeholder, BlockFacts::solid(), step()),
+            Decision::Act(Operation::Remove)
+        );
+        // The three Structurize substitutions are, one by one.
+        assert_eq!(
+            skip_removal(BlockFacts::substitution(), BlockFacts::solid()),
+            Some(Skip::NothingToRemove)
+        );
+        assert_eq!(
+            skip_removal(BlockFacts::fluid_substitution(), BlockFacts::solid()),
+            Some(Skip::NothingToRemove)
+        );
+        assert_eq!(
+            skip_removal(BlockFacts::air(), BlockFacts::solid()),
+            Some(Skip::NothingToRemove)
+        );
     }
 }

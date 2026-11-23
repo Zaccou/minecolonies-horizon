@@ -62,11 +62,17 @@ module et il ne se contourne pas : une quête n'existe pas dans les données du 
 **Ce que j'ai fait** : `quest_log::Item` est exactement ce que les deux moteurs lisent
 d'une entrée — un nom de modèle optionnel, un nom de donneur optionnel, et les deux
 ids (`IQuestInstance.java:37`, `:50`). L'appelant le remplit. Ce qui est porté est ce
-qui est **vérifiable** : le nom se refuse quand le modèle manque (là où Java lève), le
-donneur vide reste une ligne normale, et le localisateur ne vise pas la même personne
-selon la page. `Source::QuestTemplates` dit la source que `src/ui` ne sait pas
-exprimer, et `Pane::to_ui` répond `None` pour elle plutôt que de la ranger sous
+qui est **vérifiable** : le nom se refuse quand le modèle manque (là où Java lève),
+le donneur vide reste une ligne normale, et le localisateur ne vise pas la même
+personne selon la page. `Source::QuestTemplates` dit la source que `src/ui` ne sait
+pas exprimer, et `Pane::to_ui` répond `None` pour elle plutôt que de la ranger sous
 `Source::Colony`.
+
+**Un détail qui n'est pas un détail** : le registre ne sert qu'à **deux** pages.
+« terminées » ne le lit pas — Java y écrit `quest.template().getName()` sur la
+`FinishedQuest` que `getFinishedQuests()` rend déjà garnie
+(`WindowQuestLogFinishedQuestModule.java:31`, `:25`). Le panneau `questName` de cette
+page porte donc `Source::Quests`, et le refus `UnknownTemplate` ne le concerne pas.
 
 ## 4. Le texte d'objectif d'une quête en cours
 
@@ -100,9 +106,11 @@ jours, parce que `getStatsInPeriod` est inclusif des deux côtés
 
 ## 6. Une mesure de texte
 
-**Ce que je voulais faire** : reproduire `setText` des deux moteurs, qui pose une
-infobulle **seulement** quand le texte déborde de son panneau
-(`WindowQuestLogAvailableQuestModule.java:54-66`).
+**Ce que je voulais faire** : reproduire `setText` des **trois** moteurs de page, qui
+pose une infobulle **seulement** quand le texte déborde de son panneau
+(`WindowQuestLogAvailableQuestModule.java:54-66`, copie identique à
+`WindowQuestLogInProgressQuestQuestModule.java:69-81` et
+`WindowQuestLogFinishedQuestModule.java:52-64`).
 
 **Ce qui existe** : `label.getRenderedTextWidth()` et `label.getWidth()` demandent la
 police et la largeur du panneau — deux choses que ce module ne porte pas (ce sont des
@@ -159,4 +167,6 @@ demandent un rendu dans le monde, que ce port n'a pas.
 cadre temporaire dans le monde, sans fenêtre et sans serveur »), la durée en constante
 (`TRACK_SECONDS = 30`) et la clé du surlignage (`TRACK_HIGHLIGHT_KEY`). La seule
 donnée manquante est l'id du citoyen, et `quest_log::tracked(page, item)` dit **lequel**
-des deux ids Java choisit selon la page.
+des deux ids Java choisit selon la page. Le même choix sert à la ligne `questGiver` de
+la page « en cours », qui nomme la **cible** et pas le donneur : c'est
+`quest_log::named(page, item)`, et sur cette page les deux répondent le même id.

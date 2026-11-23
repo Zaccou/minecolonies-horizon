@@ -77,8 +77,16 @@ pub const SECURITY_START: f64 = 1.0;
 /// `security`: the ceiling, `Math.min(…, 2)` (`:269`).
 pub const SECURITY_CAP: f64 = 2.0;
 
-/// `security`: the ratio's divisor, `workers * 2 / 3` (`:269`).
-pub const SECURITY_PER_WORKER: f64 = 2.0 / 3.0;
+/// `security`: the ratio's divisor. **Java writes `workers * 2 / 3`, evaluated
+/// left to right** (`CitizenHappinessHandler.java:269`), so the port writes
+/// `(workers * 2.0) / 3.0` and *not* `workers * (2.0 / 3.0)`. The two differ in
+/// the last bit for 19 of the first 59 worker counts — and a factor of exactly
+/// `1.0` is skipped by the aggregate (`:146`), so a value that is one ulp off
+/// neutral is still counted.
+pub const SECURITY_PER_WORKER_NUMERATOR: f64 = 2.0;
+
+/// `security`: the ratio's denominator (`:269`).
+pub const SECURITY_PER_WORKER_DENOMINATOR: f64 = 3.0;
 
 /// `mystical_site`: a second divisor, `level / 2.0` (`:310`).
 pub const MYSTICAL_DIVISOR: f64 = 2.0;
@@ -275,8 +283,9 @@ impl ColonyFacts {
 // exhaustive: this port's own value, not a `mod_api` type
 pub struct Facts {
     /// The citizen the factor is *for*; `null` in Java is the client GUI
-    /// (`AbstractHappinessModifier.java:93`), which reads a cached value the
-    /// port does not keep.
+    /// (`AbstractHappinessModifier.java:45`, `citizenData == null ?
+    /// supplier.getLastCachedValue() : …`), which reads a cached value the port
+    /// does not keep.
     pub citizen: CitizenFacts,
     /// The colony it lives in.
     pub colony: ColonyFacts,
@@ -402,7 +411,9 @@ pub fn food(facts: &CitizenFacts) -> f64 {
 pub fn security(colony: &ColonyFacts) -> f64 {
     let guards = SECURITY_START + colony.guards as f64;
     let workers = SECURITY_START + colony.workers as f64;
-    (guards / (workers * SECURITY_PER_WORKER)).min(SECURITY_CAP)
+    // `:269`: `guards / (workers * 2 / 3)` — the product first, then the division.
+    let divisor = (workers * SECURITY_PER_WORKER_NUMERATOR) / SECURITY_PER_WORKER_DENOMINATOR;
+    (guards / divisor).min(SECURITY_CAP)
 }
 
 /// `social` (`:214-246`): `(total - (unemployed + homeless + sick + hungry)) / total`.
@@ -630,6 +641,31 @@ mod tests {
             ..ColonyFacts::default()
         };
         close(security(&undefended), 1.0 / (11.0 * 2.0 / 3.0));
+    }
+
+    #[test]
+    fn the_security_ratio_multiplies_before_it_divides() {
+        // `CitizenHappinessHandler.java:269` is `guards / (workers * 2 / 3)`.
+        // `*` and `/` are left-associative, so Java computes `(workers * 2) / 3`
+        // — *not* `workers * (2 / 3)`. The two answers differ in the last bit for
+        // 19 of the first 59 worker counts, and the aggregate skips only a factor
+        // of *exactly* 1.0 (`:146`), so the difference reaches the total.
+        let four_workers = ColonyFacts {
+            guards: 0,
+            workers: 4,
+            ..ColonyFacts::default()
+        };
+        // guards = 1, workers = 5: `1 / ((5*2)/3)`.
+        assert_eq!(
+            security(&four_workers),
+            0.3,
+            "Java's grouping gives exactly 0.3; `5 * (2.0 / 3.0)` gives 0.30000000000000004"
+        );
+        assert_ne!(
+            security(&four_workers),
+            1.0 / (5.0 * (2.0 / 3.0)),
+            "the other grouping is a different double"
+        );
     }
 
     #[test]

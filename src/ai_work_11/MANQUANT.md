@@ -89,7 +89,7 @@ qui ne les voit pas ne comprend pas son ouvrier :
 
 | Interaction | Ligne | Port |
 | --- | --- | --- |
-| `FURNACE_USER_NO_FOOD` | `EntityAIWorkCook.java:155` | `Start::ask_food` |
+| `FURNACE_USER_NO_FOOD` | `EntityAIWorkCook.java:155` | `Start::complain_no_food` (menu vide **et** requête partie) |
 | `FURNACE_USER_NO_FUEL` | `AbstractEntityAIUsesFurnace.java:197` | `Start::complain_no_fuel_list` |
 | `BAKER_HAS_NO_FURNACES_MESSAGE` | `:205`, `:459` | `Start::complain_no_furnaces`, `Refusal::NoFurnace` |
 | `POOR_MENU_INTERACTION` | `EntityAIWorkCook.java:364` | `cook::Important::poor_menu` |
@@ -104,7 +104,9 @@ qui ne les voit pas ne comprend pas son ouvrier :
 `addExperience` (`:119`, `:244`, `:301` ; `EntityAIWorkDeliveryman.java:186`, `:461`) et
 `decreaseSaturationForContinuousAction` (`:245`, `:302`, `:453`, `:462`) sont des effets
 que l'appelant exécute. Le port en donne la seule partie qui est un nombre décidé ici :
-`cook::extraction()` → `{ xp: 2,0, actions: 1 }` (`:119-120`).
+`cook::extraction()` → `{ xp: 2,0, actions: 2 }` : l'expérience une fois (`:119`), le
+compteur d'actions deux fois (`EntityAIWorkCook.java:120` dans la surcharge **et**
+`AbstractEntityAIUsesFurnace.java:411` après elle).
 
 ### 1.8 L'entrepôt du livreur
 

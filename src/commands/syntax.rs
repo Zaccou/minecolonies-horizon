@@ -19,6 +19,10 @@ use crate::colony::permissions::uuid;
 
 use super::{Refusal, Subcommand, spec_for};
 
+/// The longest colony name Java keeps whole: beyond it,
+/// `TownHallRenameMessage` cuts the name to 24 characters (`:17-18`, `:38`).
+const MAX_NAME_LENGTH: usize = 25;
+
 /// A colony, as `ColonyIdArgument` answers one of five ways.
 ///
 /// Java tries the options **in the order it declares them** and keeps the first
@@ -33,7 +37,8 @@ pub enum ColonyRef {
     Here { at: Option<[i32; 3]> },
     /// `@mine`: the colony this player owns (`:154-173`).
     Mine,
-    /// A bare number, `getColonyByWorld(id, level)` (`:175-202`).
+    /// A bare number, whose value `ColonyIdOption` parses (`:191-195`) and whose
+    /// lookup is `getColonyByWorld(id, level)` in `getColony` (`:107`).
     Id(i32),
     /// A uuid: the colony **owned** by that player (`:204-230`).
     OwnerUuid(u128),
@@ -174,7 +179,7 @@ pub fn parse(words: &[&str]) -> Result<ColonyCommand, Refusal> {
         Subcommand::Rename => {
             let colony = reference(rest, &usage)?;
             // The name is greedy: `rest[1..]`, as `CommandSetRank`'s rank is
-            // (`:101`). An empty one is not a name.
+            // (`:95`). An empty one is not a name.
             required(rest, 1, "name", &usage)?;
             let name = rest[1..].join(" ");
             if name.trim().is_empty() {
@@ -182,6 +187,18 @@ pub fn parse(words: &[&str]) -> Result<ColonyCommand, Refusal> {
                     name: "name",
                     word: name,
                     expected: "a non-empty colony name",
+                });
+            }
+            // `TownHallRenameMessage.MAX_NAME_LENGTH = 25` and anything longer is
+            // **cut to 24 characters**, twice, silently (`:17-18`, `:38`, `:56`).
+            // The port refuses instead of storing a name the player did not type:
+            // a success line that names a name the record no longer holds would be
+            // a lie (`RAPPORT_AUDIT.md` D4).
+            if name.chars().count() > MAX_NAME_LENGTH {
+                return Err(Refusal::BadArgument {
+                    name: "name",
+                    word: name,
+                    expected: "a colony name of at most 25 characters",
                 });
             }
             Ok(ColonyCommand::Rename { colony, name })
@@ -226,7 +243,7 @@ pub fn colony_ref(word: &str) -> ColonyRef {
 
 /// Three words that are a block position. `~` and `^` are not read here: they
 /// are resolved against the source by the dispatcher before a mod sees them
-/// (`crates/horizon-mod-vocab/src/command/mod.rs:88-92`), so a raw `~` in these
+/// (`crates/horizon-mod-vocab/src/command/mod.rs:92-100`), so a raw `~` in these
 /// words is a caller's mistake, not a relative coordinate.
 fn position(words: &[&str]) -> Result<[i32; 3], Refusal> {
     let mut at = [0i32; 3];
@@ -238,9 +255,12 @@ fn position(words: &[&str]) -> Result<[i32; 3], Refusal> {
     Ok(at)
 }
 
-/// A `true`/`false` word. Java's `BoolArgumentType.bool()` is what both delete
-/// arguments parse (`CommandDeleteColony.java:200-204`), even though the
-/// suggestions are labelled keep/delete (`:206-216`): the word typed is `true`.
+/// A `true`/`false` word. Both booleans of `delete` end in
+/// `BoolArgumentType.bool()`, but they reach it differently: the second one is
+/// vanilla's directly (`CommandDeleteColony.java:59`), the first goes through
+/// `DeleteBuildingsArgumentType.parse`, which delegates to the same parser
+/// (`:199-203`) while its **suggestions** are labelled keep/delete (`:206-217`).
+/// The word typed is `true` either way.
 fn boolean(word: &str, name: &'static str) -> Result<bool, Refusal> {
     match word {
         "true" => Ok(true),
@@ -522,6 +542,32 @@ mod tests {
                 word: "  ".to_owned(),
                 expected: "a non-empty colony name"
             })
+        );
+    }
+
+    /// `TownHallRenameMessage` keeps 25 characters and cuts anything longer to 24
+    /// (`:17-18`, `:38`, `:56`). The port must not store a name the player did not
+    /// type, so it refuses the one Java would shorten — and says why.
+    #[test]
+    fn a_name_java_would_truncate_is_refused_instead_of_stored_short() {
+        let exact = "A".repeat(MAX_NAME_LENGTH);
+        assert_eq!(
+            parse(&["rename", "7", exact.as_str()]),
+            Ok(ColonyCommand::Rename {
+                colony: ColonyRef::Id(7),
+                name: exact.clone()
+            }),
+            "25 characters is Java's whole name"
+        );
+        let long = "A".repeat(MAX_NAME_LENGTH + 1);
+        assert_eq!(
+            parse(&["rename", "7", long.as_str()]),
+            Err(Refusal::BadArgument {
+                name: "name",
+                word: long,
+                expected: "a colony name of at most 25 characters"
+            }),
+            "Java would answer 24 characters here; the port says so instead"
         );
     }
 }
