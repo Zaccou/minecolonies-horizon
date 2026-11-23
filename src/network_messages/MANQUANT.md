@@ -200,11 +200,14 @@ Ce ne sont pas des manques du SDK : ce sont des choses qui vivent au-dessus d'un
 
 1. **La table des messages.** Java associe un `int` à chaque classe
    (`NetworkChannel.java:443-446`, `messageTypeToIdMap`) et s'en sert pour décoder un fragment
-   (`SplitPacketMessage.java:110`) et pour router un paquet. Le port a 134 types et **aucun
-   numéro** : [`fragments::Whole`] rend l'`inner_message_id` et les octets, et il faut une table
-   `i32 → décodeur` pour aller plus loin. Le modèle d'Horizon est l'inverse — une `PayloadId`
-   nommée par message plutôt qu'un canal unique avec un id — et c'est un choix à faire, pas une
-   donnée à recopier.
+   (`SplitPacketMessage.java:110`) et pour router un paquet. Les numéros existent désormais :
+   [`catalogue::Row::id`] porte le `int` de `NetworkChannel.java:111-279` et `:284` pour les 133
+   classes enregistrées qui ont une ligne (134 avec la base abstraite, `id = -1`), et les six
+   classes enregistrées hors de ce dossier restent sans ligne (`id` 128, 129 et 134 à 137). Ce
+   qui manque encore est la **suite** : une fonction `i32 → décodeur` (`fragments::Whole` rend
+   l'`inner_message_id` et les octets, rien de plus). Le modèle d'Horizon est l'inverse — une
+   `PayloadId` nommée par message plutôt qu'un canal unique avec un id — et c'est un choix à
+   faire, pas une donnée à recopier.
 2. **L'enregistrement.** `PayloadRegistrar` / `RegisterPayloadHandlersEvent`
    (`payload.rs:11-14`) avec `PayloadDirection` et `HandlerThread` : la contrepartie de
    `SimpleChannel.registerMessage`, en un canal par message.

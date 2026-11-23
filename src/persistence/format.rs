@@ -17,7 +17,16 @@
 //! without a row, or a row left behind by a key that moved, fails a test instead
 //! of drifting.
 //!
-//! **Three `presence` values, and the third is the honest one.**
+//! **Two `presence` values, and no row is written for a reader that does not
+//! exist.** The audit of 23/11/2026 closed the third column this table used to
+//! have. `ranks[].name`, `is_initial`, `is_colony_manager` and `is_hostile` were
+//! written and read by no code here; Java reads all four back into the rank it
+//! builds (`Permissions.java:344-352`), so `access.rs` now reads them too and
+//! reports a record that says something else than the compiled ladder.
+//! `research.researchTree[].NType` was the other one: `Progress::to_compound`
+//! writes the factory id, nothing read it, and a record of another factory was
+//! read as a local research — `mod.rs::read_research` checks it before handing
+//! the list on.
 //!
 //! - [`Presence::Required`] — the port refuses the save when the key is absent.
 //!   Reserved for the keys whose Java default silently produces a colony that
@@ -26,13 +35,18 @@
 //! - [`Presence::Defaulted`] — Java's own default is taken, and the sentence is
 //!   in the row. This is the *compatibility* column: a save written by Java with
 //!   an old version of the mod must read here exactly as it read there.
-//! - [`Presence::Unread`] — written so a Java reader finds the field, read by no
-//!   code here. `ranks[].name` is one: the port's five ranks are a closed enum
-//!   (`src/colony/permissions.rs:36-43`) and a save cannot rename them.
 //!
 //! **`*` in a path** matches the rest of the path, so a record whose keys are
 //! mechanical (`center.x`, `center.y`, `center.z`) or whose key is data
 //! (`building_modules.<module key>.level`) is one row and not three or fifty.
+//! A `*` row is also a claim: "everything below here is read by the module that
+//! owns the record". `work.workOrders[].*` and `buildingManager.buildings[].*`
+//! are the two that say it about a whole record, and they name that module.
+//!
+//! **A key that is neither here nor in [`JAVA_UNREAD`] is refused**, by its full
+//! path — see `mod.rs::check_keys`. The two tables are the whole list of keys a
+//! colony compound may hold: this one for what the port reads, that one for what
+//! Java writes and the port does not carry.
 
 /// The version this crate writes: `ColonyConstants.DATA_VERSION`
 /// (`api/util/constant/ColonyConstants.java:19`), under `DATA_VERSION_TAG`
@@ -118,6 +132,7 @@ pub const KEY_JUST_ATE: &str = "justAte";
 // exhaustive: the NBT kinds this format uses, closed on purpose
 pub enum TagKind {
     Byte,
+    Short,
     Int,
     String,
     Double,
@@ -128,14 +143,12 @@ pub enum TagKind {
 
 /// What the port does when the key is not there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the three answers this format allows
+// exhaustive: the two answers this format allows
 pub enum Presence {
     /// The save is refused, with the refusal named in `mod.rs`.
     Required,
     /// Java's default is taken, exactly as `java` describes it.
     Defaulted,
-    /// Written for a Java reader; nothing here reads it back.
-    Unread,
 }
 
 /// One row of the format.
@@ -210,7 +223,7 @@ pub const KEYS: &'static [Key] = &[
         tag: TagKind::List,
         presence: Presence::Defaulted,
         java: "Permissions.java:334 — without it, loadRanks() (:164-219) builds the five stock ranks from the fall-through switch",
-        port: "same table (Rank::mask in src/colony/permissions.rs:83-98); a rank id outside the five is ignored",
+        port: "same table (Rank::mask in src/colony/permissions.rs:83-98); a rank record outside the five is dropped and named (Repair::RankDropped), because the ladder is an enum",
     },
     Key {
         path: "ranks[].id",
@@ -222,30 +235,30 @@ pub const KEYS: &'static [Key] = &[
     Key {
         path: "ranks[].name",
         tag: TagKind::String,
-        presence: Presence::Unread,
-        java: "Permissions.java:343 / :568, the rank's display name",
-        port: "written, not read: the five names are an enum (src/colony/permissions.rs:57-65)",
+        presence: Presence::Defaulted,
+        java: "Permissions.java:343 writes it, :568 too; :344 reads it back into the Rank it builds, so a save can rename a rank",
+        port: "read and compared with the compiled name (src/colony/permissions.rs:57-65); a record that names the rank differently is reported, because a name is not data the port can apply",
     },
     Key {
         path: "ranks[].is_initial",
         tag: TagKind::Byte,
-        presence: Presence::Unread,
-        java: "Permissions.java:344 / :569, true for the five stock ranks (:168)",
-        port: "written as true, not read: a save cannot make a stock rank deletable",
+        presence: Presence::Defaulted,
+        java: "Permissions.java:344 writes it, :569 too, true for the five stock ranks (:168); :348 reads it as the rank's deletability",
+        port: "read and compared; all five compiled ranks are initial, so a record that says false is reported",
     },
     Key {
         path: "ranks[].is_colony_manager",
         tag: TagKind::Byte,
-        presence: Presence::Unread,
-        java: "Permissions.java:345 / :570, set on OWNER and OFFICER by the fall-through (:191)",
-        port: "written from Rank::is_manager, not read, for the same reason",
+        presence: Presence::Defaulted,
+        java: "Permissions.java:345 writes it, :570 too, set on OWNER and OFFICER by the fall-through (:191); :349 reads it",
+        port: "read and compared with Rank::is_manager",
     },
     Key {
         path: "ranks[].is_hostile",
         tag: TagKind::Byte,
-        presence: Presence::Unread,
-        java: "Permissions.java:346 / :571, set on HOSTILE (:214)",
-        port: "written from Rank::is_hostile, not read",
+        presence: Presence::Defaulted,
+        java: "Permissions.java:346 writes it, :571 too, set on HOSTILE (:214); :350 reads it",
+        port: "read and compared with Rank::is_hostile",
     },
     Key {
         path: "owners",
@@ -377,7 +390,7 @@ pub const KEYS: &'static [Key] = &[
         path: "buildingManager.buildings[].*",
         tag: TagKind::Compound,
         presence: Presence::Defaulted,
-        java: "one building record, written by AbstractSchematicProvider.java:171-192 and AbstractBuilding.java:328-367",
+        java: "one building record: AbstractBuilding.java:376-394 (`serializeNBT`) over AbstractSchematicProvider.java:171-192 — the port writes nine of its keys, and the scan does not descend into this record, so its other keys are ignored exactly as Java ignores them",
         port: "src/building/instance.rs:350-421 owns the record and documents it; an entry with no known type is dropped, per BuildingDataManager.java:35-49",
     },
     Key {
@@ -458,6 +471,20 @@ pub const KEYS: &'static [Key] = &[
         port: "port key; a module above its building is dropped on read (src/building/instance.rs:626-637)",
     },
     Key {
+        path: "buildingManager.buildings[].customName",
+        tag: TagKind::String,
+        presence: Presence::Defaulted,
+        java: "NbtTagConstants.java:76, written unconditionally at AbstractBuilding.java:382, read at :340-343 — absent keeps the name the building type gave it",
+        port: "written unconditionally, as Java writes it (src/building/instance.rs:408-422); absent is the empty name",
+    },
+    Key {
+        path: "buildingManager.buildings[].prestige",
+        tag: TagKind::Int,
+        presence: Presence::Defaulted,
+        java: "NbtTagConstants.java:105, written at AbstractBuilding.java:383, read at :344-347 — absent is 0",
+        port: "written unconditionally (src/building/instance.rs:408-422); absent is 0",
+    },
+    Key {
         path: "work",
         tag: TagKind::Compound,
         presence: Presence::Defaulted,
@@ -482,7 +509,7 @@ pub const KEYS: &'static [Key] = &[
         path: "work.workOrders[].*",
         tag: TagKind::Compound,
         presence: Presence::Defaulted,
-        java: "the order record of AbstractWorkOrder.java:709-730; the port's own layout is in src/colony/ordre.rs:213-251",
+        java: "AbstractWorkOrder.java:709-730 writes Java's own order record — `type`, a structure path, a rotation, a stage; the port writes the layout of src/colony/ordre.rs:213-251 instead, and MANQUANT.md §6 says why a file of the port must never be handed to Java",
         port: "read by crate::colony::ordre::WorkOrder::from_compound; a record that does not read is dropped and reported",
     },
     Key {
@@ -500,37 +527,165 @@ pub const KEYS: &'static [Key] = &[
         port: "same",
     },
     Key {
-        path: "research.researchTree[].*",
+        path: "research.researchTree[].NType",
+        tag: TagKind::Short,
+        presence: Presence::Defaulted,
+        java: "StandardFactoryController.java:267 putShort(NEW_NBT_TYPE, factory.getSerializationId()), key at :31; :277-283 reads it back with getShort and :305 only then reads Data",
+        port: "read before the record: a value other than LOCAL_RESEARCH_ID = 29 (SerializationIdentifierConstants.java:37) is counted and dropped, because LocalResearchFactory.deserialize would read another factory's record as a local research. An element with **no** `NType` is kept whatever its `Type` says — the pre-1.0 class-name spelling, `StandardFactoryController.java:289-301` — because `Progress` then reads it as its own `Data`",
+    },
+    Key {
+        path: "research.researchTree[].Data",
         tag: TagKind::Compound,
         presence: Presence::Defaulted,
-        java: "LocalResearchFactory.java:45-56 writes state, id, branch, progress and depth; :58-70 reads them back",
-        port: "read by crate::research::Progress::from_compound, which drops and counts a record it cannot read",
+        java: "StandardFactoryController.java:268 put(NBT_DATA, factory.serialize(this, object)), key at :30 — the record itself, filled by LocalResearchFactory.serialize (:46-56)",
+        port: "read; a record with no envelope is read as its own Data, which is the tolerant side this module keeps for a hand-written `/data merge`",
+    },
+    Key {
+        path: "research.researchTree[].Data.state",
+        tag: TagKind::Int,
+        presence: Presence::Defaulted,
+        java: "LocalResearchFactory.java:49 putInt(TAG_STATE, state.ordinal()); :62 getInt and :69 ResearchState.values()[state], which throws on a number no state holds",
+        port: "a state outside the three, or NOT_STARTED, is dropped and counted — one bad record does not cost the colony the others",
+    },
+    Key {
+        path: "research.researchTree[].Data.id",
+        tag: TagKind::String,
+        presence: Presence::Defaulted,
+        java: "LocalResearchFactory.java:50 putString(TAG_ID, id.toString()) — a ResourceLocation, `minecolonies:civilian/keen`; :63 reads it back",
+        port: "the `minecolonies:` namespace is dropped, as Progress keys its rows by the path; a `minecraft` branch is re-keyed (LocalResearchTree.java:368-388)",
+    },
+    Key {
+        path: "research.researchTree[].Data.branch",
+        tag: TagKind::String,
+        presence: Presence::Defaulted,
+        java: "LocalResearchFactory.java:51 putString(TAG_BRANCH, branch.toString()), a ResourceLocation; :64 reads it",
+        port: "same normalisation as `id`; an unknown namespace is kept, so a record from a removed data pack stays visible",
+    },
+    Key {
+        path: "research.researchTree[].Data.progress",
+        tag: TagKind::Int,
+        presence: Presence::Defaulted,
+        java: "LocalResearchFactory.java:52 putInt(TAG_PROGRESS); :66 getInt — study actions, not ticks",
+        port: "absent is 0 (`getInt`), and a negative value is read as 0",
+    },
+    Key {
+        path: "research.researchTree[].Data.depth",
+        tag: TagKind::Int,
+        presence: Presence::Defaulted,
+        java: "LocalResearchFactory.java:53 putInt(TAG_RESEARCH_LVL, depth) — `TAG_RESEARCH_LVL` is `\"depth\"` (ResearchConstants.java:48); :65 getInt",
+        port: "absent is 1, the depth a research starts at, clamped to the tree's maximum",
     },
 ];
 
-/// Whether a path walks a documented row.
+/// Whether this module reads the key at `path`.
 ///
-/// Three ways to match: the row names the path, the row ends in `.*` and names a
-/// prefix of it, or the path is a *container* some documented path lives in
+/// Four ways to match, and the reader and the test now share them: the row names
+/// the path, the row ends in `.*` and names a prefix of it (a record another
+/// module owns), or the path is a *container* some documented path lives in
 /// (`ranks[]` is documented by `ranks[].id`, because a compound with no leaf of
-/// its own is only ever as interesting as its leaves). Test-only: it is the check
-/// the table is held to, not a reader.
-#[cfg(test)]
-pub fn documented(path: &str) -> bool {
+/// its own is only ever as interesting as its leaves).
+///
+/// `mod.rs::check_keys` calls it on every key of a save. A key it answers `true`
+/// for is a key the reader knows; a key it answers `false` for goes to
+/// [`java_writes`], and a key both reject is refused by name.
+pub fn modelled(path: &str) -> bool {
     KEYS.iter().any(|key| {
         key.path == path
             || key
                 .path
                 .strip_suffix(".*")
                 .is_some_and(|prefix| path.starts_with(prefix))
-            || key.path.starts_with(&format!("{path}."))
-            || key.path.starts_with(&format!("{path}["))
+            || key
+                .path
+                .strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('['))
     })
+}
+
+/// The keys Java's own `Colony.write` puts in a colony compound that this module
+/// does not read, with the line that writes each.
+///
+/// **Why a table and not a silence.** `Colony.write` (`:911-1009`) plus the seven
+/// keys of `Permissions.savePermissions` (`Permissions.java:560-622`) and the two
+/// of `RegisteredStructureManager.write` (`:249-273`) are the *whole* list of keys
+/// a colony file may hold: thirty-three at the root and three inside a record.
+/// The port models fourteen of the root; the rest are not errors — the colony is
+/// real, the port just does not carry that part — so `mod.rs` counts them in
+/// [`crate::persistence::Repair::UnmodelledKeys`] instead of refusing. A rewrite
+/// drops them, which is what `MANQUANT.md` §1 and §8 say.
+///
+/// Every entry here is **reachable**: it is a key of a compound `mod.rs::scan`
+/// reads whole (the colony root, `buildingManager`, or a permission record). A
+/// record owned by another module — a citizen, a building, a work order, a
+/// research — is not scanned, so its extra keys are ignored as Java ignores them,
+/// and its unread keys are documented in the line that describes the record
+/// instead (the `Type` of the pre-1.0 research factory, for instance, is in the
+/// `research.researchTree[].NType` row).
+///
+/// A key that is **neither here nor in [`KEYS`]** is a file no version of
+/// MineColonies wrote, and is refused by its full path.
+pub const JAVA_UNREAD: &[(&str, &str)] = &[
+    // `Colony.write`, root.
+    ("mercenaryUseTime", "Colony.java:923, the last use of a mercenary"),
+    ("childTime", "Colony.java:925, the bonus time a child brings"),
+    ("visitManager", "VisitorManager.java:167, the visitor roster and its next id"),
+    ("animalManager", "Colony.java:942"),
+    ("graveManager", "Colony.java:946"),
+    ("event_manager", "EventManager.java:262, the colony events and their current id"),
+    ("stat_manager", "StatisticsManager.java:204, the daily statistics"),
+    ("quest_manager", "Colony.java:956"),
+    ("event_desc_manager", "Colony.java:957"),
+    ("eventstructure_manager", "EventStructureManager.java:210, the schematics an event placed"),
+    ("raidable", "RaidManager.java:978"),
+    ("nightsRaid", "RaidManager.java:979"),
+    ("difficulty", "RaidManager.java:980"),
+    ("delay", "RaidManager.java:981"),
+    ("raidhistory", "RaidManager.java:988"),
+    ("waypoints", "Colony.java:973"),
+    ("freeBlocks", "Colony.java:981"),
+    ("freePositions", "Colony.java:991"),
+    ("abandoned", "Colony.java:993, the hours since the owner last came online"),
+    ("requestManager", "Colony.java:994"),
+    ("pack", "Colony.java:995"),
+    ("autoDelete", "Colony.java:996"),
+    ("teamcolor", "Colony.java:997"),
+    ("colonyflag", "Colony.java:998"),
+    ("lastOnlineTime", "Colony.java:999"),
+    ("textstyle", "Colony.java:1000"),
+    ("namestyle", "Colony.java:1001"),
+    ("colonyday", "Colony.java:1002"),
+    ("townhall_settings", "Colony.java:1006, `BuildingModules.TOWNHALL_SETTINGS.key`"),
+    ("travellingData", "Colony.java:1008"),
+    ("connectionmanager", "Colony.java:1009"),
+    // `Permissions.savePermissions`, root. `owner` and `fully_abandoned` are
+    // named in `src/colony/MANQUANT.md` §2; the port has neither a name table nor
+    // an abandoned state.
+    ("owner", "Permissions.java:612, the owner's *name* — absent when the name is unknown"),
+    ("fully_abandoned", "Permissions.java:620"),
+    // Inside a record the port does read.
+    ("owners[].name", "Permissions.java:583 putString(TAG_NAME) — read at :394-398 when the profile cache does not know the uuid"),
+    (
+        "buildingManager.building_extensions",
+        "NbtTagConstants.java:14, written at RegisteredStructureManager.java:261",
+    ),
+    (
+        "buildingManager.leisureSites",
+        "NbtTagConstants.java:46, written at RegisteredStructureManager.java:271",
+    ),
+];
+
+/// The line that writes `path` if it is one of Java's own keys this module does
+/// not read, `None` otherwise.
+pub fn java_writes(path: &str) -> Option<&'static str> {
+    JAVA_UNREAD
+        .iter()
+        .find(|(known, _)| *known == path)
+        .map(|(_, line)| *line)
 }
 
 /// The path a walker reports, with a module's dynamic key replaced by `*`
 /// (`building_modules.work.level` → `building_modules.*.level`). Test-only, like
-/// [`documented`].
+/// the walk in `mod.rs`.
 #[cfg(test)]
 pub fn normalise(path: &str) -> String {
     const MODULES: &str = "buildingManager.buildings[].building_modules.";
@@ -570,6 +725,30 @@ mod tests {
     }
 
     #[test]
+    fn every_java_key_the_port_does_not_read_carries_its_line() {
+        for (path, java) in JAVA_UNREAD {
+            assert!(
+                java.contains(".java:"),
+                "`{path}` has no Java line to cite: \"{java}\""
+            );
+            assert!(
+                !modelled(path),
+                "`{path}` is both a row of KEYS and a key Java writes unread"
+            );
+        }
+        for (index, (path, _)) in JAVA_UNREAD.iter().enumerate() {
+            for (other, _) in &JAVA_UNREAD[index + 1..] {
+                assert_ne!(path, other, "two entries, one path");
+            }
+        }
+        assert_eq!(
+            JAVA_UNREAD.len(),
+            36,
+            "thirty-three root keys of a colony compound plus three inside a record"
+        );
+    }
+
+    #[test]
     fn the_required_rows_are_the_ones_the_reader_refuses_on() {
         let required: Vec<&str> = KEYS
             .iter()
@@ -591,5 +770,24 @@ mod tests {
             ],
             "every required row is a refusal named in mod.rs, and nothing else is"
         );
+    }
+
+    /// The audit's first rule, as a test: `Presence` has no third answer any
+    /// more, so a row cannot be written "for Java's eyes only". The behavioural
+    /// half — that the reader really consumes each row — is one test per fixed
+    /// key in `mod.rs`, and the rank fields of `access.rs`.
+    ///
+    /// This is the cross-check the runtime scan needs: `modelled` is what
+    /// `check_keys` asks about every key of a save, so a row its own matcher does
+    /// not recognise would make the reader refuse a key the table documents.
+    #[test]
+    fn every_row_names_a_key_the_matcher_recognises() {
+        for key in KEYS {
+            assert!(
+                modelled(key.path),
+                "`{}` is a row that `modelled` does not recognise",
+                key.path
+            );
+        }
     }
 }

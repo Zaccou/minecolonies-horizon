@@ -7,14 +7,31 @@
 //! messages and have no row. `the_rows_add_up_to_the_files` holds this table to
 //! `network`'s own census, so the two cannot drift apart in silence.
 //!
-//! **The four columns that are measurements**, each with the line it came from:
+//! **The five columns that are measurements**, each with the line it came from:
 //!
 //! | Column | What it is | How it was read |
 //! | --- | --- | --- |
 //! | `file` | the Java file, relative to `core/network/messages/` | `find … -name '*.java'` |
 //! | `line` | the `class` declaration | the file itself |
+//! | `id` | the number `NetworkChannel` registers the class under | `NetworkChannel.java:111-279`, `:284` |
 //! | `side` | where `onExecute` runs | `getExecutionSide`, or the base it inherits |
 //! | `fields` | the payload's field names, as Java spells them | the class's own fields |
+//!
+//! **`id` is the wire number, and it is the one column Java alone can settle.** The
+//! channel registers 139 ids: `0` for `SplitPacketMessage`
+//! (`NetworkChannel.java:284`) and `1..=138` for the rest, in `++idx` order
+//! (`:111-279`). Six of the 139 are classes that live outside
+//! `core/network/messages/` and have no row here (`GlobalResearchTree`,
+//! `CustomRecipeManager`, `QueryCitizenAIHistory`, `DebugEnablePathfinding`,
+//! `DebugOutput`, `DebugEnable`; `MANQUANT.md` §7). The abstract
+//! `OpenBuildWindowMessage` is registered nowhere, so its id is `-1`. That gives
+//! `133 + 6 = 139` registered ids and `133 + 1 = 134` rows, and the six holes in the
+//! table are exactly those six classes.
+//!
+//! `SplitPacketMessage` is the one class whose id is not in the `++idx` block: its
+//! registration is `rawChannel.registerMessage(0, …)` in `setupInternalMessages`
+//! (`:284`), which is the number a reassembled message uses to name its own class
+//! (`SplitPacketMessage.java:110`).
 //!
 //! **`fields` is the payload, not the envelope.** Every colony message also carries
 //! `dimensionId` and `colonyId`, and every building message a `buildingId`
@@ -22,8 +39,8 @@
 //! `AbstractBuildingServerMessage.java:19,59-67`). Those three are written by the
 //! base class and are already [`crate::network::common::envelope`], so repeating them
 //! 108 times would say nothing. `-` means the message carries no payload field at all:
-//! it exists for its envelope and its side effect (`StopMusicMessage.java:13-46`,
-//! `MarkBuildingDirtyMessage.java:15-48`).
+//! it exists for its envelope and its side effect (`StopMusicMessage.java:13-45`,
+//! `MarkBuildingDirtyMessage.java:15-47`).
 //!
 //! **Three sides, and the difference matters.** `Side::Client` is a message the
 //! client executes; `Side::Server` one the server executes; `Side::Both` one that
@@ -33,7 +50,12 @@
 //! (`SplitPacketMessage.java:131-143`). A `Server` row whose `side_at` is `0` does not
 //! declare a side either: it inherits `SERVER` from
 //! `AbstractColonyServerMessage.java:112`. `side_at` is the line of the `return`,
-//! so a reader can check the claim in one file without a search.
+//! so a reader can check the claim in one file without a search — except for
+//! `OpenDecoBuildWindow` and `OpenPlantationFieldBuildWindow`, which inherit `CLIENT`
+//! from `OpenBuildWindowMessage.java:87` (a `final` method, `:84-88`) and are **not**
+//! `Both`: they were listed as "wherever it lands" until this audit, and the inherited
+//! `final` says otherwise. Their `side_at` is `87` in *that* file, which the row's
+//! `file` column cannot show, so the test names the two.
 //!
 //! **What this table is not.** It is not a codec (that is [`crate::network`]) and not
 //! an `onExecute` (that is [`super::effects`], which names the verb and what the layer
@@ -72,13 +94,27 @@ pub struct Row {
     /// The `class` declaration line in that file.
     pub line: u32,
     /// The class name, without its `Message` suffix (`InteractionClose` has none).
+    ///
+    /// `PermissionsView` is the one exception: Java calls the nested class
+    /// `PermissionsMessage.View` (`PermissionsMessage.java:42`) and the port's Rust
+    /// type is `PermissionsView`, because a bare `View` names nothing.
     pub class: &'static str,
+    /// The number `NetworkChannel` registers this class under
+    /// (`NetworkChannel.java:111-279`, `:284`); `-1` for the abstract
+    /// `OpenBuildWindowMessage`, which is not registered.
+    pub id: i32,
     /// Where `onExecute` runs.
     pub side: Side,
     /// The line of the `return LogicalSide.…`, `0` when the class declares none —
     /// see the module note on inheritance and on `Both`.
     pub side_at: u32,
     /// The payload's field names, comma-separated, as Java spells them; `-` for none.
+    ///
+    /// **The order is not the wire order.** The bytes' order is the codec's business and
+    /// lives in [`crate::network`] (where it was audited); here the names are listed
+    /// roughly as the constructor sets them, which puts `rotation` before `mirror` for
+    /// the build windows where Java writes `mirror` first
+    /// (`OpenBuildWindowMessage.java:70-71`).
     pub fields: &'static str,
     /// The verb [`super::effects`] names for it.
     pub effect: Effect,
@@ -87,11 +123,12 @@ pub struct Row {
 }
 
 macro_rules! row {
-    ($file:literal, $line:literal, $class:literal, $side:expr, $side_at:literal, $fields:literal, $effect:expr, $rust:literal) => {
+    ($file:literal, $line:literal, $class:literal, $id:literal, $side:expr, $side_at:literal, $fields:literal, $effect:expr, $rust:literal) => {
         Row {
             file: $file,
             line: $line,
             class: $class,
+            id: $id,
             side: $side,
             side_at: $side_at,
             fields: $fields,
@@ -105,146 +142,152 @@ macro_rules! row {
 /// before `client/`), then `client/`, `server/`, `splitting/`.
 pub static CATALOGUE: [Row; 134] = [
     // ── PermissionsMessage.java, the one file with nine classes ────────────────
-    row!("PermissionsMessage.java", 42, "PermissionsView", Side::Client, 85, "colonyID,data,dimension", Effect::ClientView, "PermissionsView"),
-    row!("PermissionsMessage.java", 111, "Permission", Side::Server, 151, "colonyID,enable,rank,action,dimension", Effect::Permissions, "Permission"),
-    row!("PermissionsMessage.java", 198, "AddPlayer", Side::Server, 248, "colonyID,playerName,dimension", Effect::Permissions, "AddPlayer"),
-    row!("PermissionsMessage.java", 272, "AddRank", Side::Both, 0, "colonyID,rankName,dimension", Effect::Permissions, "AddRank"),
-    row!("PermissionsMessage.java", 338, "AddPlayerOrFakePlayer", Side::Server, 393, "colonyID,playerName,id,dimension", Effect::Permissions, "AddPlayerOrFakePlayer"),
-    row!("PermissionsMessage.java", 419, "ChangePlayerRank", Side::Both, 0, "colonyID,playerID,rank,dimension", Effect::Permissions, "ChangePlayerRank"),
-    row!("PermissionsMessage.java", 495, "RemovePlayer", Side::Server, 545, "colonyID,playerID,dimension", Effect::Permissions, "RemovePlayer"),
-    row!("PermissionsMessage.java", 576, "RemoveRank", Side::Both, 0, "colonyID,rankId,dimension", Effect::Permissions, "RemoveRank"),
-    row!("PermissionsMessage.java", 642, "EditRankType", Side::Both, 0, "colonyId,rankId,rankType,dimension", Effect::Permissions, "EditRankType"),
+    row!("PermissionsMessage.java", 42, "PermissionsView", 7, Side::Client, 87, "colonyID,data,dimension", Effect::ClientView, "PermissionsView"),
+    row!("PermissionsMessage.java", 111, "Permission", 12, Side::Server, 153, "colonyID,enable,rank,action,dimension", Effect::Permissions, "Permission"),
+    row!("PermissionsMessage.java", 198, "AddPlayer", 13, Side::Server, 250, "colonyID,playerName,dimension", Effect::Permissions, "AddPlayer"),
+    row!("PermissionsMessage.java", 272, "AddRank", 17, Side::Both, 0, "colonyID,rankName,dimension", Effect::Permissions, "AddRank"),
+    row!("PermissionsMessage.java", 338, "AddPlayerOrFakePlayer", 16, Side::Server, 395, "colonyID,playerName,id,dimension", Effect::Permissions, "AddPlayerOrFakePlayer"),
+    row!("PermissionsMessage.java", 419, "ChangePlayerRank", 15, Side::Both, 0, "colonyID,playerID,rank,dimension", Effect::Permissions, "ChangePlayerRank"),
+    row!("PermissionsMessage.java", 495, "RemovePlayer", 14, Side::Server, 547, "colonyID,playerID,dimension", Effect::Permissions, "RemovePlayer"),
+    row!("PermissionsMessage.java", 576, "RemoveRank", 18, Side::Both, 0, "colonyID,rankId,dimension", Effect::Permissions, "RemoveRank"),
+    row!("PermissionsMessage.java", 642, "EditRankType", 19, Side::Both, 0, "colonyId,rankId,rankType,dimension", Effect::Permissions, "EditRankType"),
     // ── client/ ────────────────────────────────────────────────────────────────
-    row!("client/BlockParticleEffectMessage.java", 20, "BlockParticleEffect", Side::Client, 70, "pos,block,side", Effect::ClientBlockParticles, "BlockParticleEffect"),
-    row!("client/CircleParticleEffectMessage.java", 20, "CircleParticleEffect", Side::Client, 93, "type,posX,posY,posZ,stage", Effect::ClientParticles, "CircleParticleEffect"),
-    row!("client/CompostParticleMessage.java", 20, "CompostParticle", Side::Client, 67, "pos", Effect::ClientParticles, "CompostParticle"),
-    row!("client/GlobalQuestSyncMessage.java", 17, "GlobalQuestSync", Side::Client, 60, "questBuffer", Effect::ClientManager, "GlobalQuestSync"),
-    row!("client/ItemParticleEffectMessage.java", 22, "ItemParticleEffect", Side::Client, 121, "stack,rotationPitch,rotationYaw,eyeHeight,posX,posY,posZ", Effect::ClientParticles, "ItemParticleEffect"),
-    row!("client/LocalizedParticleEffectMessage.java", 22, "LocalizedParticleEffect", Side::Client, 86, "stack,posX,posY,posZ", Effect::ClientParticles, "LocalizedParticleEffect"),
-    row!("client/OpenBuildWindowMessage.java", 16, "OpenBuildWindow", Side::Client, 87, "pos,path,packName,rotation,mirror", Effect::OpenScreen, "OpenBuildWindow"),
-    row!("client/OpenCantFoundColonyWarningMessage.java", 14, "OpenCantFoundColonyWarning", Side::Both, 0, "townHallPos,warningMessageTranslationKey,displayConfigTooltip", Effect::OpenScreen, "OpenCantFoundColonyWarning"),
-    row!("client/OpenColonyFoundingCovenantMessage.java", 12, "OpenColonyFoundingCovenant", Side::Both, 0, "closestName,closestDistance,townHallPos", Effect::OpenScreen, "OpenColonyFoundingCovenant"),
-    row!("client/OpenDecoBuildWindowMessage.java", 14, "OpenDecoBuildWindow", Side::Both, 0, "-", Effect::OpenScreen, "OpenDecoBuildWindow"),
-    row!("client/OpenDeleteAbandonColonyMessage.java", 12, "OpenDeleteAbandonColony", Side::Both, 0, "currentTownHallPos,oldColonyPos,oldColonyName,oldColonyId", Effect::OpenScreen, "OpenDeleteAbandonColony"),
-    row!("client/OpenPlantationFieldBuildWindowMessage.java", 14, "OpenPlantationFieldBuildWindow", Side::Both, 0, "-", Effect::OpenScreen, "OpenPlantationFieldBuildWindow"),
-    row!("client/OpenReactivateColonyMessage.java", 12, "OpenReactivateColony", Side::Both, 0, "closestName,closestDistance,townHallPos", Effect::OpenScreen, "OpenReactivateColony"),
-    row!("client/OpenSuggestionWindowMessage.java", 19, "OpenSuggestionWindow", Side::Client, 79, "state,pos,stack", Effect::OpenScreen, "OpenSuggestionWindow"),
-    row!("client/PlayAudioMessage.java", 27, "PlayAudio", Side::Client, 85, "soundEvent,category", Effect::ClientSound, "PlayAudio"),
-    row!("client/SaveStructureNBTMessage.java", 27, "SaveStructureNBT", Side::Client, 97, "compoundNBT,fileName", Effect::ClientFile, "SaveStructureNbt"),
-    row!("client/SleepingParticleMessage.java", 16, "SleepingParticle", Side::Client, 57, "x,y,z", Effect::ClientParticles, "SleepingParticle"),
-    row!("client/StopMusicMessage.java", 13, "StopMusic", Side::Client, 36, "-", Effect::ClientStopSound, "StopMusic"),
-    row!("client/StreamParticleEffectMessage.java", 20, "StreamParticleEffect", Side::Client, 126, "type,sPosX,sPosY,sPosZ,ePosX,ePosY,ePosZ,stage,maxStage", Effect::ClientParticles, "StreamParticleEffect"),
-    row!("client/SyncPathMessage.java", 19, "SyncPath", Side::Client, 151, "lastDebugNodesVisited,lastDebugNodesNotVisited,lastDebugNodesPath,debugNodesVisitedLater,debugNodesOrgPath,debugNodesExtra", Effect::ClientDebug, "SyncPath"),
-    row!("client/SyncPathReachedMessage.java", 17, "SyncPathReached", Side::Client, 58, "reached", Effect::ClientDebug, "SyncPathReached"),
-    row!("client/UpdateChunkCapabilityMessage.java", 23, "UpdateChunkCapability", Side::Client, 69, "chunkCapData", Effect::ClientChunkClaim, "UpdateChunkCapability"),
-    row!("client/UpdateChunkRangeCapabilityMessage.java", 27, "UpdateChunkRangeCapability", Side::Client, 96, "caps", Effect::ClientChunkClaim, "UpdateChunkRangeCapability"),
-    row!("client/UpdateClientWithCompatibilityMessage.java", 18, "UpdateClientWithCompatibility", Side::Client, 60, "buffer", Effect::ClientManager, "UpdateClientWithCompatibility"),
-    row!("client/VanillaParticleMessage.java", 24, "VanillaParticle", Side::Client, 70, "x,y,z,type", Effect::ClientParticles, "VanillaParticle"),
-    row!("client/colony/ColonyListMessage.java", 19, "ColonyList", Side::Both, 0, "id,center,name,citizencount,owner,prestige", Effect::ClientMap, "ColonyList"),
-    row!("client/colony/ColonyViewAnimalViewDataMessage.java", 26, "ColonyViewAnimalViewData", Side::Client, 106, "colonyId,dimension,animals,animalBuf,refresh", Effect::ClientView, "ColonyViewAnimalViewData"),
-    row!("client/colony/ColonyViewBuildingExtensionsUpdateMessage.java", 26, "ColonyViewBuildingExtensionsUpdate", Side::Client, 101, "colonyId,dimension,extensions", Effect::ClientView, "ColonyViewBuildingExtensionsUpdate"),
-    row!("client/colony/ColonyViewBuildingViewMessage.java", 21, "ColonyViewBuildingView", Side::Client, 89, "colonyId,buildingId,buildingData,dimension", Effect::ClientView, "ColonyViewBuildingView"),
-    row!("client/colony/ColonyViewCitizenViewMessage.java", 21, "ColonyViewCitizenView", Side::Client, 79, "colonyId,citizenId,citizenBuffer,dimension", Effect::ClientView, "ColonyViewCitizenView"),
-    row!("client/colony/ColonyViewMessage.java", 22, "ColonyView", Side::Client, 90, "colonyId,isNewSubscription,colonyBuffer,dim", Effect::ClientView, "ColonyView"),
-    row!("client/colony/ColonyViewRemoveBuildingMessage.java", 17, "ColonyViewRemoveBuilding", Side::Client, 60, "colonyId,buildingId", Effect::ClientView, "ColonyViewRemoveBuilding"),
-    row!("client/colony/ColonyViewRemoveCitizenMessage.java", 16, "ColonyViewRemoveCitizen", Side::Client, 59, "colonyId,citizenId", Effect::ClientView, "ColonyViewRemoveCitizen"),
-    row!("client/colony/ColonyViewRemoveMessage.java", 17, "ColonyViewRemove", Side::Client, 51, "id,dimension", Effect::ClientView, "ColonyViewRemove"),
-    row!("client/colony/ColonyViewRemoveWorkOrderMessage.java", 16, "ColonyViewRemoveWorkOrder", Side::Client, 60, "colonyId,workOrderId", Effect::ClientView, "ColonyViewRemoveWorkOrder"),
-    row!("client/colony/ColonyViewResearchManagerViewMessage.java", 23, "ColonyViewResearchManagerView", Side::Client, 81, "colonyId,researchManagerData,dimension", Effect::ClientView, "ColonyViewResearchManagerView"),
-    row!("client/colony/ColonyViewWorkOrderMessage.java", 24, "ColonyViewWorkOrder", Side::Client, 79, "colonyId,dimension,workOrderBuffer", Effect::ClientView, "ColonyViewWorkOrder"),
-    row!("client/colony/ColonyVisitorViewDataMessage.java", 25, "ColonyVisitorViewData", Side::Client, 105, "colonyId,dimension,visitors,visitorBuf,refresh", Effect::ClientView, "ColonyVisitorViewData"),
-    row!("client/colony/GlobalDiseaseSyncMessage.java", 17, "GlobalDiseaseSync", Side::Client, 59, "buffer", Effect::ClientManager, "GlobalDiseaseSync"),
-    row!("client/colony/OpenBuildingUIMessage.java", 22, "OpenBuildingUI", Side::Client, 73, "colonyId,buildingId,dimension", Effect::OpenScreen, "OpenBuildingUI"),
-    row!("client/colony/PlayMusicAtPosMessage.java", 23, "PlayMusicAtPos", Side::Client, 97, "soundEvent,pos,dimensionID,volume,pitch", Effect::ClientSound, "PlayMusicAtPos"),
-    row!("client/colony/PlaySoundForCitizenMessage.java", 29, "PlaySoundForCitizen", Side::Client, 182, "entityid,soundEvent,soundSource,pos,dimensionID,volume,pitch,length,repetitions", Effect::ClientSound, "PlaySoundForCitizen"),
-    row!("server/ClickGuiButtonTriggerMessage.java", 12, "ClickGuiButtonTrigger", Side::Server, 57, "buttonId,resource", Effect::Advancement, "ClickGuiButtonTrigger"),
-    row!("server/CreateColonyMessage.java", 36, "CreateColony", Side::Server, 101, "-", Effect::ColonyWrite, "CreateColony"),
-    row!("server/DecorationBuildRequestMessage.java", 37, "DecorationBuildRequest", Side::Server, 138, "pos,packName,path,rotation,mirror,dimension,workOrderType,builder", Effect::WorkOrders, "DecorationBuildRequest"),
-    row!("server/DirectPlaceMessage.java", 38, "DirectPlace", Side::Server, 108, "state,pos,stack", Effect::BlockWrite, "DirectPlace"),
-    row!("server/GetColonyInfoMessage.java", 33, "GetColonyInfo", Side::Server, 66, "-", Effect::OpenScreen, "GetColonyInfo"),
-    row!("server/ItemSettingMessage.java", 13, "ItemSetting", Side::Both, 0, "settingName,settingValue", Effect::PlayerItem, "ItemSetting"),
-    row!("server/MarkStoryReadOnItemMessage.java", 19, "MarkStoryReadOnItem", Side::Server, 61, "hand", Effect::PlayerItem, "MarkStoryReadOnItem"),
-    row!("server/OpenGuiWindowTriggerMessage.java", 12, "OpenGuiWindowTrigger", Side::Server, 49, "resource", Effect::Advancement, "OpenGuiWindowTrigger"),
-    row!("server/PickUpTownhallMessage.java", 24, "PickUpTownhall", Side::Server, 57, "-", Effect::BlockWrite, "PickUpTownhall"),
-    row!("server/PlantationFieldBuildRequestMessage.java", 37, "PlantationFieldBuildRequest", Side::Server, 146, "pos,packName,path,rotation,mirror,dimension,workOrderType,builder", Effect::WorkOrders, "PlantationFieldBuildRequest"),
-    row!("server/PlayerAssistantBuildRequestMessage.java", 17, "PlayerAssistantBuildRequest", Side::Server, 0, "workorderID,interactPos", Effect::BlockWrite, "PlayerAssistantBuildRequest"),
-    row!("server/ReactivateBuildingMessage.java", 23, "ReactivateBuilding", Side::Server, 75, "pos", Effect::BuildingWrite, "ReactivateBuilding"),
-    row!("server/RemoveFromRallyingListMessage.java", 24, "RemoveFromRallyingList", Side::Server, 75, "banner,location", Effect::PlayerItem, "RemoveFromRallyingList"),
-    row!("server/ResourceScrollSaveWarehouseSnapshotMessage.java", 23, "ResourceScrollSaveWarehouseSnapshot", Side::Server, 107, "builderPos,snapshot,workOrderHash", Effect::PlayerItem, "ResourceScrollSaveWarehouseSnapshot"),
-    row!("server/SwitchBuildingWithToolMessage.java", 16, "SwitchBuildingWithTool", Side::Server, 68, "stack", Effect::PlayerItem, "SwitchBuildingWithTool"),
-    row!("server/SwitchRecipeCraftingTeachingMessage.java", 14, "SwitchRecipeCraftingTeaching", Side::Server, 38, "-", Effect::PlayerContainer, "SwitchRecipeCraftingTeaching"),
-    row!("server/ToggleBannerRallyGuardsMessage.java", 22, "ToggleBannerRallyGuards", Side::Server, 64, "banner", Effect::PlayerItem, "ToggleBannerRallyGuards"),
-    row!("server/TransferRecipeCraftingTeachingMessage.java", 21, "TransferRecipeCraftingTeaching", Side::Server, 82, "complete,itemStacks", Effect::PlayerContainer, "TransferRecipeCraftingTeaching"),
-    row!("server/colony/ChangeFreeToInteractBlockMessage.java", 24, "ChangeFreeToInteractBlock", Side::Server, 0, "pos,block,type,mode", Effect::ColonySetting, "ChangeFreeToInteractBlock"),
-    row!("server/colony/ColonyAbandonOwnMessage.java", 18, "ColonyAbandonOwn", Side::Server, 36, "-", Effect::ColonySetting, "ColonyAbandonOwn"),
-    row!("server/colony/ColonyDeleteOwnMessage.java", 19, "ColonyDeleteOwn", Side::Server, 37, "-", Effect::ColonyWrite, "ColonyDeleteOwn"),
-    row!("server/colony/ColonyFlagChangeMessage.java", 18, "ColonyFlagChange", Side::Server, 0, "patterns", Effect::ColonySetting, "ColonyFlagChange"),
-    row!("server/colony/ColonyNameStyleMessage.java", 11, "ColonyNameStyle", Side::Server, 0, "style", Effect::ColonySetting, "ColonyNameStyle"),
-    row!("server/colony/ColonyStructureStyleMessage.java", 11, "ColonyStructureStyle", Side::Server, 0, "pack", Effect::ColonySetting, "ColonyStructureStyle"),
-    row!("server/colony/ColonyTextureStyleMessage.java", 11, "ColonyTextureStyle", Side::Server, 0, "style", Effect::ColonySetting, "ColonyTextureStyle"),
-    row!("server/colony/HireMercenaryMessage.java", 16, "HireMercenary", Side::Server, 0, "-", Effect::SpawnEntity, "HireMercenary"),
-    row!("server/colony/HireSpiesMessage.java", 18, "HireSpies", Side::Server, 0, "-", Effect::ColonySetting, "HireSpies"),
-    row!("server/colony/InteractionClose.java", 16, "InteractionClose", Side::Server, 0, "citizenId,key", Effect::CitizenWrite, "InteractionClose"),
-    row!("server/colony/InteractionResponse.java", 16, "InteractionResponse", Side::Server, 0, "citizenId,key,responseId", Effect::CitizenWrite, "InteractionResponse"),
-    row!("server/colony/OpenInventoryMessage.java", 27, "OpenInventory", Side::Server, 0, "name,inventoryType,entityID,tePos", Effect::OpenContainer, "OpenInventory"),
-    row!("server/colony/TeamColonyColorChangeMessage.java", 16, "TeamColonyColorChange", Side::Server, 0, "colorOrdinal", Effect::ColonySetting, "TeamColonyColorChange"),
-    row!("server/colony/TeleportToColonyMessage.java", 33, "TeleportToColony", Side::Server, 0, "originColonyId,cost,pos", Effect::Teleport, "TeleportToColony"),
-    row!("server/colony/TownHallRenameMessage.java", 15, "TownHallRename", Side::Server, 0, "name", Effect::ColonySetting, "TownHallRename"),
-    row!("server/colony/TriggerConnectionEventMessage.java", 17, "TriggerConnectionEvent", Side::Server, 0, "connectionEventData,targetColonyId", Effect::ColonySetting, "TriggerConnectionEvent"),
-    row!("server/colony/UpdateRequestStateMessage.java", 17, "UpdateRequestState", Side::Server, 0, "itemStack,state", Effect::RequestState, "UpdateRequestState"),
-    row!("server/colony/WorkOrderChangeMessage.java", 13, "WorkOrderChange", Side::Server, 0, "workOrderId,priority,removeWorkOrder", Effect::WorkOrders, "WorkOrderChange"),
-    row!("server/colony/building/AddMinimumStockToBuildingModuleMessage.java", 16, "AddMinimumStockToBuildingModule", Side::Server, 0, "itemStack,quantity", Effect::ModuleWrite, "AddMinimumStockToBuildingModule"),
-    row!("server/colony/building/AlterRestaurantMenuItemMessage.java", 16, "AlterRestaurantMenuItem", Side::Server, 0, "itemStack,id,add", Effect::ModuleWrite, "AlterRestaurantMenuItem"),
-    row!("server/colony/building/AssignFilterableEntityMessage.java", 16, "AssignFilterableEntity", Side::Server, 0, "assign,entity,id", Effect::ModuleWrite, "AssignFilterableEntity"),
-    row!("server/colony/building/AssignFilterableItemMessage.java", 16, "AssignFilterableItem", Side::Server, 0, "assign,item,id", Effect::ModuleWrite, "AssignFilterableItem"),
-    row!("server/colony/building/BuildPickUpMessage.java", 15, "BuildPickUp", Side::Server, 0, "-", Effect::BuildingWrite, "BuildPickUp"),
-    row!("server/colony/building/BuildRequestMessage.java", 18, "BuildRequest", Side::Server, 0, "mode,builder", Effect::BuildingWrite, "BuildRequest"),
-    row!("server/colony/building/BuildingSetStyleMessage.java", 14, "BuildingSetStyle", Side::Server, 0, "structurePack", Effect::BuildingWrite, "BuildingSetStyle"),
-    row!("server/colony/building/ChangeDeliveryPriorityMessage.java", 13, "ChangeDeliveryPriority", Side::Server, 0, "up", Effect::BuildingWrite, "ChangeDeliveryPriority"),
-    row!("server/colony/building/CourierHiringModeMessage.java", 16, "CourierHiringMode", Side::Server, 0, "id,mode", Effect::ModuleWrite, "CourierHiringMode"),
-    row!("server/colony/building/ForcePickupMessage.java", 21, "ForcePickup", Side::Server, 0, "-", Effect::BuildingWrite, "ForcePickup"),
-    row!("server/colony/building/GiveToolMessage.java", 23, "GiveTool", Side::Server, 0, "item", Effect::PlayerItem, "GiveTool"),
-    row!("server/colony/building/HireFireMessage.java", 16, "HireFire", Side::Server, 0, "hire,citizenID,moduleId", Effect::ModuleWrite, "HireFire"),
-    row!("server/colony/building/HutRenameMessage.java", 14, "HutRename", Side::Server, 0, "name", Effect::BuildingWrite, "HutRename"),
-    row!("server/colony/building/MarkBuildingDirtyMessage.java", 15, "MarkBuildingDirty", Side::Server, 0, "-", Effect::BuildingWrite, "MarkBuildingDirty"),
-    row!("server/colony/building/OpenCraftingGUIMessage.java", 27, "OpenCraftingGUI", Side::Server, 0, "id", Effect::OpenContainer, "OpenCraftingGUI"),
-    row!("server/colony/building/QuarryHiringModeMessage.java", 16, "QuarryHiringMode", Side::Server, 0, "mode,moduleID", Effect::ModuleWrite, "QuarryHiringMode"),
-    row!("server/colony/building/RecallCitizenHutMessage.java", 27, "RecallCitizenHut", Side::Server, 0, "-", Effect::Teleport, "RecallCitizenHut"),
-    row!("server/colony/building/RemoveMinimumStockFromBuildingModuleMessage.java", 16, "RemoveMinimumStockFromBuildingModule", Side::Server, 0, "moduleId,itemStack", Effect::ModuleWrite, "RemoveMinimumStockFromBuildingModule"),
-    row!("server/colony/building/ResetFilterableItemMessage.java", 15, "ResetFilterableItem", Side::Server, 0, "id", Effect::ModuleWrite, "ResetFilterableItem"),
-    row!("server/colony/building/TransferItemsRequestMessage.java", 29, "TransferItemsRequest", Side::Server, 0, "itemStack,quantity,attemptResolve", Effect::ModuleWrite, "TransferItemsRequest"),
-    row!("server/colony/building/TriggerSettingMessage.java", 24, "TriggerSetting", Side::Server, 0, "key,value,moduleID,buildingPos", Effect::ModuleWrite, "TriggerSetting"),
-    row!("server/colony/building/builder/BuilderSelectWorkOrderMessage.java", 11, "BuilderSelectWorkOrder", Side::Server, 0, "workOrder", Effect::WorkOrders, "BuilderSelectWorkOrder"),
-    row!("server/colony/building/enchanter/EnchanterWorkerSetMessage.java", 16, "EnchanterWorkerSet", Side::Server, 0, "worker,add", Effect::ModuleWrite, "EnchanterWorkerSet"),
-    row!("server/colony/building/fields/AssignFieldMessage.java", 18, "AssignField", Side::Server, 0, "moduleID,fieldData,assign", Effect::ModuleWrite, "AssignField"),
-    row!("server/colony/building/fields/AssignmentModeMessage.java", 15, "AssignmentMode", Side::Server, 0, "id,assignmentMode", Effect::ModuleWrite, "AssignmentMode"),
-    row!("server/colony/building/fields/FarmFieldPlotResizeMessage.java", 22, "FarmFieldPlotResize", Side::Both, 0, "size,direction,position", Effect::ModuleWrite, "FarmFieldPlotResize"),
-    row!("server/colony/building/fields/FarmFieldRegistrationMessage.java", 17, "FarmFieldRegistration", Side::Server, 0, "position", Effect::ModuleWrite, "FarmFieldRegistration"),
-    row!("server/colony/building/fields/FarmFieldUpdateSeedMessage.java", 16, "FarmFieldUpdateSeed", Side::Server, 0, "newSeed,position", Effect::ModuleWrite, "FarmFieldUpdateSeed"),
-    row!("server/colony/building/guard/GuardSetMinePosMessage.java", 16, "GuardSetMinePos", Side::Server, 0, "minePos,hasMinePos", Effect::ModuleWrite, "GuardSetMinePos"),
-    row!("server/colony/building/home/AssignUnassignMessage.java", 20, "AssignUnassign", Side::Server, 0, "assign,citizenID,jobEntry", Effect::ModuleWrite, "AssignUnassign"),
-    row!("server/colony/building/miner/MinerRepairLevelMessage.java", 15, "MinerRepairLevel", Side::Server, 0, "level", Effect::ModuleWrite, "MinerRepairLevel"),
-    row!("server/colony/building/miner/MinerSetLevelMessage.java", 15, "MinerSetLevel", Side::Server, 0, "level", Effect::ModuleWrite, "MinerSetLevel"),
-    row!("server/colony/building/postbox/PostBoxRequestMessage.java", 16, "PostBoxRequest", Side::Server, 0, "itemStack,deliverAvailable,reqQuantity", Effect::RequestState, "PostBoxRequest"),
-    row!("server/colony/building/university/TryResearchMessage.java", 18, "TryResearch", Side::Server, 0, "researchId,branch,reset", Effect::ModuleWrite, "TryResearch"),
-    row!("server/colony/building/warehouse/SortBuildingMessage.java", 17, "SortBuilding", Side::Server, 0, "-", Effect::BuildingWrite, "SortBuilding"),
-    row!("server/colony/building/warehouse/UpgradeWarehouseMessage.java", 18, "UpgradeWarehouse", Side::Server, 0, "-", Effect::BuildingWrite, "UpgradeWarehouse"),
-    row!("server/colony/building/worker/AddRemoveRecipeMessage.java", 35, "AddRemoveRecipe", Side::Server, 0, "remove,storage,id", Effect::ModuleWrite, "AddRemoveRecipe"),
-    row!("server/colony/building/worker/BuildingHiringModeMessage.java", 16, "BuildingHiringMode", Side::Server, 0, "mode,moduleId", Effect::ModuleWrite, "BuildingHiringMode"),
-    row!("server/colony/building/worker/ChangeRecipePriorityMessage.java", 15, "ChangeRecipePriority", Side::Server, 0, "recipeLocation,up,id,fullMove", Effect::ModuleWrite, "ChangeRecipePriority"),
-    row!("server/colony/building/worker/RecallCitizenMessage.java", 30, "RecallCitizen", Side::Server, 0, "-", Effect::Teleport, "RecallCitizen"),
-    row!("server/colony/building/worker/ToggleRecipeMessage.java", 15, "ToggleRecipe", Side::Server, 0, "recipeLocation,id", Effect::ModuleWrite, "ToggleRecipe"),
-    row!("server/colony/citizen/AdjustSkillCitizenMessage.java", 20, "AdjustSkillCitizen", Side::Server, 0, "citizenId,quantity,skill", Effect::CitizenWrite, "AdjustSkillCitizen"),
-    row!("server/colony/citizen/PauseCitizenMessage.java", 14, "PauseCitizen", Side::Server, 0, "citizenID", Effect::CitizenWrite, "PauseCitizen"),
-    row!("server/colony/citizen/RecallSingleCitizenMessage.java", 24, "RecallSingleCitizen", Side::Server, 0, "citizenId", Effect::Teleport, "RecallSingleCitizen"),
-    row!("server/colony/citizen/RestartCitizenMessage.java", 18, "RestartCitizen", Side::Server, 0, "citizenID", Effect::CitizenWrite, "RestartCitizen"),
-    row!("server/colony/citizen/TransferItemsToCitizenRequestMessage.java", 26, "TransferItemsToCitizenRequest", Side::Server, 0, "citizenId,itemStack,quantity", Effect::CitizenWrite, "TransferItemsToCitizenRequest"),
-    row!("splitting/SplitPacketMessage.java", 21, "SplitPacket", Side::Both, 0, "communicationId,packetIndex,terminator,innerMessageId,payload", Effect::Dispatch, "SplitPacket"),
+    row!("client/BlockParticleEffectMessage.java", 20, "BlockParticleEffect", 93, Side::Client, 70, "pos,block,side", Effect::ClientBlockParticles, "BlockParticleEffect"),
+    row!("client/CircleParticleEffectMessage.java", 20, "CircleParticleEffect", 100, Side::Client, 93, "type,posX,posY,posZ,stage", Effect::ClientParticles, "CircleParticleEffect"),
+    row!("client/CompostParticleMessage.java", 20, "CompostParticle", 94, Side::Client, 67, "pos", Effect::ClientParticles, "CompostParticle"),
+    row!("client/GlobalQuestSyncMessage.java", 17, "GlobalQuestSync", 116, Side::Client, 60, "questBuffer", Effect::ClientManager, "GlobalQuestSync"),
+    row!("client/ItemParticleEffectMessage.java", 22, "ItemParticleEffect", 95, Side::Client, 121, "stack,rotationPitch,rotationYaw,eyeHeight,posX,posY,posZ", Effect::ClientParticles, "ItemParticleEffect"),
+    row!("client/LocalizedParticleEffectMessage.java", 22, "LocalizedParticleEffect", 96, Side::Client, 86, "stack,posX,posY,posZ", Effect::ClientParticles, "LocalizedParticleEffect"),
+    row!("client/OpenBuildWindowMessage.java", 16, "OpenBuildWindow", -1, Side::Client, 87, "pos,path,packName,rotation,mirror", Effect::OpenScreen, "OpenBuildWindow"),
+    row!("client/OpenCantFoundColonyWarningMessage.java", 14, "OpenCantFoundColonyWarning", 120, Side::Both, 0, "townHallPos,warningMessageTranslationKey,displayConfigTooltip", Effect::OpenScreen, "OpenCantFoundColonyWarning"),
+    row!("client/OpenColonyFoundingCovenantMessage.java", 12, "OpenColonyFoundingCovenant", 118, Side::Both, 0, "closestName,closestDistance,townHallPos", Effect::OpenScreen, "OpenColonyFoundingCovenant"),
+    row!("client/OpenDecoBuildWindowMessage.java", 14, "OpenDecoBuildWindow", 113, Side::Client, 87, "pos,path,packName,rotation,mirror", Effect::OpenScreen, "OpenDecoBuildWindow"),
+    row!("client/OpenDeleteAbandonColonyMessage.java", 12, "OpenDeleteAbandonColony", 121, Side::Both, 0, "currentTownHallPos,oldColonyPos,oldColonyName,oldColonyId", Effect::OpenScreen, "OpenDeleteAbandonColony"),
+    row!("client/OpenPlantationFieldBuildWindowMessage.java", 14, "OpenPlantationFieldBuildWindow", 114, Side::Client, 87, "pos,path,packName,rotation,mirror", Effect::OpenScreen, "OpenPlantationFieldBuildWindow"),
+    row!("client/OpenReactivateColonyMessage.java", 12, "OpenReactivateColony", 122, Side::Both, 0, "closestName,closestDistance,townHallPos", Effect::OpenScreen, "OpenReactivateColony"),
+    row!("client/OpenSuggestionWindowMessage.java", 19, "OpenSuggestionWindow", 98, Side::Client, 79, "state,pos,stack", Effect::OpenScreen, "OpenSuggestionWindow"),
+    row!("client/PlayAudioMessage.java", 27, "PlayAudio", 105, Side::Client, 85, "soundEvent,category", Effect::ClientSound, "PlayAudio"),
+    row!("client/SaveStructureNBTMessage.java", 27, "SaveStructureNBT", 115, Side::Client, 97, "compoundNBT,fileName", Effect::ClientFile, "SaveStructureNbt"),
+    row!("client/SleepingParticleMessage.java", 16, "SleepingParticle", 102, Side::Client, 57, "x,y,z", Effect::ClientParticles, "SleepingParticle"),
+    row!("client/StopMusicMessage.java", 13, "StopMusic", 104, Side::Client, 36, "-", Effect::ClientStopSound, "StopMusic"),
+    row!("client/StreamParticleEffectMessage.java", 20, "StreamParticleEffect", 101, Side::Client, 126, "type,sPosX,sPosY,sPosZ,ePosX,ePosY,ePosZ,stage,maxStage", Effect::ClientParticles, "StreamParticleEffect"),
+    row!("client/SyncPathMessage.java", 19, "SyncPath", 109, Side::Client, 151, "lastDebugNodesVisited,lastDebugNodesNotVisited,lastDebugNodesPath,debugNodesVisitedLater,debugNodesOrgPath,debugNodesExtra", Effect::ClientDebug, "SyncPath"),
+    row!("client/SyncPathReachedMessage.java", 17, "SyncPathReached", 110, Side::Client, 58, "reached", Effect::ClientDebug, "SyncPathReached"),
+    row!("client/UpdateChunkCapabilityMessage.java", 23, "UpdateChunkCapability", 10, Side::Client, 69, "chunkCapData", Effect::ClientChunkClaim, "UpdateChunkCapability"),
+    row!("client/UpdateChunkRangeCapabilityMessage.java", 27, "UpdateChunkRangeCapability", 97, Side::Client, 96, "caps", Effect::ClientChunkClaim, "UpdateChunkRangeCapability"),
+    row!("client/UpdateClientWithCompatibilityMessage.java", 18, "UpdateClientWithCompatibility", 99, Side::Client, 60, "buffer", Effect::ClientManager, "UpdateClientWithCompatibility"),
+    row!("client/VanillaParticleMessage.java", 24, "VanillaParticle", 103, Side::Client, 70, "x,y,z,type", Effect::ClientParticles, "VanillaParticle"),
+    row!("client/colony/ColonyListMessage.java", 19, "ColonyList", 130, Side::Both, 0, "id,center,name,citizencount,owner,prestige", Effect::ClientMap, "ColonyList"),
+    row!("client/colony/ColonyViewAnimalViewDataMessage.java", 26, "ColonyViewAnimalViewData", 108, Side::Client, 106, "colonyId,dimension,animals,animalBuf,refresh", Effect::ClientView, "ColonyViewAnimalViewData"),
+    row!("client/colony/ColonyViewBuildingExtensionsUpdateMessage.java", 26, "ColonyViewBuildingExtensionsUpdate", 6, Side::Client, 101, "colonyId,dimension,extensions", Effect::ClientView, "ColonyViewBuildingExtensionsUpdate"),
+    row!("client/colony/ColonyViewBuildingViewMessage.java", 21, "ColonyViewBuildingView", 4, Side::Client, 89, "colonyId,buildingId,buildingData,dimension", Effect::ClientView, "ColonyViewBuildingView"),
+    row!("client/colony/ColonyViewCitizenViewMessage.java", 21, "ColonyViewCitizenView", 2, Side::Client, 79, "colonyId,citizenId,citizenBuffer,dimension", Effect::ClientView, "ColonyViewCitizenView"),
+    row!("client/colony/ColonyViewMessage.java", 22, "ColonyView", 1, Side::Client, 90, "colonyId,isNewSubscription,colonyBuffer,dim", Effect::ClientView, "ColonyView"),
+    row!("client/colony/ColonyViewRemoveBuildingMessage.java", 17, "ColonyViewRemoveBuilding", 5, Side::Client, 60, "colonyId,buildingId", Effect::ClientView, "ColonyViewRemoveBuilding"),
+    row!("client/colony/ColonyViewRemoveCitizenMessage.java", 16, "ColonyViewRemoveCitizen", 3, Side::Client, 59, "colonyId,citizenId", Effect::ClientView, "ColonyViewRemoveCitizen"),
+    row!("client/colony/ColonyViewRemoveMessage.java", 17, "ColonyViewRemove", 36, Side::Client, 51, "id,dimension", Effect::ClientView, "ColonyViewRemove"),
+    row!("client/colony/ColonyViewRemoveWorkOrderMessage.java", 16, "ColonyViewRemoveWorkOrder", 9, Side::Client, 60, "colonyId,workOrderId", Effect::ClientView, "ColonyViewRemoveWorkOrder"),
+    row!("client/colony/ColonyViewResearchManagerViewMessage.java", 23, "ColonyViewResearchManagerView", 11, Side::Client, 81, "colonyId,researchManagerData,dimension", Effect::ClientView, "ColonyViewResearchManagerView"),
+    row!("client/colony/ColonyViewWorkOrderMessage.java", 24, "ColonyViewWorkOrder", 8, Side::Client, 79, "colonyId,dimension,workOrderBuffer", Effect::ClientView, "ColonyViewWorkOrder"),
+    row!("client/colony/ColonyVisitorViewDataMessage.java", 25, "ColonyVisitorViewData", 107, Side::Client, 105, "colonyId,dimension,visitors,visitorBuf,refresh", Effect::ClientView, "ColonyVisitorViewData"),
+    row!("client/colony/GlobalDiseaseSyncMessage.java", 17, "GlobalDiseaseSync", 117, Side::Client, 59, "buffer", Effect::ClientManager, "GlobalDiseaseSync"),
+    row!("client/colony/OpenBuildingUIMessage.java", 22, "OpenBuildingUI", 119, Side::Client, 73, "colonyId,buildingId,dimension", Effect::OpenScreen, "OpenBuildingUI"),
+    row!("client/colony/PlayMusicAtPosMessage.java", 23, "PlayMusicAtPos", 106, Side::Client, 97, "soundEvent,pos,dimensionID,volume,pitch", Effect::ClientSound, "PlayMusicAtPos"),
+    row!("client/colony/PlaySoundForCitizenMessage.java", 29, "PlaySoundForCitizen", 112, Side::Client, 182, "entityid,soundEvent,soundSource,pos,dimensionID,volume,pitch,length,repetitions", Effect::ClientSound, "PlaySoundForCitizen"),
+    row!("server/ClickGuiButtonTriggerMessage.java", 12, "ClickGuiButtonTrigger", 125, Side::Server, 57, "buttonId,resource", Effect::Advancement, "ClickGuiButtonTrigger"),
+    row!("server/CreateColonyMessage.java", 36, "CreateColony", 34, Side::Server, 101, "townHall,claim,colonyName,packName,pathName", Effect::ColonyWrite, "CreateColony"),
+    row!("server/DecorationBuildRequestMessage.java", 37, "DecorationBuildRequest", 62, Side::Server, 138, "pos,packName,path,rotation,mirror,dimension,workOrderType,builder", Effect::WorkOrders, "DecorationBuildRequest"),
+    row!("server/DirectPlaceMessage.java", 38, "DirectPlace", 63, Side::Server, 108, "state,pos,stack", Effect::BlockWrite, "DirectPlace"),
+    row!("server/GetColonyInfoMessage.java", 33, "GetColonyInfo", 89, Side::Server, 66, "pos", Effect::OpenScreen, "GetColonyInfo"),
+    row!("server/ItemSettingMessage.java", 13, "ItemSetting", 138, Side::Both, 0, "settingName,settingValue", Effect::PlayerItem, "ItemSetting"),
+    row!("server/MarkStoryReadOnItemMessage.java", 19, "MarkStoryReadOnItem", 91, Side::Server, 61, "hand", Effect::PlayerItem, "MarkStoryReadOnItem"),
+    row!("server/OpenGuiWindowTriggerMessage.java", 12, "OpenGuiWindowTrigger", 124, Side::Server, 49, "resource", Effect::Advancement, "OpenGuiWindowTrigger"),
+    row!("server/PickUpTownhallMessage.java", 24, "PickUpTownhall", 90, Side::Server, 57, "pos", Effect::BlockWrite, "PickUpTownhall"),
+    row!("server/PlantationFieldBuildRequestMessage.java", 37, "PlantationFieldBuildRequest", 82, Side::Server, 146, "pos,packName,path,rotation,mirror,dimension,workOrderType,builder", Effect::WorkOrders, "PlantationFieldBuildRequest"),
+    row!("server/PlayerAssistantBuildRequestMessage.java", 17, "PlayerAssistantBuildRequest", 133, Side::Server, 0, "workorderID,interactPos", Effect::BlockWrite, "PlayerAssistantBuildRequest"),
+    row!("server/ReactivateBuildingMessage.java", 23, "ReactivateBuilding", 111, Side::Server, 75, "pos", Effect::BuildingWrite, "ReactivateBuilding"),
+    row!("server/RemoveFromRallyingListMessage.java", 24, "RemoveFromRallyingList", 126, Side::Server, 75, "banner,location", Effect::PlayerItem, "RemoveFromRallyingList"),
+    row!("server/ResourceScrollSaveWarehouseSnapshotMessage.java", 23, "ResourceScrollSaveWarehouseSnapshot", 131, Side::Server, 107, "builderPos,snapshot,workOrderHash", Effect::PlayerItem, "ResourceScrollSaveWarehouseSnapshot"),
+    row!("server/SwitchBuildingWithToolMessage.java", 16, "SwitchBuildingWithTool", 79, Side::Server, 68, "stack", Effect::PlayerItem, "SwitchBuildingWithTool"),
+    row!("server/SwitchRecipeCraftingTeachingMessage.java", 14, "SwitchRecipeCraftingTeaching", 132, Side::Server, 38, "-", Effect::PlayerContainer, "SwitchRecipeCraftingTeaching"),
+    row!("server/ToggleBannerRallyGuardsMessage.java", 22, "ToggleBannerRallyGuards", 127, Side::Server, 64, "banner", Effect::PlayerItem, "ToggleBannerRallyGuards"),
+    row!("server/TransferRecipeCraftingTeachingMessage.java", 21, "TransferRecipeCraftingTeaching", 123, Side::Server, 82, "complete,itemStacks", Effect::PlayerContainer, "TransferRecipeCraftingTeaching"),
+    row!("server/colony/ChangeFreeToInteractBlockMessage.java", 24, "ChangeFreeToInteractBlock", 33, Side::Server, 0, "pos,block,type,mode", Effect::ColonySetting, "ChangeFreeToInteractBlock"),
+    row!("server/colony/ColonyAbandonOwnMessage.java", 18, "ColonyAbandonOwn", 38, Side::Server, 36, "-", Effect::ColonySetting, "ColonyAbandonOwn"),
+    row!("server/colony/ColonyDeleteOwnMessage.java", 19, "ColonyDeleteOwn", 35, Side::Server, 37, "-", Effect::ColonyWrite, "ColonyDeleteOwn"),
+    row!("server/colony/ColonyFlagChangeMessage.java", 18, "ColonyFlagChange", 53, Side::Server, 0, "patterns", Effect::ColonySetting, "ColonyFlagChange"),
+    row!("server/colony/ColonyNameStyleMessage.java", 11, "ColonyNameStyle", 87, Side::Server, 0, "style", Effect::ColonySetting, "ColonyNameStyle"),
+    row!("server/colony/ColonyStructureStyleMessage.java", 11, "ColonyStructureStyle", 54, Side::Server, 0, "pack", Effect::ColonySetting, "ColonyStructureStyle"),
+    row!("server/colony/ColonyTextureStyleMessage.java", 11, "ColonyTextureStyle", 80, Side::Server, 0, "style", Effect::ColonySetting, "ColonyTextureStyle"),
+    row!("server/colony/HireMercenaryMessage.java", 16, "HireMercenary", 59, Side::Server, 0, "-", Effect::SpawnEntity, "HireMercenary"),
+    row!("server/colony/HireSpiesMessage.java", 18, "HireSpies", 68, Side::Server, 0, "-", Effect::ColonySetting, "HireSpies"),
+    row!("server/colony/InteractionClose.java", 16, "InteractionClose", 88, Side::Server, 0, "citizenId,key", Effect::CitizenWrite, "InteractionClose"),
+    row!("server/colony/InteractionResponse.java", 16, "InteractionResponse", 66, Side::Server, 0, "citizenId,key,responseId", Effect::CitizenWrite, "InteractionResponse"),
+    row!("server/colony/OpenInventoryMessage.java", 27, "OpenInventory", 21, Side::Server, 0, "name,inventoryType,entityID,tePos", Effect::OpenContainer, "OpenInventory"),
+    row!("server/colony/TeamColonyColorChangeMessage.java", 16, "TeamColonyColorChange", 52, Side::Server, 0, "colorOrdinal", Effect::ColonySetting, "TeamColonyColorChange"),
+    row!("server/colony/TeleportToColonyMessage.java", 33, "TeleportToColony", 64, Side::Server, 0, "originColonyId,cost,pos", Effect::Teleport, "TeleportToColony"),
+    row!("server/colony/TownHallRenameMessage.java", 15, "TownHallRename", 22, Side::Server, 0, "name", Effect::ColonySetting, "TownHallRename"),
+    row!("server/colony/TriggerConnectionEventMessage.java", 17, "TriggerConnectionEvent", 39, Side::Server, 0, "connectionEventData,targetColonyId", Effect::ColonySetting, "TriggerConnectionEvent"),
+    row!("server/colony/UpdateRequestStateMessage.java", 17, "UpdateRequestState", 48, Side::Server, 0, "itemStack,state", Effect::RequestState, "UpdateRequestState"),
+    row!("server/colony/WorkOrderChangeMessage.java", 13, "WorkOrderChange", 26, Side::Server, 0, "workOrderId,priority,removeWorkOrder", Effect::WorkOrders, "WorkOrderChange"),
+    row!("server/colony/building/AddMinimumStockToBuildingModuleMessage.java", 16, "AddMinimumStockToBuildingModule", 69, Side::Server, 0, "itemStack,quantity", Effect::ModuleWrite, "AddMinimumStockToBuildingModule"),
+    row!("server/colony/building/AlterRestaurantMenuItemMessage.java", 16, "AlterRestaurantMenuItem", 92, Side::Server, 0, "itemStack,id,add", Effect::ModuleWrite, "AlterRestaurantMenuItem"),
+    row!("server/colony/building/AssignFilterableEntityMessage.java", 16, "AssignFilterableEntity", 77, Side::Server, 0, "assign,entity,id", Effect::ModuleWrite, "AssignFilterableEntity"),
+    row!("server/colony/building/AssignFilterableItemMessage.java", 16, "AssignFilterableItem", 51, Side::Server, 0, "assign,item,id", Effect::ModuleWrite, "AssignFilterableItem"),
+    row!("server/colony/building/BuildPickUpMessage.java", 15, "BuildPickUp", 78, Side::Server, 0, "-", Effect::BuildingWrite, "BuildPickUp"),
+    row!("server/colony/building/BuildRequestMessage.java", 18, "BuildRequest", 20, Side::Server, 0, "mode,builder", Effect::BuildingWrite, "BuildRequest"),
+    row!("server/colony/building/BuildingSetStyleMessage.java", 14, "BuildingSetStyle", 49, Side::Server, 0, "structurePack", Effect::BuildingWrite, "BuildingSetStyle"),
+    row!("server/colony/building/ChangeDeliveryPriorityMessage.java", 13, "ChangeDeliveryPriority", 44, Side::Server, 0, "up", Effect::BuildingWrite, "ChangeDeliveryPriority"),
+    row!("server/colony/building/CourierHiringModeMessage.java", 16, "CourierHiringMode", 84, Side::Server, 0, "id,mode", Effect::ModuleWrite, "CourierHiringMode"),
+    row!("server/colony/building/ForcePickupMessage.java", 21, "ForcePickup", 45, Side::Server, 0, "-", Effect::BuildingWrite, "ForcePickup"),
+    row!("server/colony/building/GiveToolMessage.java", 23, "GiveTool", 37, Side::Server, 0, "item", Effect::PlayerItem, "GiveTool"),
+    row!("server/colony/building/HireFireMessage.java", 16, "HireFire", 25, Side::Server, 0, "hire,citizenID,moduleId", Effect::ModuleWrite, "HireFire"),
+    row!("server/colony/building/HutRenameMessage.java", 14, "HutRename", 60, Side::Server, 0, "name", Effect::BuildingWrite, "HutRename"),
+    row!("server/colony/building/MarkBuildingDirtyMessage.java", 15, "MarkBuildingDirty", 32, Side::Server, 0, "-", Effect::BuildingWrite, "MarkBuildingDirty"),
+    row!("server/colony/building/OpenCraftingGUIMessage.java", 27, "OpenCraftingGUI", 41, Side::Server, 0, "id", Effect::OpenContainer, "OpenCraftingGUI"),
+    row!("server/colony/building/QuarryHiringModeMessage.java", 16, "QuarryHiringMode", 85, Side::Server, 0, "mode,moduleID", Effect::ModuleWrite, "QuarryHiringMode"),
+    row!("server/colony/building/RecallCitizenHutMessage.java", 27, "RecallCitizenHut", 30, Side::Server, 0, "-", Effect::Teleport, "RecallCitizenHut"),
+    row!("server/colony/building/RemoveMinimumStockFromBuildingModuleMessage.java", 16, "RemoveMinimumStockFromBuildingModule", 70, Side::Server, 0, "moduleId,itemStack", Effect::ModuleWrite, "RemoveMinimumStockFromBuildingModule"),
+    row!("server/colony/building/ResetFilterableItemMessage.java", 15, "ResetFilterableItem", 83, Side::Server, 0, "id", Effect::ModuleWrite, "ResetFilterableItem"),
+    row!("server/colony/building/TransferItemsRequestMessage.java", 29, "TransferItemsRequest", 31, Side::Server, 0, "itemStack,quantity,attemptResolve", Effect::ModuleWrite, "TransferItemsRequest"),
+    row!("server/colony/building/TriggerSettingMessage.java", 24, "TriggerSetting", 76, Side::Server, 0, "key,value,moduleID,buildingPos", Effect::ModuleWrite, "TriggerSetting"),
+    row!("server/colony/building/builder/BuilderSelectWorkOrderMessage.java", 11, "BuilderSelectWorkOrder", 75, Side::Server, 0, "workOrder", Effect::WorkOrders, "BuilderSelectWorkOrder"),
+    row!("server/colony/building/enchanter/EnchanterWorkerSetMessage.java", 16, "EnchanterWorkerSet", 65, Side::Server, 0, "worker,add", Effect::ModuleWrite, "EnchanterWorkerSet"),
+    row!("server/colony/building/fields/AssignFieldMessage.java", 18, "AssignField", 27, Side::Server, 0, "moduleID,fieldData,assign", Effect::ModuleWrite, "AssignField"),
+    row!("server/colony/building/fields/AssignmentModeMessage.java", 15, "AssignmentMode", 28, Side::Server, 0, "id,assignmentMode", Effect::ModuleWrite, "AssignmentMode"),
+    row!("server/colony/building/fields/FarmFieldPlotResizeMessage.java", 22, "FarmFieldPlotResize", 71, Side::Both, 0, "size,direction,position", Effect::ModuleWrite, "FarmFieldPlotResize"),
+    row!("server/colony/building/fields/FarmFieldRegistrationMessage.java", 17, "FarmFieldRegistration", 72, Side::Server, 0, "position", Effect::ModuleWrite, "FarmFieldRegistration"),
+    row!("server/colony/building/fields/FarmFieldUpdateSeedMessage.java", 16, "FarmFieldUpdateSeed", 73, Side::Server, 0, "newSeed,position", Effect::ModuleWrite, "FarmFieldUpdateSeed"),
+    row!("server/colony/building/guard/GuardSetMinePosMessage.java", 16, "GuardSetMinePos", 29, Side::Server, 0, "minePos,hasMinePos", Effect::ModuleWrite, "GuardSetMinePos"),
+    row!("server/colony/building/home/AssignUnassignMessage.java", 20, "AssignUnassign", 40, Side::Server, 0, "assign,citizenID,jobEntry", Effect::ModuleWrite, "AssignUnassign"),
+    row!("server/colony/building/miner/MinerRepairLevelMessage.java", 15, "MinerRepairLevel", 81, Side::Server, 0, "level", Effect::ModuleWrite, "MinerRepairLevel"),
+    row!("server/colony/building/miner/MinerSetLevelMessage.java", 15, "MinerSetLevel", 23, Side::Server, 0, "level", Effect::ModuleWrite, "MinerSetLevel"),
+    row!("server/colony/building/postbox/PostBoxRequestMessage.java", 16, "PostBoxRequest", 58, Side::Server, 0, "itemStack,deliverAvailable,reqQuantity", Effect::RequestState, "PostBoxRequest"),
+    row!("server/colony/building/university/TryResearchMessage.java", 18, "TryResearch", 67, Side::Server, 0, "researchId,branch,reset", Effect::ModuleWrite, "TryResearch"),
+    row!("server/colony/building/warehouse/SortBuildingMessage.java", 17, "SortBuilding", 57, Side::Server, 0, "-", Effect::BuildingWrite, "SortBuilding"),
+    row!("server/colony/building/warehouse/UpgradeWarehouseMessage.java", 18, "UpgradeWarehouse", 46, Side::Server, 0, "-", Effect::BuildingWrite, "UpgradeWarehouse"),
+    row!("server/colony/building/worker/AddRemoveRecipeMessage.java", 35, "AddRemoveRecipe", 42, Side::Server, 0, "remove,storage,id", Effect::ModuleWrite, "AddRemoveRecipe"),
+    row!("server/colony/building/worker/BuildingHiringModeMessage.java", 16, "BuildingHiringMode", 61, Side::Server, 0, "mode,moduleId", Effect::ModuleWrite, "BuildingHiringMode"),
+    row!("server/colony/building/worker/ChangeRecipePriorityMessage.java", 15, "ChangeRecipePriority", 43, Side::Server, 0, "recipeLocation,up,id,fullMove", Effect::ModuleWrite, "ChangeRecipePriority"),
+    row!("server/colony/building/worker/RecallCitizenMessage.java", 30, "RecallCitizen", 24, Side::Server, 0, "-", Effect::Teleport, "RecallCitizen"),
+    row!("server/colony/building/worker/ToggleRecipeMessage.java", 15, "ToggleRecipe", 86, Side::Server, 0, "recipeLocation,id", Effect::ModuleWrite, "ToggleRecipe"),
+    row!("server/colony/citizen/AdjustSkillCitizenMessage.java", 20, "AdjustSkillCitizen", 74, Side::Server, 0, "citizenId,quantity,skill", Effect::CitizenWrite, "AdjustSkillCitizen"),
+    row!("server/colony/citizen/PauseCitizenMessage.java", 14, "PauseCitizen", 55, Side::Server, 0, "citizenID", Effect::CitizenWrite, "PauseCitizen"),
+    row!("server/colony/citizen/RecallSingleCitizenMessage.java", 24, "RecallSingleCitizen", 50, Side::Server, 0, "citizenId", Effect::Teleport, "RecallSingleCitizen"),
+    row!("server/colony/citizen/RestartCitizenMessage.java", 18, "RestartCitizen", 56, Side::Server, 0, "citizenID", Effect::CitizenWrite, "RestartCitizen"),
+    row!("server/colony/citizen/TransferItemsToCitizenRequestMessage.java", 26, "TransferItemsToCitizenRequest", 47, Side::Server, 0, "citizenId,itemStack,quantity", Effect::CitizenWrite, "TransferItemsToCitizenRequest"),
+    row!("splitting/SplitPacketMessage.java", 21, "SplitPacket", 0, Side::Both, 0, "communicationId,packetIndex,terminator,innerMessageId,payload", Effect::Dispatch, "SplitPacket"),
 ];
 
 /// The row of a class, by the name this table spells it.
 pub fn of_class(class: &str) -> Option<&'static Row> {
     CATALOGUE.iter().find(|row| row.class == class)
+}
+
+/// The row whose wire number is `id`, which is what a reassembled fragment carries
+/// (`SplitPacketMessage.java:110`) and what a router reads.
+pub fn of_id(id: i32) -> Option<&'static Row> {
+    CATALOGUE.iter().find(|row| row.id == id)
 }
 
 /// The rows of a file. Nine for `PermissionsMessage.java`, one for the rest.
@@ -343,13 +386,41 @@ mod tests {
     }
 
     #[test]
-    fn the_sides_are_thirty_six_eighty_four_and_fourteen() {
-        // 36 client, 84 server (22 declaring, 62 inheriting SERVER from
-        // AbstractColonyServerMessage.java:112), 14 both.
-        assert_eq!(on(Side::Client).len(), 36, "36 classes override to CLIENT");
+    fn the_sides_are_thirty_eight_eighty_four_and_twelve() {
+        // 38 client (36 declaring, 2 inheriting CLIENT from OpenBuildWindowMessage.java:87),
+        // 84 server (22 declaring, 62 inheriting SERVER from
+        // AbstractColonyServerMessage.java:112), 12 both.
+        assert_eq!(
+            on(Side::Client).len(),
+            38,
+            "36 classes return CLIENT and two inherit it"
+        );
         assert_eq!(on(Side::Server).len(), 84);
-        assert_eq!(on(Side::Both).len(), 14, "the rest declare null (both sides)");
-        assert_eq!(36 + 84 + 14, 134);
+        assert_eq!(on(Side::Both).len(), 12, "the rest declare null (both sides)");
+        assert_eq!(38 + 84 + 12, 134);
+        // the two that inherit CLIENT from a final method instead of declaring it
+        let inheriting: Vec<&str> = on(Side::Client)
+            .into_iter()
+            .filter(|row| {
+                row.class == "OpenDecoBuildWindow" || row.class == "OpenPlantationFieldBuildWindow"
+            })
+            .map(|row| row.class)
+            .collect();
+        assert_eq!(
+            inheriting,
+            vec!["OpenDecoBuildWindow", "OpenPlantationFieldBuildWindow"],
+            "the two build windows inherit their side from a final method"
+        );
+        for row in on(Side::Client)
+            .into_iter()
+            .filter(|row| inheriting.contains(&row.class))
+        {
+            assert_eq!(
+                row.side_at, 87,
+                "{} inherits CLIENT at OpenBuildWindowMessage.java:87",
+                row.class
+            );
+        }
         assert_eq!(
             on(Side::Server).iter().filter(|row| row.side_at == 0).count(),
             62,
@@ -361,7 +432,9 @@ mod tests {
     fn a_declared_side_names_the_line_and_an_inherited_one_says_zero() {
         for row in &CATALOGUE {
             match row.side {
-                Side::Client => assert!(row.side_at > 0, "{} declares CLIENT where?", row.class),
+                // declared, or inherited from OpenBuildWindowMessage.java:87 — either
+                // way the line exists and the row can be checked in one file
+                Side::Client => assert!(row.side_at > 0, "{} runs on the client where?", row.class),
                 Side::Both => assert_eq!(row.side_at, 0, "{} declares a side and Both", row.class),
                 // a server message either declares SERVER or inherits it from
                 // AbstractColonyServerMessage.java:112, which is `side_at == 0`
@@ -497,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn the_client_rows_are_the_thirty_six_readers_counted_by_kind() {
+    fn the_client_rows_are_the_thirty_eight_readers_counted_by_kind() {
         let views = doing(Effect::ClientView).len();
         assert_eq!(views, 13, "the colony view, its eleven companions and the permission pane");
         assert_eq!(doing(Effect::ClientParticles).len(), 7, "seven spawn a particle type");
@@ -515,8 +588,12 @@ mod tests {
         assert_eq!(doing(Effect::ClientMap).len(), 1, "the colony list");
     }
 
+    /// A `-` row carries nothing but its envelope. The list is short because five rows
+    /// used to lie: `CreateColony` writes five fields (`:80-84`), `GetColonyInfo` and
+    /// `PickUpTownhall` one each (`:53`, `:44`), and the two build windows inherit the
+    /// five of `OpenBuildWindowMessage` (`:67-71`).
     #[test]
-    fn the_empty_payloads_are_the_eighteen_that_say_so() {
+    fn the_empty_payloads_are_the_thirteen_that_say_so() {
         let empty: Vec<&str> = CATALOGUE
             .iter()
             .filter(|row| row.fields == "-")
@@ -525,12 +602,7 @@ mod tests {
         assert_eq!(
             empty,
             vec![
-                "OpenDecoBuildWindow",
-                "OpenPlantationFieldBuildWindow",
                 "StopMusic",
-                "CreateColony",
-                "GetColonyInfo",
-                "PickUpTownhall",
                 "SwitchRecipeCraftingTeaching",
                 "ColonyAbandonOwn",
                 "ColonyDeleteOwn",
@@ -546,6 +618,81 @@ mod tests {
             ],
             "a row with no field is a message carried by its envelope alone"
         );
+    }
+
+    /// The five rows this audit corrected, each against the `toBytes` that writes them.
+    #[test]
+    fn the_five_rows_that_carry_more_than_their_envelope() {
+        for (class, fields, source) in [
+            (
+                "CreateColony",
+                "townHall,claim,colonyName,packName,pathName",
+                "CreateColonyMessage.java:80-84",
+            ),
+            ("GetColonyInfo", "pos", "GetColonyInfoMessage.java:53"),
+            ("PickUpTownhall", "pos", "PickUpTownhallMessage.java:44"),
+            (
+                "OpenDecoBuildWindow",
+                "pos,path,packName,rotation,mirror",
+                "OpenBuildWindowMessage.java:67-71",
+            ),
+            (
+                "OpenPlantationFieldBuildWindow",
+                "pos,path,packName,rotation,mirror",
+                "OpenBuildWindowMessage.java:67-71",
+            ),
+        ] {
+            let row = of_class(class).unwrap_or_else(|| panic!("{class} has no row"));
+            assert_eq!(row.fields, fields, "{class} is written by {source}");
+        }
+    }
+
+    /// The wire numbers: 139 ids `0..=138` in `NetworkChannel`, 133 of them on a row,
+    /// and the six holes are the six classes registered from outside this directory.
+    #[test]
+    fn the_ids_are_the_ones_network_channel_registers() {
+        let mut ids: Vec<i32> = CATALOGUE
+            .iter()
+            .filter(|row| row.id >= 0)
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(ids.len(), 133, "139 ids, six classes outside this directory");
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 133, "two rows claim the same id");
+        assert_eq!(ids.first(), Some(&0));
+        assert_eq!(ids.last(), Some(&138));
+
+        // the six holes, named: a class NetworkChannel registers with no row here
+        let holes: Vec<i32> = (0..=138)
+            .filter(|id| !CATALOGUE.iter().any(|row| row.id == *id))
+            .collect();
+        assert_eq!(holes, vec![128, 129, 134, 135, 136, 137]);
+        assert_eq!(of_class("OpenBuildWindow").map(|row| row.id), Some(-1));
+
+        // the column is usable: a fragment's `innerMessageId` resolves to a row
+        assert_eq!(of_id(0).map(|row| row.class), Some("SplitPacket"));
+        assert_eq!(of_id(-1).map(|row| row.class), Some("OpenBuildWindow"));
+        assert!(of_id(128).is_none(), "GlobalResearchTree has no row");
+        for row in &CATALOGUE {
+            assert_eq!(of_id(row.id).map(|found| found.class), Some(row.class));
+        }
+
+        // anchors a reader can check in NetworkChannel.java without the whole table
+        for (class, id, source) in [
+            ("SplitPacket", 0, "NetworkChannel.java:284"),
+            ("ColonyView", 1, "NetworkChannel.java:114"),
+            ("PermissionsView", 7, "NetworkChannel.java:120"),
+            ("ItemSetting", 138, "NetworkChannel.java:279"),
+        ] {
+            assert_eq!(
+                of_class(class)
+                    .unwrap_or_else(|| panic!("{class} has no row"))
+                    .id,
+                id,
+                "{class} is registered at {source}"
+            );
+        }
     }
 
     #[test]
