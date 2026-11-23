@@ -9,7 +9,7 @@
 //! garde la clé et **dérive** l'id de son rang dans [`CATALOGUE`] au lieu de tenir deux
 //! tables qui peuvent se contredire.
 
-use crate::building::behaviour::modules::{CATALOGUE, Role, module, modules_of};
+use crate::building::behaviour::modules::{CATALOGUE, Role, modules_of};
 use crate::building::Kind;
 use crate::colony_buildings::ModuleKey;
 
@@ -144,6 +144,7 @@ impl BuildingContainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::building::behaviour::modules::module;
 
     #[test]
     fn the_runtime_id_is_the_declaration_rank() {
