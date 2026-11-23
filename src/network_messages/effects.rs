@@ -1,7 +1,7 @@
 //! What a message *does*, and what the layer below must offer for it to be done.
 //!
 //! Java's `IMessage` has four members: `toBytes`, `fromBytes`, `getExecutionSide` and
-//! `onExecute` (`api/network/IMessage.java:19-49`). [`crate::network`] answers the
+//! `onExecute` (`api/network/IMessage.java:19-45`). [`crate::network`] answers the
 //! first two for all 134 types, and the third is a field of
 //! [`crate::network::catalogue::Row`]. This module answers the fourth **without
 //! running it**: it names the verb (`onExecute`'s first state-changing call) and the

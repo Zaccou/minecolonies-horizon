@@ -5,7 +5,7 @@
 //!
 //! | File | Answers |
 //! | --- | --- |
-//! | [`catalogue`] | 134 rows: file, class line, side, fields, verb, Rust type |
+//! | [`catalogue`] | 134 rows: file, class line, network id, side, fields, verb, Rust type |
 //! | [`effects`] | 27 verbs, 28 capabilities, and the verdict on each capability |
 //! | [`bounds`] | the checks the *receiver* makes inside `onExecute`, as pure functions |
 //! | [`fragments`] | `SplitPacketMessage`: the reassembly Java keeps in a static cache |

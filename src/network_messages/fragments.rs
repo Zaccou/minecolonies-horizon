@@ -59,8 +59,17 @@ pub const MAX_PAYLOAD: usize = 1_048_576;
 /// (`NetworkChannel.java:461-462`, `943718`).
 pub const MAX_FRAGMENT: usize = MAX_PAYLOAD * 9 / 10;
 
-/// The most fragments one message may consist of: `MAX_PAYLOAD / MAX_FRAGMENT` rounded up.
-/// A message larger than that could not be reassembled into one payload anyway.
+/// The most fragments a message the reassembler **accepts** can consist of:
+/// `MAX_PAYLOAD / MAX_FRAGMENT` rounded up, i.e. two — a first full cut and a second one
+/// that carries the rest of the payload cap.
+///
+/// This is *not* Java's ceiling. Java concatenates whatever arrived into one buffer and
+/// decodes it (`SplitPacketMessage.java:103-120`), so its sender can produce a third
+/// fragment and the receiver would still read it; the reassembler here refuses the total
+/// over [`MAX_PAYLOAD`] ([`Gap::MessageTooLarge`]). A Java message between 1 048 577 and
+/// 1 887 436 bytes is therefore accepted there and refused here — a divergence this
+/// audit measured and did not remove, because the cap is the port's only bound on what a
+/// sender can make it allocate. `RAPPORT_AUDIT.md` §6.1 has the numbers.
 pub const MAX_FRAGMENTS: usize = 2;
 
 /// The most chains one sender may have open at once, so that a client that opens a new
@@ -87,7 +96,8 @@ pub enum Gap {
     TooManyChains,
     /// One fragment carries more than [`MAX_FRAGMENT`].
     FragmentTooLarge { size: usize },
-    /// The reassembled message would exceed [`MAX_PAYLOAD`].
+    /// The reassembled message would exceed [`MAX_PAYLOAD`]. Java has no such limit; it
+    /// is the port's own bound on the buffer a sender can make it allocate.
     MessageTooLarge { size: usize },
     /// The inner message id names nothing in the table the caller would need to decode it.
     InnerUnknown { id: i32 },

@@ -240,25 +240,38 @@ pub fn teleport_payout(cost: i32) -> Vec<i32> {
 /// What a `BlockParticleEffect`'s `side` asks for: the block broke, or this face
 /// cracked (`BlockParticleEffectMessage.java:76-83`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the message carries one of these two acts, nothing else
+// exhaustive: one whole-block act plus the six faces `Direction` has, nothing else
 pub enum Crack {
     /// The whole block (`side == BREAK_BLOCK`): `particleEngine.destroy(pos, state)`.
     Destroy,
-    /// One face: `particleEngine.crack(pos, Direction.from3DDataValue(side))`.
+    /// One horizontal face: `particleEngine.crack(pos, Direction.from3DDataValue(side))`.
     Face(Face),
+    /// `Direction.DOWN`, `side == 0`: the underside (`BlockParticleEffectMessage.java:82`).
+    Down,
+    /// `Direction.UP`, `side == 1`: the top face (`BlockParticleEffectMessage.java:82`).
+    Up,
 }
 
 /// Reads `side` into the act it names.
 ///
-/// Java's `else` branch calls `Direction.from3DDataValue(side)`, which throws for
-/// anything outside `0..=5` (`BlockParticleEffectMessage.java:82`). Vanilla's
-/// `Direction` has six values and only four of them are horizontal, so the four
-/// vertical faces (down and up are `0` and `1`) are folded onto the horizontal one
-/// that shares their axis — the port keeps the four `Face` values it has
-/// ([`Face`]), and refuses the rest rather than pretend.
+/// Java's `else` branch calls `Direction.from3DDataValue(side)`
+/// (`BlockParticleEffectMessage.java:82`), and vanilla's six directions are `0` down,
+/// `1` up, `2` north, `3` south, `4` west, `5` east — so `0` and `1` are *valid*
+/// crack faces, not out-of-range values. This function refused them until the audit,
+/// which made a `side` of `0` (a client cracking the underside of a block) a refusal
+/// Java never makes. `Crack::Down` and `Crack::Up` are the two faces [`Face`] cannot
+/// spell, because [`Face`] is the four-value enum `get2DDataValue` defines
+/// ([`crate::network::building_modules::Face`]).
+///
+/// What lies outside `0..=5` is left to the caller: vanilla 1.20.1's
+/// `Direction.from3DDataValue` wraps with `MathUtils.positiveModulo` rather than
+/// throwing, and vanilla is not in this tree, so the port refuses instead of guessing
+/// the wrap. `RAPPORT_AUDIT.md` records that this half is unverified.
 pub fn crack_target(side: i32) -> Result<Crack, Refusal> {
     match side {
         BREAK_BLOCK => Ok(Crack::Destroy),
+        0 => Ok(Crack::Down),
+        1 => Ok(Crack::Up),
         2 => Ok(Crack::Face(Face::North)),
         3 => Ok(Crack::Face(Face::South)),
         4 => Ok(Crack::Face(Face::West)),
@@ -450,21 +463,28 @@ pub fn assign_module(assign: bool, module_full: bool, already_assigned: bool) ->
     Ok(())
 }
 
-/// The mine position a guard keeps: the one the message names, or the one it already
-/// had when the message names none (`GuardSetMinePosMessage.java:79-91`).
+/// The mine position a guard is left with (`GuardSetMinePosMessage.java:79-91`).
 ///
-/// Java then checks that the building at that position is a miner and drops the message
-/// if it is not — so a guard told to guard a house keeps guarding its old mine.
+/// Java inspects the *resolved* position — the one the message names, or, when it names
+/// none, the mine the guard already has (`:81-85`) — and then writes **the message's
+/// own** position back (`:89`: `building.setMinePos(this.minePos)`). The two are not the
+/// same value: `setMinePos(null)` clears the mine
+/// (`AbstractBuildingGuards.java:511-518`), so a message with `hasMinePos == false` that
+/// passes the miner check **unassigns the guard's mine**. This function returned the old
+/// position until the audit, which is the one thing Java never does.
+///
+/// `Ok(None)` therefore means "the guard now guards no mine", and `Ok(Some(pos))` the
+/// named mine. A position that is not a miner is dropped (`Gate::NoSuchMiner`) and
+/// leaves the building untouched, as Java's `if (miner instanceof BuildingMiner)` does.
 pub fn guard_mine_pos(
     named: Option<[i32; 3]>,
-    current: [i32; 3],
-    is_miner: bool,
-) -> Result<[i32; 3], Gate> {
-    let position = named.unwrap_or(current);
-    if !is_miner {
+    current: Option<[i32; 3]>,
+    target_is_miner: bool,
+) -> Result<Option<[i32; 3]>, Gate> {
+    if named.or(current).is_none() || !target_is_miner {
         return Err(Gate::NoSuchMiner);
     }
-    Ok(position)
+    Ok(named)
 }
 
 /// Which player a permission removal may act on (`PermissionsMessage.java:551-575`).
@@ -629,9 +649,21 @@ mod tests {
         assert_eq!(crack_target(5), Ok(Crack::Face(Face::East)));
     }
 
+    /// `0` and `1` are `Direction.DOWN` and `Direction.UP`; Java cracks that face. This
+    /// test used to demand a refusal for both, which is the defect the audit corrected.
     #[test]
-    fn a_side_outside_the_six_faces_is_refused_rather_than_thrown() {
-        for refused in [-2, 0, 1, 6, 99] {
+    fn the_two_vertical_faces_are_faces() {
+        assert_eq!(crack_target(0), Ok(Crack::Down), "side 0 is Direction.DOWN");
+        assert_eq!(crack_target(1), Ok(Crack::Up), "side 1 is Direction.UP");
+        assert_eq!(crack_target(2), Ok(Crack::Face(Face::North)));
+        assert_eq!(crack_target(3), Ok(Crack::Face(Face::South)));
+        assert_eq!(crack_target(4), Ok(Crack::Face(Face::West)));
+        assert_eq!(crack_target(5), Ok(Crack::Face(Face::East)));
+    }
+
+    #[test]
+    fn a_side_outside_the_six_directions_is_refused_rather_than_thrown() {
+        for refused in [-2, 6, 99] {
             assert_eq!(
                 crack_target(refused),
                 Err(Refusal::Number {
@@ -757,17 +789,29 @@ mod tests {
         assert_eq!(assign_module(false, true, true), Ok(()), "an unassign is always allowed");
     }
 
+    /// The test this replaces asserted `Ok([10, 20, 30])` — "keeps its old mine" — which
+    /// is the one thing `setMinePos(null)` does not do. Java inspects the old mine and
+    /// then writes the message's own (null) position back, so a message with
+    /// `hasMinePos == false` **unassigns** it.
     #[test]
-    fn a_guard_keeps_its_mine_when_the_message_names_none() {
+    fn a_guard_that_names_no_mine_loses_it() {
         assert_eq!(
-            guard_mine_pos(None, [10, 20, 30], true),
-            Ok([10, 20, 30]),
-            "the fallback is the guard's own mine, not the origin"
+            guard_mine_pos(None, Some([10, 20, 30]), true),
+            Ok(None),
+            "the old mine is only inspected; the message's null is what is written"
         );
-        assert_eq!(guard_mine_pos(Some([1, 2, 3]), [9, 9, 9], true), Ok([1, 2, 3]));
         assert_eq!(
-            guard_mine_pos(Some([1, 2, 3]), [9, 9, 9], false),
+            guard_mine_pos(Some([1, 2, 3]), Some([9, 9, 9]), true),
+            Ok(Some([1, 2, 3]))
+        );
+        assert_eq!(
+            guard_mine_pos(Some([1, 2, 3]), Some([9, 9, 9]), false),
             Err(Gate::NoSuchMiner)
+        );
+        assert_eq!(
+            guard_mine_pos(None, None, false),
+            Err(Gate::NoSuchMiner),
+            "nothing to inspect, so nothing is written"
         );
     }
 

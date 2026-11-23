@@ -1,5 +1,11 @@
 # Rapport — `src/network_messages`
 
+> **Lu par `RAPPORT_AUDIT.md` (23/11/2026).** L'audit de fidélité qui suit a corrigé cinq
+> lignes de charge utile, deux côtés et cinq `side_at` du catalogue, ajouté la colonne `id`
+> (les 139 numéros de `NetworkChannel`), et deux règles de `bounds` (`guard_mine_pos`,
+> `crack_target`). Les chiffres du §2 ci-dessous sont ceux de l'audit ; les sept défauts
+> Java du §3 restent vrais et sont cités par les tests de `census`.
+
 ## 1. Ce que j'ai trouvé en arrivant, et une prémisse à corriger
 
 La mission disait : « le catalogue complet, les messages dont l'équivalent Rust manque, et ce
@@ -35,11 +41,12 @@ porter** :
 
 | Mesure | Valeur | Comment elle est tenue |
 | --- | --- | --- |
-| lignes Rust | **3 278** : `effects` 1 062, `bounds` 859, `catalogue` 570, `fragments` 495, `census` 234, `mod` 58 | `wc -l src/network_messages/*.rs` |
-| documentation | 402 lignes : `MANQUANT.md` 217, `RAPPORT.md` 185 | `wc -l src/network_messages/*.md` |
-| tests | **105** : `effects` 38, `bounds` 29, `catalogue` 15, `fragments` 13, `census` 10 | `grep -c '#\[test\]'` |
+| lignes Rust | **3 459** : `effects` 1 062, `bounds` 903, `catalogue` 697, `fragments` 505, `census` 234, `mod` 58 | `wc -l src/network_messages/*.rs` |
+| documentation | 659 lignes : `RAPPORT_AUDIT.md` 247, `MANQUANT.md` 220, `RAPPORT.md` 192 | `wc -l src/network_messages/*.md` |
+| tests | **108** : `effects` 38, `bounds` 30, `catalogue` 17, `fragments` 13, `census` 10 | `grep -c '#\[test\]'` |
 | lignes du catalogue | 134 pour 128 fichiers | `catalogue::tests::the_rows_add_up_to_the_files` |
-| côtés | 36 client, 84 serveur (22 déclarés, 62 hérités), 14 « les deux » | `the_sides_are_thirty_six_eighty_four_and_fourteen` |
+| identifiants | 133 enregistrés sur une ligne, `0` à `138` avec six trous nommés, `-1` pour la base | `the_ids_are_the_ones_network_channel_registers` |
+| côtés | 38 client (36 déclarés, 2 hérités), 84 serveur (22 déclarés, 62 hérités), 12 « les deux » | `the_sides_are_thirty_eight_eighty_four_and_twelve` |
 | verbes | 27, tous utilisés | `every_effect_of_the_vocabulary_is_used_by_a_row` |
 | capacités | 28 : **10 `Present`, 10 `InCrate`, 3 `Partial`, 5 `Absent`** | `every_need_has_a_verdict_…` |
 | compilations | 5 passes de `port-check`, aucune en parallèle (verrou `flock`) | §6 |
