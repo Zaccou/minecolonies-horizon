@@ -386,3 +386,5 @@ mod register_tests {
         assert_eq!(RAIDER_ENTITY_TEMPLATE, "minecraft:zombie");
     }
 }
+
+pub mod commands_general;
