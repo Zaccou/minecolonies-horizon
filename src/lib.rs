@@ -419,3 +419,4 @@ pub mod crafting_api;
 pub mod loot_supply;
 pub mod research_factories;
 pub mod settings_factories;
+pub mod workorders_core;
