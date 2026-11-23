@@ -410,3 +410,4 @@ pub mod compat_mods;
 pub mod buildings_core;
 pub mod building_events_api;
 pub mod moduleviews;
+pub mod util_api;
