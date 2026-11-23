@@ -11,8 +11,8 @@ A **work in progress, ported but never executed**. Measured on 2026-11-23:
 
 | | |
 |---|---|
-| Rust | 366 478 lines, **105 modules** |
-| Tests | **6 624 passing** |
+| Rust | 378 629 lines, **106 modules** |
+| Tests | **6 867 passing** |
 | Content | 86 blocks · 112 items · 154 recipes · 146 loot tables · 372 models · 284 textures |
 | Blueprints | 9 515, as the Java mod ships them |
 
