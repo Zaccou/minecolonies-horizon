@@ -67,6 +67,9 @@ pub mod stash;
 pub mod tick;
 pub mod warehouse;
 
+// Le helper de la boucle `block_entities.tick` est injecte dans la source du jeu et appelle
+// ces quatre items par `ported_minecolonies::tile_entities::…` : on les remonte ici.
+pub use tick::{rule_for, tick, Outcome, DEFAULT_DRAW};
 pub use barrel::Barrel;
 pub use building::{BuildingEntity, Step};
 pub use colony_flag::ColonyFlag;

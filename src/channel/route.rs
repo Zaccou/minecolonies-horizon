@@ -54,7 +54,23 @@ pub const CHANNEL: &str = "minecolonies:net-channel";
 
 /// The exact string a peer must present. Java pins it to the mod's own version
 /// (`NetworkChannel.java:100-101`), so this crate's version is the faithful choice.
-pub const CHANNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
+///
+/// **A literal, not `env!("CARGO_PKG_VERSION")`**: the launcher compiles a native mod with a
+/// bare `rustc` invocation (no cargo), where `CARGO_*` is undefined and the build stops on the
+/// first use. `the_channel_version_follows_the_manifest` keeps this equal to
+/// `horizon-mod.toml`'s `version`, which `include_str!` reads at compile time either way.
+pub const CHANNEL_VERSION: &str = "0.1.0";
+
+#[test]
+fn the_channel_version_follows_the_manifest() {
+    let manifest = include_str!("../../horizon-mod.toml");
+    let version = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("version = \""))
+        .and_then(|rest| rest.split('"').next())
+        .expect("horizon-mod.toml declares a version");
+    assert_eq!(CHANNEL_VERSION, version);
+}
 
 /// The engine's bound on one payload body, in bytes
 /// (`crates/horizon-mod-vocab/src/payload.rs:148-157`: vanilla's
