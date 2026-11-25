@@ -51,13 +51,20 @@ fn the_placed_hut_writes_its_compound_and_the_click_reads_it_back() {
         .merge_at(HUT, Compound::from([(hut::KEY_LEVEL.into(), Tag::Int(3))])));
 
     assert_eq!(world.click(), Flow::Continue);
+    // The click now reads through `wire_click` (`src/wire_click/MANQUANT.md` §1):
+    // it finds the block by trying the port's 86 names (eight before the hut), then
+    // reads the block entity and its compound once, then shows the line. One read,
+    // and the same one a screen would use.
+    let expected = [
+        "acting_player", "player_level", "level_block",
+        "block_key", "block_key", "block_key", "block_key",
+        "block_key", "block_key", "block_key", "block_key",
+        "block_entity", "block_entity_data", "acting_player", "action_bar",
+    ];
     assert_eq!(
         world.host.tags(),
-        [
-            "acting_player", "player_level", "block_key", "level_block", "block_entity",
-            "block_entity_data", "action_bar",
-        ],
-        "the click reads the block, then the compound, then shows the line"
+        expected,
+        "the click reads through `wire_click`, then shows the line"
     );
 
     let shown = match world.host.calls().pop() {

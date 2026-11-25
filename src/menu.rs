@@ -37,28 +37,16 @@ pub fn right_click_block(host: HostSide<'_>, event: &mut RightClickBlockEvent<'_
     let HostSide::Server(host) = host else {
         return Flow::Continue;
     };
-    // A held stack means the item gets the click first, as in vanilla; only an
-    // empty hand is this port's to answer.
-    if event.click.stack.is_some() {
-        return Flow::Continue;
-    }
-    let Some(player) = host.players().acting_player() else {
-        return Flow::Continue;
-    };
-    let Some(level) = player.level(&*host) else {
+    // One read: `wire_click` recognises the block, reads the compound, follows the
+    // hut's link to its colony and decides what the click would do. This line uses
+    // that read instead of making a second one (`src/wire_click/MANQUANT.md` §1).
+    // What it cannot do yet is open the screen: that needs a menu a mod can
+    // register, which the pinned SDK does not offer (S3 of `API_MANQUANT.md`).
+    let clicked = crate::wire_click::open(HostSide::Server(&mut *host), event);
+    let Some(hut_click) = clicked.hut() else {
         return Flow::Continue;
     };
-    let Some(hut_block) = host.block_key(hut::BLOCK_ID) else {
-        return Flow::Continue;
-    };
-    if level.block(&*host, event.click.pos) != Some(hut_block) {
-        return Flow::Continue;
-    }
-    let Some(entity) = host.block_entity(level, event.click.pos) else {
-        return Flow::Continue;
-    };
-    let data = entity.data(&*host).unwrap_or_default();
-    let state = hut::state_of(&data);
+    let state = &hut_click.state;
     let status = Text::translate(
         STATUS_KEY,
         vec![
@@ -66,13 +54,15 @@ pub fn right_click_block(host: HostSide<'_>, event: &mut RightClickBlockEvent<'_
             Text::literal(format!("{}/{}", state.hired, hut::capacity(state.level))),
         ],
     );
-    // The colony's summary replaces no line: it is appended to the status the
-    // hut already answered, so a broken link still reads as a hut with a level.
-    let line = match wiring::colony_of(&*host, level, &state) {
-        Some((colony, _)) => wiring::summary(status, &colony),
+    // The colony's summary replaces no line: it is appended to the status the hut
+    // already answered, so a broken link still reads as a hut with a level.
+    let line = match clicked.opened() {
+        Some(open) => wiring::summary(status, &open.colony),
         None => status,
     };
-    let _ = player.action_bar(&mut *host, line);
+    if let Some(player) = host.players().acting_player() {
+        let _ = player.action_bar(&mut *host, line);
+    }
     Flow::Continue
 }
 
