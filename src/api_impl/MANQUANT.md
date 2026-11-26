@@ -1,5 +1,13 @@
 # Ce qui manque à l'assembleur racine
 
+> **Trois fichiers voisins, écrits le 23/11/2026, répondent à une autre question que celle-ci.**
+> `API_MANQUANT.md` est la liste **dédupliquée** de tout ce que les 145 `MANQUANT.md` du dépôt
+> réclament à Horizon (48 manques distincts, 11 familles réfutées après vérification contre le SDK
+> épinglé). `FUSION.md` donne les doublons et la traduction Java → Horizon. `BROUILLON_ISSUE_API.md`
+> est le brouillon d'issue amont (en anglais, non publié). Ce fichier-ci reste ce qu'il était :
+> les cinq manques **de l'assembleur racine** (`src/api_impl/`).
+
+
 Cinq entrées. Chacune : ce que je voulais faire, l'API ou le type qui n'existe pas, et le
 repli tenu dans le code. Rien de fictif n'a été écrit à la place.
 

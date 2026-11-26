@@ -44,6 +44,13 @@ pub fn right_click_block(host: HostSide<'_>, event: &mut RightClickBlockEvent<'_
     // register, which the pinned SDK does not offer (S3 of `API_MANQUANT.md`).
     let clicked = crate::wire_click::open(HostSide::Server(&mut *host), event);
     let Some(hut_click) = clicked.hut() else {
+        // DIAGNOSTIC TEMPORAIRE : le clic n'a pas donne de hutte, et la raison est
+        // le seul fait qui distingue « hook jamais appele » de « hook appele et
+        // refuse ». A retirer quand la chaine est prouvee.
+        if let Some(player) = host.players().acting_player() {
+            let text: String = format!("port click: {clicked:?}").chars().take(180).collect();
+            let _ = player.action_bar(&mut *host, Text::literal(text));
+        }
         return Flow::Continue;
     };
     let state = &hut_click.state;
