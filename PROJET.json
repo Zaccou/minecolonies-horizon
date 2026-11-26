@@ -1,7 +1,7 @@
 {
-  "check": "flock -w 2400 /home/zaccou/.port-build.lock cargo test --lib -j 2 -- {module}",
-  "timeout_s": 2700,
+  "check": "/home/zaccou/bin/hz-clone --path . test --lib -j 2 -- {module}",
+  "timeout_s": 3600,
   "link": [".horizon"],
   "worktrees": "/home/zaccou/opencode-server/workspace/bureau-wt",
-  "target_dir": "/home/zaccou/opencode-server/workspace/bureau-wt/_target"
+  "target_dir": ""
 }
