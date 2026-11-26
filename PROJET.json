@@ -1,0 +1,7 @@
+{
+  "check": "flock -w 2400 /home/zaccou/.port-build.lock cargo test --lib -j 2 -- {module}",
+  "timeout_s": 2700,
+  "link": [".horizon"],
+  "worktrees": "/home/zaccou/opencode-server/workspace/bureau-wt",
+  "target_dir": "/home/zaccou/opencode-server/workspace/bureau-wt/_target"
+}
