@@ -16,7 +16,7 @@ compilation du port et n'ajoute aucun test.
   dans `INVENTAIRE_MANQUES.md` ; les recettes dans `MANQUANTS.md`. Un id manquant ne demande rien
   au moteur, un hook manquant si.
 - **Ce n'est pas la liste des MANQUANT.md.** Il y en a 158, plus 90 `RAPPORT.md` ; ils totalisent
-  43 344 lignes et 1 897 sections. La liste ramène ce volume à 29 demandes ouvertes.
+  43 344 lignes et 1 897 sections. La liste ramène ce volume à 27 demandes ouvertes.
 
 ## La mesure, si elle doit être refaite
 
