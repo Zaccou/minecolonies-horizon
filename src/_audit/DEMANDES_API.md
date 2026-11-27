@@ -270,6 +270,33 @@ for row in rows:
     print(f"n°{cells[0]:>3}  n={n:>2}  dossiers={len(seen):>2}  {'OK' if n == len(seen) else 'ECART ' + ','.join(seen)}")
 PY
 
+# chaque `module:ligne` tombe sur un titre de section
+python3 - <<'PY'
+import re, os
+bad, total = [], 0
+for l in open('src/_audit/DEMANDES_API.md'):
+    if not l.startswith('| '):
+        continue
+    for cell in l.strip().strip('|').split('|'):
+        last = None
+        for mod, num in re.findall(r'`([a-z_0-9]*):(\d+)`', cell):
+            mod, num = mod or last, int(num)
+            last = mod
+            if not mod:
+                continue
+            total += 1
+            ok = False
+            for f in (f'src/{mod}/MANQUANT.md', f'src/{mod}/RAPPORT.md'):
+                if os.path.exists(f):
+                    ls = open(f, errors='replace').read().splitlines()
+                    if num <= len(ls) and ls[num-1].startswith('#'):
+                        ok = True
+                        break
+            if not ok:
+                bad.append((mod, num))
+print(total, 'citations,', len(bad), 'suspectes', bad)
+PY
+
 # une vérification de surface, sur le SDK épinglé
 python3 - <<'PY'
 import json
@@ -285,10 +312,16 @@ PY
 
 ## 7. Commits
 
-Le diff de la branche contre la base `8faac05` ne touche **que** `src/_audit/**` : deux commits,
-le premier qui porte la liste, le second qui la corrige (recompte des `n` par dossier, retrait des
-familles réfutables, passage 48 → 63 qui somme). Le `AGENTS.md` du worktree, entré par accident
-dans un commit intermédiaire, a été **remis à sa version de base** : il ne fait plus partie du diff.
+Le diff de la branche contre la base `8faac05` ne touche **que** `src/_audit/**` : trois commits,
+le premier qui porte la liste, les suivants qui la corrigent (recompte des `n` par dossier, retrait
+des familles réfutables, passage 48 → 63 qui somme, citations de sections vérifiées). Le
+`AGENTS.md` du worktree, entré par accident dans un commit intermédiaire, a été **remis à sa
+version de base** : il ne fait plus partie du diff.
+
+Ce ticket ne livre pas de code Rust : la porte n'a donc aucun test `audit_api` à lancer et rend
+VERT sur `true` (`.bureau/gate.log`). Le diff se contrôle à la main, et les deux scripts du §6 le
+font : 27 entrées dont le `n` égale le nombre de dossiers, et 138 citations `module:ligne` qui
+tombent toutes sur une section `## `.
 
 ---
 
