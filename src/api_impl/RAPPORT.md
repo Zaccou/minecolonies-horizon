@@ -123,9 +123,9 @@ Aucune n'est un slot ; toutes sont hors de ce module et **chacune a sa ligne**, 
 | `ModInteractionsInitializer` | 56 | porté : `crate::colony_modules::interaction`, `crate::manager_03::interaction` |
 | `ModParticleTypesInitializer` | 54 | porté : `crate::network::particles` |
 | `ModHappinessFactorTypeInitializer` | 53 | porté : `crate::citizens::happiness::factors` |
-| `ModResearchRequirementInitializer` | 49 | non cité tel quel ; `crate::research::cost` cite les noms de `ModResearchRequirements.java:15-18` — **à trancher** par la session qui détient `src/research/` |
+| `ModResearchRequirementInitializer` | 49 | porté : `crate::research::cost` — les quatre entrées de `ModResearchRequirementInitializer.java:23-25,27` (`building`, `alternate-building`, `single-building`, `research`, `ModResearchRequirements.java:15-18`) sont les variantes `Building`, `AlternateBuilding`, `SingleBuilding`, `Research` de `Requirement` (`cost.rs:61-82`), lues par `tree.rs:794-825` et présentes dans la donnée (`tree.rs:1046-1063`) ; le registre `researchrequirementtypes` est la ligne `registries.rs:87` |
 | `TileEntityInitializer` | 48 | porté : `crate::tile_entities` |
-| `ModResearchCostInitializer` | 44 | non cité tel quel ; `crate::research::cost` cite `ModResearchCosts.java:15-17` — **à trancher** |
+| `ModResearchCostInitializer` | 44 | porté : `crate::research::cost` — les trois entrées de `ModResearchCostInitializer.java:23-25` (`item_simple`, `item_list`, `item_tag`, `ModResearchCosts.java:15-17`) sont les variantes `Item`, `Tag`, `Any` de `Cost` (`cost.rs:44-56`), lues par `tree.rs:735-767` et testées (`cost.rs:386`, `:421`, `:450`) ; le registre `researchcosttypes` est la ligne `registries.rs:89` |
 | `ModContainerInitializers` | 42 | **non porté et sans objet direct** : enregistre des `MenuType` Forge ; `crate::menu` porte la conséquence (le clic ouvre le menu par l'événement de niveau), pas l'enregistrement |
 | `ModResearchEffectInitializer` | 41 | contenu porté depuis le datagen (`crate::research::effect`, 106 catégories) ; le fichier lui-même n'est pas cité |
 | `ModColonyEventTypeInitializer` | 39 | porté : `crate::manager_05::events` |
@@ -189,8 +189,8 @@ choses que le brief exige par ailleurs. Je n'ai pas fait ce choix sans le dire.
   `ssh deb /home/zaccou/bin/module-check api_impl` (verrou partagé). La première passe a rendu
   un seul défaut, `mod_api::IdentifierError` inexistant (corrigé : M-5), et ce qu'elle a rendu
   est reporté ici, pas deviné.
-- Les trois initialiseurs marqués **à trancher** (§5) : je n'ai pas trouvé de citation d'eux
-  dans `src/`, et je préfère l'écrire que de deviner le module qui les porte.
+- `ModRecipeTypesInitializer`, encore marqué **à trancher** (§5) : hors de
+  `src/research/`, je n'ai pas trouvé de citation de lui dans `src/`.
 - `IForgeRegistry` et l'enregistrement à l'exécution : M-4. Un mod tiers ne peut pas ajouter
   d'entrée à un registre du port, et ce n'est pas contournable en l'état du SDK.
 - `IdentifierError` n'est pas exporté par le SDK (M-5) : le refus `bad_registry_name` porte le
