@@ -230,8 +230,8 @@ block entity de colonie).
    viennent du clone du jeu (`horizon-se/crates/horizon-mod-package/`), pas de l'API. Une PR amont
    doit les re-mesurer.
 2. **L'horloge murale** : quatre modules la demandent, un la refuse explicitement (`game_events:111`
-   : « aucune n'est souhaitable », une date de machine casse un tick rejoué). Le ticket tranche :
-   soit la primitive, soit un réglage serveur `holiday_mode`. Je ne tranche pas à la place du port.
+   : « aucune n'est souhaitable », une date de machine casse un tick rejoué). La décision revient à
+   Simon, comme le module l'écrit : soit la primitive, soit un réglage serveur `holiday_mode`.
 3. **Le registre vivant (R1 de l'agrégat, 10 modules)** : il est maintenant **classé** — réfuté en
    D24, preuve à l'appui (`registry_entry`/`registry_entries` sont `wasm: true`). La passe
    précédente l'avait laissé hors classement ; c'était le trou le plus gros, il est fermé.
