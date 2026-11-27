@@ -54,9 +54,9 @@ cette liste et refuse un écart.
 | --- | ---: |
 | fichiers lus (MANQUANT + RAPPORT) | **248** |
 | sections parcourues | **1 897** |
-| familles distinctes examinées (voir le passage ci-dessous) | **63** |
+| familles distinctes examinées (voir le passage ci-dessous) | **64** |
 | **demandes encore ouvertes** | **28** (27 entrées) |
-| **demandes retirées** — l'API existe déjà | **24** (25 lignes) |
+| **demandes retirées** — l'API existe déjà | **25** (26 lignes) |
 | demandes **reclassées** — ce n'est pas une demande à Horizon | **11** (11 lignes) |
 
 La même demande revient en moyenne **3 fois** (une par module qui l'écrit). La liste qui sert à
@@ -73,16 +73,16 @@ vérifiable à la main, et le §6 le recalcule.
 | Surface | familles | restent ouvertes (§2) | retirées (§3) | reclassées (§4) |
 | --- | ---: | --- | --- | --- |
 | Hooks | 11 | H1, H3, H5, H6, H8 (5) | H4, H9, H10 (3) | H2, H7, H11 (3) |
-| Opérations d'hôte | 14 | O1, O2, O3, O4, O6, O7, O8, O9, O11, O14 (10) | O12 (1) | O5, O10, O13 (3) |
+| Opérations d'hôte | 14 | O1, O2, O4, O6, O7, O8, O9, O11, O14 (9) | O3, O12 (2) | O5, O10, O13 (3) |
 | Types de wire | 5 | W1, W2 (2) | W3, W5 (2) | W4 (1) |
 | Écrans et modèles client | 5 | S1, S3, S4, S5 (4) | — | S2 (1) |
 | Contenu et données | 5 | C1, C2, C5, C6 (4) | C3 (1) | — |
 | Attachements et sauvegarde | 2 | — | — | A1, A2 (2) |
 | Pathfinding | 4 | P1, P3 (2) | P2, P4 (2) | — |
 | Registres et dispatch | 2 | — | R1 (1) | R2 (1) |
-| **total** | **48** | **27** | **10** | **11** |
+| **total** | **48** | **26** | **11** | **11** |
 
-27 + 10 + 11 = **48** ✓
+26 + 11 + 11 = **48** ✓
 
 ### 1.2 Ce que l'agrégat n'avait pas, et le total qui somme
 
@@ -90,17 +90,17 @@ vérifiable à la main, et le §6 le recalcule.
 | --- | ---: |
 | familles ouvertes de l'agrégat du 23/11 | 48 |
 | familles déjà réfutées par cet agrégat, **confirmées** ici (§3, D1-D11) | 11 |
-| demandes trouvées **hors** agrégat : `leftOwner` (ouverte, n° 26), `spawnMob`, arrêt du son, `DimensionKey::OVERWORLD` (retirées) | 4 |
-| **total examiné** | **63** |
+| demandes trouvées **hors** agrégat : `leftOwner` (ouverte, n° 26), `level_heightmap` (ouverte, n° 28), `spawnMob`, arrêt du son, `DimensionKey::OVERWORLD` (retirées) | 5 |
+| **total examiné** | **64** |
 
 | sortie | familles | lignes du document |
 | --- | ---: | --- |
-| ouvertes | 28 (27 familles + `leftOwner`) → **27 entrées** (W2 et O8 se confondent en n° 3) | §2 |
-| retirées | 24 (10 de cette passe + 11 déjà réfutées + 3 hors agrégat) | §3, 25 lignes : D18 (partie de O9) et D21 (partie de C2) réfutent une *partie* d'une famille comptée ouverte |
+| ouvertes | 28 (26 familles + `leftOwner` + `level_heightmap`) → **27 entrées** (W2 et O8 se confondent en n° 3) | §2 |
+| retirées | 25 (11 de cette passe + 11 déjà réfutées + 3 hors agrégat) | §3, 26 lignes : D18 (partie de O9) et D21 (partie de C2) réfutent une *partie* d'une famille comptée ouverte |
 | reclassées | 11 | §4, 11 lignes : R-7 en couvre deux, et R-3 est la *partie* non demandable de O8 |
-| **total** | **63** | |
+| **total** | **64** | |
 
-28 + 24 + 11 = **63** ✓ · et 48 = 27 + 10 + 11 ✓
+28 + 25 + 11 = **64** ✓ · et 48 = 26 + 11 + 11 ✓
 
 Les lignes « partie » sont dites séparément parce qu'elles ne comptent pas comme familles :
 O8 (destinataires), O9 (statistiques, disque) et C2 (butin, exp) ont une part vivante — l'envoi
@@ -114,13 +114,13 @@ n'est pas une demande à Horizon.
 `n` = nombre de dossiers modules (voir §0). La liste des modules est donnée en clair : c'est elle
 qui fait le compte. Les signatures sont des **propositions** au format du SDK (traits `*Host`,
 handles `*Ref`). Les numéros d'entrée sont **stables** depuis la première édition : une entrée
-reclassée garde son numéro, et le classement suit `n`.
+reclassée ou retirée garde son numéro, et le classement suit `n`.
 
 ### Palier 1 — ≥ 7 modules
 
 | # | Besoin, nom exact et signature proposée | Verdict | Modules | n |
 | --- | --- | --- | --- | ---: |
-| 2 | **Liste défilante.** `Widgets` ne connaît que `add_button` et `add_text_field` (`client/widgets.rs:316`, `:322`) : ni lignes, ni sélection, ni pouce, ni focus. Signature : `fn add_list(&mut self, spec: ListSpec) -> WidgetId` avec `ListSpec { bounds: Rect, rows: Vec<ListRow>, selected: Option<usize>, scroll: f32 }`. | absent | `ui:9`, `client_gui:25`, `ui_window_05:9`, `ui_window_09:12`, `ui_window_11:55`, `ui_window_12:101`, `ui_window_13:9`, `ui_window_14:10`, `ui_window_15:131`, `widgets:46`, `workorders_view:6` | 11 |
+| 2 | **Liste défilante.** `Widgets` ne connaît que `add_button` et `add_text_field` (`client/widgets.rs:316`, `:322`) : ni lignes, ni sélection, ni pouce, ni focus. Signature : `fn add_list(&mut self, spec: ListSpec) -> WidgetId` avec `ListSpec { bounds: Rect, rows: Vec<ListRow>, selected: Option<usize>, scroll: f32 }`. | absent | `ui:9`, `client_gui:25`, `ui_window_05:9`, `ui_window_09:12`, `ui_window_11:55`, `ui_window_12:101`, `ui_window_13:9`, `ui_window_14:10`, `ui_window_15:115`, `widgets:46`, `workorders_view:6` | 11 |
 
 ### Palier 2 — 3 à 6 modules
 
@@ -133,7 +133,6 @@ reclassée garde son numéro, et le classement suit `n`.
 | 11 | **Un job de chemin calculé par le moteur.** `mob_move_to`/`mob_move_to_path` **existent** (`host/mobs.rs:312`, `:338`) : le citoyen reçoit un ordre. Ce qui manque est de *calculer* : `fn find_path(&mut self, from: [i32; 3], to: [i32; 3]) -> Option<Path>`, `Path { nodes: Vec<PathNode>, cost: f32 }`, plus `recalc` et l'état de blocage. Le coût par appel manque aussi ; les prix **par type de nœud**, eux, existent (voir D22). | absent | `entity_pathfinding:13`, `:59`, `:179`, `path_results:22`, `pathfinding_api:45`, `manager_04:33`, `pathfinding_proxy:168` | 5 |
 | 4 | **Identité d'une pile : composants, nutrition et palier d'outil.** Les composants et les dégâts **existent** (`ItemStack { damage, components }`, `item/item_stack.rs:62-67` ; `item_resource_*`, `host/items.rs:172-233`) ; il manque : `fn item_nutrition(&self, item: ItemKey) -> Option<FoodProperties>` et `fn item_tier(&self, item: ItemKey) -> Option<u32>` (l'ordre total des paliers). | partiel | `building_utils:46`, `:63`, `ai_build:108`, `visitors:82`, `util:58` | 4 |
 | 13 | **Horloge murale.** `Host` ne donne que le temps **du jeu** (`host/levels.rs:425` `game_time`, `:432` `day_time`, `:439` `clock_time`, tous en ticks) ; le seul milliseconde est `ClientInputHost::millis` (`host/client_input.rs:80`), côté client et depuis le démarrage du jeu. Signature : `fn wall_clock_millis(&self) -> i64` (serveur **et** client). **Un cinquième module la refuse** (`game_events:111` : elle casserait la reproductibilité d'un tick rejoué), c'est pourquoi il ne figure pas dans la liste : 4 modules, pas 5. | absent | `wire_tick:111`, `combat_threat:46`, `registries:75`, `commands_general:152` | 4 |
-| 14 | **L'état d'un bloc arbitraire après une pose.** `hook:state_for_placement` existe (`hooks/state_for_placement.rs:35`) mais **ne répond que pour les blocs du mod** (« Answer only for your blocks ») et n'a pas de pendant `updateShape` : la re-dérivation au changement d'un voisin n'est offerte à personne. Signature : `fn state_for_neighbours(&self, block: BlockKey, at: [i32; 3], neighbours: [Option<BlockState>; 6]) -> Option<BlockState>`. | partiel | `placement:8`, `plantation_specific:7`, `ai_build:191`, `blueprint_iterators:124` | 4 |
 | 7 | **Aspect d'une entité : écrire sa pose, la convertir, sa hauteur de marche.** `entity_pose` **lit** (`host/entities.rs:550`) ; rien n'écrit. Signatures : `fn set_pose(self, host, pose: Pose) -> bool`, `fn convert_to(self, host, kind: &str, keep_equipment: bool) -> Option<EntityRef>`, `fn set_max_up_step(self, host, step: f32) -> bool`. | absent | `cavalry:38`, `:65`, `entity_ai:45`, `navigation:23`, `:70` | 3 |
 | 15 | **Tourner / mirroir un état avant de le poser.** `BlockState::with(...)` change une propriété, pas d'appliquer la règle de rotation d'un état. Signature : `fn transform_state(&self, state: BlockState, rotation: Rotation, mirror: Mirror) -> Option<BlockState>`. | absent | `blueprint:106`, `structures:170`, `workorders_view:34` | 3 |
 | 16 | **Deux templates d'entité de plus** : `minecraft:skeleton`, `minecraft:drowned`. Format de contenu, **mesuré sur l'arbre du jeu** : `ENTITY_TEMPLATES` en a 7 (`horizon-mod-package/src/content.rs:728-736`) et le refus est à `:1357`. Signature : `const ENTITY_TEMPLATES: [&str; 9]` (+ les deux dans `LIVING_TEMPLATES`, `:745`), le champ restant `EntityType { template: String }` (`content/entity_type.rs:16`). | absent | `entity_mobs:158`, `camps:55`, `entity_mobs_api:11` | 3 |
@@ -148,8 +147,8 @@ reclassée garde son numéro, et le classement suit `n`.
 | 12 | **Tags d'un type de dégât.** `block_in_tag`, `entity_type_in_tag`, `fluid_in_tag` et `Tags::is_in_tag(ItemKey, TagKey)` existent ; aucun équivalent pour un type de dégât. Signature : `fn damage_type_in_tag(&self, damage_type: &str, tag: &str) -> Option<bool>` (à côté de `world/tags.rs:21`). | absent | `cavalry:138`, `misc_behaviour:11` | 2 |
 | 18 | **Boîte et catégorie d'un type de mob déclaré.** La voie générale porte `width`/`height` mais sa catégorie n'a qu'un variant, `Misc` (`parts/entity_types.rs:38-45`, refus « after the registry froze » `:148`) ; la voie contenu n'a **ni** boîte **ni** catégorie (`content/entity_type.rs:10-41`, `deny_unknown_fields`). Signature : `enum GeneralEntityCategory { Monster, Creature, Ambient, WaterCreature, Misc }` et `EntityType { width: f32, height: f32, category: GeneralEntityCategory }`. Le butin et l'exp des mêmes sections sont servis (D21). | absent | `entity_mobs_api:11`, `:40`, `camps:55` | 2 |
 | 19 | **Franchissement de chunk par une entité** (`onEnteringChunkEntity`). `chunk_load`/`chunk_unload` sont par chunk, et `entity_entering_section` parle de section 16³. Signature : `Hooks::entity_changed_chunk(&mut self, event: &mut EntityChangedChunkEvent)` avec `entity`, `from: [i32; 2]`, `to: [i32; 2]`. | absent | `game_events:97`, `entity_mobs:483` | 2 |
+| 14 | **L'état d'un bloc arbitraire d'après ses six voisins.** Le hook `update_shape` **existe** (`hooks/command.rs:27`, `HookId::UpdateShape` `generated/mod_api_generated.rs:798`) et reçoit direction, position et état du voisin ; `hook:state_for_placement` existe aussi (`hooks/state_for_placement.rs:35`). Mais les deux ne répondent **que pour les blocs du mod** (part par bloc, « Answer only for your blocks ») : ce qui manque n'est pas le hook, c'est de **re-dériver** l'état d'un bloc **arbitraire** (celui d'un blueprint, d'un autre mod) à partir de ses 6 voisins. Signature : `fn state_for_neighbours(&self, block: BlockKey, at: [i32; 3], neighbours: [Option<BlockState>; 6]) -> Option<BlockState>`. | partiel | `placement:8`, `plantation_specific:7` | 2 |
 | 3 | **Envoi ciblé par suivi.** `ServerHost` ne sait envoyer qu'à **un joueur nommé** ; un client qui suit une entité, un chunk ou une dimension n'est pas joignable. Signature : `fn send_payload_to_tracking_entity(&mut self, entity: EntityRef, payload: &PayloadBytes) -> Result<u32, PayloadSendError>` et les trois frères `…_to_tracking_chunk(chunk: [i32; 2], …)`, `…_to_dimension(dimension: &str, …)`, `…_to_all(…)`. | absent | `channel:57` | 1 |
-| 20 | **Mettre en file un tick de bloc ou de fluide** (`scheduleTick`). `block_tick` **exécute** (`host/levels.rs:1051`) ; rien ne programme. Signature : `fn schedule_block_tick(&mut self, pos: [i32; 3], block: BlockKey, delay: i32, priority: TickPriority) -> bool`. | absent | `placement:70` | 1 |
 | 21 | **`edit_blocks` avec drapeaux et résultat par position.** La signature actuelle est `fn edit_blocks(&mut self, dimension: &str, edit: &BlockEdit) -> Result<u64, String>` (`host/world_edit.rs:17`) : ni `BlockUpdateFlags`, ni liste des positions refusées. Signature : `fn edit_blocks_with(&mut self, dimension: &str, edits: &[BlockEdit], flags: BlockUpdateFlags) -> EditReport`, `EditReport { written: u64, refused: Vec<([i32; 3], EditRefusal)> }`. | partiel | `colony_world:30`, `:57` | 1 |
 | 22 | **Une propriété d'état entière** (`IntegerProperty`). `StateProperty` n'a que `Boolean` et `Enum` (arbre du jeu, `content.rs:358-371`). Signature : `StateProperty::Integer { name: String, min: i32, max: i32 }`. | absent | `blocks:58` | 1 |
 | 23 | **Un contexte de hook qui donne le monde et l'entité** : `farmland_trample` est déclaré `context = "loop"` et ne reçoit ni l'un ni l'autre (`hooks/farmland_trample.rs:7-19`) — alors que le pont natif, lui, reçoit déjà `native_trample(dimension, entity, kind, pos, fall_distance, cancel)` (même fichier, `UpstreamNotes`). Signature : `context = "entity"` avec `FarmlandTrampleEvent { level: LevelRef, entity: EntityRef, pos: [i32; 3], fall_distance: f64, cancel: bool }`. | absent (sur la route mod ; la route native l'a) | `game_events:35`, `:52` | 1 |
@@ -157,14 +156,15 @@ reclassée garde son numéro, et le classement suit `n`.
 | 25 | **Le codec `Compound → PayloadBytes`.** `PayloadBytes(Vec<u8>)` est nu (`payload.rs:18`) et `horizon_core::nbt` **sait** écrire et relire les octets (`write_named`, `nbt.rs:1070` ; `read_named`, `:787`), mais la surface du mod ne ré-exporte que `Compound`, `Tag`, `NbtError` et `NETWORK_NBT_QUOTA` (`exports/horizon_core.rs`). Signature : `pub use horizon_core::nbt::{read_named, write_named};` ou, côté hôte, `fn payload_from_nbt(&self, compound: &Compound) -> Result<PayloadBytes, NbtError>` / `fn nbt_from_payload(&self, bytes: &PayloadBytes) -> Result<Compound, NbtError>`. | partiel (un ré-export) | `channel:16` | 1 |
 | 26 | **`leftOwner` d'une flèche** : `projectile_set_owner` dit « Does not touch `leftOwner` » (`host/projectiles.rs:96-105`), et rien ne lit ni n'écrit le drapeau, donc le moteur peut livrer le lanceur comme cible (`entity_other:85`). Signatures : `fn projectile_left_owner(&self, projectile: ProjectileRef) -> Option<bool>` et `fn projectile_set_left_owner(&mut self, projectile: ProjectileRef, value: bool) -> bool`. | absent | `entity_other:85` | 1 |
 | 27 | **Lire le monde en vrac pour un A\*** (instantané de chunks, cache de blocs). Chaque lecture est un aller-retour : `level_block_state` par position (`host/levels.rs:330`), `ChunkRef` ne porte que `pos`/`level` (`world/types.rs:450-465`), et `structure_template` lit un **template nommé**, pas une région du monde (`host/world_edit.rs:97`). Signature : `fn level_block_states(&self, level: LevelRef, min: [i32; 3], max: [i32; 3]) -> Option<Vec<BlockState>>`. | absent | `entity_pathfinding:121` | 1 |
+| 28 | **La heightmap d'une colonne, variantes `_WG` incluses.** `surface_heights` rend bien une hauteur par colonne (`host/world_edit.rs:51`), mais son `Heightmap` n'a que `WorldSurface`, `MotionBlocking`, `MotionBlockingNoLeaves` et `OceanFloor` (`game.rs:8-13`) : pas de `WORLD_SURFACE_WG`, la surface d'avant les features, que lit `EmptyColonyStructure.isFeatureChunk` (`src/worldgen/MANQUANT.md:38-57`, le module). `level_block_floor_height` (`host/levels.rs:76-134`) est une hauteur de collision, pas une heightmap. Signature : `fn level_heightmap(&self, level: LevelRef, pos: [i32; 2], kind: Heightmap) -> Option<i32>`, avec une variante `Heightmap::WorldSurfaceWg` ajoutée à `game.rs:8-13` (ou la même variante acceptée par `surface_heights`). | absent | `worldgen:38` | 1 |
 
 ---
 
 ## 3. Les demandes retirées — l'API existe déjà sous un autre nom
 
-**25 lignes, 24 familles.** Aucune ne doit entrer dans une issue amont : elle demanderait une
+**26 lignes, 25 familles.** Aucune ne doit entrer dans une issue amont : elle demanderait une
 seconde fois ce que le build épinglé donne déjà. D1-D11 sont les réfutations de l'agrégat du 23/11,
-**confirmées** une par une ; D12-D25 sont celles de cette passe — et deux d'entre elles ne sont pas
+**confirmées** une par une ; D12-D26 sont celles de cette passe — et deux d'entre elles ne sont pas
 des familles entières : D18 réfute une partie de O9 (les statistiques), D21 réfute C3 **et** la part
 « expérience » de C2. Le compte de modules de D1-D11 est celui de l'agrégat (même convention) ; il
 ne sert à aucun classement ici.
@@ -196,6 +196,7 @@ ne sert à aucun classement ici.
 | **D23** | **les témoins de débogage d'un chemin** (P4) | `register_debug_renderers` (`hooks/register_debug_renderers.rs:39`) + `debug_renderer_draw` (`hooks/debug_renderer_draw.rs:15`) : un renderer de mod actif est appelé pour chaque vue d'un monde. Le chemin à dessiner vient de P1 (n° 11), pas d'une API de dessin. | 4 : path_results, navigation, commands_citizen, manager_09 |
 | **D24** | **un registre vivant : chercher par id, lister, distinguer un id inconnu** (R1) | `KeysHost::registry_entry(registry, id) -> Option<RegistryEntry>` (`host/keys.rs:33`), `registry_entries(registry) -> Option<Vec<Identifier>>` (`:38`), `registry_entry_in_tag` (`:43`), `registry_protocol_id` (`:88`), plus les `Registrar` d'items, blocs, entités et attributs et `declare_datapack_registry` (`parts/datapack_registries.rs:57`) avec `level_datapack_entries`/`_read`/`_handle` (`host/levels.rs:117`, `:125`, `:137`). Les quatre sont `wasm: true` dans `surface.json`. Ce qui reste — « figer » — est le refus de déclarer après la phase d'enregistrement (`parts/entity_types.rs:148`). | 10 : api_impl, data_listeners, quests, research_api, ui_window_15, colony, colony_modules, buildings_api, interaction_registry, research_unlocks |
 | **D25** | **l'encodage d'un id de registre sur le fil** (W3) | `RegistryEntry { registry: Identifier, id: Identifier }` est un type **`Wire`** (`content/registry_entry.rs:4-20`), construit par `handle:RegistryEntry::new` ; le test `named_entries_roundtrip_without_live_registries` (`:28`) encode deux noms sans registre vivant. C'est exactement « un id nommé, jamais un indice ». Et si un paquet doit rester compatible avec un indice, `registry_protocol_id` le donne **avec son avertissement** : l'indice ne vaut que pour une connexion et un reload (`host/keys.rs:78-86`) — donc jamais pour un id gardé. | 3 : manager_02, network, items_scrolls |
+| **D26** | **mettre en file un tick de bloc ou de fluide** (`scheduleTick`, n° 20) | Le trait `LevelTicksHost` **déclare** `schedule_block_tick(pos, block, delay) -> bool` (`horizon-mod-vocab/src/world/types.rs:1450`) et son frère `schedule_fluid_tick(pos, fluid, delay) -> bool` (`:1454`) ; l'import wire existe (`horizon-mod-api/generated/wire_guest_generated.rs:111`, `:112`) et est cité par `hooks/notes.rs:17`. `block_tick` (`host/levels.rs:1051`) reste l'exécution immédiate, mais programmer se fait par ce trait. | 1 : placement |
 
 ---
 
@@ -246,7 +247,8 @@ block entity de colonie).
 5. Les 90 `RAPPORT.md` n'ajoutent **aucune famille nouvelle** : ils corroborent les 48
    (`combat_threat` sur les destinataires, `workorders_view` et `graves` sur la liste et le tampon,
    `entity_other` sur `leftOwner`, `network` sur le codec compound↔texte, `misc_behaviour` et
-   `compat_journeymap` sur le rendu monde). Le seul ajout net est le n° 26 (`leftOwner`).
+   `compat_journeymap` sur le rendu monde). Les seuls ajouts nets sont le n° 26 (`leftOwner`) et le
+   n° 28 (`level_heightmap`, absent de l'agrégat — voir §8.13).
 
 ---
 
@@ -275,83 +277,88 @@ for row in rows:
     print(f"n°{cells[0]:>3}  n={n:>2}  dossiers={len(seen):>2}  {'OK' if n == len(seen) else 'ECART ' + ','.join(seen)}")
 PY
 
-# chaque `module:ligne` tombe sur une section qui porte le besoin
-python3 - <<'PY'
-import re, os
+# contrôle PAR IDENTIFIANT : le nom demandé existe-t-il dans le SDK épinglé ?
+# une ligne par entrée de §2 ; TROUVE = le nom y est déjà, l'entrée est à reclasser.
+# (Un mot du corps ne prouve rien : « tick », « bloc » ou « liste » se trouvent partout ;
+#  c'est ce contrôle-là qui aurait vu que `schedule_block_tick` existe.)
+sdk=.horizon/sdk/api/crates
+while IFS='|' read -r num pat; do
+  [ -z "$num" ] && continue
+  hit=$(grep -rnE "$pat" "$sdk" 2>/dev/null | head -1)
+  if [ -n "$hit" ]; then
+    echo "entree $num : TROUVE ${hit#$sdk/} -> reclasser"
+  else
+    echo "entree $num : absent confirme"
+  fi
+done <<'EOF'
+1|lang_key_exists
+2|add_list([^a-z_]|$)
+3|send_payload_to_tracking_entity
+4|item_nutrition|item_tier
+5|attach_capabilities
+6|place_structure
+7|set_max_up_step
+8|SubscriptionId
+9|mod_screen_open_with
+10|fn model_part\(&self, name
+11|find_path
+12|damage_type_in_tag
+13|wall_clock_millis
+14|state_for_neighbours
+15|transform_state
+16|ENTITY_TEMPLATES
+17|declare_enchantment
+18|GeneralEntityCategory::Monster
+19|entity_changed_chunk
+21|edit_blocks_with
+22|IntegerProperty
+23|fn farmland_trample\(&mut self, event
+24|colony_tick
+25|payload_from_nbt
+26|projectile_left_owner
+27|level_block_states
+28|level_heightmap
+EOF
+```
 
-# mots qui doivent apparaître dans le corps de la section citée, par entrée de §2
-need = {
- 1: r"langue|tradu|nom|ItemName|clé",
- 2: r"liste|défil|ligne|sélection|widget|rows",
- 3: r"suivi|tracking|destinataire|sendTo|chunk|dimension",
- 4: r"nutrition|palier|FoodProperties|TierSorting|identit|composant|Damage|dégât",
- 5: r"attache|capacit|AttachCapabilities|capability",
- 6: r"place_structure|place_template|poser|structure|document",
- 7: r"pose|convert|up_step|aspect|hauteur|marche",
- 8: r"bus|événement|evenement|event|subscribe|priorit|veto",
- 9: r"écran|ecran|screen|mod_screen|identifiant",
- 10: r"modèle|modele|model|layer|couche|render|part",
- 11: r"chemin|path|find_path",
- 12: r"tag|dégât|damage",
- 13: r"horloge|wall_clock|millis|temps",
- 14: r"state_for|état|etat|bloc|placement|voisin",
- 15: r"rotation|mirroir|transform_state|tourner",
- 16: r"template|skeleton|drowned|entit",
- 17: r"enchant",
- 18: r"boîte|boite|catégor|width|height|category|mob",
- 19: r"chunk|franchis|section|entering",
- 20: r"tick|schedule",
- 21: r"edit_blocks|drapeau|flag|résultat|resultat",
- 22: r"propriété|propriete|IntegerProperty|StateProperty",
- 23: r"farmland|trample|contexte|hook",
- 24: r"tick|colonie|server_tick",
- 25: r"codec|PayloadBytes|nbt|read_named|write_named",
- 26: r"leftOwner|flèche|fleche|projectile|owner",
- 27: r"monde|vrac|chunk|block_states",
-}
+Sortie, **27 lignes, une par entrée de §2** :
 
-def lignes(mod):
-    for f in (f'src/{mod}/MANQUANT.md', f'src/{mod}/RAPPORT.md'):
-        if os.path.exists(f):
-            return open(f, errors='replace').read().splitlines()
+```
+entree 1 : absent confirme
+entree 2 : absent confirme
+entree 3 : absent confirme
+entree 4 : absent confirme
+entree 5 : absent confirme
+entree 6 : absent confirme
+entree 7 : absent confirme
+entree 8 : absent confirme
+entree 9 : absent confirme
+entree 10 : absent confirme
+entree 11 : absent confirme
+entree 12 : absent confirme
+entree 13 : absent confirme
+entree 14 : absent confirme
+entree 15 : absent confirme
+entree 16 : absent confirme
+entree 17 : absent confirme
+entree 18 : absent confirme
+entree 19 : absent confirme
+entree 21 : absent confirme
+entree 22 : absent confirme
+entree 23 : absent confirme
+entree 24 : absent confirme
+entree 25 : absent confirme
+entree 26 : absent confirme
+entree 27 : absent confirme
+entree 28 : absent confirme
+```
 
-def section(ls, num):
-    if not ls or num > len(ls) or not ls[num-1].startswith('#'):
-        return None
-    out = [ls[num-1]]
-    for l in ls[num:]:
-        if l.startswith('## '):
-            break
-        out.append(l)
-    return '\n'.join(out)
+L'entrée 16 est la seule dont la preuve ne peut pas venir de la release SDK (§5.1) : `ENTITY_TEMPLATES`
+vit dans `horizon-mod-package`, hors de `.horizon/sdk/api/crates/`. **Contre-épreuve** : la même
+commande sur l'ancienne entrée 20 rend `horizon-mod-vocab/src/world/types.rs:1450`
+(`fn schedule_block_tick`) — un `TROUVE` qui la sort de §2 ; c'est le déplacement fait en §3 (D26).
 
-bad, total, hors, stotal = [], 0, [], 0
-for l in open('src/_audit/DEMANDES_API.md'):
-    if not l.startswith('| '):
-        continue
-    cells = [c.strip() for c in l.strip().strip('|').split('|')]
-    if not cells:
-        continue
-    ouvert = cells[0].isdigit() and int(cells[0]) in need
-    idx = int(cells[0]) if cells[0].isdigit() else None
-    last = None
-    for mod, num in re.findall(r'`([a-z_0-9]*):(\d+)`', cells[-2]):
-        mod, num = mod or last, int(num)
-        last = mod
-        if not mod:
-            continue
-        total += 1
-        body = section(lignes(mod), num)
-        if body is None:
-            bad.append((mod, num))
-        if ouvert:
-            stotal += 1
-            if body is None or not re.search(need[idx], body, re.I):
-                hors.append((idx, mod, num))
-print(total, 'citations,', len(bad), 'hors titre ;', stotal, 'de §2,', len(hors), 'hors besoin', hors)
-PY
-
-# une vérification de surface, sur le SDK épinglé
+```sh
 python3 - <<'PY'
 import json
 s = json.load(open('.horizon/sdk/surface.json'))
@@ -366,26 +373,26 @@ PY
 
 ## 7. Commits
 
-Le diff de la branche contre la base `8faac05` ne touche **que** `src/_audit/**` : **sept commits**
-— les six de la passe précédente (`44492d1`, `e4e0932`, `9282ad2`, `4244510`, `b56dbec`, `eacccd4`),
-plus le présent correctif. Le premier porte la liste, les suivants la corrigent (recompte des `n`
-par dossier, retrait des familles réfutables, passage 48 → 63 qui somme, citations vérifiées, puis
-cette relecture). Le `AGENTS.md` du worktree, entré par accident dans un commit intermédiaire, a été
-**remis à sa version de base** : il ne fait plus partie du diff.
+Le diff de la branche contre la base `8faac05` ne touche **que** `src/_audit/**` : **huit commits**
+— les sept de la passe précédente (`44492d1`, `e4e0932`, `9282ad2`, `4244510`, `b56dbec`, `eacccd4`,
+`b0ef4d8`), plus le présent correctif. Le premier porte la liste, les suivants la corrigent (recompte
+des `n` par dossier, retrait des familles réfutables, passage 48 → 64 qui somme, citations vérifiées,
+puis cette relecture). Le `AGENTS.md` du worktree, entré par accident dans un commit intermédiaire, a
+été **remis à sa version de base** : il ne fait plus partie du diff.
 
 Ce ticket ne livre pas de code Rust : la porte n'a donc aucun test `audit_api` à lancer et rend
 VERT sur `true` (`.bureau/gate.log`). Le diff se contrôle à la main, et les deux scripts du §6 le
-font : 27 entrées dont le `n` égale le nombre de dossiers, et **96 citations `module:ligne`** qui
-tombent sur une section dont le corps nomme bien la demande (le script refuse une citation qui ne
-tombe que sur un titre sans rapport).
+font : 27 entrées dont le `n` égale le nombre de dossiers, et le contrôle **par identifiant** (27
+lignes, aucune entrée de §2 dont le nom demandé existe déjà dans le SDK).
 
 ---
 
 ## 8. Corrections de cette passe
 
-La relecture a porté sur dix points ; voici ce que chacun a changé. Les corrections de la passe
-précédente (D22 sur les prix du chemin, D24 sur le registre vivant, n° 14 borné à son résidu,
-signatures des n° 16/18/21/23/24/25/26) restent acquises.
+La relecture du tour précédent a porté sur dix points (1-10) ; celle de ce tour sur cinq (11-15).
+Voici ce que chacun a changé. Les corrections des passes antérieures (D22 sur les prix du chemin,
+D24 sur le registre vivant, signatures des n° 16/18/21/23/24/25/26) restent acquises ; pour le n° 14,
+c'est le point 12 qui fait foi.
 
 1. **Entrée 5, « on attache une capacité » : 5 citations sur 7 étaient hors sujet.** `manager:90`
    (sauvegarde), `util:58` (palier d'outil), `network_messages:47` (Spawn), `entity_mobs:483`
@@ -419,10 +426,12 @@ signatures des n° 16/18/21/23/24/25/26) restent acquises.
    à **5**. Pour `ui_window_17`, `:130` est « Ce qui n'est pas un manque » ; `:118` nomme une
    composition de texte que `Text::translate` et `ConfigClientHost::translate` servent déjà côté
    client, donc le module n'entre pas dans la demande serveur.
-6. **Le contrôle des citations ne validait qu'un titre.** Le script du §6 lit maintenant le **corps**
-   de la section citée et le compare aux mots du besoin de l'entrée (`need`), entrée par entrée :
+6. **Le contrôle des citations ne validait qu'un titre.** Le script du §6 lisait alors le **corps**
+   de la section citée et le comparait aux mots du besoin de l'entrée (`need`), entrée par entrée :
    96 citations, 0 hors titre, 0 hors besoin. C'est ce contrôle qui a aussi fait tomber les
-   citations fausses des entrées 2, 7, 8, 9, 11, 12, 15, 21 et 27 (voir §8.7).
+   citations fausses des entrées 2, 7, 8, 9, 11, 12, 15, 21 et 27 (voir §8.7). **Ce contrôle par
+   mots-clés est remplacé depuis par le contrôle par identifiant du point 14** : il validait un mot
+   du corps, pas la demande, et c'est ce qui a laissé passer le faux `absent` de l'entrée 20.
 7. **Citations fausses hors des cinq entrées signalées.** Correction vers la section qui nomme
    réellement la demande : `ui_window_11:55` et `ui_window_12:101` (listes), `entity_ai:45` et
    `navigation:23`/`:70` (pose et hauteur de marche), `graves:26` (bus), `manager_04:33`
@@ -438,3 +447,28 @@ signatures des n° 16/18/21/23/24/25/26) restent acquises.
    avec lui (§7).
 10. **`host/tags.rs:21` était le mauvais chemin** : les tags sont dans `world/tags.rs:21` (D4 le
     citait déjà correctement, `:172`).
+11. **Entrée 20, « mettre en file un tick » : un faux `absent`, le défaut le plus coûteux.** Le trait
+    `LevelTicksHost` déclare `fn schedule_block_tick(&mut self, pos, block, delay) -> bool`
+    (`horizon-mod-vocab/src/world/types.rs:1450`) et `schedule_fluid_tick` (`:1454`) ; l'import wire
+    est là (`horizon-mod-api/generated/wire_guest_generated.rs:111`). L'entrée **sort de §2** et va en
+    §3 (D26) avec ces preuves ; O3 passe de « ouverte » à « retirée » (26 ouvertes, 11 retirées, 11
+    reclassées = 48).
+12. **Entrée 14 : le hook `update_shape` existe.** `horizon-mod-vocab/src/hooks/command.rs:27`, avec
+    `HookId::UpdateShape` (`horizon-mod-vocab/generated/mod_api_generated.rs:798`) : il reçoit
+    direction, position et état du voisin, pour les blocs du mod. La phrase dit maintenant que ce qui
+    manque n'est pas le hook mais la **re-dérivation pour un bloc arbitraire avec ses 6 voisins**.
+    `ai_build:191` et `blueprint_iterators:124` sortent (ils demandent si le monde porte **déjà**
+    l'état du blueprint — un saut de position) ; `n` passe de 4 à **2** (`placement:8`,
+    `plantation_specific:7`).
+13. **Famille `worldgen` ajoutée, elle n'était pas absente en silence.** `src/worldgen/MANQUANT.md:38-57`
+    nomme `level_heightmap(level, pos, kind) -> Option<i32>` pour `WORLD_SURFACE_WG` ; `surface_heights`
+    (`horizon-mod-vocab/src/host/world_edit.rs:51`) ne couvre que `Heightmap`, dont l'enum n'a pas de
+    variante `Wg` (`horizon-mod-vocab/src/game.rs:8-13`). Nouvelle **entrée 28**, `n = 1`
+    (`worldgen:38`), hors agrégat : le total examiné passe de 63 à **64** et §1.1/§1.2 suivent.
+14. **Le contrôle par mots-clés (`need`) est remplacé par un contrôle par identifiant.** Il validait un
+    mot du corps (« liste », « bloc », « tick ») — d'où le faux « 0 hors besoin » et l'entrée 20 qui
+    passait. Le §6 fait maintenant, pour chaque entrée, `grep -rn "<nom demandé>"` dans
+    `.horizon/sdk/api/crates/` et rend une ligne par entrée : **27 lignes**, toutes `absent confirme` ;
+    la contre-épreuve sur `schedule_block_tick` rend `TROUVE` et l'aurait fait sortir de §2.
+15. **`ui_window_15:131` était « Deux défauts gardés » :** le widget de liste est en `:115`. La citation
+    de l'entrée 2 est corrigée ; `n` reste 11.
