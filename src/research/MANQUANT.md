@@ -177,11 +177,18 @@ absent de `CostKind`/`RequirementKind` (`research_api/registry.rs:85-108`,
 `:149-159`). Java le lit par les deux lecteurs que
 `ModResearchCostInitializer.java:40-43` et
 `ModResearchRequirementInitializer.java:42-47` attachent à chaque entrée ; ces
-lecteurs sont **déclarés** ici — champs JSON et clés NBT par type
-(`research_api/registry.rs:114-134`, `:196-232`) — mais aucun code ne les exécute.
+lecteurs sont portés depuis T-0018 : `datapack::cost_from_json`/`cost_from_nbt`
+pour les 3 types de coût et `datapack::requirement_from_json`/
+`requirement_from_nbt` pour les 4 types d'exigence (`src/research/datapack.rs`),
+construits sur les champs et clés déjà déclarés (`research_api/registry.rs:114-134`,
+`:196-232`) et les deux règles de quantité (`:275-297`).
 
-Refus nommé : `LoadError::BadCost` et `LoadError::BadRequirement`
-(`tree.rs:735-767`, `:794-825`) ne peuvent refuser que l'encodage compilé ; un
-pack tiers n'ajoute aucune ligne. L'écart est payé par `src/research/` : le jeu
-de données livré est complet (217 recherches), un pack qui en ajoute une n'est
-pas lu.
+Ce qui manque encore : `Tree::load` n'appelle pas ces lecteurs, donc un pack
+tiers qui ajoute une recherche n'entre toujours pas dans l'arbre ; et l'API
+Horizon (`declare_datapack_registry`/`level_datapack_read`, T-0009 D24) décode un
+enregistrement plat, pas les tableaux imbriqués et polymorphes que sont `costs`
+et `requirements`. Refus nommé : `datapack::ReadError` (type inconnu, champ
+absent, genre faux, id invalide, quantité NBT ≤ 0). Le défaut Java est reproduit :
+un `single-building` relu depuis NBT redevient `building`, parce que
+`BuildingResearchRequirement.java:71` lit `requirement-type` dans le payload que
+`:147-151` n'écrit jamais.
