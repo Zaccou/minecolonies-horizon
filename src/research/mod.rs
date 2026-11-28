@@ -19,6 +19,7 @@
 //! | `effect` | the 106 effect categories, level by level |
 //! | `tree` | the 217 researches: parent, depth, flags, costs, effects, requirements |
 //! | `cost` | what a research costs, and what is still missing |
+//! | `datapack` | the JSON and NBT readers a cost or requirement entry declares |
 //! | `gate` | why a research cannot start, or cannot be reset — named |
 //! | `progress` | what is done, what is running, and its compound |
 //! | `nbt` | the tag reads and writes `progress` uses |
@@ -55,6 +56,7 @@
 
 pub mod branch;
 mod cost;
+pub mod datapack;
 pub mod effect;
 pub mod gate;
 mod nbt;
