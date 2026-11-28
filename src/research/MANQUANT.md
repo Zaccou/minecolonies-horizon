@@ -171,7 +171,7 @@ ignoré, ce qui est le bon sens de l'erreur.
 ## 13. Un data-pack tiers n'est pas lu : la table est compilée
 
 `TABLE` est une constante de compilation, une ligne par recherche
-(`src/research/tree.rs:1-20`) : `Tree::load` ne lit pas les `researches/*.json`
+(`src/research/tree.rs:410`, `Tree::load` `:281-285`) : `Tree::load` ne lit pas les `researches/*.json`
 d'un pack tiers et n'a donc aucun chemin pour un `type` de coût ou d'exigence
 absent de `CostKind`/`RequirementKind` (`research_api/registry.rs:85-108`,
 `:149-159`). Java le lit par les deux lecteurs que
