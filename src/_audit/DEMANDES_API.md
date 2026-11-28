@@ -57,7 +57,7 @@ cette liste et refuse un écart.
 | familles distinctes examinées (voir le passage ci-dessous) | **64** |
 | **demandes encore ouvertes** | **28** (27 entrées) |
 | **demandes retirées** — l'API existe déjà | **25** (26 lignes) |
-| demandes **reclassées** — ce n'est pas une demande à Horizon | **11** (11 lignes) |
+| demandes **reclassées** — ce n'est pas une demande à Horizon | **11** (12 lignes) |
 
 La même demande revient en moyenne **3 fois** (une par module qui l'écrit). La liste qui sert à
 ouvrir une PR amont n'est donc ni 200 lignes ni 48 : c'est **27 entrées**, dont **une seule débloque
@@ -97,7 +97,7 @@ vérifiable à la main, et le §6 le recalcule.
 | --- | ---: | --- |
 | ouvertes | 28 (26 familles + `leftOwner` + `level_heightmap`) → **27 entrées** (W2 et O8 se confondent en n° 3) | §2 |
 | retirées | 25 (11 de cette passe + 11 déjà réfutées + 3 hors agrégat) | §3, 26 lignes : D18 (partie de O9) et D21 (partie de C2) réfutent une *partie* d'une famille comptée ouverte |
-| reclassées | 11 | §4, 11 lignes : R-7 en couvre deux, et R-3 est la *partie* non demandable de O8 |
+| reclassées | 11 | §4, 12 lignes : R-7 en couvre deux, R-3 est la *partie* non demandable de O8, et R-12 la *partie* de H9 qui passe par la route native |
 | **total** | **64** | |
 
 28 + 25 + 11 = **64** ✓ · et 48 = 26 + 11 + 11 ✓
@@ -105,7 +105,8 @@ vérifiable à la main, et le §6 le recalcule.
 Les lignes « partie » sont dites séparément parce qu'elles ne comptent pas comme familles :
 O8 (destinataires), O9 (statistiques, disque) et C2 (butin, exp) ont une part vivante — l'envoi
 par suivi pour O8, l'horloge murale pour O9, la boîte et la catégorie pour C2 — et une part qui
-n'est pas une demande à Horizon.
+n'est pas une demande à Horizon. H9 est retirée comme famille (D15) ; sa part `block_render_layer`
+n'est pas une primitive d'API et passe par la route native (R-12).
 
 ---
 
@@ -128,13 +129,10 @@ reclassée ou retirée garde son numéro, et le classement suit `n`.
 | --- | --- | --- | --- | ---: |
 | 8 | **Bus d'événements du mod** : identité par événement, priorité, veto, abonnement pendant publication. Signature : `fn post(&mut self, event: ModEvent) -> Outcome`, `fn subscribe(&mut self, id: &str, priority: i32) -> SubscriptionId`, `Outcome { cancelled: bool }`. | absent (aucun `hook:*bus*` dans `surface.json`) | `events:13`, `:34`, `:143`, `building_events_api:114`, `manager:177`, `manager_04:167`, `graves:26` | 5 |
 | 9 | **Identifiant d'écran.** `ClientHost::mod_screen_open(mod_id)` ouvre **l'**écran du mod, par identifiant de mod : un écran ne peut pas en ouvrir un autre. Signature : `fn mod_screen_open_with(&mut self, mod_id: &str, screen: &str, data: &[u8]) -> Result<(), ScreenRefusal>`, avec un refus **nommé** (aujourd'hui un `bool` pour sept causes, `host/screens.rs:73`). | partiel | `ui:31`, `ui_window_05:61`, `ui_window_11:124`, `ui_window_17:7`, `network_messages:134` | 5 |
-| 10 | **Surface de modèle client — le résidu.** `register_entity_renderers`, `register_entity_layers`, `register_layer_definitions`, `render_living_pre/post` et `item_model_property` **existent** (§3 D15) ; il reste : `LivingRenderState::attack_time: f32` (`render:66-69` : `model.attackTime = citizen.attackAnim`), `LivingRenderState::appearance` ou `ClientHost::entity_attachment(entity, key)` (`model_registry:53`), une visibilité de couche — `LayerDefinition` n'a pas de `visible`, il faut cuire puis cacher la partie (`client_models:98`, `raider_models:34`) — et `fn humanoid_setup_anim(part: &mut ModelPart, state: &LivingRenderState)` (`raider_models:68`). | partiel | `client_models:98`, `raider_models:34`, `:68`, `render:66`, `:69`, `model_registry:53` | 4 |
+| 10 | **Surface de modèle client — le résidu.** `register_entity_renderers`, `register_entity_layers`, `register_layer_definitions`, `render_living_pre/post` et `item_model_property` **existent** (§3 D15) ; il reste : `LivingRenderState { riding: bool, attack_time: f32 }` (`render:63-69` : `model.riding = citizen.getVehicle() != null`, `model.attackTime = citizen.attackAnim`), `LivingRenderState::appearance` ou `ClientHost::entity_attachment(entity, key)` (`model_registry:53`), une visibilité de couche — `LayerDefinition` n'a pas de `visible`, il faut cuire puis cacher la partie (`client_models:98`, `raider_models:34`) — et `fn humanoid_setup_anim(part: &mut ModelPart, state: &LivingRenderState)` (`raider_models:68`). | partiel | `client_models:98`, `raider_models:34`, `:68`, `render:63-69`, `model_registry:53` | 4 |
 | 11 | **Un job de chemin calculé par le moteur.** `mob_move_to`/`mob_move_to_path` **existent** (`host/mobs.rs:312`, `:338`) : le citoyen reçoit un ordre. Ce qui manque est de *calculer* : `fn find_path(&mut self, from: [i32; 3], to: [i32; 3]) -> Option<Path>`, `Path { nodes: Vec<PathNode>, cost: f32 }`, plus `recalc` et l'état de blocage. Le coût par appel manque aussi ; les prix **par type de nœud**, eux, existent (voir D22). | absent | `entity_pathfinding:13`, `:59`, `:179`, `path_results:22`, `pathfinding_api:45`, `manager_04:33`, `pathfinding_proxy:168` | 5 |
-| 13 | **Horloge murale.** `Host` ne donne que le temps **du jeu** (`host/levels.rs:425` `game_time`, `:432` `day_time`, `:439` `clock_time`, tous en ticks) ; le seul milliseconde est `ClientInputHost::millis` (`host/client_input.rs:80`), côté client et depuis le démarrage du jeu. Signature : `fn wall_clock_millis(&self) -> i64` (serveur **et** client). **Un cinquième module la refuse** (`game_events:111` : elle casserait la reproductibilité d'un tick rejoué), c'est pourquoi il ne figure pas dans la liste : 4 modules, pas 5. | absent | `wire_tick:111`, `combat_threat:46`, `registries:75`, `commands_general:152` | 4 |
+| 13 | **Horloge murale.** `Host` ne donne que le temps **du jeu** (`host/levels.rs:425` `game_time`, `:432` `day_time`, `:439` `clock_time`, tous en ticks) ; le seul milliseconde est `ClientInputHost::millis` (`host/client_input.rs:80`), côté client et depuis le démarrage du jeu. Signature : `fn wall_clock_millis(&self) -> i64` (serveur **et** client). **Un cinquième module la refuse** (`game_events:111` : elle casserait la reproductibilité d'un tick rejoué), c'est pourquoi il ne figure pas dans la liste : 4 modules, pas 5. | absent | `wire_tick:120`, `combat_threat:60`, `registries:75`, `commands_general:152` | 4 |
 | 7 | **Aspect d'une entité : écrire sa pose, la convertir, sa hauteur de marche.** `entity_pose` **lit** (`host/entities.rs:550`) ; rien n'écrit. Signatures : `fn set_pose(self, host, pose: Pose) -> bool`, `fn convert_to(self, host, kind: &str, keep_equipment: bool) -> Option<EntityRef>`, `fn set_max_up_step(self, host, step: f32) -> bool`. | absent | `cavalry:38`, `:65`, `entity_ai:45`, `navigation:23`, `:70` | 3 |
-| 15 | **Tourner / mirroir un état avant de le poser.** `BlockState::with(...)` change une propriété, pas d'appliquer la règle de rotation d'un état. Signature : `fn transform_state(&self, state: BlockState, rotation: Rotation, mirror: Mirror) -> Option<BlockState>`. | absent | `blueprint:106`, `structures:170`, `workorders_view:34` | 3 |
-| 16 | **Deux templates d'entité de plus** : `minecraft:skeleton`, `minecraft:drowned`. Format de contenu, **mesuré sur l'arbre du jeu** : `ENTITY_TEMPLATES` en a 7 (`horizon-mod-package/src/content.rs:728-736`) et le refus est à `:1357`. Signature : `const ENTITY_TEMPLATES: [&str; 9]` (+ les deux dans `LIVING_TEMPLATES`, `:745`), le champ restant `EntityType { template: String }` (`content/entity_type.rs:16`). | absent | `entity_mobs:197`, `:202` | 1 |
-| 17 | **Déclarer un enchantement.** `host/mod_enchantments.rs:13` ne porte que `enchantment_level_for` ; aucun `Registrar` n'enregistre un enchantement de mod. Signature : `fn declare_enchantment(&mut self, path: &str, spec: EnchantmentSpec) -> Result<(), EnchantmentError>` avec `EnchantmentSpec { max_level: u32, supported_items: Vec<String>, … }`. | absent | `items:120`, `compatibility:145`, `generation:8` | 3 |
 
 ### Palier 3 — 1 ou 2 modules
 
@@ -143,10 +141,13 @@ reclassée ou retirée garde son numéro, et le classement suit `n`.
 | 5 | **Événement « on attache une capacité ».** Le porteur existe déjà (`Holder::Chunk`, `Holder::Level`, `horizon-mod-runtime/src/attachments.rs:139-140` ; `AttachmentHolder::Chunk`, `attachment_queries.rs:87`) ; ce qui manque est le **moment** où une capacité est construite sur un porteur neuf. Signature : `Hooks::attach_capabilities(&mut self, event: &mut AttachCapabilitiesEvent)` avec `holder: AttachmentHolder` et `add(name, capability)`. | absent | `game_events:13`, `colony_commands:10` | 2 |
 | 6 | **Poser un document de structure.** `edit_blocks` écrit des blocs en lot (`host/world_edit.rs:17`), `structure_template` rend un **instantané en lecture** (`:97`), `BlockEntityRef::merge_data` et `EntityRef::merge_nbt` écrivent les deux autres moitiés — mais **rien ne prend un document** (blocs + block entities + entités + orientation) et ne le pose d'un coup. Signature : `fn place_structure(&mut self, dimension: &str, doc: &StructureDocument, origin: [i32; 3], rotation: Rotation, mirror: Mirror) -> Result<PlaceReport, PlaceStructureError>`, `PlaceReport { placed: u32, refused: Vec<([i32; 3], PlaceRefusal)> }`. | partiel | `colony_world:6`, `blueprint:41` | 2 |
 | 12 | **Tags d'un type de dégât.** `block_in_tag`, `entity_type_in_tag`, `fluid_in_tag` et `Tags::is_in_tag(ItemKey, TagKey)` existent ; aucun équivalent pour un type de dégât. Signature : `fn damage_type_in_tag(&self, damage_type: &str, tag: &str) -> Option<bool>` (à côté de `world/tags.rs:21`). | absent | `cavalry:138`, `misc_behaviour:11` | 2 |
-| 18 | **Boîte et catégorie d'un type de mob déclaré.** La voie générale porte `width`/`height` mais sa catégorie n'a qu'un variant, `Misc` (`parts/entity_types.rs:38-45`, refus « after the registry froze » `:148`) ; la voie contenu n'a **ni** boîte **ni** catégorie (`content/entity_type.rs:10-41`, `deny_unknown_fields`). Signature : `enum GeneralEntityCategory { Monster, Creature, Ambient, WaterCreature, Misc }` et `EntityType { width: f32, height: f32, category: GeneralEntityCategory }`. Le butin et l'exp des mêmes sections sont servis (D21). | absent | `entity_mobs_api:11`, `:40`, `camps:55` | 2 |
-| 19 | **Franchissement de chunk par une entité** (`onEnteringChunkEntity`). `chunk_load`/`chunk_unload` sont par chunk, et `entity_entering_section` parle de section 16³. Signature : `Hooks::entity_changed_chunk(&mut self, event: &mut EntityChangedChunkEvent)` avec `entity`, `from: [i32; 2]`, `to: [i32; 2]`. | absent | `game_events:97`, `entity_mobs:483` | 2 |
 | 14 | **L'état d'un bloc arbitraire d'après ses six voisins.** Le hook `update_shape` **existe** (`hooks/command.rs:27`, `HookId::UpdateShape` `generated/mod_api_generated.rs:798`) et reçoit direction, position et état du voisin ; `hook:state_for_placement` existe aussi (`hooks/state_for_placement.rs:35`). Mais les deux ne répondent **que pour les blocs du mod** (part par bloc, « Answer only for your blocks ») : ce qui manque n'est pas le hook, c'est de **re-dériver** l'état d'un bloc **arbitraire** (celui d'un blueprint, d'un autre mod) à partir de ses 6 voisins. Signature : `fn state_for_neighbours(&self, block: BlockKey, at: [i32; 3], neighbours: [Option<BlockState>; 6]) -> Option<BlockState>`. | partiel | `placement:8`, `plantation_specific:7` | 2 |
 | 4 | **La nutrition d'un item et l'ordre des paliers d'outil.** Les composants et les dégâts **existent** (`ItemStack { damage, components }`, `item/item_stack.rs:62-67` ; `item_resource_*`, `host/items.rs:172-233`) ; il manque : `fn item_nutrition(&self, item: ItemKey) -> Option<FoodProperties>` (« le SDK n'expose aucune propriété alimentaire », `visitors:82`) et `fn item_tier(&self, item: ItemKey) -> Option<u32>` (l'ordre total des paliers de Forge, `util:68`). L'identité d'un stack (`building_utils:46`, `ai_build:108` : composants et NBT) est une **autre** demande, et n'est pas ici. | partiel | `visitors:82`, `util:58` | 2 |
+| 15 | **Tourner / mirroir un état avant de le poser.** `BlockState::with(...)` change une propriété, pas d'appliquer la règle de rotation d'un état. Signature : `fn transform_state(&self, state: BlockState, rotation: Rotation, mirror: Mirror) -> Option<BlockState>`. | absent | `blueprint:106`, `workorders_view:34` | 2 |
+| 18 | **Boîte et catégorie d'un type de mob déclaré.** La voie générale porte `width`/`height` mais sa catégorie n'a qu'un variant, `Misc` (`parts/entity_types.rs:38-45`, refus « after the registry froze » `:148`) ; la voie contenu n'a **ni** boîte **ni** catégorie (`content/entity_type.rs:10-41`, `deny_unknown_fields`). Signature : `enum GeneralEntityCategory { Monster, Creature, Ambient, WaterCreature, Misc }` et `EntityType { width: f32, height: f32, category: GeneralEntityCategory }`. Le butin et l'exp des mêmes sections sont servis (D21). | absent | `entity_mobs_api:11`, `:40` | 1 |
+| 19 | **Franchissement de chunk par une entité** (`onEnteringChunkEntity`). `chunk_load`/`chunk_unload` sont par chunk, et `entity_entering_section` parle de section 16³. Signature : `Hooks::entity_changed_chunk(&mut self, event: &mut EntityChangedChunkEvent)` avec `entity`, `from: [i32; 2]`, `to: [i32; 2]`. | absent | `game_events:97` | 1 |
+| 16 | **Deux templates d'entité de plus** : `minecraft:skeleton`, `minecraft:drowned`. Format de contenu, **mesuré sur l'arbre du jeu** : `ENTITY_TEMPLATES` en a 7 (`horizon-mod-package/src/content.rs:728-736`) et le refus est à `:1357`. Signature : `const ENTITY_TEMPLATES: [&str; 9]` (+ les deux dans `LIVING_TEMPLATES`, `:745`), le champ restant `EntityType { template: String }` (`content/entity_type.rs:16`). | absent | `entity_mobs:197`, `:202` | 1 |
+| 17 | **Déclarer un enchantement.** `host/mod_enchantments.rs:13` ne porte que `enchantment_level_for` ; aucun `Registrar` n'enregistre un enchantement de mod. Signature : `fn declare_enchantment(&mut self, path: &str, spec: EnchantmentSpec) -> Result<(), EnchantmentError>` avec `EnchantmentSpec { max_level: u32, supported_items: Vec<String>, … }`. | absent | `items:120` | 1 |
 | 1 | **Le nom affiché d'un item, côté serveur.** Java rend `getItemStack().getHoverName().getString()` (`BuildingBuilderResource.java:89-93`) et, à état égal, trie par **ce nom** (`:231`) ; le port n'a que l'identifiant de registre (`BuilderResource::named` laisse l'appelant fournir le nom). Signature : `fn item_name(&self, stack: &ItemStack) -> Text` (rend `Text::translate` de la clé, jamais une chaîne déjà traduite). Aucun module ne demande `lang_key_exists` : `commands:128`, `rs_management:38`, `requestable_api:53-58` et `research_api:120` demandent les clés de `assets/minecolonies/lang/`, que le port ne possède pas — du contenu, pas une primitive d'hôte. | absent (`text_from_json`, `text_from_legacy`, `text_to_nbt` existent, `host/text.rs:17-32` ; `ConfigClientHost::translate` est côté client, `host/config.rs:199-204`) | `building_utils:43` | 1 |
 | 3 | **Envoi ciblé par suivi.** `ServerHost` ne sait envoyer qu'à **un joueur nommé** ; un client qui suit une entité, un chunk ou une dimension n'est pas joignable. Signature : `fn send_payload_to_tracking_entity(&mut self, entity: EntityRef, payload: &PayloadBytes) -> Result<u32, PayloadSendError>` et les trois frères `…_to_tracking_chunk(chunk: [i32; 2], …)`, `…_to_dimension(dimension: &str, …)`, `…_to_all(…)`. | absent | `channel:57` | 1 |
 | 21 | **`edit_blocks` avec drapeaux et résultat par position.** La signature actuelle est `fn edit_blocks(&mut self, dimension: &str, edit: &BlockEdit) -> Result<u64, String>` (`host/world_edit.rs:17`) : ni `BlockUpdateFlags`, ni liste des positions refusées. Signature : `fn edit_blocks_with(&mut self, dimension: &str, edits: &[BlockEdit], flags: BlockUpdateFlags) -> EditReport`, `EditReport { written: u64, refused: Vec<([i32; 3], EditRefusal)> }`. | partiel | `colony_world:30`, `:57` | 1 |
@@ -185,7 +186,7 @@ ne sert à aucun classement ici.
 | **D12** | **un déclencheur d'advancement** (H10) | `PlayerRef::trigger_criterion(trigger, Arc<dyn CriterionTest>)` (`host/players.rs:973`) **et** `CriterionContext::conditions_json()` (`world/criteria.rs:13`) : le fichier `data/<mod>/advancement/` nomme `mymod:trigger`, le mod appelle le trigger, le moteur passe les conditions du fichier au test. Les 16 triggers se portent. | 4 : advancements_api, network_messages, workorders_core, ui_window_04 |
 | **D13** | **faire apparaître une entité** (hors agrégat) | `LevelRef::spawn_mob(kind, pos, SpawnReason) -> Option<EntityRef>` (`host/levels.rs:845`) — la recherche du module (`grep fn spawn host/entities.rs host/mobs.rs`) ne regardait pas `levels.rs` ; `spawn_item` et `EntityRef::merge_nbt` complètent | 1 : entity_other |
 | **D14** | **arrêter toute la musique / tous les sons** (hors agrégat) | `PlayerRef::stop_sound(host, None, None)` = `StopSoundCommand` sans filtre (`host/players.rs:1144`), soit exactement `soundManager.stop()` + `musicManager.stopPlaying()` | 1 : network_messages (`:160`) |
-| **D15** | **des hooks client de rendu : overlay monde, renderer de block entity, couche, renderer d'entité** (H9) | `render_level_stage`, `block_entity_submit`, `register_entity_layers`, `register_entity_renderers`, `register_layer_definitions`, `render_living_pre/post`, `debug_renderer_draw` — les cinq manques nommés sont servis ; la bordure de colonie, les renderers de block entity et le `cutout` des cultures se posent | 7 : game_events, manager_01, render, client_model, model_registry, compat_journeymap, misc_behaviour |
+| **D15** | **des hooks client de rendu : overlay monde, renderer de block entity, couche, renderer d'entité** (H9) | `render_level_stage`, `block_entity_submit`, `register_entity_layers`, `register_entity_renderers`, `register_layer_definitions`, `render_living_pre/post`, `debug_renderer_draw` — les cinq manques nommés sont servis ; la bordure de colonie et les renderers de block entity se posent, et le `cutout` des cultures passe par la route native (R-12), pas par un hook d'API. | 7 : game_events, manager_01, render, client_model, model_registry, compat_journeymap, misc_behaviour |
 | **D16** | **un curseur de tampon typé (`FriendlyByteBuf`)** (W5) | `PayloadWriter`/`PayloadReader` sont des handles publics : `bool`, `string`/`str_within`, `var_int`, `var_long`, `finite_f32/64`, `option`, `list`, `nested`, `raw`, `bytes`, `finish`. `writeUUID` = 2 × `var_long`, `writeBlockPos` = 3 × `var_int` : convention, pas primitive. | 9 : graves, job_views, moduleviews, workorders_view, requestsystem_location, rs_factory, manager_07, settings_factories, network |
 | **D17** | **un identifiant `Level.OVERWORLD`** (hors agrégat) | `handle:DimensionKey::OVERWORLD` / `::NETHER` / `::END` et `handle:LevelKey::OVERWORLD` dans `surface.json` | 2 : requestsystem_location (`:107`), wire_persistence (`:103`) |
 | **D18** | **remettre une statistique de joueur à zéro** (partie de O9) | `player_stat` (`host/players.rs:512`), `player_reset_stat` (`:1110`), `player_set_statistics` (`:1394`) : `/resetsupplies` a sa primitive | 2 : commands_general, colony_commands |
@@ -202,7 +203,7 @@ ne sert à aucun classement ici.
 
 ## 4. Ce qui n'est pas une demande à Horizon (et ne doit pas entrer dans une issue)
 
-**11 lignes, 11 familles (R-7 en couvre deux) + 1 partie.** Elles étaient comptées comme des manques d'API dans
+**12 lignes, 11 familles (R-7 en couvre deux) + 2 parties.** Elles étaient comptées comme des manques d'API dans
 l'agrégat ; elles ne le sont pas.
 
 | # | Ce qui était compté | Pourquoi ce n'est pas une demande | Modules |
@@ -218,6 +219,7 @@ l'agrégat ; elles ne le sont pas.
 | R-9 | **écrire un fichier** (A2 ; aussi la part « disque » de O9) | `InstanceDirectory` est une **valeur**, pas une autorité (`instance_directory.rs:9-18`, « This is a path value, not filesystem authority »). Un mod wasm n'a pas de `std::fs` : c'est un **choix d'architecture** — `[[native]]` pour les fonctionnalités qui écrivent, ou rien. | 8 : persistence, manager, colony_commands, wire_persistence, commands_general, network_messages, util, commands |
 | R-10 | **faire traverser la frontière wasm à un objet et à une fermeture** (`Mob`, `Predicate<Mob>`, `Function<Mob, …>`, `BlockItem`) (R2) | La surface a **deux routes** et le dit : les buts se déclarent (`GoalSpec`, `mob_add_goal`) sur wasm, et `attach_entity_part` — dont `register_goals` reçoit l'objet et les fermetures — est réservé au natif : « Not on wasm: the goal surface a part's `register_goals` hands the game does not cross; entity parts are a native mod's » (`parts/entities.rs:205-213`). Le port est natif. | 5 : api_impl, registries, colony_modules, settings_factories, compat_mods |
 | R-11 | **des événements qui portent l'objet vivant** (`IBuilding`, `IColony`, `ICitizenData`) (H7). Voulu : un payload qui donne `building.getBuildingLevel()`, `getModules()`, `colony.getName()` à l'auditeur | Le payload (`ColonieEvent { colony, building: [i32; 3] }`) et l'auditeur sont **du port** (`events::payload`, `crate::building`) ; le moteur ne peut pas transporter un `IBuilding` qu'il ne connaît pas, exactement comme R-2. Porter la valeur ou la position est un choix du bus du port (n° 8), pas une API Horizon. | 2 : events, building_events_api |
+| R-12 | **la couche de rendu d'un bloc** (`ItemBlockRenderTypes`, `client_model:90`) | Le SDK ne l'expose pas **et n'a pas à l'exposer pour ce port** : `hook:block_render_visibility` (`hooks/block_render_visibility.rs`) ne fait que **cacher** un état au mesher, et `BlockStates::is_solid_render` (`block/block_states.rs:190`) ne fait que **lire** s'il rend solide. La déclaration de couche appartient à l'hôte (`src/client_model/MANQUANT.md:82-88`), et le port est un **mod natif** : elle se pose par la route native (`[[native.mixin]]`, `docs/modding/src/llms.txt:5`, `reference/manifest.md:59-71`), comme les buts d'entité (R-10), pas par une primitive `mod_api`. | 1 : client_model |
 
 Et trois tas plus larges, déjà écrits par l'agrégat et que je confirme : **dette interne du port**
 (`WorldFacts` fermé, `Machine<S, F>` monomorphe, `Refusal` à 20 variantes, les six copies d'un
@@ -300,7 +302,7 @@ done <<'EOF'
 7|set_max_up_step
 8|SubscriptionId
 9|mod_screen_open_with
-10|set_layer_visible
+10|humanoid_setup_anim
 11|find_path
 12|damage_type_in_tag
 13|wall_clock_millis
@@ -373,9 +375,9 @@ PY
 
 ## 7. Commits
 
-Le diff de la branche contre la base `8faac05` ne touche **que** `src/_audit/**` : **neuf commits**
-— les huit de la passe précédente (`44492d1`, `e4e0932`, `9282ad2`, `4244510`, `b56dbec`, `eacccd4`,
-`b0ef4d8`, `b51de3b`), plus le présent correctif. Le premier porte la liste, les suivants la corrigent
+Le diff de la branche contre la base `8faac05` ne touche **que** `src/_audit/**` : **dix commits**
+— les neuf de la passe précédente (`44492d1`, `e4e0932`, `9282ad2`, `4244510`, `b56dbec`, `eacccd4`,
+`b0ef4d8`, `b51de3b`, `aed20c2`), plus le présent correctif. Le premier porte la liste, les suivants la corrigent
 (recompte des `n` par dossier, retrait des familles réfutables, passage 48 → 64 qui somme, citations
 vérifiées, puis les deux relectures). Le `AGENTS.md` du worktree, entré par accident dans un commit
 intermédiaire, a été **remis à sa version de base** : il ne fait plus partie du diff.
@@ -390,12 +392,12 @@ lignes, aucune entrée de §2 dont le nom demandé existe déjà dans le SDK).
 ## 8. Corrections de cette passe
 
 La relecture du tour précédent a porté sur dix points (1-10), celle du tour suivant sur cinq (11-15),
-et l'arbitrage de ce tour sur sept (16-22). Les points 1 à 5 de cet arbitrage étaient **déjà**
-appliqués aux points 11-15 — entrée 20 en §3 (D26), phrase de l'entrée 14, entrée 28 `worldgen`,
-contrôle par identifiant du §6, `ui_window_15:115` — et n'ont donc rien changé ici. Voici ce que
-chaque défaut a changé. Les corrections des passes antérieures (D22 sur les prix du chemin, D24 sur
-le registre vivant, signatures des n° 16/18/21/23/24/25/26) restent acquises ; pour le n° 14, c'est
-le point 12 qui fait foi.
+l'arbitrage sur sept (16-22), et la relecture de ce tour sur neuf (23-31). Les points 1 à 5 de
+l'arbitrage étaient **déjà** appliqués aux points 11-15 — entrée 20 en §3 (D26), phrase de l'entrée
+14, entrée 28 `worldgen`, contrôle par identifiant du §6, `ui_window_15:115` — et n'ont donc rien
+changé ici. Voici ce que chaque défaut a changé. Les corrections des passes antérieures (D22 sur les
+prix du chemin, D24 sur le registre vivant, signatures des n° 16/18/21/23/24/25/26) restent acquises ;
+pour le n° 14, c'est le point 12 qui fait foi.
 
 1. **Entrée 5, « on attache une capacité » : 5 citations sur 7 étaient hors sujet.** `manager:90`
    (sauvegarde), `util:58` (palier d'outil), `network_messages:47` (Spawn), `entity_mobs:483`
@@ -487,8 +489,9 @@ le point 12 qui fait foi.
     hôte »). L'entrée se réduit à `item_name`, `n` passe de 5 à **1**, palier 3.
 18. **Entrée 10, modèle client : le mauvais module, et des citations qui ne portaient rien.**
     `client_model` demande `block_render_layer` (`src/client_model/MANQUANT.md:90`) — pas le résidu —
-    et sort. `model_registry:93` est « Les 82 `createBodyLayer()` sont la tranche suivante, pas un
-    trou » ; sa demande est `LivingRenderState { appearance }` en `:53`. Les citations sont ramenées à
+    et part en **R-12** (§4) : la route native, pas une primitive d'API. `model_registry:93` est
+    « Les 82 `createBodyLayer()` sont la tranche suivante, pas un trou » ; sa demande est
+    `LivingRenderState { appearance }` en `:53`. Les citations sont ramenées à
     ce qui porte les éléments : `client_models:98` (visibilité de couche), `raider_models:34` (idem),
     `raider_models:68` (`humanoid_setup_anim`), `render:66`/`:69` (`attack_time`). `fn model_part(&self,
     name)` n'a **aucun** demandeur (`client_models:140-165` conclut « Rien a demander a l'API ») et sort.
@@ -512,3 +515,40 @@ le point 12 qui fait foi.
 22. **Entrée 23, `farmland_trample` : `game_events:52` est l'arrêt d'un son.** C'est le manque D14,
     pas le contexte du hook ; il sort, `game_events:35` (§2, « Un hook qui remet le mauvais contexte »)
     reste seul. `n` reste **1**.
+23. **`block_render_layer` n'était classé nulle part.** `src/client_model/MANQUANT.md:90-91` demande
+    `fn block_render_layer(&self, block: BlockKey) -> RenderLayer` ; le §8.18 le citait sans verdict.
+    Il part en **R-12** (§4) : `hook:block_render_visibility` (`hooks/block_render_visibility.rs`) ne
+    fait que **cacher** un état au mesher et `BlockStates::is_solid_render` (`block/block_states.rs:190`)
+    ne fait que **lire** s'il rend solide ; la source dit elle-même que la couche appartient à l'hôte
+    (`:82-88`), et la limite qu'elle écrit est « un mod **wasm** n'a pas de point d'entrée » (`:84`).
+    Le port est natif : la route native (`[[native.mixin]]`, `docs/modding/src/llms.txt:5`) la pose,
+    comme les buts d'entité (R-10). `n = 1` (`client_model`), **27 entrées inchangées** ; §1 et §4
+    passent à 12 lignes reclassées, R-12 étant une *partie* de H9 comme R-3 l'est de O8.
+24. **Entrée 10 : `riding` manquait.** La source demande
+    `LivingRenderState { riding: bool, attack_time: f32 }` (`src/render/MANQUANT.md:63-69` :
+    `model.riding = citizen.getVehicle() != null` en `:63-64`, `model.attackTime = citizen.attackAnim`
+    en `:66-69`) ; l'entrée ne portait que `attack_time`. Le champ est ajouté à la signature
+    (`render:63-69`), `n` reste **4** (`render` déjà compté).
+25. **Entrée 16 : palier faux.** `n = 1` mais la ligne était au palier 2 (« 3 à 6 modules »). Elle
+    rejoint le **palier 3**, comme le disait déjà §8.20.
+26. **Entrée 15 : `structures` ne demande pas `transform_state`.** `src/structures/MANQUANT.md:170-183`
+    demande `RotationMirror.calcDifferenceTowards` (la composition inverse), pas la rotation d'un état ;
+    `structures:170` sort. Restent `blueprint:106` et `workorders_view:34` : `n` passe de 3 à **2**,
+    palier 3.
+27. **Entrée 17 : deux citations demandaient autre chose.** `compatibility:145` demande `getMinLevel`
+    en lecture (`src/compatibility/MANQUANT.md:145-160`) et `generation:8` les cinq tables de
+    l'enchanter (`src/generation/MANQUANT.md:8-27`), pas `declare_enchantment` ; les deux sortent.
+    Reste `items:120` : `n` passe de 3 à **1**, palier 3.
+28. **Entrée 18 : `camps:55` est M-C2.** `src/camps/MANQUANT.md:5` dit « aucune primitive du SDK ne
+    manque » et `:55` est « une décision, pas un manque » : il sort. Restent `entity_mobs_api:11`/`:40` :
+    `n` passe de 2 à **1**, palier 3.
+29. **Entrée 19 : `entity_mobs:483` est M-15.** `src/entity_mobs/MANQUANT.md:483-492` demande la claim
+    map (R-2), pas le franchissement de chunk ; il sort. Reste `game_events:97` : `n` passe de 2 à
+    **1**, palier 3.
+30. **Entrée 13 : deux citations d'horloge murale étaient décalées.** `wire_tick` est en `:120` (pas
+    `:111`) et `combat_threat` en `:60` (pas `:46`) ; `registries:75` et `commands_general:152`
+    restent. `n = 4` inchangé.
+31. **§6 : le motif de l'entrée 10 cherchait `set_layer_visible`.** L'entrée ne propose plus ce nom :
+    elle demande `LivingRenderState { riding, attack_time }`, `appearance`/`entity_attachment`, une
+    visibilité de `LayerDefinition` et `humanoid_setup_anim`. Le contrôle par identifiant cherche
+    maintenant `humanoid_setup_anim` ; la sortie reste 27 lignes, toutes `absent confirme`.
