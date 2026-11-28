@@ -167,3 +167,21 @@ argument et ne l'utilise pas : le paramètre est mort.)
 refusé en `BadRequirement`. **0** des 186 exigences livrées n'est un coût, donc
 rien ne casse aujourd'hui ; c'est un refus nommé au lieu d'un coût silencieusement
 ignoré, ce qui est le bon sens de l'erreur.
+
+## 13. Un data-pack tiers n'est pas lu : la table est compilée
+
+`TABLE` est une constante de compilation, une ligne par recherche
+(`src/research/tree.rs:410`, `Tree::load` `:281-285`) : `Tree::load` ne lit pas les `researches/*.json`
+d'un pack tiers et n'a donc aucun chemin pour un `type` de coût ou d'exigence
+absent de `CostKind`/`RequirementKind` (`research_api/registry.rs:85-108`,
+`:149-159`). Java le lit par les deux lecteurs que
+`ModResearchCostInitializer.java:40-43` et
+`ModResearchRequirementInitializer.java:42-47` attachent à chaque entrée ; ces
+lecteurs sont **déclarés** ici — champs JSON et clés NBT par type
+(`research_api/registry.rs:114-134`, `:196-232`) — mais aucun code ne les exécute.
+
+Refus nommé : `LoadError::BadCost` et `LoadError::BadRequirement`
+(`tree.rs:735-767`, `:794-825`) ne peuvent refuser que l'encodage compilé ; un
+pack tiers n'ajoute aucune ligne. L'écart est payé par `src/research/` : le jeu
+de données livré est complet (217 recherches), un pack qui en ajoute une n'est
+pas lu.
