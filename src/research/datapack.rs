@@ -44,7 +44,7 @@
 
 use mod_api::Identifier;
 use mod_api::serde_json::{Map, Value};
-use mod_api::{Compound, Tag};
+use mod_api::Compound;
 
 use crate::research_api::registry::{
     CostKind, RequirementKind, quantity_from_json, quantity_from_nbt,
@@ -233,7 +233,7 @@ pub fn requirement_from_json(
             level: integer(json, fields[1])?,
         }),
         RequirementKind::AlternateBuilding => Ok(OwnedRequirement::AlternateBuilding {
-            buildings: unique(json_ids(json, fields[0])?),
+            buildings: unique(json_buildings(json, fields[0])?),
             level: integer(json, fields[1])?,
         }),
         RequirementKind::Research => Ok(OwnedRequirement::Research {
@@ -255,7 +255,7 @@ pub fn requirement_from_nbt(type_id: &str, data: &Compound) -> Result<OwnedRequi
     match kind {
         RequirementKind::Building | RequirementKind::SingleBuilding => {
             let building = nbt_building(data, keys[1])?;
-            let level = nbt_integer(data, keys[2])?;
+            let level = nbt_integer(data, keys[2]);
             let single =
                 nbt::text(data, keys[0]).as_deref() == Some(RequirementKind::SingleBuilding.id());
             Ok(if single {
@@ -265,7 +265,7 @@ pub fn requirement_from_nbt(type_id: &str, data: &Compound) -> Result<OwnedRequi
             })
         }
         RequirementKind::AlternateBuilding => {
-            let level = nbt_integer(data, keys[0])?;
+            let level = nbt_integer(data, keys[0]);
             let buildings = nbt::compounds(data, keys[1])
                 .into_iter()
                 .map(|entry| nbt_building(entry, keys[2]))
@@ -291,9 +291,9 @@ fn requirement_kind(type_id: &str) -> Result<RequirementKind, ReadError> {
 }
 
 // ---------------------------------------------------------------------------
-// JSON reads. `getAsInt`/`getAsString` accept a primitive's number or string
-// form (`GsonHelper`), so the int reader accepts both; a string where an id is
-// expected is not stringified.
+// JSON reads. `GsonHelper.getAsInt` requires a primitive that `isNumber()`
+// (`convertToInt`), so a numeric string is refused, not parsed; a string where
+// an id is expected is not stringified either.
 // ---------------------------------------------------------------------------
 
 fn text(json: &Map<String, Value>, field: &'static str) -> Result<String, ReadError> {
@@ -343,7 +343,6 @@ fn as_i32(value: &Value) -> Option<i32> {
             .as_i64()
             .and_then(|value| i32::try_from(value).ok())
             .or_else(|| number.as_f64().map(|value| value as i32)),
-        Value::String(text) => text.parse().ok(),
         _ => None,
     }
 }
@@ -365,13 +364,29 @@ fn json_building(json: &Map<String, Value>, field: &'static str) -> Result<Strin
     building_id(field, &text)
 }
 
+fn json_buildings(
+    json: &Map<String, Value>,
+    field: &'static str,
+) -> Result<Vec<String>, ReadError> {
+    texts(json, field)?
+        .into_iter()
+        .map(|text| building_id(field, &text))
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // NBT reads. `super::nbt` owns the three widths of a number and the list of
 // compounds; this module adds only the string keys and the id rules.
+//
+// `CompoundTag.getInt`/`getString` are total: an absent key, or one holding
+// another tag, reads as 0 or `""` (`BuildingResearchRequirement.java:71`,
+// `:68`; `SimpleItemCost.java:50`). The reads below do the same; the id rule,
+// not the read, refuses an empty id — as Java's `new ResourceLocation("")`
+// throws.
 // ---------------------------------------------------------------------------
 
-fn nbt_integer(data: &Compound, field: &'static str) -> Result<i32, ReadError> {
-    nbt::int(data, field).ok_or(ReadError::Missing { field })
+fn nbt_integer(data: &Compound, field: &'static str) -> i32 {
+    nbt::int(data, field).unwrap_or(0)
 }
 
 fn nbt_count(data: &Compound, field: &'static str) -> Result<u32, ReadError> {
@@ -379,22 +394,12 @@ fn nbt_count(data: &Compound, field: &'static str) -> Result<u32, ReadError> {
 }
 
 fn nbt_id(data: &Compound, field: &'static str) -> Result<String, ReadError> {
-    match data.get(&field.into()) {
-        None => Err(ReadError::Missing { field }),
-        Some(Tag::String(value)) => {
-            let text = value.to_string_lossy();
-            resource_location(&text).ok_or(ReadError::BadId { field, text })
-        }
-        Some(_) => Err(ReadError::WrongKind { field }),
-    }
+    let text = nbt::text(data, field).unwrap_or_default();
+    resource_location(&text).ok_or(ReadError::BadId { field, text })
 }
 
 fn nbt_building(data: &Compound, field: &'static str) -> Result<String, ReadError> {
-    match data.get(&field.into()) {
-        None => Err(ReadError::Missing { field }),
-        Some(Tag::String(value)) => building_id(field, &value.to_string_lossy()),
-        Some(_) => Err(ReadError::WrongKind { field }),
-    }
+    building_id(field, &nbt::text(data, field).unwrap_or_default())
 }
 
 // ---------------------------------------------------------------------------
@@ -425,8 +430,10 @@ fn building_id(field: &'static str, text: &str) -> Result<String, ReadError> {
         return Ok(id);
     }
     Identifier::from_parts(MOD_ID, text)
+        .ok()
+        .filter(|id| !id.path().is_empty())
         .map(|id| id.to_string())
-        .map_err(|_| ReadError::BadId {
+        .ok_or(ReadError::BadId {
             field,
             text: text.to_owned(),
         })
@@ -446,6 +453,7 @@ fn unique(ids: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mod_api::Tag;
 
     fn object(text: &str) -> Map<String, Value> {
         mod_api::serde_json::from_str(text).expect("a literal in a test is valid JSON")
@@ -520,11 +528,8 @@ mod tests {
         let text = object(r#"{"item":"minecraft:book","quantity":"7"}"#);
         assert_eq!(
             cost_from_json("minecolonies:item_simple", &text),
-            Ok(OwnedCost::Item {
-                item: "minecraft:book".into(),
-                count: 7,
-            }),
-            "GsonHelper.getAsInt reads a numeric string"
+            Err(ReadError::WrongKind { field: QUANTITY }),
+            "GsonHelper.getAsInt requires a number, not its string form (convertToInt)"
         );
     }
 
@@ -684,6 +689,46 @@ mod tests {
             requirement_from_json("minecolonies:building", &bad),
             Err(ReadError::BadId { .. })
         ));
+    }
+
+    /// `CompoundTag.getInt`/`getString` are total reads: an absent key — or one
+    /// holding another tag — is 0/`""`, so a missing level is 0 and the id rule,
+    /// not the read, refuses an empty id (`BuildingResearchRequirement.java:68-71`,
+    /// `:76-79`; Java's `new ResourceLocation("")` then throws).
+    #[test]
+    fn an_nbt_key_reads_zero_or_empty_as_java_does() {
+        let no_level = building("minecolonies:townhall");
+        assert_eq!(
+            requirement_from_nbt("minecolonies:building", &no_level),
+            Ok(OwnedRequirement::Building {
+                building: "minecolonies:townhall".into(),
+                level: 0,
+            })
+        );
+
+        let wrong_width = Compound::from([
+            (
+                "building-name".into(),
+                Tag::String("minecolonies:townhall".into()),
+            ),
+            ("building-lvl".into(), Tag::String("4".into())),
+        ]);
+        assert_eq!(
+            requirement_from_nbt("minecolonies:building", &wrong_width),
+            Ok(OwnedRequirement::Building {
+                building: "minecolonies:townhall".into(),
+                level: 0,
+            })
+        );
+
+        let no_name = Compound::from([("building-lvl".into(), Tag::Int(4))]);
+        assert_eq!(
+            requirement_from_nbt("minecolonies:building", &no_name),
+            Err(ReadError::BadId {
+                field: "building-name",
+                text: String::new(),
+            })
+        );
     }
 
     /// A missing or mistyped field is named, and an unknown `type` is the
