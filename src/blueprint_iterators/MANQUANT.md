@@ -140,10 +140,31 @@ que le port a oublié la seconde branche.
 
 ---
 
-## 7. Aucune autre dépendance
+## 7. Le parcours ne manque pas : c'est `Scene` qui ne porte pas le blueprint
+
+**Voulu (T-0075).** Que l'IA du constructeur appelle `walk` sans recharger le blueprint.
+
+**Ce qui existe ici.** Tout ce qu'il faut pour énumérer : `Advance`, `Step`, `walk`,
+`Layer::new`/`set_layer`/`set_progress` (`layer.rs`), et les tags d'un pas `BUILD_FRAME`
+(`frame::frames_of`). Rien ne manque dans ce dossier.
+
+**Où est le trou.** Dans l'appelant : `crate::ai::worker::Scene` (`src/ai/worker.rs:513-520`) et
+`crate::ai::facts::{WorldFacts, BuilderFacts}` (`src/ai/facts.rs:932-943`, `:782-847`) ne portent
+aucun `Blueprint` ; l'unique entrée, `ai::builder::placement_step` (`src/ai/builder.rs:282`), le
+reçoit en paramètre. Le symbole exact à ajouter —
+`BuilderFacts::blueprint: Option<Arc<crate::blueprint::format::Blueprint>>` — est décrit dans
+`src/ai/MANQUANT.md` §9, avec la ligne Java qui tranche entre cadre et couche
+(`AbstractEntityAIStructure.java:379-399`).
+
+**Fait à la place.** Aucun parcours inventé : les trois parcours restent ceux de Java, et le
+producteur déjà branché (`ai::facts::next_cell`, `src/ai/facts.rs:745-774`) les appelle.
+
+---
+
+## 8. Aucune autre dépendance
 
 Les trois parcours ne lisent **aucun** fichier, n'appellent **aucun** hook, et n'importent
 `mod_api` que pour lire un `Compound` déjà parsé (`frame::tags_of`). Il n'y a donc pas de
-`Host` à demander pour ce dossier : les sept points ci-dessus sont les seuls, et deux
-d'entre eux (§3, §5) ne sont pas des trous d'API mais des faits que seul l'appelant
+`Host` à demander pour ce dossier : les huit points ci-dessus sont les seuls, et trois
+d'entre eux (§3, §5, §7) ne sont pas des trous d'API mais des faits que seul l'appelant
 possède.
