@@ -3,9 +3,9 @@
 //!
 //! Java reference: `api/advancements/AdvancementTriggers.java` (the 16 fields,
 //! `:27-42`, and the registration pass, `:47-65`), `api/util/constant/Constants.java`
-//! (the 16 id strings, `:73-88`), and the 18 classes under
-//! `api/advancements/<trigger>/` (one `…Trigger`, one `…CriterionInstance`, and
-//! for eleven of them a `…Listeners`).
+//! (the 16 id strings, `:73-88`), and the 42 classes under
+//! `api/advancements/<trigger>/` (one `…Trigger` and one `…CriterionInstance` per
+//! package, and a `…Listeners` in ten of them and in [`super::listener`]).
 //!
 //! **Order matters twice, and the two orders differ.** [`Trigger::ALL`] is the
 //! **registration** order of `AdvancementTriggers.java:27-42` (that is the order
@@ -100,6 +100,14 @@ pub struct Decl {
     pub field: &'static str,
     /// The criterion-instance class, whose `test(...)` this module ports.
     pub class: &'static str,
+    /// The `…Trigger` class of the package: the object
+    /// `AdvancementTriggers.java:27-42` constructs and `:47-65` registers,
+    /// whose `trigger(player, …)` list is [`Decl::argument`]. Named so the
+    /// package's three classes are all on the table, not only the two that
+    /// decide a condition.
+    pub trigger_class: &'static str,
+    /// Where that class is declared, so the name is a citation and not a word.
+    pub trigger_source: &'static str,
     /// The `trigger(...)` parameter list, after the `ServerPlayer`.
     pub argument: Argument,
     /// The `conditions` keys `deserializeFromJson` reads, in the order it asks
@@ -129,6 +137,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:supply_placed",
         field: "PLACE_SUPPLY",
         class: "PlaceSupplyCriterionInstance",
+        trigger_class: "PlaceSupplyTrigger",
+        trigger_source: "PlaceSupplyTrigger.java:14",
         argument: Argument::None,
         keys: &[],
         criteria: 2,
@@ -142,6 +152,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:structure_placed",
         field: "PLACE_STRUCTURE",
         class: "PlaceStructureCriterionInstance",
+        trigger_class: "PlaceStructureTrigger",
+        trigger_source: "PlaceStructureTrigger.java:14",
         argument: Argument::Hut,
         keys: &["hut_name"],
         criteria: 1,
@@ -155,6 +167,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:create_build_request",
         field: "CREATE_BUILD_REQUEST",
         class: "CreateBuildRequestCriterionInstance",
+        trigger_class: "CreateBuildRequestTrigger",
+        trigger_source: "CreateBuildRequestTrigger.java:13",
         argument: Argument::HutAndLevel,
         keys: &["hut_name", "level"],
         criteria: 1,
@@ -168,6 +182,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:open_gui_window",
         field: "OPEN_GUI_WINDOW",
         class: "OpenGuiWindowCriterionInstance",
+        trigger_class: "OpenGuiWindowTrigger",
+        trigger_source: "OpenGuiWindowTrigger.java:14",
         argument: Argument::Window,
         keys: &["window_resource_location"],
         // Registered and never named by a row: the 62 advancements use 15 of 16.
@@ -182,6 +198,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:click_gui_button",
         field: "CLICK_GUI_BUTTON",
         class: "ClickGuiButtonCriterionInstance",
+        trigger_class: "ClickGuiButtonTrigger",
+        trigger_source: "ClickGuiButtonTrigger.java:11",
         argument: Argument::ButtonAndWindow,
         keys: &["button_id", "window_resource_location"],
         criteria: 3,
@@ -195,6 +213,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:citizen_eat_food",
         field: "CITIZEN_EAT_FOOD",
         class: "CitizenEatFoodCriterionInstance",
+        trigger_class: "CitizenEatFoodTrigger",
+        trigger_source: "CitizenEatFoodTrigger.java:11",
         argument: Argument::Item,
         keys: &["items"],
         criteria: 2,
@@ -208,6 +228,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:building_add_recipe",
         field: "BUILDING_ADD_RECIPE",
         class: "BuildingAddRecipeCriterionInstance",
+        trigger_class: "BuildingAddRecipeTrigger",
+        trigger_source: "BuildingAddRecipeTrigger.java:15",
         argument: Argument::Recipe,
         keys: &["items", "crafting_size"],
         criteria: 7,
@@ -221,6 +243,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:complete_build_request",
         field: "COMPLETE_BUILD_REQUEST",
         class: "CompleteBuildRequestCriterionInstance",
+        trigger_class: "CompleteBuildRequestTrigger",
+        trigger_source: "CompleteBuildRequestTrigger.java:11",
         argument: Argument::HutAndLevel,
         keys: &["hut_name", "level"],
         // 41 of the 73 criteria: the tree is mostly "a hut reached a level".
@@ -235,6 +259,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:colony_population",
         field: "COLONY_POPULATION",
         class: "ColonyPopulationCriterionInstance",
+        trigger_class: "ColonyPopulationTrigger",
+        trigger_source: "ColonyPopulationTrigger.java:11",
         argument: Argument::Count,
         keys: &["population_count"],
         criteria: 5,
@@ -248,6 +274,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:army_population",
         field: "ARMY_POPULATION",
         class: "ArmyPopulationCriterionInstance",
+        trigger_class: "ArmyPopulationTrigger",
+        trigger_source: "ArmyPopulationTrigger.java:14",
         argument: Argument::Count,
         keys: &["population_count"],
         criteria: 3,
@@ -261,6 +289,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:max_fields",
         field: "MAX_FIELDS",
         class: "MaxFieldsCriterionInstance",
+        trigger_class: "MaxFieldsTrigger",
+        trigger_source: "MaxFieldsTrigger.java:15",
         argument: Argument::None,
         keys: &[],
         criteria: 1,
@@ -274,6 +304,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:deep_mine",
         field: "DEEP_MINE",
         class: "DeepMineCriterionInstance",
+        trigger_class: "DeepMineTrigger",
+        trigger_source: "DeepMineTrigger.java:15",
         argument: Argument::None,
         keys: &[],
         criteria: 1,
@@ -287,6 +319,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:all_barracks_towers",
         field: "ALL_TOWERS",
         class: "AllTowersCriterionInstance",
+        trigger_class: "AllTowersTrigger",
+        trigger_source: "AllTowersTrigger.java:15",
         argument: Argument::None,
         keys: &[],
         criteria: 1,
@@ -300,6 +334,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:citizen_bury",
         field: "CITIZEN_BURY",
         class: "CitizenBuryCriterionInstance",
+        trigger_class: "CitizenBuryTrigger",
+        trigger_source: "CitizenBuryTrigger.java:15",
         argument: Argument::None,
         keys: &[],
         criteria: 1,
@@ -313,6 +349,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:citizen_resurrect",
         field: "CITIZEN_RESURRECT",
         class: "CitizenResurrectCriterionInstance",
+        trigger_class: "CitizenResurrectTrigger",
+        trigger_source: "CitizenResurrectTrigger.java:15",
         argument: Argument::None,
         keys: &[],
         criteria: 1,
@@ -326,6 +364,8 @@ pub static TRIGGERS: [Decl; 16] = [
         id: "minecolonies:undertaker_totem",
         field: "UNDERTAKER_TOTEM",
         class: "UndertakerTotemCriterionInstance",
+        trigger_class: "UndertakerTotemTrigger",
+        trigger_source: "UndertakerTotemTrigger.java:15",
         argument: Argument::None,
         keys: &[],
         criteria: 1,
@@ -382,6 +422,12 @@ impl Trigger {
     /// The criterion-instance class whose `test(...)` decides.
     pub fn class(self) -> &'static str {
         self.decl().class
+    }
+
+    /// The `…Trigger` class of the package: the object that fires, as opposed
+    /// to the instance that decides ([`Self::class`]).
+    pub fn trigger_class(self) -> &'static str {
+        self.decl().trigger_class
     }
 
     /// The `trigger(...)` parameter list after the player.
@@ -522,6 +568,34 @@ mod tests {
         assert_eq!(Trigger::AllBarracksTowers.decl().source, "Constants.java:83");
         assert_eq!(Trigger::DeepMine.decl().source, "Constants.java:84");
         assert_eq!(Trigger::MaxFields.decl().source, "Constants.java:85");
+    }
+
+    #[test]
+    fn every_row_names_its_trigger_class_at_the_line_that_declares_it() {
+        for trigger in Trigger::ALL {
+            let row = trigger.decl();
+            assert!(row.trigger_class.ends_with("Trigger"), "{}", row.trigger_class);
+            // The citation is a file and a line, and the file is the class's.
+            let expected = format!("{}Trigger.java:", row.trigger_class.trim_end_matches("Trigger"));
+            assert!(row.trigger_source.starts_with(&expected), "{}", row.trigger_source);
+            assert!(
+                row.trigger_source
+                    .rsplit_once(':')
+                    .is_some_and(|(_, line)| !line.is_empty()
+                        && line.chars().all(|c| c.is_ascii_digit())),
+                "{}",
+                row.trigger_source
+            );
+        }
+        // The two whose class name is not the id's, stated once more here.
+        assert_eq!(
+            Trigger::AllBarracksTowers.trigger_class(),
+            "AllTowersTrigger"
+        );
+        assert_eq!(
+            Trigger::StructurePlaced.trigger_class(),
+            "PlaceStructureTrigger"
+        );
     }
 
     #[test]
