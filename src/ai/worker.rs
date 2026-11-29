@@ -465,10 +465,26 @@ pub struct Unported {
 ///
 /// The facts and the memory live in [`Scene`], which the caller owns, so a test can
 /// tick an AI over a scene it built and read both afterwards.
+///
+/// **Two machines, because Java has one enum and the port has two.** The composter
+/// and the builder run on [`JobAi::machine`]; the farmer, the fisherman and the
+/// florist run on `crate::ai_work_08`, whose states (`FARMER_HOE`,
+/// `FLORIST_HARVEST`) [`WorkerState`] does not name and whose `Machine<S, F>` is
+/// monomorphic in a state this struct cannot hold (`crate::ai_gather::mod` §« le
+/// seam »). The agricultural trades keep their machine in `agri`, and their tick
+/// reports the base state they are in or last were in ([`JobAi::tick_agri`] carries
+/// the full [`crate::ai_work_08::AgriOutcome`]).
 pub struct JobAi {
     job: Job,
     profile: JobProfile,
     machine: Machine<WorkerState, Scene>,
+    /// The trade's own machine, for the three agricultural jobs `ai_work_08` ports.
+    agri: Option<(crate::ai_work_08::AgriTrade, crate::ai_work_08::AgriAi)>,
+    /// The last state of the agricultural machine that [`WorkerState`] can name.
+    /// `FARMER_HOE` and the florist's two states have no `WorkerState` counterpart,
+    /// so after one of those this field keeps the base state the machine was in
+    /// before it, and `Saved::worker` stays a state the citizen machine knows.
+    agri_base: WorkerState,
 }
 
 /// The facts plus the AI's memory: what a transition reads and writes.
@@ -575,12 +591,14 @@ impl JobAi {
             job,
             profile: JobProfile::BASE,
             machine,
+            agri: None,
+            agri_base: WorkerState::Init,
         }
     }
 
     /// The full AI for `job`: the base table plus the trade's own targets.
     ///
-    /// `Err(Unported)` for the 48 jobs whose AI this slice does not carry — see
+    /// `Err(Unported)` for the 45 jobs whose AI this slice does not carry — see
     /// `RAPPORT.md` §3 for the list and the cost.
     pub fn for_job(job: Job) -> Result<JobAi, Unported> {
         let mut ai = JobAi::base(job);
@@ -593,6 +611,9 @@ impl JobAi {
                 ai.profile = JobProfile::BUILDER;
                 super::builder::register(&mut ai.machine);
             }
+            Job::Farmer => ai.start_agri(crate::ai_work_08::AgriTrade::Farmer),
+            Job::Fisherman => ai.start_agri(crate::ai_work_08::AgriTrade::Fisherman),
+            Job::Florist => ai.start_agri(crate::ai_work_08::AgriTrade::Florist),
             other => return Err(Unported { job: other }),
         }
         Ok(ai)
@@ -601,6 +622,20 @@ impl JobAi {
     /// The trade this AI belongs to.
     pub fn job(&self) -> Job {
         self.job
+    }
+
+    /// Build the agricultural machine of `trade` — the farmer, the fisherman and the
+    /// florist, whose tables live in `crate::ai_work_08` and not in
+    /// [`JobAi::machine`].
+    fn start_agri(&mut self, trade: crate::ai_work_08::AgriTrade) {
+        let agri = crate::ai_work_08::AgriAi::new(trade);
+        // Both machines of the module start in `IDLE`, a base state
+        // (`GatherAi::new`, `FloristAi::new`): the reported state is exact until the
+        // first tick, and the trade's own state after it.
+        if let Some(base) = agri.state().worker() {
+            self.agri_base = base;
+        }
+        self.agri = Some((trade, agri));
     }
 
     /// The overrides this trade applies ([`JobProfile`]).
@@ -616,14 +651,40 @@ impl JobAi {
     }
 
     /// The state the AI is in (`AbstractAISkeleton.getState`, `:120-126`).
+    ///
+    /// For an agricultural trade this is the last base state its machine occupied:
+    /// the machine's own state may be `FARMER_HOE`, which [`WorkerState`] does not
+    /// name. [`JobAi::agri_state`] gives the trade's own answer.
     pub fn state(&self) -> WorkerState {
-        self.machine.state()
+        match self.agri {
+            Some(_) => self.agri_base,
+            None => self.machine.state(),
+        }
+    }
+
+    /// The trade's own state for the three agricultural jobs — `crate::ai_work_08`'s
+    /// vocabulary, which names `FARMER_HOE` and the florist's states.
+    ///
+    /// `None` for the composter and the builder: their state is [`JobAi::state`].
+    pub fn agri_state(&self) -> Option<crate::ai_work_08::AgriState> {
+        self.agri.as_ref().map(|(_, ai)| ai.state())
     }
 
     /// `AbstractAISkeleton.resetAI` (`:145-152`): back to `INIT`, and Java also
     /// clears the render metadata (an effect, not a decision).
+    ///
+    /// An agricultural machine resets to its own entry state, `IDLE`
+    /// (`crate::ai_gather::GatherAi::new`, `crate::ai_work_08::FloristAi::new`).
     pub fn reset(&mut self) {
         self.machine.reset();
+        if let Some((_, agri)) = self.agri.as_mut() {
+            agri.reset();
+        }
+        self.agri_base = self
+            .agri
+            .as_ref()
+            .and_then(|(_, agri)| agri.state().worker())
+            .unwrap_or(self.agri_base);
     }
 
     /// One AI tick (`AbstractAISkeleton.tick`, `:63-66` → `TickRateStateMachine.tick`).
@@ -637,7 +698,28 @@ impl JobAi {
     /// `delay = EXCEPTION_TIMEOUT * exceptionTimer`, the same delay pushed onto the
     /// transition that led there, then `exceptionTimer *= 2`. So the second trap waits
     /// twice as long, which is what stops a broken AI from spinning every tick.
+    ///
+    /// **An agricultural trade ticks its own machine here.** The branch builds the
+    /// module's default scene on the facts the caller passed (`AgriTrade::scene`, the
+    /// same `WorldFacts::default()` pairing `Saved::job_ai` already makes) and ticks
+    /// it once with no world answers. [`Outcome`] reports the base state
+    /// ([`JobAi::state`]) and carries neither the agri transition nor the agri
+    /// refusal — a caller that needs those asks [`JobAi::tick_agri`] with a scene it
+    /// owns. `JobProfile` stays `BASE`: `crate::ai_work_08` keeps its own thresholds
+    /// (`cycle::threshold`) rather than a second `JobProfile`.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
+        if let Some((trade, agri)) = self.agri.as_mut() {
+            let mut agri_scene = trade.scene(scene.facts.clone());
+            let outcome = agri.tick(&mut agri_scene, crate::ai_work_08::GoalAnswers::default());
+            if let Some(base) = outcome.state.worker() {
+                self.agri_base = base;
+            }
+            return Outcome {
+                state: self.agri_base,
+                fired: None,
+                refusal: None,
+            };
+        }
         scene.memory.refusal = None;
         let fired = self.machine.tick(scene);
         if matches!(fired, Some(trace) if trace.reset) {
@@ -648,6 +730,31 @@ impl JobAi {
             fired,
             refusal: scene.memory.refusal,
         }
+    }
+
+    /// The module's default scene for this trade, on `facts` — the pairing
+    /// [`JobAi::tick`] makes on its own, for a caller that wants to own the scene.
+    ///
+    /// `None` for the composter and the builder: they have no agricultural scene.
+    pub fn agri_scene(&self, facts: WorldFacts) -> Option<crate::ai_work_08::AgriScene> {
+        self.agri.as_ref().map(|(trade, _)| trade.scene(facts))
+    }
+
+    /// One tick of the agricultural machine on a scene the caller owns, with no
+    /// world answers — the tick [`JobAi::tick`] runs, keeping its
+    /// [`crate::ai_work_08::AgriOutcome`].
+    ///
+    /// `None` for the composter and the builder: their machine is [`JobAi::tick`]'s.
+    pub fn tick_agri(
+        &mut self,
+        scene: &mut crate::ai_work_08::AgriScene,
+    ) -> Option<crate::ai_work_08::AgriOutcome> {
+        let (_, agri) = self.agri.as_mut()?;
+        let outcome = agri.tick(scene, crate::ai_work_08::GoalAnswers::default());
+        if let Some(base) = outcome.state.worker() {
+            self.agri_base = base;
+        }
+        Some(outcome)
     }
 
     /// `AbstractEntityAIBasic.onException` (`:353-390`): wait
@@ -2064,14 +2171,15 @@ mod tests {
 
     #[test]
     fn a_trade_that_is_not_ported_says_so_instead_of_guessing() {
-        // 48 of the 50 jobs have no trade table; two do.
+        // 45 of the 50 jobs have no trade table; five do (the composter, the builder
+        // and the three agricultural trades `ai_work_08` carries).
         assert!(JobAi::for_job(Job::Composter).is_ok());
         assert!(JobAi::for_job(Job::Builder).is_ok());
-        let refused = JobAi::for_job(Job::Farmer).expect_err("farmer is not ported");
-        assert_eq!(refused.job, Job::Farmer);
+        let refused = JobAi::for_job(Job::Baker).expect_err("baker is not ported");
+        assert_eq!(refused.job, Job::Baker);
         assert_eq!(Refusal::TradeNotPorted.key(), "ai.refusal.trade_not_ported");
         // The base half still exists for every job.
-        assert_eq!(JobAi::base(Job::Farmer).machine().transitions().len(), 14);
+        assert_eq!(JobAi::base(Job::Baker).machine().transitions().len(), 14);
         // And the profile follows the trade, not the caller's choice.
         assert_eq!(
             JobAi::for_job(Job::Builder).expect("ported").profile(),
@@ -2120,5 +2228,58 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys.len(), count, "two refusals share a key");
+    }
+
+    // ------------------------------------------------ les trois métiers agricoles
+
+    /// **Les trois métiers de `ai_work_08` cessent d'être refusés.** `for_job` rendait
+    /// `Err(Unported)` pour le fermier, le pêcheur et le fleuriste
+    /// (`src/ai_work_08/mod.rs:190`) ; il leur donne maintenant la machine du module.
+    #[test]
+    fn the_three_agricultural_jobs_have_a_table() {
+        for job in [Job::Farmer, Job::Fisherman, Job::Florist] {
+            let ai = match JobAi::for_job(job) {
+                Ok(ai) => ai,
+                Err(unported) => {
+                    panic!("{:?} est porté par ai_work_08 : {unported:?}", unported.job)
+                }
+            };
+            assert_eq!(ai.job(), job);
+            assert!(
+                ai.agri_state().is_some(),
+                "{job:?} tique la machine de ai_work_08"
+            );
+        }
+    }
+
+    /// **Un tick sur la scène par défaut fait avancer la machine.** Le scénario est
+    /// celui de `Saved::job_ai` : les faits par défaut, aucune réponse du monde. L'état
+    /// d'entrée est le `IDLE` du métier ; le tick doit l'en faire sortir.
+    fn an_agricultural_tick_advances(job: Job) {
+        let mut ai = JobAi::for_job(job).expect("porté par ai_work_08");
+        let entry = ai.agri_state().expect("un métier agricole");
+        let mut scene = ai
+            .agri_scene(WorldFacts::new())
+            .expect("une scène agricole");
+        let outcome = ai.tick_agri(&mut scene).expect("un tick agricole");
+        assert!(
+            outcome.state != entry || outcome.fired.is_some(),
+            "{job:?} est resté dans {entry:?} sans tirer de transition"
+        );
+    }
+
+    #[test]
+    fn a_farmer_ticks_past_its_entry_state() {
+        an_agricultural_tick_advances(Job::Farmer);
+    }
+
+    #[test]
+    fn a_fisherman_ticks_past_its_entry_state() {
+        an_agricultural_tick_advances(Job::Fisherman);
+    }
+
+    #[test]
+    fn a_florist_ticks_past_its_entry_state() {
+        an_agricultural_tick_advances(Job::Florist);
     }
 }
