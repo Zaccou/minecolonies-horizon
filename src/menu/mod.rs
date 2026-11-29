@@ -39,7 +39,9 @@ pub fn right_click_block(host: HostSide<'_>, event: &mut RightClickBlockEvent<'_
     };
     // One read: `wire_click` recognises the block, reads the compound, follows the
     // hut's link to its colony and decides what the click would do. This line uses
-    // that read instead of making a second one (`src/wire_click/MANQUANT.md` §1).
+    // that read instead of making a second one (`src/wire_click/MANQUANT.md` §1) —
+    // except on `Click::Unlisted`, which carries the colony's id without its
+    // record and so follows the link a second time, as the comment below says.
     // What it cannot do yet is open the screen: that needs a menu a mod can
     // register, which the pinned SDK does not offer (S3 of `API_MANQUANT.md`).
     let clicked = crate::wire_click::open(HostSide::Server(&mut *host), event);
@@ -64,13 +66,19 @@ pub fn right_click_block(host: HostSide<'_>, event: &mut RightClickBlockEvent<'_
     // The colony's summary replaces no line: it is appended to the status the hut
     // already answered, so a broken link still reads as a hut with a level.
     //
-    // `opened()` also answers `None` when the colony's record does not list the
-    // clicked building (`Click::Unlisted`). Java's hut reads its colony from the
-    // id its block entity stores (`TileEntityColonyBuilding.java:150-168`), not
-    // from the colony's building list, so the summary follows that link.
-    let line = match clicked.opened() {
-        Some(open) => wiring::summary(status, &open.colony),
-        None => {
+    // Only two answers carry a colony's summary. `Click::Open` already has it.
+    // `Click::Unlisted` is the other one: `opened()` is `None` there because the
+    // colony's record does not list the clicked building. Java's hut reads its
+    // colony from the id its block entity stores
+    // (`TileEntityColonyBuilding.java:150-168`), not from the colony's building
+    // list, so the summary follows that link — the second read this file makes.
+    // Every other non-`Open` answer keeps the status line alone: `NoColony` and
+    // `ColonyGone` have no colony to summarise, and `Refused` is a refusal, which
+    // Java answers with a denial, not with the colony's info
+    // (`AbstractColonyBlock.java:222-226`).
+    let line = match &clicked {
+        crate::wire_click::Click::Open(open) => wiring::summary(status, &open.colony),
+        crate::wire_click::Click::Unlisted { .. } => {
             let linked = host
                 .players()
                 .acting_player()
@@ -81,6 +89,7 @@ pub fn right_click_block(host: HostSide<'_>, event: &mut RightClickBlockEvent<'_
                 None => status,
             }
         }
+        _ => status,
     };
     if let Some(player) = host.players().acting_player() {
         let _ = player.action_bar(&mut *host, line);
@@ -157,6 +166,34 @@ mod tests {
         assert!(
             shown.children.is_empty(),
             "a link that leads nowhere adds no summary"
+        );
+    }
+
+    #[test]
+    fn a_refused_hut_keeps_the_status_line_and_no_colony_summary() {
+        let stranger = 9;
+        let mut world = Scenario::place(HUT, "north").with_player(stranger);
+        let mut colony = Colony::new(COLONY, "Bridgewater", "minecraft:overworld", MAIN, OWNER);
+        colony
+            .buildings
+            .push(crate::colony::Building::new("minecolonies:builder", HUT, 1));
+        world.host.level.put_block(MAIN, hut::BLOCK_ID, None);
+        world.host.level.put_data(
+            MAIN,
+            Compound::from([(KEY_RECORD.into(), Tag::Compound(colony.to_compound()))]),
+        );
+        assert!(world
+            .host
+            .level
+            .merge_at(HUT, hut::with_colony(COLONY, MAIN)));
+
+        assert_eq!(world.click(), Flow::Continue);
+        let Some(Call::ActionBar(shown)) = world.host.calls().pop() else {
+            panic!("the click said nothing");
+        };
+        assert!(
+            shown.children.is_empty(),
+            "a refusal answers the status line alone (`AbstractColonyBlock.java:222-226`)"
         );
     }
 }
