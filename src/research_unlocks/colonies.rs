@@ -122,6 +122,25 @@ impl Held {
     }
 }
 
+/// A world where no colony answers anything: Java's `null` from
+/// `getIColony` and from `getColonyOrRegister`.
+///
+/// The `loot_condition` hook has no `Host` (`hooks/loot_condition.rs:5-8`) and
+/// the entity snapshot carries no colony id (`MANQUANT.md` §2), so the hook
+/// cannot reach a [`Manager`] or a [`Held`]. This is the honest answer for that
+/// door: every source is silent, and the condition is false rather than guessed.
+pub struct Absent;
+
+impl Colonies for Absent {
+    fn strength_at(&self, _dimension: &str, _at: [i32; 3], _effect: &str) -> Option<f64> {
+        None
+    }
+
+    fn strength_of(&self, _colony: i32, _effect: &str) -> Option<f64> {
+        None
+    }
+}
+
 /// The two sources read off the port's own records: the claims of
 /// [`Manager`] and the effects of [`Held`]. Neither is copied.
 pub struct Server<'a> {

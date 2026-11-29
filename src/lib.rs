@@ -201,14 +201,39 @@ pub mod crafter_recipes;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Mutex;
+
 use mod_api::{
-    AttributeTooltip, EntityJoinLevelEvent, EntityTickListenedEvent, EntityTickPreEvent,
-    ExplosionDetonateEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, RegisterCommandsEvent,
-    RegistrationContext, Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost,
+    AddServerReloadListenersEvent, AttributeTooltip, ContainerLootFilledEvent,
+    EntityJoinLevelEvent, EntityTickListenedEvent, EntityTickPreEvent, ExplosionDetonateEvent,
+    FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, LevelHost, LootConditionEvent,
+    RegisterCommandsEvent, RegistrationContext, Registrar, RightClickBlockEvent,
+    RunModCommandEvent, Sentiment, ServerHost,
 };
+
+use crate::compat_mods::{Installation, ThirdParty};
 
 /// The mod id of the package this code ships in (`horizon-mod.toml`).
 pub const MOD_ID: &str = "ported_minecolonies";
+
+/// The third-party mods the last server data load announced.
+///
+/// `add_server_reload_listeners` reads the host's mod list once and
+/// [`compat_mods::Installation::scan`] turns it into the answer every
+/// `compat_mods` question reads. The slot starts absent, which is the state of a
+/// bare Horizon install (`Installation::NONE`).
+static COMPAT_INSTALLATION: Mutex<Installation> = Mutex::new(Installation::NONE);
+
+/// The install [`add_server_reload_listeners`](Hooks::add_server_reload_listeners)
+/// read, for the tests of this file. Nothing outside `cfg(test)` reads it yet:
+/// asking a `compat_mods` question is the caller's job, and no rule of this port
+/// calls one.
+#[cfg(test)]
+fn compat_installation() -> Installation {
+    *COMPAT_INSTALLATION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// The 36 raider types of the raid lot, by their **content entity type** id:
 /// the 18 raid types and their 18 camp twins, one
@@ -481,6 +506,82 @@ impl Hooks for Mod {
     ) {
         permissions_api::explosions::detonate(host, event);
     }
+
+    /// The data load: the third-party mods this install has, read once.
+    ///
+    /// Java asks `ModList.get().isLoaded(...)` three times in
+    /// `CompatibilityManager.discoverModCompat()` (`:819-834`) and keeps the
+    /// answer in the static fields of `Compatibility.java:166-170`; this method
+    /// asks the host once per reload and keeps the same answer in
+    /// [`COMPAT_INSTALLATION`]. `Installation::scan` is the rule — a mod the
+    /// host does not name is absent, and the match is exact (`tconstruct`, never
+    /// `tconstruct_plus`) — and this method only hands it what `Host::is_loaded`
+    /// answered (`host/levels.rs:6-13`).
+    ///
+    /// The listener registry is not used: the port declares no server reload
+    /// listener, and the hook is the one place the SDK offers for reading the
+    /// mod list at a data load (`hooks/add_server_reload_listeners.rs:3-17`).
+    fn add_server_reload_listeners(
+        &self,
+        host: &dyn Host,
+        _event: &mut AddServerReloadListenersEvent<'_>,
+    ) {
+        let installation = Installation::scan(
+            ThirdParty::ALL
+                .into_iter()
+                .map(ThirdParty::id)
+                .filter(|id| host.is_loaded(*id)),
+        );
+        *COMPAT_INSTALLATION
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = installation;
+    }
+
+    /// A container that has just been filled: `SupplyLoot.doApply`'s gate.
+    ///
+    /// The rule is `loot_supply::inject`, asked once per crate whose datapack
+    /// list names this table (`Crate::hears`, the 14 camp tables and the 9 ship
+    /// tables). What the hook cannot do yet is the `push` itself: the drop list
+    /// holds SDK `ItemStack`s, whose `ItemKey` only `Host::item_key` mints, and
+    /// this hook's host is a `&dyn LevelHost` (`hooks/container_loot_filled.rs`,
+    /// the `level Host provides reads only`) with no item read. The missing
+    /// accessor is `hook_placed/MANQUANT.md` §3 and `loot_supply/MANQUANT.md`
+    /// M-1; the report names it rather than inventing a key.
+    fn container_loot_filled(
+        &self,
+        _level: &dyn LevelHost,
+        event: &mut ContainerLootFilledEvent<'_>,
+    ) {
+        let table = event.context.table;
+        for from in crate::loot_supply::Crate::BOTH {
+            if !from.hears(table) {
+                continue;
+            }
+            let _verdict = crate::loot_supply::inject(from, table, true);
+        }
+    }
+
+    /// A loot condition of this port's kind: `minecolonies:research_unlocked`.
+    ///
+    /// The kind is named, the JSON is parsed by the module, and `holds` is the
+    /// module's answer. What the hook cannot read is the colony: the event has no
+    /// `Host` (`hooks/loot_condition.rs:5-8`, "No enumeration or full Host is
+    /// exposed"), and the entity snapshot carries no colony id
+    /// (`research_unlocks/MANQUANT.md` §2), so `colonies::Absent` is the honest
+    /// reader until one of the two exists. The rule and its test are the
+    /// deliverable; the in-game answer is named in the report.
+    fn loot_condition(&self, event: &mut LootConditionEvent<'_>) {
+        if event.kind != research_unlocks::KIND {
+            return;
+        }
+        let Ok(condition) = research_unlocks::Condition::read(event.data) else {
+            return;
+        };
+        let parameters = research_unlocks::Parameters::of(event.ctx);
+        event.holds = condition
+            .evaluate(&parameters, &research_unlocks::colonies::Absent)
+            .value();
+    }
 }
 
 #[cfg(test)]
@@ -579,36 +680,315 @@ mod tick_hook_tests {
         );
     }
 
-    /// Le hook **atteint** `wire_tick::citizen::entity_tick` : pour la sorte
-    /// citoyenne, la seule chose que la machine fait de l'hôte est
-    /// `attachments()`, que `FakeHost` ne fournit pas
-    /// (`src/harness/host.rs:373`). La panique le nomme ; l'entité ordinaire du
-    /// test précédent, elle, passe sans paniquer.
+    /// Le hook **atteint** `wire_tick::citizen::entity_tick` : l'état qu'`enrol`
+    /// pose sur un citoyen est lu et réécrit par un tick.
+    ///
+    /// `FakeHost` porte le store d'attachements du niveau depuis le commit
+    /// `00795d9` (`src/harness/host.rs:378`), donc le chemin n'interrompt plus le
+    /// faux hôte : la preuve est l'état qui change, pas une panique. L'entité
+    /// ordinaire du test précédent, elle, laisse le store intact.
     #[test]
-    fn un_citoyen_atteint_entity_tick_que_le_faux_hote_interrompt() {
+    fn un_citoyen_atteint_entity_tick_et_sa_machine_avance() {
+        use crate::wire_tick::citizen::{CITIZEN, Saved, enrol};
+        use mod_api::Holder;
+        use mod_api::prelude::ModStateHost;
+
         let mut host = crate::harness::FakeHost::new();
+        assert!(
+            enrol(&mut host, 7, crate::citizen::KIND),
+            "l'état du citoyen est posé sur l'entité"
+        );
         let mut event = EntityTickPreEvent {
             dimension: "minecraft:overworld",
             entity: 7,
             kind: crate::citizen::KIND,
             cancelled: false,
         };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Mod.entity_tick_pre(&mut host, &mut event)
-        }));
-        let payload = outcome.expect_err("entity_tick lit l'attachement du citoyen");
-        let message = payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| {
-                payload
-                    .downcast_ref::<&str>()
-                    .map(|text| (*text).to_owned())
-            })
-            .unwrap_or_default();
+        assert_eq!(Mod.entity_tick_pre(&mut host, &mut event), Flow::Continue);
+        let after = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("l'état enrolé est encore là");
+        assert_ne!(
+            after,
+            Saved::new(),
+            "le tick a lu l'état et l'a réécrit (`wire_tick/citizen.rs:495-512`)"
+        );
+    }
+}
+
+/// The three server hooks this file was missing, each on the module that carries
+/// its rule.
+///
+/// The tests say what the wiring is worth without a game: the mod list is read
+/// from the host at the data load, the fourteen camp tables pass the supply
+/// gate, and the research condition answers true once the colony holds the
+/// effect. The two limits the harness cannot cross are named in the report:
+/// `container_loot_filled` has no item accessor on its `LevelHost`, and
+/// `loot_condition` carries no colony id.
+///
+/// The fourth hook the original ticket named, `on_block_placed_by`, is a Part
+/// hook (`scope = "item"`), already subscribed by `register` through
+/// `wire_founding::Placed`; the free `Hooks` method is only the empty default
+/// the generated trait declares, so no test calls it. The single-placement
+/// proof is the second door below: a committed founding refuses the next one.
+#[cfg(test)]
+mod server_hook_tests {
+    use super::*;
+
+    use crate::compat_mods::Presence;
+    use crate::founding::Ground;
+    use crate::harness::{FakeHost, block_key};
+    use crate::hook_placed::{Outcome, PlacedFacts, StoreFacts, commit, placed};
+    use crate::manager::Manager;
+    use crate::wire_founding::{TOWN_HALL_BLOCK, Writes};
+    use mod_api::__private::parts_installation;
+    use mod_api::prelude::{Players, ServicesServerHost};
+    use mod_api::{BlockStateRecord, Compound, ItemStack, PlayerRef, Text};
+
+    const OVERWORLD: &str = "minecraft:overworld";
+    const AT: [i32; 3] = [100, 70, 100];
+    const SPAWN: [i32; 3] = [0, 70, 0];
+
+    /// A host that answers only the mod list: the one read
+    /// `add_server_reload_listeners` makes. Every other area panics, so a hook
+    /// that started reading the world here would fail this test.
+    struct ModListHost {
+        loaded: Vec<&'static str>,
+    }
+
+    impl mod_api::prelude::LevelsHost for ModListHost {
+        fn is_loaded(&self, id: &str) -> bool {
+            self.loaded.iter().any(|loaded| *loaded == id)
+        }
+    }
+
+    mod_api::impl_host_areas!(ModListHost, except(levels));
+    impl Host for ModListHost {}
+
+    /// The mod list of the load is the `compat_mods` answer: one exact id, no
+    /// prefix match, and the other three layers stay absent.
+    #[test]
+    fn dynamictrees_presence_is_read_at_reload() {
+        let host = ModListHost {
+            loaded: vec!["dynamictrees"],
+        };
+        let mut registry = <mod_api::ServerListenerRegistry as mod_api::__private::game::ServerReloadListenersOrder>::new();
+        let mut event = AddServerReloadListenersEvent {
+            listeners: &mut registry,
+        };
+        Mod.add_server_reload_listeners(&host, &mut event);
+
+        let installation = compat_installation();
+        assert_eq!(
+            installation.is(ThirdParty::DynamicTrees),
+            Presence::Installed,
+            "`dynamictrees` is one of the four ids the host answered"
+        );
+        assert_eq!(
+            installation.is(ThirdParty::Tinkers),
+            Presence::Absent,
+            "the scan is exact: an absent id does not install a layer"
+        );
+        assert_eq!(installation.count(), 1);
+    }
+
+    /// A store that counts the writes a founding costs.
+    #[derive(Default)]
+    struct Recorder {
+        records: usize,
+    }
+
+    impl Writes for Recorder {
+        fn break_block(&mut self, _at: [i32; 3]) -> bool {
+            true
+        }
+
+        fn write_record(&mut self, _at: [i32; 3], colony: &crate::colony::Colony) -> bool {
+            self.records += 1;
+            colony.id > 0
+        }
+
+        fn link(&mut self, _at: [i32; 3], _colony: i32) -> bool {
+            true
+        }
+
+        fn write_store(&mut self, _at: [i32; 3], _store: &Compound) -> bool {
+            true
+        }
+
+        fn tell(&mut self, _line: Text) -> bool {
+            true
+        }
+    }
+
+    /// A ground that holds the hall everywhere: a fresh town hall sees itself.
+    struct Hall;
+
+    impl Ground for Hall {
+        fn is_free(&self, _at: [i32; 3]) -> bool {
+            true
+        }
+
+        fn holds_town_hall(&self, _at: [i32; 3]) -> bool {
+            true
+        }
+    }
+
+    const HALL: Hall = Hall;
+
+    fn stack() -> ItemStack {
+        ItemStack::new(parts_installation::item_key(1), 1).expect("one item")
+    }
+
+    fn state_of(name: &str) -> mod_api::BlockState {
+        BlockStateRecord::new(block_key(name), 0).into()
+    }
+
+    fn owner() -> PlayerRef {
+        let mut host = FakeHost::new();
+        host.join(7);
+        host.players().acting_player().expect("the player joined")
+    }
+
+    fn hall<'a>(stack: &'a ItemStack) -> PlacedFacts<'a> {
+        PlacedFacts::new(AT, state_of(TOWN_HALL_BLOCK), Some(owner()), stack)
+            .town_hall(block_key(TOWN_HALL_BLOCK))
+            .dimension(OVERWORLD)
+            .named("Simon")
+            .with_spawn(SPAWN)
+            .ground(&HALL)
+    }
+
+    /// The placement door founds once, and the same door, given the store the
+    /// first founding wrote, refuses the second placement: one placement, one
+    /// colony, not two.
+    ///
+    /// The Part hook (`wire_founding::Placed`) is the only placement writer and
+    /// its `ItemPart::on_block_placed_by` needs a full `ServerHost` the fake host
+    /// does not carry past the player read; `placed`/`commit` delegate to the
+    /// same `wire_founding::place`/`apply` the Part runs, so the test drives
+    /// exactly that pair.
+    #[test]
+    fn a_second_founding_door_is_refused_once_the_store_holds_the_colony() {
+        let stack = stack();
+        let mut manager = Manager::new();
+        let mut writes = Recorder::default();
+        let first = placed(&hall(&stack));
         assert!(
-            message.contains("attachments"),
-            "panique hors du chemin attendu : {message}"
+            matches!(first, Outcome::Founded { .. }),
+            "the first door founds the hall"
+        );
+        commit(&first, &mut manager, &mut writes).expect("the record is accepted");
+        assert_eq!(writes.records, 1, "one colony, one record");
+        assert_eq!(manager.len(), 1);
+
+        let again = hall(&stack).store(StoreFacts::Read(&manager));
+        assert!(
+            matches!(placed(&again), Outcome::Refused(_)),
+            "the second door, with the store the first one wrote, does not found again"
+        );
+        assert_eq!(manager.len(), 1, "still one colony");
+    }
+
+    /// A level the loot hook can ask; all of `LevelHost`'s reads are defaults.
+    struct OpenLevel;
+
+    impl LevelHost for OpenLevel {}
+
+    /// Each of the fourteen tables the camp modifier names passes the gate, and
+    /// the hook reaches that gate for a container fill.
+    ///
+    /// What this test proves is the **predicate**: `Crate::hears` on the
+    /// fourteen tables and `inject(...).appends()`. The hook's call to `inject`
+    /// has no observable effect here — `LevelHost` names no item, so the drop
+    /// list cannot grow — and `drops.is_empty()` is true whether the branch runs
+    /// or not. The append is the limit named in the report, not a second
+    /// assertion.
+    #[test]
+    fn supply_crate_is_appended_to_the_14_camp_tables() {
+        let camp = crate::loot_supply::Crate::Camp;
+        assert_eq!(camp.listens_to().len(), 14, "the datapack names fourteen");
+        for table in camp.listens_to() {
+            assert!(camp.hears(table), "`{table}` is one of the camp's tables");
+            assert!(
+                crate::loot_supply::inject(camp, table, true).appends(),
+                "`{table}` passes `SupplyLoot.doApply`'s gate"
+            );
+        }
+        assert!(
+            !camp.hears("minecraft:chests/underwater_ruin_small"),
+            "a ship table is not the camp's"
+        );
+
+        let context: mod_api::ContainerLootFilled<'_> =
+            mod_api::__private::built::ContainerLootFilled {
+                table: camp.listens_to()[0],
+                dimension: OVERWORLD,
+                origin: [0.0, 0.0, 0.0],
+                block: None,
+                entity: None,
+                opener: None,
+            }
+            .into();
+        let mut drops: Vec<ItemStack> = Vec::new();
+        let mut event = ContainerLootFilledEvent {
+            context: &context,
+            drops: &mut drops,
+        };
+        Mod.container_loot_filled(&OpenLevel, &mut event);
+        assert!(
+            drops.is_empty(),
+            "no `item_key` on `LevelHost`: the gate above is what this test proves, \
+             not an append"
+        );
+    }
+
+    /// The condition answers true once the colony holds the effect, and the
+    /// killer branch is the source that answered. The hook itself is then
+    /// called on the `KIND`: the SDK's loot context carries no colony id, so
+    /// `Parameters::of` leaves `Subject::colony` at `None`
+    /// (`research_unlocks/MANQUANT.md` §2) and `Absent` answers **false** — the
+    /// negative path of the wiring, not a shortcut around it.
+    #[test]
+    fn research_unlocked_condition_is_true_after_the_research() {
+        use crate::research_unlocks::{Branch, Condition, Held, Parameters, Server, Step, Subject};
+
+        let mut held = Held::new();
+        held.set(7, "fishingtreasure", 1.0);
+        let manager = Manager::new();
+        let server = Server::new(&manager, &held);
+        let parameters = Parameters {
+            killer: Some(Subject::of("minecolonies:citizen", Some(7))),
+            ..Parameters::default()
+        };
+
+        let condition = Condition::effect("minecolonies:effects/fishingtreasure");
+        let decision = condition.evaluate(&parameters, &server);
+        assert!(decision.value(), "the colony holds the effect");
+        assert_eq!(
+            decision.step(Branch::Killer),
+            Step::Holds,
+            "the killer's colony answered, and the chain stopped there"
+        );
+
+        /// No tag read: the condition's rule never asks for one.
+        struct NoTags;
+        impl mod_api::Tags for NoTags {}
+
+        let data = condition.json();
+        let ctx = mod_api::LootContext::new(7);
+        let mut event = LootConditionEvent {
+            kind: crate::research_unlocks::KIND,
+            data: &data,
+            ctx: &ctx,
+            tags: &NoTags,
+            holds: true,
+        };
+        Mod.loot_condition(&mut event);
+        assert!(
+            !event.holds,
+            "the hook reached `Condition::read` and `Absent` answered no"
         );
     }
 }
