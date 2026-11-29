@@ -102,9 +102,13 @@ pub fn register_commands(_host: &mut dyn ServerHost, event: &mut RegisterCommand
 /// root literal keeps its own words, and `/mcproto` is answered before this runs
 /// (`crate::lib`).
 pub fn run(host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow {
-    // The index first: it is the level's, and `/colony list` needs it before it
+    if !is_colony(event.command) {
+        return Flow::Continue;
+    }
+    // The index next: it is the level's, and `/colony list` needs it before it
     // knows a single colony. A refused or missing index reads as empty and the
-    // block entity under the source answers, which is the old path.
+    // block entity under the source answers, which is the old path. A command
+    // that is not this tree's pays neither the index nor a host call.
     let claims = colony_claims::read(&mut *host);
     run_with(host, event, &claims)
 }
@@ -171,6 +175,13 @@ pub fn next_citizen_id(colony: &Colony) -> i32 {
 
 /// Writes `colony` back where it was read: one merge of one key, so the block
 /// entity keeps whatever else it holds.
+///
+/// **The one writer of the index too** (`crate::wiring::colony_claims`): once the
+/// record is written, the level names it at `at`, or forgets the position when the
+/// record was emptied (`colony.id` of `0`, see [`record_in`]). The record goes
+/// first because it stays the authority: an index write the store refuses leaves a
+/// readable colony, only one `/colony list` cannot enumerate (the rule in
+/// `colony_claims`).
 pub fn write_colony(
     host: &mut dyn ServerHost,
     level: LevelRef,
@@ -184,6 +195,11 @@ pub fn write_colony(
     entity
         .merge_data(&mut *host, payload)
         .map_err(|_| WriteRefusal::NoRecordHolder)?;
+    if colony.id > 0 {
+        let _ = colony_claims::remember(&mut *host, at, colony.id);
+    } else {
+        let _ = colony_claims::forget(&mut *host, at);
+    }
     Ok(())
 }
 
@@ -429,12 +445,12 @@ impl World {
             Some((colony, main)) => {
                 if !colonies.iter().any(|known| known.id == colony.id) {
                     colonies.push(colony.clone());
-                    colonies.sort_by_key(|colony| colony.id);
                 }
                 (Some((level, main, colony.id)), Some(colony.id))
             }
             None => (None, None),
         };
+        colonies.sort_by_key(|colony| colony.id);
 
         let mut fleet = Fleet::new(colonies);
         if let Some(id) = here {
@@ -518,12 +534,81 @@ mod tests {
     use crate::colony::{Building, Citizen};
     use crate::commands::reply;
     use crate::harness::FakeHost;
-    use mod_api::CommandArgument;
+    use mod_api::prelude::*;
+    use mod_api::{
+        AttachmentStore, Attachments, BackendMutRef, BackendRef, BlockEntityRef, CommandArgument,
+        Commands, Levels, Players,
+    };
 
     const OWNER: u128 = 7;
     const HUT: [i32; 3] = [4, 64, -2];
     const MAIN: [i32; 3] = [10, 64, 10];
     const ID: i32 = 7;
+
+    /// A harness host with the one area `FakeHost` leaves out: a level attachment
+    /// store, where `crate::wiring::colony_claims` keeps the index. Everything
+    /// else is forwarded to it, so this adds the store and changes nothing.
+    ///
+    /// It lives here rather than in `src/harness/host.rs` because that file
+    /// belongs to another ticket; the harness keeps the SDK's panicking default
+    /// for every area it does not model (`src/harness/host.rs:373`).
+    struct StoreHost {
+        host: FakeHost,
+        store: Attachments,
+    }
+
+    impl StoreHost {
+        fn new() -> StoreHost {
+            StoreHost {
+                host: FakeHost::new(),
+                store: Attachments::default(),
+            }
+        }
+
+        /// The index the level holds, as [`run`] reads it.
+        fn claims(&mut self) -> colony_claims::Claims {
+            colony_claims::read(&mut self.store)
+        }
+    }
+
+    impl Host for StoreHost {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            self.host.backend()
+        }
+    }
+
+    impl ServerHost for StoreHost {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            self.host.backend_mut()
+        }
+    }
+
+    impl BlockEntitiesHost for StoreHost {
+        fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
+            self.host.block_entity(level, pos)
+        }
+    }
+
+    impl ModStateHost for StoreHost {
+        fn attachments(&mut self) -> &mut dyn AttachmentStore {
+            &mut self.store
+        }
+    }
+
+    impl ServicesServerHost for StoreHost {
+        fn commands(&mut self) -> &mut dyn Commands {
+            self.host.commands()
+        }
+        fn levels(&self) -> &dyn Levels {
+            self.host.levels()
+        }
+        fn players(&self) -> &dyn Players {
+            self.host.players()
+        }
+    }
+
+    mod_api::impl_host_areas!(StoreHost, except(block_entities, mod_state));
+    mod_api::impl_server_host_areas!(StoreHost, except(services));
 
     /// `Bridgewater`, id 7, one citizen and one hut.
     fn colony() -> Colony {
@@ -720,8 +805,11 @@ mod tests {
 
     #[test]
     fn writing_a_record_makes_it_readable_and_a_deleted_one_reads_as_none() {
-        let mut host = world();
-        let level = host.level.level();
+        let mut host = StoreHost {
+            host: world(),
+            store: Attachments::default(),
+        };
+        let level = host.host.level.level();
 
         let mut colony = colony();
         colony.citizens.push(Citizen::new(2, "Bram"));
@@ -730,18 +818,101 @@ mod tests {
         assert_eq!(read, colony);
 
         // The block entity's other keys survive a merge of one.
-        assert_eq!(host.level.data_at(MAIN).unwrap().len(), 1, "one key, replaced");
+        assert_eq!(
+            host.host.level.data_at(MAIN).unwrap().len(),
+            1,
+            "one key, replaced"
+        );
 
         // Deleting is writing an empty record: a merge cannot remove a key.
         let empty = Colony::from_compound(&Compound::new());
         write_colony(&mut host, level, MAIN, &empty).expect("written");
         assert_eq!(record_at(&host, level, MAIN), None, "id 0 is no colony");
+        assert_eq!(host.claims().len(), 0, "and its index entry went with it");
 
         // And nothing stands here: the refusal is named, not a bare false.
         assert_eq!(
             write_colony(&mut host, level, [0, 0, 0], &colony),
             Err(WriteRefusal::NoRecordHolder)
         );
+    }
+
+    /// The `ID:` lines `/colony list` answered, ignoring what the host recorded
+    /// before this call.
+    fn listed(host: &mut StoreHost, claims: &colony_claims::Claims) -> Vec<String> {
+        let seen = host.host.calls().len();
+        let invocation = CommandInvocation::new(
+            vec![ROOT.to_owned(), "list".to_owned()],
+            Vec::new(),
+            DimensionKey::OVERWORLD,
+            [0.5, 64.0, 0.5],
+        );
+        let source = CommandSource::Console {
+            permission: PermissionLevel::Owners,
+        };
+        let mut event = RunModCommandEvent {
+            source: &source,
+            command: &invocation,
+            cancelled: false,
+        };
+        assert_eq!(run_with(host, &mut event, claims), Flow::Cancel);
+        host.host
+            .calls()
+            .into_iter()
+            .skip(seen)
+            .filter_map(|call| match call {
+                crate::harness::Call::Feedback(line) => {
+                    let line = text(&line);
+                    line.starts_with("ID:").then_some(line)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// **The ticket's proof on the path the game takes**: `write_colony` is the one
+    /// writer of the index, and `/colony list` reads it through `run_with`.
+    #[test]
+    fn writing_two_colonies_feeds_the_index_the_list_pages_through() {
+        let mut host = StoreHost::new();
+        let level = host.host.level.level();
+        let elsewhere = [40, 70, -30];
+        let second = Colony::new(8, "Rivendell", "minecraft:overworld", elsewhere, OWNER);
+        for (at, colony) in [(MAIN, colony()), (elsewhere, second)] {
+            host.host.level.put_block(at, hut::BLOCK_ID, None);
+            // The harness finds a block entity only where saved data stands, as
+            // the engine does; the record is what `write_colony` adds to it.
+            host.host.level.put_data(at, Compound::new());
+            write_colony(&mut host, level, at, &colony).expect("the record holder stands");
+        }
+
+        // Two records written at two main buildings: the index names both and
+        // `/colony list` renders one line each — what the colony under the source
+        // alone could never do.
+        let claims = host.claims();
+        assert_eq!(claims.len(), 2, "one entry per written record");
+        let lines = listed(&mut host, &claims);
+        assert_eq!(lines.len(), 2, "two colonies, two lines: {lines:?}");
+        assert!(lines[0].starts_with("ID: 7"), "{lines:?}");
+        assert!(lines[1].starts_with("ID: 8"), "{lines:?}");
+
+        // Deleting is writing the empty record: the index loses the position, and
+        // the line with it.
+        let empty = Colony::from_compound(&Compound::new());
+        write_colony(&mut host, level, MAIN, &empty).expect("written");
+        let claims = host.claims();
+        assert_eq!(claims.len(), 1, "the emptied record forgot its position");
+        let lines = listed(&mut host, &claims);
+        assert_eq!(lines.len(), 1, "the deleted colony is gone: {lines:?}");
+        assert!(lines[0].starts_with("ID: 8"), "{lines:?}");
+
+        // An entry whose main building no longer holds the record is passed over:
+        // the index still names it, and the record stays the authority.
+        host.host.level.put_data(elsewhere, Compound::new());
+        let claims = host.claims();
+        assert_eq!(claims.len(), 1, "the index itself is not rewritten");
+        let lines = listed(&mut host, &claims);
+        assert!(lines.is_empty(), "a stale entry costs its line: {lines:?}");
     }
 
     #[test]
@@ -778,8 +949,13 @@ mod tests {
         // `IMCCommand.checkPreConditionAndExecute:73-78` swallows the exception, so Java
         // sends nothing at all. The port names the rule instead. The teleport itself is
         // not exercised here: the harness has no landing, and `entity_teleport_to_level`
-        // is unavailable during `Packages` — the sentence is all this test reads.
-        assert_eq!(run(&mut host, &mut event), Flow::Cancel);
+        // is unavailable during `Packages` — the sentence is all this test reads. The
+        // index is empty, as `run` reads it on a level where nothing was founded: this
+        // proof is the refusal, not the enumeration.
+        assert_eq!(
+            run_with(&mut host, &mut event, &colony_claims::Claims::new()),
+            Flow::Cancel
+        );
         let told: Vec<String> = host
             .calls()
             .into_iter()
@@ -812,7 +988,12 @@ mod tests {
             command: &invocation,
             cancelled: false,
         };
-        assert_eq!(run(&mut host, &mut event), Flow::Cancel);
+        // Nothing founded on this level: the index is empty, as `run` reads it
+        // when no record was ever written.
+        assert_eq!(
+            run_with(&mut host, &mut event, &colony_claims::Claims::new()),
+            Flow::Cancel
+        );
         let told: Vec<String> = host
             .calls()
             .into_iter()
