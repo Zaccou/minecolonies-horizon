@@ -295,7 +295,10 @@ fn the_distance_to_the_stable_is_measured_to_the_block_centre() {
     let exact = spec::distance_to_centre_sqr(horse, building);
     // Le centre du bâtiment est décalé d'un demi-bloc sur les **trois** axes
     // (`ReturnToStableGoal.java:149`) : 20,5² pour x, plus 0,5² sur y et z.
-    assert!((exact - 420.75).abs() < 1e-9, "20,5² + 0,5² + 0,5² = 420,75");
+    assert!(
+        (exact - 420.75).abs() < 1e-9,
+        "20,5² + 0,5² + 0,5² = 420,75"
+    );
     // Ce n'est pas la distance entre blocs : 400.
     assert_ne!(exact, 400.0);
 }
