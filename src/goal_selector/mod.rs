@@ -11,6 +11,7 @@
 //! | [`flags`] | les quatre `Goal.Flag`, le masque, le calcul d'incompatibilité | 11 |
 //! | [`table`] | la table mesurée : citoyen, visiteur, cheval, cibles hostiles | 12 |
 //! | [`selector`] | `tick`, démarrage, arrêt, refus nommés, `importFrom` | — (dans `tests`) |
+//! | [`part`] | la part d'entité qui remet la table du citoyen au sélecteur du jeu | 3 |
 //! | `tests` | les 20 scénarios de bout en bout, chacun citant sa ligne | 20 |
 //!
 //! ## La règle en quatre phrases
@@ -55,6 +56,7 @@
 //! sauter) est nommé dans `MANQUANT.md` avec la primitive qui manque.
 
 pub mod flags;
+pub mod part;
 pub mod selector;
 pub mod table;
 
@@ -62,6 +64,7 @@ pub mod table;
 mod tests;
 
 pub use flags::{Flag, Flags, RepeatedFlag, FLAG_COUNT};
+pub use part::{citizen_goals, CitizenPart, CITIZEN_ENTITY};
 pub use selector::{
     can_be_replaced_by, Entry, EntryId, Event, GoalId, Refusal, Report, Row, Selector, StopReason,
     Trace, Use,
