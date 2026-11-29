@@ -448,7 +448,10 @@ impl Saved {
     /// `JobAi::tick` construit lui-même la scène du module sur ces mêmes faits
     /// (`ai/worker.rs`, `JobAi::tick_agri`) ; leurs états de métier
     /// (`FARMER_HOE`, `FLORIST_HARVEST`) n'ont pas de `WorkerState`, donc
-    /// [`Saved::worker`] retient le dernier état de base traversé.
+    /// [`Saved::worker`] retient le dernier état de base traversé. L'alchimiste, le
+    /// boulanger et le forgeron suivent leur propre scène (`JobAi::tick_work`) : sans
+    /// tâche dans la file, leur `hasWorkToDo` est faux et le premier tick les laisse
+    /// en `IDLE`, comme Java.
     ///
     /// **Un métier sans table coûte un marquage, pas un tick.** `for_job` rend
     /// `Err(Unported)` : le métier va dans
@@ -974,16 +977,16 @@ mod tests {
         );
     }
 
-    /// **Un métier sans table.** `Job::Baker` n'a pas d'IA dans ce port : le
+    /// **Un métier sans table.** `Job::Beekeeper` n'a pas d'IA dans ce port : le
     /// refus est marqué au premier passage, et le suivant ne reconstruit plus
     /// rien.
     #[test]
     fn un_metier_sans_table_est_marque_une_fois_et_plus_reconstruit() {
-        let mut saved = Saved::with_job(Job::Baker);
+        let mut saved = Saved::with_job(Job::Beekeeper);
         let job = saved.job;
 
-        assert_eq!(saved.job_ai(job), JobAiStep::Unported(Job::Baker));
-        assert_eq!(saved.unported, Some(Job::Baker));
+        assert_eq!(saved.job_ai(job), JobAiStep::Unported(Job::Beekeeper));
+        assert_eq!(saved.unported, Some(Job::Beekeeper));
         assert_eq!(
             saved.worker,
             WorkerState::Init,
@@ -992,7 +995,7 @@ mod tests {
 
         assert_eq!(
             saved.job_ai(job),
-            JobAiStep::AlreadyUnported(Job::Baker),
+            JobAiStep::AlreadyUnported(Job::Beekeeper),
             "le second passage ne reconstruit rien"
         );
         assert_eq!(saved.worker, WorkerState::Init);
@@ -1069,5 +1072,39 @@ mod tests {
     #[test]
     fn un_livreur_tique_son_ia() {
         un_metier_de_trade_tique(Job::Deliveryman);
+    }
+
+    /// **Les trois métiers de `ai_work_01` tiquent au lieu d'être marqués.** Même
+    /// point d'appel que Java (`CitizenAI.java:92-104`) : `Saved::job_ai` construit
+    /// `JobAi::for_job`, qui rend maintenant `Ok` (`crate::ai_work_01`), tique une
+    /// passe sur la scène des défauts et écrit [`Saved::worker`].
+    fn un_metier_d_atelier_tique(job: Job) {
+        let mut saved = Saved::with_job(job);
+        let step = saved.job_ai(saved.job);
+        assert!(
+            matches!(step, JobAiStep::Ticked(_)),
+            "{job:?} doit tiquer, pas être marqué : {step:?}"
+        );
+        assert_eq!(saved.unported, None, "{job:?} a une table");
+        assert_ne!(
+            saved.worker,
+            WorkerState::Init,
+            "la table du métier a tiqué et son état est remis dans Saved"
+        );
+    }
+
+    #[test]
+    fn un_alchimiste_tique_son_ia() {
+        un_metier_d_atelier_tique(Job::Alchemist);
+    }
+
+    #[test]
+    fn un_boulanger_tique_son_ia() {
+        un_metier_d_atelier_tique(Job::Baker);
+    }
+
+    #[test]
+    fn un_forgeron_tique_son_ia() {
+        un_metier_d_atelier_tique(Job::Blacksmith);
     }
 }
