@@ -119,7 +119,7 @@ primitive d'API et passe par la route native (R-12).
 qui fait le compte. Les signatures sont des **propositions** au format du SDK (traits `*Host`,
 handles `*Ref`). Les numéros d'entrée sont **stables** depuis la première édition : une entrée
 reclassée ou retirée garde son numéro. Le classement suit `n` **à l'échelle des paliers** ; à
-l'intérieur d'un palier l'ordre n'est pas garanti : le n° 10 (`n = 4`) précède le n° 11 (`n = 5`).
+l'intérieur d'un palier l'ordre n'est pas garanti : le n° 8 (`n = 5`) précède le n° 10 (`n = 4`).
 
 ### Palier 1 — ≥ 7 modules
 
@@ -134,7 +134,6 @@ l'intérieur d'un palier l'ordre n'est pas garanti : le n° 10 (`n = 4`) précè
 | 8 | **Bus d'événements du mod** : identité par événement, priorité, veto, abonnement pendant publication. Signature : `fn post(&mut self, event: ModEvent) -> Outcome`, `fn subscribe(&mut self, id: &str, priority: i32) -> SubscriptionId`, `Outcome { cancelled: bool }`. | absent (aucun `hook:*bus*` dans `surface.json`) | `events:13`, `:34`, `:143`, `building_events_api:114`, `manager:177`, `manager_04:167`, `graves:26` | 5 |
 | 9 | **Identifiant d'écran.** `ClientHost::mod_screen_open(mod_id)` ouvre **l'**écran du mod, par identifiant de mod : un écran ne peut pas en ouvrir un autre. Signature : `fn mod_screen_open_with(&mut self, mod_id: &str, screen: &str, data: &[u8]) -> Result<(), ScreenRefusal>`, avec un refus **nommé** (aujourd'hui un `bool` pour sept causes, `host/screens.rs:73`). | partiel | `ui:31`, `ui_window_05:61`, `ui_window_11:124`, `ui_window_17:7`, `network_messages:134` | 5 |
 | 10 | **Surface de modèle client — le résidu.** `register_entity_renderers`, `register_entity_layers`, `register_layer_definitions`, `render_living_pre/post` et `item_model_property` **existent** (§3 D15) ; il reste : `LivingRenderState { riding: bool, attack_time: f32 }` (`render:63-69` : `model.riding = citizen.getVehicle() != null`, `model.attackTime = citizen.attackAnim`), `LivingRenderState::appearance` ou `ClientHost::entity_attachment(entity, key)` (`model_registry:53`), une visibilité de couche — `LayerDefinition` n'a pas de `visible`, il faut cuire puis cacher la partie (`client_models:98`, `raider_models:34`) — et `fn humanoid_setup_anim(part: &mut ModelPart, state: &LivingRenderState)` (`raider_models:68`). | partiel | `client_models:98`, `raider_models:34`, `:68`, `render:63-69`, `model_registry:53` | 4 |
-| 11 | **Un job de chemin calculé par le moteur.** `mob_move_to`/`mob_move_to_path` **existent** (`host/mobs.rs:312`, `:338`) : le citoyen reçoit un ordre. Ce qui manque est de *calculer* : `fn find_path(&mut self, from: [i32; 3], to: [i32; 3]) -> Option<Path>`, `Path { nodes: Vec<PathNode>, cost: f32 }`, plus `recalc` et l'état de blocage. Le coût par appel manque aussi ; les prix **par type de nœud**, eux, existent (voir n° 29). | absent | `entity_pathfinding:13`, `:59`, `:179`, `path_results:22`, `pathfinding_api:45`, `manager_04:33`, `pathfinding_proxy:168` | 5 |
 | 13 | **Horloge murale.** `Host` ne donne que le temps **du jeu** (`host/levels.rs:425` `game_time`, `:432` `day_time`, `:439` `clock_time`, tous en ticks) ; le seul milliseconde est `ClientInputHost::millis` (`host/client_input.rs:80`), côté client et depuis le démarrage du jeu. Signature : `fn wall_clock_millis(&self) -> i64` (serveur **et** client). **Un cinquième module la refuse** (`game_events:111` : elle casserait la reproductibilité d'un tick rejoué), c'est pourquoi il ne figure pas dans la liste : 4 modules, pas 5. | absent | `wire_tick:120`, `combat_threat:60`, `registries:75`, `commands_general:152` | 4 |
 | 7 | **Aspect d'une entité : écrire sa pose, la convertir, sa hauteur de marche.** `entity_pose` **lit** (`host/entities.rs:550`) ; rien n'écrit. Signatures : `fn set_pose(self, host, pose: Pose) -> bool`, `fn convert_to(self, host, kind: &str, keep_equipment: bool) -> Option<EntityRef>`, `fn set_max_up_step(self, host, step: f32) -> bool`. | absent | `cavalry:38`, `:65`, `entity_ai:45`, `navigation:23`, `:70` | 3 |
 
@@ -142,15 +141,16 @@ l'intérieur d'un palier l'ordre n'est pas garanti : le n° 10 (`n = 4`) précè
 
 | # | Besoin, nom exact et signature proposée | Verdict | Modules | n |
 | --- | --- | --- | --- | ---: |
-| 5 | **Événement « on attache une capacité ».** Le porteur existe déjà (`Holder::Chunk`, `Holder::Level`, `horizon-mod-runtime/src/attachments.rs:139-140` ; `AttachmentHolder::Chunk`, `attachment_queries.rs:87`) ; ce qui manque est le **moment** où une capacité est construite sur un porteur neuf. Signature : `Hooks::attach_capabilities(&mut self, event: &mut AttachCapabilitiesEvent)` avec `holder: AttachmentHolder` et `add(name, capability)`. | absent | `game_events:13`, `colony_commands:10` | 2 |
+| 5 | **Événement « on attache une capacité ».** Le porteur existe déjà (`Holder::Chunk`, `Holder::Level`, `horizon-mod-runtime/src/attachments.rs:139-140` ; `AttachmentHolder::Chunk`, `attachment_queries.rs:87`) ; ce qui manque est le **moment** où une capacité est construite sur un porteur neuf. Signature : `Hooks::attach_capabilities(&mut self, event: &mut AttachCapabilitiesEvent)` avec `holder: AttachmentHolder` et `add(name, capability)`. | absent | `game_events:13` | 1 |
 | 6 | **Poser un document de structure.** `edit_blocks` écrit des blocs en lot (`host/world_edit.rs:17`), `structure_template` rend un **instantané en lecture** (`:97`), `BlockEntityRef::merge_data` et `EntityRef::merge_nbt` écrivent les deux autres moitiés — mais **rien ne prend un document** (blocs + block entities + entités + orientation) et ne le pose d'un coup. Signature : `fn place_structure(&mut self, dimension: &str, doc: &StructureDocument, origin: [i32; 3], rotation: Rotation, mirror: Mirror) -> Result<PlaceReport, PlaceStructureError>`, `PlaceReport { placed: u32, refused: Vec<([i32; 3], PlaceRefusal)> }`. | partiel | `colony_world:6`, `blueprint:41` | 2 |
 | 12 | **Tags d'un type de dégât.** `block_in_tag`, `entity_type_in_tag`, `fluid_in_tag` et `Tags::is_in_tag(ItemKey, TagKey)` existent ; aucun équivalent pour un type de dégât. Signature : `fn damage_type_in_tag(&self, damage_type: &str, tag: &str) -> Option<bool>` (à côté de `world/tags.rs:21`). | absent | `cavalry:138`, `misc_behaviour:11` | 2 |
-| 14 | **L'état d'un bloc arbitraire d'après ses six voisins.** Le hook `update_shape` **existe** (`hooks/command.rs:27`, `HookId::UpdateShape` `generated/mod_api_generated.rs:798`) et reçoit direction, position et état du voisin ; `hook:state_for_placement` existe aussi (`hooks/state_for_placement.rs:35`). Mais les deux ne répondent **que pour les blocs du mod** (part par bloc, « Answer only for your blocks ») : ce qui manque n'est pas le hook, c'est de **re-dériver** l'état d'un bloc **arbitraire** (celui d'un blueprint, d'un autre mod) à partir de ses 6 voisins. Signature : `fn state_for_neighbours(&self, block: BlockKey, at: [i32; 3], neighbours: [Option<BlockState>; 6]) -> Option<BlockState>`. | partiel | `placement:8`, `plantation_specific:7` | 2 |
+| 11 | **Un job de chemin calculé par le moteur.** `mob_move_to`/`mob_move_to_path` **existent** (`host/mobs.rs:312`, `:338`) : le citoyen reçoit un ordre. Ce qui manque est de *calculer* : `fn find_path(&mut self, from: [i32; 3], to: [i32; 3]) -> Option<Path>`, `Path { nodes: Vec<PathNode>, cost: f32 }`, plus `recalc` et l'état de blocage. Le coût par appel manque aussi ; les prix **par type de nœud**, eux, existent (voir n° 29). | absent | `entity_pathfinding:13`, `manager_04:33` | 2 |
+| 14 | **L'état d'un bloc arbitraire d'après ses six voisins.** Le hook `update_shape` **existe** (`hooks/command.rs:27`, `HookId::UpdateShape` `generated/mod_api_generated.rs:798`) et reçoit direction, position et état du voisin ; `hook:state_for_placement` existe aussi (`hooks/state_for_placement.rs:35`). Mais les deux ne répondent **que pour les blocs du mod** (part par bloc, « Answer only for your blocks ») : ce qui manque n'est pas le hook, c'est de **re-dériver** l'état d'un bloc **arbitraire** (celui d'un blueprint, d'un autre mod) à partir de ses 6 voisins. Signature : `fn state_for_neighbours(&self, block: BlockKey, at: [i32; 3], neighbours: [Option<BlockState>; 6]) -> Option<BlockState>`. | partiel | `placement:8` | 1 |
 | 4 | **La nutrition d'un item et l'ordre des paliers d'outil.** Les composants et les dégâts **existent** (`ItemStack { damage, components }`, `item/item_stack.rs:62-67` ; `item_resource_*`, `host/items.rs:172-233`) ; il manque : `fn item_nutrition(&self, item: ItemKey) -> Option<FoodProperties>` (« le SDK n'expose aucune propriété alimentaire », `visitors:82`) et `fn item_tier(&self, item: ItemKey) -> Option<u32>` (l'ordre total des paliers de Forge, `util:68`). L'identité d'un stack (`building_utils:46`, `ai_build:108` : composants et NBT) est une **autre** demande, et n'est pas ici. | partiel | `visitors:82`, `util:58` | 2 |
-| 15 | **Tourner / mirroir un état avant de le poser.** `BlockState::with(...)` change une propriété, pas d'appliquer la règle de rotation d'un état. Signature : `fn transform_state(&self, state: BlockState, rotation: Rotation, mirror: Mirror) -> Option<BlockState>`. | absent | `blueprint:106`, `workorders_view:34` | 2 |
+| 15 | **Tourner / mirroir un état avant de le poser.** `BlockState::with(...)` change une propriété, pas d'appliquer la règle de rotation d'un état. Signature : `fn transform_state(&self, state: BlockState, rotation: Rotation, mirror: Mirror) -> Option<BlockState>`. | absent | `blueprint:106` | 1 |
 | 18 | **Boîte et catégorie d'un type de mob déclaré.** La voie générale porte `width`/`height` mais sa catégorie n'a qu'un variant, `Misc` (`parts/entity_types.rs:38-45`, refus « after the registry froze » `:148`) ; la voie contenu n'a **ni** boîte **ni** catégorie (`content/entity_type.rs:10-41`, `deny_unknown_fields`). Signature : `enum GeneralEntityCategory { Monster, Creature, Ambient, WaterCreature, Misc }` et `EntityType { width: f32, height: f32, category: GeneralEntityCategory }`. Le butin et l'exp des mêmes sections sont servis (D21). | absent | `entity_mobs_api:11`, `:40` | 1 |
 | 19 | **Franchissement de chunk par une entité** (`onEnteringChunkEntity`). `chunk_load`/`chunk_unload` sont par chunk, et `entity_entering_section` parle de section 16³. Signature : `Hooks::entity_changed_chunk(&mut self, event: &mut EntityChangedChunkEvent)` avec `entity`, `from: [i32; 2]`, `to: [i32; 2]`. | absent | `game_events:97` | 1 |
-| 16 | **Deux templates d'entité de plus** : `minecraft:skeleton`, `minecraft:drowned`. Format de contenu, **mesuré sur l'arbre du jeu** : `ENTITY_TEMPLATES` en a 7 (`horizon-mod-package/src/content.rs:728-736`) et le refus est à `:1357`. Signature : `const ENTITY_TEMPLATES: [&str; 9]` (+ les deux dans `LIVING_TEMPLATES`, `:745`), le champ restant `EntityType { template: String }` (`content/entity_type.rs:16`). | absent | `entity_mobs:197`, `:202` | 1 |
+| 16 | **Deux templates d'entité de plus** : `minecraft:skeleton`, `minecraft:drowned`. Format de contenu, **mesuré sur l'arbre du jeu** : `ENTITY_TEMPLATES` en a 7 (`horizon-mod-package/src/content.rs:728-736`) et le refus est à `:1358`. Signature : `const ENTITY_TEMPLATES: [&str; 9]` (+ les deux dans `LIVING_TEMPLATES`, `:745`), le champ restant `EntityType { template: String }` (`content/entity_type.rs:16`). | absent | `entity_mobs:197`, `:202` | 1 |
 | 17 | **Déclarer un enchantement.** `host/mod_enchantments.rs:13` ne porte que `enchantment_level_for` ; aucun `Registrar` n'enregistre un enchantement de mod. Signature : `fn declare_enchantment(&mut self, path: &str, spec: EnchantmentSpec) -> Result<(), EnchantmentError>` avec `EnchantmentSpec { max_level: u32, supported_items: Vec<String>, … }`. | absent | `items:120` | 1 |
 | 1 | **Le nom affiché d'un item, côté serveur.** Java rend `getItemStack().getHoverName().getString()` (`BuildingBuilderResource.java:89-93`) et, à état égal, trie par **ce nom** (`:231`) ; le port n'a que l'identifiant de registre (`BuilderResource::named` laisse l'appelant fournir le nom). Signature : `fn item_name(&self, stack: &ItemStack) -> Text` (rend `Text::translate` de la clé, jamais une chaîne déjà traduite). Aucun module ne demande `lang_key_exists` : `commands:128`, `rs_management:38`, `requestable_api:53-58` et `research_api:120` demandent les clés de `assets/minecolonies/lang/`, que le port ne possède pas — du contenu, pas une primitive d'hôte. | absent (`text_from_json`, `text_from_legacy`, `text_to_nbt` existent, `host/text.rs:17-32` ; `ConfigClientHost::translate` est côté client, `host/config.rs:199-204`) | `building_utils:43` | 1 |
 | 3 | **Envoi ciblé par suivi.** `ServerHost` ne sait envoyer qu'à **un joueur nommé** ; un client qui suit une entité, un chunk ou une dimension n'est pas joignable. Signature : `fn send_payload_to_tracking_entity(&mut self, entity: EntityRef, payload: &PayloadBytes) -> Result<u32, PayloadSendError>` et les trois frères `…_to_tracking_chunk(chunk: [i32; 2], …)`, `…_to_dimension(dimension: &str, …)`, `…_to_all(…)`. | absent | `channel:57` | 1 |
@@ -161,8 +161,8 @@ l'intérieur d'un palier l'ordre n'est pas garanti : le n° 10 (`n = 4`) précè
 | 25 | **Le codec `Compound → PayloadBytes`.** `PayloadBytes(Vec<u8>)` est nu (`payload.rs:18`) et `horizon_core::nbt` **sait** écrire et relire les octets (`write_named`, `nbt.rs:1070` ; `read_named`, `:787`), mais la surface du mod ne ré-exporte que `Compound`, `Tag`, `NbtError` et `NETWORK_NBT_QUOTA` (`exports/horizon_core.rs`). Signature : `pub use horizon_core::nbt::{read_named, write_named};` ou, côté hôte, `fn payload_from_nbt(&self, compound: &Compound) -> Result<PayloadBytes, NbtError>` / `fn nbt_from_payload(&self, bytes: &PayloadBytes) -> Result<Compound, NbtError>`. | partiel (un ré-export) | `channel:16` | 1 |
 | 26 | **`leftOwner` d'une flèche** : `projectile_set_owner` dit « Does not touch `leftOwner` » (`host/projectiles.rs:96-105`), et rien ne lit ni n'écrit le drapeau, donc le moteur peut livrer le lanceur comme cible (`entity_other:85`). Signatures : `fn projectile_left_owner(&self, projectile: ProjectileRef) -> Option<bool>` et `fn projectile_set_left_owner(&mut self, projectile: ProjectileRef, value: bool) -> bool`. | absent | `entity_other:85` | 1 |
 | 27 | **Lire le monde en vrac pour un A\*** (instantané de chunks, cache de blocs). Chaque lecture est un aller-retour : `level_block_state` par position (`host/levels.rs:330`), `ChunkRef` ne porte que `pos`/`level` (`world/types.rs:450-465`), et `structure_template` lit un **template nommé**, pas une région du monde (`host/world_edit.rs:97`). Signature : `fn level_block_states(&self, level: LevelRef, min: [i32; 3], max: [i32; 3]) -> Option<Vec<BlockState>>`. | absent | `entity_pathfinding:121` | 1 |
-| 28 | **La heightmap d'une colonne, variantes `_WG` incluses.** `surface_heights` rend bien une hauteur par colonne (`host/world_edit.rs:51`), mais son `Heightmap` n'a que `WorldSurface`, `MotionBlocking`, `MotionBlockingNoLeaves` et `OceanFloor` (`game.rs:8-13`) : pas de `WORLD_SURFACE_WG`, la surface d'avant les features, que lit `EmptyColonyStructure.isFeatureChunk` (`src/worldgen/MANQUANT.md:38-57`, le module). `level_block_floor_height` (`host/levels.rs:76-134`) est une hauteur de collision, pas une heightmap. Signature : `fn level_heightmap(&self, level: LevelRef, pos: [i32; 2], kind: Heightmap) -> Option<i32>`, avec une variante `Heightmap::WorldSurfaceWg` ajoutée à `game.rs:8-13` (ou la même variante acceptée par `surface_heights`). | absent | `worldgen:38` | 1 |
-| 29 | **Les options de chemin d'un mob** (`PathingOptions`) — rouvert de D22. `mob_set_pathfinding_malus(mob, PathType, f32)` règle **un** malus par type de nœud et se nomme lui-même `Mob.setPathfindingMalus` (`host/mobs.rs:391`) : ce n'est pas le profil. Les drapeaux `mob_set_can_open_doors`, `mob_set_can_pass_doors` et `mob_set_can_float` (`:365`, `:374`, `:383`) ne servent que deux des dix champs (`can_open_doors`, `can_float`) et une des cinq permissions de la recherche (`canOpenDoors`) ; `enter_gates`, `enter_doors` (le drapeau de navigation `can_pass_doors` n'est pas ce champ), `drop_cost`, `jump_cost`, `pass_danger`, `can_swim`, `can_climb_advanced` et `turn_penalty` n'ont aucun écrivain (`src/cavalry/MANQUANT.md:240-269`). `entity_pathfinding` porte les 24 champs et les cinq permissions, et son `Costs::step` ne les dépense pas (`src/entity_pathfinding/MANQUANT.md:36-52`). Signature : `fn pathing_options(&mut self) -> Option<&mut PathingOptions>` dans `GoalContext`, le profil complet et non un malus par nœud. | partiel | `entity_pathfinding:42`, `cavalry:240` | 2 |
+| 28 | **La heightmap d'une colonne, variantes `_WG` incluses.** `surface_heights` rend bien une hauteur par colonne (`host/world_edit.rs:51`), mais son `Heightmap` n'a que `WorldSurface`, `MotionBlocking`, `MotionBlockingNoLeaves` et `OceanFloor` (`game.rs:8-13`) : pas de `WORLD_SURFACE_WG`, la surface d'avant les features, que lit `EmptyColonyStructure.isFeatureChunk` (`src/worldgen/MANQUANT.md:39-57`, le module). `level_block_floor_height` (`host/levels.rs:76-134`) est une hauteur de collision, pas une heightmap. Signature : `fn level_heightmap(&self, level: LevelRef, pos: [i32; 2], kind: Heightmap) -> Option<i32>`, avec une variante `Heightmap::WorldSurfaceWg` ajoutée à `game.rs:8-13` (ou la même variante acceptée par `surface_heights`). | absent | `worldgen:39` | 1 |
+| 29 | **Les options de chemin d'un mob** (`PathingOptions`) — rouvert de D22. `mob_set_pathfinding_malus(mob, PathType, f32)` règle **un** malus par type de nœud et se nomme lui-même `Mob.setPathfindingMalus` (`host/mobs.rs:391`) : ce n'est pas le profil. Les drapeaux `mob_set_can_open_doors`, `mob_set_can_pass_doors` et `mob_set_can_float` (`:365`, `:374`, `:383`) ne servent que deux des dix champs (`can_open_doors`, `can_float`) et une des cinq permissions de la recherche (`canOpenDoors`) ; `enter_gates`, `enter_doors` (le drapeau de navigation `can_pass_doors` n'est pas ce champ), `drop_cost`, `jump_cost`, `pass_danger`, `can_swim`, `can_climb_advanced` et `turn_penalty` n'ont aucun écrivain (`src/cavalry/MANQUANT.md:240-269`). `entity_pathfinding` porte les 24 champs et les cinq permissions, et son `Costs::step` ne les dépense pas (`src/entity_pathfinding/MANQUANT.md:36-52`). Signature : `fn pathing_options(&mut self) -> Option<&mut PathingOptions>` dans `GoalContext`, le profil complet et non un malus par nœud. | partiel | `cavalry:240` | 1 |
 
 ---
 
@@ -239,7 +239,7 @@ block entity de colonie).
 
 1. **Le format de contenu** (n° 16, 18, 22) n'est pas dans la release SDK : `.horizon/sdk/api/crates/`
    ne porte que `horizon-core`, `horizon-mod-api`, `horizon-mod-api-macros`, `horizon-mod-runtime`,
-   `horizon-mod-vocab`. Les lignes citées (`content.rs:728`, `:1357`, `:358-371`, `:767-830`)
+   `horizon-mod-vocab`. Les lignes citées (`content.rs:728`, `:1358`, `:358-371`, `:767-830`)
    viennent du clone du jeu (`horizon-se/crates/horizon-mod-package/`), pas de l'API. Une PR amont
    doit les re-mesurer.
 2. **L'horloge murale** : quatre modules la demandent, un la refuse explicitement (`game_events:111`
@@ -384,9 +384,10 @@ PY
 
 ## 7. Commits
 
-Le diff de la branche contre la base `8faac05` ne touche **que** `src/_audit/**` : **onze commits**
+Le diff de la branche contre la base `8faac05` ne touche **que** `src/_audit/**` : **douze commits**
 — les dix de la passe précédente (`44492d1`, `e4e0932`, `9282ad2`, `4244510`, `b56dbec`, `eacccd4`,
-`b0ef4d8`, `b51de3b`, `aed20c2`, `fd07000`), plus le présent correctif. Le premier porte la liste, les suivants la corrigent
+`b0ef4d8`, `b51de3b`, `aed20c2`, `fd07000`), le correctif de la relecture (`861214c`), plus le
+présent correctif. Le premier porte la liste, les suivants la corrigent
 (recompte des `n` par dossier, retrait des familles réfutables, passage 48 → 64 qui somme, citations
 vérifiées, puis les deux relectures). Le `AGENTS.md` du worktree, entré par accident dans un commit
 intermédiaire, a été **remis à sa version de base** : il ne fait plus partie du diff.
@@ -401,13 +402,14 @@ identifiant** (27 lignes, aucune entrée bloquante de §2 dont le nom demandé e
 ## 8. Corrections de cette passe
 
 La relecture du tour précédent a porté sur dix points (1-10), celle du tour suivant sur cinq (11-15),
-l'arbitrage sur sept (16-22), la relecture suivante sur neuf (23-31), et celle de ce tour sur quatre
-(32-35). Les points 1 à 5 de l'arbitrage étaient **déjà** appliqués aux points 11-15 — entrée 20 en
-§3 (D26), phrase de l'entrée 14, entrée 28 `worldgen`, contrôle par identifiant du §6,
+l'arbitrage sur sept (16-22), la relecture suivante sur neuf (23-31), puis sur quatre (32-35) et la
+présente sur sept (36-42). Les points 1 à 5 de l'arbitrage étaient **déjà** appliqués aux points 11-15 —
+entrée 20 en §3 (D26), phrase de l'entrée 14, entrée 28 `worldgen`, contrôle par identifiant du §6,
 `ui_window_15:115` — et n'ont donc rien changé ici. Voici ce que chaque défaut a changé. Les
 corrections des passes antérieures (D24 sur le registre vivant, signatures des n° 16/18/21/23/24/25/26)
 restent acquises ; pour le n° 14, c'est le point 12 qui fait foi ; pour P2/D22, c'est le point 32 qui
-fait foi — la réfutation D22 est **annulée**.
+fait foi — la réfutation D22 est **annulée** ; pour le n° 5 c'est le point 37, pour le n° 15 le
+point 39 et pour le n° 29 le point 40.
 
 1. **Entrée 5, « on attache une capacité » : 5 citations sur 7 étaient hors sujet.** `manager:90`
    (sauvegarde), `util:58` (palier d'outil), `network_messages:47` (Spawn), `entity_mobs:483`
@@ -480,7 +482,7 @@ fait foi — la réfutation D22 est **annulée**.
     nomme `level_heightmap(level, pos, kind) -> Option<i32>` pour `WORLD_SURFACE_WG` ; `surface_heights`
     (`horizon-mod-vocab/src/host/world_edit.rs:51`) ne couvre que `Heightmap`, dont l'enum n'a pas de
     variante `Wg` (`horizon-mod-vocab/src/game.rs:8-13`). Nouvelle **entrée 28**, `n = 1`
-    (`worldgen:38`), hors agrégat : le total examiné passe de 63 à **64** et §1.1/§1.2 suivent.
+    (`worldgen:39`), hors agrégat : le total examiné passe de 63 à **64** et §1.1/§1.2 suivent.
 14. **Le contrôle par mots-clés (`need`) est remplacé par un contrôle par identifiant.** Il validait un
     mot du corps (« liste », « bloc », « tick ») — d'où le faux « 0 hors besoin » et l'entrée 20 qui
     passait. Le §6 fait maintenant, pour chaque entrée, `grep -rn "<nom demandé>"` dans
@@ -584,9 +586,51 @@ fait foi — la réfutation D22 est **annulée**.
     en §4 avec ses deux modules ; §4 passe à **13 lignes**, 11 familles + 3 parties.
 34. **Le palier 2 n'était pas classé par `n`.** Le §2 dit maintenant que seuls les **paliers** suivent
     `n` et que, dans un palier, l'ordre n'est pas garanti : le n° 10 (`n = 4`) précède le n° 11
-    (`n = 5`). Aucun `n` ne change.
+    (`n = 5`). Aucun `n` ne change. *(L'exemple vaut pour l'état d'alors ; le n° 11 est depuis passé au
+    palier 3, point 36.)*
 35. **Le n° 24 (`colony_tick`) est hors liste.** Il est déclaré « non bloquant : se construit sur
     `server_tick` + une horloge ». Le ticket n'admettant que les demandes qui bloquent, la ligne garde
     son numéro mais passe en verdict `absent — hors liste` ; elle ne compte pas dans les 27 demandes
     bloquantes et n'entre pas dans le contrôle par identifiant du §6. `README.md` reste à **27
     demandes bloquantes** (28 entrées, n° 24 hors liste).
+36. **Entrée 11, job de chemin : trois des cinq modules ne demandaient pas de calculer un chemin.**
+    `pathfinding_proxy:168` est le §7 du module : « Rien n'est inventé », le proxy ne cherche jamais
+    de route et un appelant qui en veut une appelle `crate::pathfinding::plan` (`:176-178`).
+    `pathfinding_api:45` demande un **but interrogeable** dans `pathfinding::Request` et conclut
+    « **Hors de ce module** : `pathfinding` n'est pas à moi » (`:63`). `path_results:22` demande
+    l'`ExecutorService`/`Future` de `PathResult.startJob`, et le § le dit **structurellement
+    impossible** sur wasm (« aucune déclaration `thread`, `spawn`, `async`, `executor` ou
+    `future` », `:32-35`). Restent `entity_pathfinding:13` (le `recalc` du navigateur, seconde
+    moitié de la signature) et `manager_04:33` (`createSignPath` démarre un `PathJobSignConnection`) :
+    `n` passe de 5 à **2**, l'entrée descend au palier 3. L'exemple d'ordre du §2 suit le
+    déplacement (`n° 8`, `n = 5`, précède `n° 10`, `n = 4`).
+37. **Entrée 5, `colony_commands:10` ne demande pas `attach_capabilities`.** Son §1
+    (`src/colony_commands/MANQUANT.md:10-29`) demande une `PendingClaims` **dans `crate::manager`**
+    (`:28`), c'est-à-dire une file de claims de chunks, pas le moment où une capacité est construite
+    sur un porteur neuf. Il sort, `n` passe de 2 à **1** (`game_events:13`).
+38. **Entrée 14, `plantation_specific:7` demande du contenu, pas une re-dérivation d'état.** Son §1
+    (`src/plantation_specific/MANQUANT.md:7-39`) demande d'extraire les tags vanilla et d'écrire un
+    prédicat `can_survive(state, below, around)` avant `plant`, et le dit lui-même : « C'est du
+    contenu de jeu, pas du code MineColonies » (`:39`). Il ne demande donc pas au moteur de
+    re-dériver l'état d'un bloc arbitraire : il sort, `n` passe de 2 à **1** (`placement:8`).
+39. **Entrée 15, `workorders_view:34` demande un aperçu, pas une transformation d'état.** Son §2
+    (`src/workorders_view/MANQUANT.md:34-45`) demande `View::blueprint()` (`:43`), un aperçu client
+    qui appelle le parseur `port-blueprint` sur `structure_pack()` + `file_name()` ; la rotation et
+    le miroir y sont portés par la vue (`rotation`, `mirrored`, `bounds`), pas appliqués à un
+    `BlockState`. Le point 26 avait gardé cette citation : elle sort, `n` passe de 2 à **1**
+    (`blueprint:106`).
+40. **Entrée 29, `entity_pathfinding:42` demande d'élargir `Costs::step`, pas un profil de chemin.**
+    Son §2 (`src/entity_pathfinding/MANQUANT.md:35-55`) conclut : « Pour brancher les sept, il faut
+    élargir `Costs::step` à un état de bloc (ce qui est un changement de la première version, **pas
+    d'API**) » (`:55`). Le module ne demande donc rien à l'hôte ; il sort, `n` passe de 2 à **1**
+    (`cavalry:240`). Le point 32 l'avait compté : sa citation du corps (`:36-52`) reste comme
+    **mesure** des 24 champs, pas comme demandeur.
+41. **Entrée 28, la citation `worldgen:38` visait une ligne vide.** La section est
+    « `## 2. getFirstOccupiedHeight / getFirstFreeHeight n'ont pas d'équivalent », qui commence à
+    `src/worldgen/MANQUANT.md:39` ; la sortie demandée est en `:56-57`. La citation de l'entrée passe
+    à `worldgen:39` et l'intervalle du §8.13 à `:39-57`.
+42. **Entrée 16, le refus de template est en `content.rs:1358`, pas `:1357`.** Mesuré sur
+    `horizon-se/crates/horizon-mod-package/src/content.rs` : `file.sounds.validate(&kind)?` est en
+    `:1357` et `if !ENTITY_TEMPLATES.contains(&file.template.as_str())` en `:1358`. La citation de
+    l'entrée et celle du §5.1 sont corrigées ; `ENTITY_TEMPLATES` a bien 7 entrées en `:728-736`
+    et `LIVING_TEMPLATES` 6 en `:745`, inchangés.
