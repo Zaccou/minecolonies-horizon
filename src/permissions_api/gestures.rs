@@ -26,10 +26,23 @@
 //! - **La guerre** : `pvp_mode` vaut `false` dans le défaut, donc `Rules::cancel`
 //!   ne lit jamais `Attempt::war` ; le fait vaut `false`. Le jour où le réglage est
 //!   lu, c'est `Colony.isValidAttackingPlayer` (`:471`) qu'il faudra fournir.
-//! - **La hutte cassée** : Java distingue `BREAK_HUTS` (`:244`, `break_hut`) de
-//!   `BREAK_BLOCKS` (`:267`). Ce câblage passe tout par `Rules::break_block`, comme
-//!   le ticket le demande ; `break_hut` demanderait trois faits (`exists`,
-//!   `town_hall`, `valid_break`) que l'événement ne porte pas.
+//! # Les trois branches du cassage
+//!
+//! Java distingue `BREAK_HUTS` (`:244`, `break_hut`) de `BREAK_BLOCKS` (`:267`), et
+//! le contrôleur de décoration demande lui aussi `BREAK_HUTS` (`:257-264`,
+//! `break_decoration`). Les trois faits que `break_hut` réclame se lisent sans rien
+//! inventer : `exists` est le bâtiment de la colonie à la position (Java
+//! `IColonyManager.getBuilding`, `:224` ; ici `Colony::building_at`), `town_hall`
+//! compare l'id du bloc à [`crate::wire_founding::TOWN_HALL_BLOCK`] (`:236`), et
+//! `valid_break` vaut `false` — le port n'a pas le compteur de minage de
+//! `BlockHutTownHall` (`MANQUANT.md` §9). **Plus strict que Java** : hors pvp,
+//! `getValidBreak` répond `true` (`BlockHutTownHall.java:125-128`), donc l'hôtel de
+//! ville y est cassable par qui a `BREAK_HUTS` ; ce câblage le refuse à tous.
+//!
+//! La branche se lit sur l'id du bloc, faute de classe : Java teste
+//! `instanceof AbstractBlockHut` puis `instanceof BlockDecorationController`
+//! (`:222`, `:257`), le port compare le nom (`kind_of_block`, et le nom du bloc du
+//! contrôleur).
 //!
 //! # Une colonie illisible
 //!
@@ -43,19 +56,37 @@ use mod_api::{BreakBlockEvent, EntityPlaceEvent, Flow, PlayerRef, ServerHost};
 use super::explosions::colonies_of;
 use super::policy::{Attempt, Config, Decision, Rules};
 
+/// Le nom du bloc de `BlockDecorationController` (`BlockDecorationController.java:61`,
+/// `BLOCK_NAME = "decorationcontroller"`). Java teste la classe (`:257`) ; le port
+/// n'a que le nom, et c'est le même.
+const DECORATION_CONTROLLER: &str = "minecolonies:decorationcontroller";
+
 /// Le geste que le hook a entendu, et le fait que la règle demande en plus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the two hooks this module wires
 pub(super) enum Gesture {
-    /// `BlockEvent.BreakEvent` (`:222-268`).
-    Break,
+    /// `BlockEvent.BreakEvent` (`:222-268`), dans la branche que le bloc choisit.
+    Break(Broken),
     /// `BlockEvent.EntityPlaceEvent` (`:95-113`) : `hut` est
     /// `event.getPlacedBlock().getBlock() instanceof AbstractBlockHut` (`:102`).
     Place { hut: bool },
 }
 
+/// La branche de `onBlockBreak` que le bloc cassé choisit (`:222-268`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: the three branches of ColonyPermissionEventHandler.java:222-268
+pub(super) enum Broken {
+    /// `event.getState().getBlock() instanceof AbstractBlockHut` (`:222`) ;
+    /// `town_hall` est `== ModBlocks.blockHutTownHall` (`:236`).
+    Hut { town_hall: bool },
+    /// `instanceof BlockDecorationController` (`:257`).
+    Decoration,
+    /// Tout le reste, jugé par `BREAK_BLOCKS` (`:265-267`).
+    Block,
+}
+
 /// Le hook `break_block` : casser un bloc dans une colonie où le joueur n'a pas
-/// `BREAK_BLOCKS` annule le cassage.
+/// `BREAK_BLOCKS` l'annule — et une hutte, qui demande `BREAK_HUTS`.
 pub fn break_block(host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
     // Le SDK dit que `break_block` est un des hooks dont l'état du joueur qui agit
     // est installé (`host/services.rs:241-247`) : sans lui, il n'y a pas de fait à
@@ -63,7 +94,23 @@ pub fn break_block(host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -
     let Some(player) = host.players().acting_player() else {
         return Flow::Continue;
     };
-    verdict(decide(host, player, event.pos, Gesture::Break))
+    let gesture = Gesture::Break(broken_of(host, event));
+    verdict(decide(host, player, event.pos, gesture))
+}
+
+/// La branche que le bloc choisit, lue sur son id — Java lit la classe (`:222`,
+/// `:257`, `:265`) et le port n'a que le nom.
+fn broken_of(host: &dyn ServerHost, event: &BreakBlockEvent<'_>) -> Broken {
+    let id = event.state.block().id(host);
+    if crate::building::behaviour::casse::kind_of_block(&id).is_some() {
+        Broken::Hut {
+            town_hall: id == crate::wire_founding::TOWN_HALL_BLOCK,
+        }
+    } else if id == DECORATION_CONTROLLER {
+        Broken::Decoration
+    } else {
+        Broken::Block
+    }
 }
 
 /// Le hook `entity_place` : poser un bloc dans une colonie où le joueur n'a pas
@@ -108,7 +155,22 @@ pub(super) fn decide(
     let attempt = attempt_of(host, player);
     let rules = Rules::new(colony, Config::default(), false);
     Some(match gesture {
-        Gesture::Break => rules.break_block(&attempt),
+        // `:222-268`, dans l'ordre du Java : la hutte, le contrôleur de décoration,
+        // puis le bloc ordinaire.
+        Gesture::Break(broken) => match broken {
+            Broken::Hut { town_hall } => {
+                // `:224-228` : `IColonyManager.getBuilding(level, pos)`. La hutte d'une
+                // autre colonie n'arrive pas ici — le record est celui de la colonie
+                // qui possède la position.
+                let exists = colony.building_at(at).is_some();
+                // `:236` : `!getValidBreak()`, que le port ne sait pas calculer
+                // (`MANQUANT.md` §9) ; `false` refuse l'hôtel de ville à tous.
+                rules.break_hut(&attempt, exists, town_hall, false)
+            }
+            // `:257-264` : `BREAK_HUTS`, bien que ce ne soit pas une hutte.
+            Broken::Decoration => rules.break_decoration(&attempt),
+            Broken::Block => rules.break_block(&attempt),
+        },
         Gesture::Place { hut } => rules.place(&attempt, hut),
     })
 }
