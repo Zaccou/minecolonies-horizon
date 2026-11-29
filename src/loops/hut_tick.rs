@@ -130,8 +130,6 @@ impl BlockEntityTickSlot for HutTick {
         // `BlockEntity.setChanged` : le chunk est resauvegardé et les comparateurs relisent.
         // Seul un tick qui a **écrit** marque le bloc : une hutte qui refuse ses travaux et un
         // tonneau qui n'est pas plein ne touchent rien, et ne forcent donc aucune sauvegarde.
-        // Le bloc que `Wrote::resync_at` demande (Java `updateBlock`) reste à faire :
-        // `src/loops/MANQUANT.md`.
         let wrote = {
             let Some(BlockEntity::Mod(entity)) = tick.block_entity() else {
                 return LoopFlow::Continue;
@@ -150,6 +148,23 @@ impl BlockEntityTickSlot for HutTick {
             )
         {
             tick.game.container_changed(pos);
+        }
+        // La resynchronisation du bloc (`updateBlock`, `TileEntityBarrel.java:106`) : la
+        // règle dit quelle propriété poser, le slot la résout contre le registre — le même
+        // motif que `tick_furnace` pour `lit`. Un état absent ou un `resolve` en erreur ne
+        // casse pas le tick : le compound, lui, est déjà écrit.
+        if let ported_minecolonies::tile_entities::Outcome::Wrote { resync: Some(resync) } =
+            outcome
+        {
+            let state = tick.game.world.block(resync.at[0], resync.at[1], resync.at[2]);
+            if let Some(mut state) = tick.game.pack.assets.registry.state(state).cloned() {
+                state
+                    .properties
+                    .insert(resync.property.into(), resync.value.into());
+                if let Ok(id) = tick.game.pack.assets.registry.resolve(&state) {
+                    let _ = tick.game.level_set(resync.at, id);
+                }
+            }
         }
         LoopFlow::Continue
     }
