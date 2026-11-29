@@ -2,7 +2,9 @@
 //! colony of a level — not just the one under the command source.
 //!
 //! Java reference: `core/colony/ColonyManager.java` and its per-level capability
-//! `IColonyManagerCapability` (`getColonies`, `:188-193`). `crate::wiring` names the
+//! `IColonyManagerCapability`, which loads the colonies keyed by the position of their
+//! main building (`:184-193`) and answers the whole list from there (`getColonies`,
+//! `:58`, `:104`). `crate::wiring` names the
 //! gap it does not fill: `getIColony(level, pos)` and an enumeration of the colonies
 //! of a world are *the* missing module, and `/colony list` therefore shows one line
 //! (`src/wiring.rs:22-40`). This is that module, and nothing else:
@@ -43,9 +45,10 @@
 //!
 //! # The order
 //!
-//! [`Claims::ids`] is ascending, which is the order `crate::manager` writes and
-//! `ColonyList` iterates (`src/manager/index.rs:129-135`); `/colony list` pages
-//! through `Fleet::iter`, so the ids are the page order.
+//! [`Claims::ids`] is ascending, which is the order `crate::manager` writes
+//! (`src/manager/index.rs:129-135`) and `ColonyList` iterates — an array indexed by
+//! id (`ColonyList.java:259-273`); `/colony list` pages through `Fleet::iter`, so the
+//! ids are the page order.
 
 use std::collections::BTreeMap;
 
