@@ -13,6 +13,7 @@
 //! | --- | --- | --- |
 //! | [`trigger`] | which trigger is `"minecolonies:…"`, what its `trigger(…)` takes, which keys it reads, how many criteria hang on it | `AdvancementTriggers.java:27-42`, `Constants.java:73-88` |
 //! | [`criterion`] | a row's `conditions` object: parse it, serialize it back, and answer "does this firing satisfy it" | the 16 `…CriterionInstance` classes |
+//! | [`listener`] | one trigger's waiting criteria: register, remove, and hand back the ones a firing satisfies | `CriterionListeners.java:18-67` and the ten `…Listeners` subclasses |
 //! | [`site`] | where each trigger is fired, for whom, under what guard, and how often | the 18 `AdvancementTriggers.*.trigger(` sites, `AdvancementUtils.java:14-33` |
 //!
 //! **The wiring, and what is not retyped.** Four answers already exist next door
@@ -58,10 +59,12 @@
 //! `TREE`, so the two cannot drift apart.
 
 pub mod criterion;
+pub mod listener;
 pub mod site;
 pub mod trigger;
 
 pub use criterion::{Argument, Field, Fired, Instance};
+pub use listener::{ADAPTERS, Adapter, Listeners, adapter};
 pub use site::{Audience, Guard, Repeats, Site, SITES, SITE_COUNT};
 pub use trigger::{Decl, TRIGGERS};
 

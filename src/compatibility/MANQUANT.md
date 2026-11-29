@@ -175,6 +175,30 @@ sans cible** ; les nommer ici évite qu'un futur agent les croie faits.
 
 ---
 
+## 9. Le paquet `journeymap` lui-même : douze lignes de Javadoc, et pas une classe
+
+**Publié** : `core/compatibility/journeymap/` ne contient qu'un fichier,
+`package-info.java:1-12` — la Javadoc du paquet, sans une seule déclaration. Les
+douze fichiers de code sont dans ses deux sous-paquets `v5/` et `v6/`, déjà
+portés : `src/compat_journeymap/` (voir son `RAPPORT.md`). Leurs imports disent
+pourquoi le rendu lui-même ne se porte pas — `journeymap.api.v2.client.*` et
+`net.minecraft.client.Minecraft` (`ColonyBorderMapping.java:13-20`).
+
+**Réalité** : `couverture_paquets.py` prend chaque `*.java` pour un nom de
+classe ; ici le seul nom est `package-info`, qui contient un tiret et ne peut
+donc jamais être un identifiant Rust (`[A-Za-z_][A-Za-z0-9_]*`). Le paquet reste
+« absent » quoi qu'on écrive : **320/321**, assumé et daté du 29/11/2026.
+
+**Ce que le port fait** : rien à porter dans ce paquet. Ce qui est calculable
+des deux sous-paquets (géométrie, couleurs, options, waypoints) vit dans
+`src/compat_journeymap/` ; le rendu est nommé manquant au §2.
+
+**La ligne Java qui tranche** : `package-info.java:9-10` — « it is absolutely
+forbidden for any class outside of this package to call into this package » —
+doublée de `ColonyBorderMapping.java:13` (`journeymap.api.v2.client.display`).
+
+---
+
 ## Ce qui n'est **pas** manquant, et qu'il ne faut pas réécrire
 
 | Java publie | Primitive Horizon | Preuve |
