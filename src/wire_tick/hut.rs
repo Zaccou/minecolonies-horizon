@@ -378,6 +378,55 @@ mod tests {
     }
 
     #[test]
+    fn le_magasin_se_lit_sous_la_cle_de_la_mairie() {
+        let store = store_with_claim(7, [10, 64, -10], [4, 64, -2]);
+        let data = Compound::from([(
+            crate::wire_founding::KEY_STORE.into(),
+            Tag::Compound(store),
+        )]);
+        let read = store_in(&data).expect("la mairie porte colonyStore");
+        assert!(
+            read.get(&"chunkClaims".into()).is_some(),
+            "le compound rendu est celui que persist::read relit"
+        );
+
+        let empty = Compound::from([(
+            crate::wire_founding::KEY_STORE.into(),
+            Tag::String("pas un compound".into()),
+        )]);
+        assert!(store_in(&empty).is_none(), "une autre étiquette ne lit rien");
+        assert!(store_in(&Compound::from([])).is_none(), "sans clé, rien");
+    }
+
+    #[test]
+    fn le_record_se_lit_sous_la_cle_du_batiment_principal() {
+        let mut colony = Colony::new(7, "Bridgewater", "minecraft:overworld", [10, 64, -10], 7);
+        colony.buildings.push(crate::colony::Building::new(
+            "minecolonies:blockhutbuilder",
+            [4, 64, -2],
+            1,
+        ));
+        let data = Compound::from([(
+            crate::wiring::KEY_RECORD.into(),
+            Tag::Compound(colony.to_compound()),
+        )]);
+        let record = record_in(&data).expect("le bâtiment principal porte colonyRecord");
+        assert_eq!(
+            resolve_from_record(record, 7, [4, 64, -2])
+                .expect("le record lu résout le bâtiment")
+                .get(&crate::tile_entities::building::KEY_BUILDING_TYPE.into()),
+            Some(&Tag::String("minecolonies:blockhutbuilder".into()))
+        );
+
+        let empty = Compound::from([(
+            crate::wiring::KEY_RECORD.into(),
+            Tag::String("pas un compound".into()),
+        )]);
+        assert!(record_in(&empty).is_none(), "une autre étiquette ne lit rien");
+        assert!(record_in(&Compound::from([])).is_none(), "sans clé, rien");
+    }
+
+    #[test]
     fn une_hutte_adopte_la_colonie_qui_claim_sa_position() {
         let store = store_with_claim(7, [10, 64, -10], [4, 64, -2]);
         let link = adopt_from_store(&store, [4, 64, -2]).expect("le claim est dans le magasin");
