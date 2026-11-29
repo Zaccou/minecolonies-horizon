@@ -21,10 +21,10 @@ use std::cell::RefCell;
 use mod_api::__private::game::{BackendMutRefOf, BackendRefOf, block_entity_ref, player_ref};
 use mod_api::prelude::*;
 use mod_api::{
-    Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityError, BlockEntityRef, BlockKey,
-    Compound, Commands, EntityJoinLevelEvent, EntityRef, Host, LevelHost, LevelRef, Levels,
-    MobGoalEntry, MobRef, PlayerRef, Players, ServerHost, SpawnReason, Text, TextFormError,
-    WorldEpoch,
+    AttachmentStore, Attachments, Backend, BackendMut, BackendMutRef, BackendRef,
+    BlockEntityError, BlockEntityRef, BlockKey, Compound, Commands, EntityJoinLevelEvent,
+    EntityRef, Host, LevelHost, LevelRef, Levels, MobGoalEntry, MobRef, PlayerRef, Players,
+    ServerHost, SpawnReason, Text, TextFormError, WorldEpoch,
 };
 
 use crate::citizen;
@@ -56,6 +56,10 @@ pub struct FakeHost {
     /// what it minted and finds it back by equality.
     handles: RefCell<Vec<([i32; 3], BlockEntityRef)>>,
     next_entity: u32,
+    /// The level's own attachment store: where `crate::wiring::colony_claims` keeps
+    /// the index. A level has one, so a fake that stands in for a level needs one
+    /// too, or the index write panics in the SDK's default.
+    attachments: Attachments,
 }
 
 impl Default for FakeHost {
@@ -73,6 +77,7 @@ impl FakeHost {
             calls: RefCell::default(),
             handles: RefCell::default(),
             next_entity: 1,
+            attachments: Attachments::default(),
         }
     }
 
@@ -367,10 +372,21 @@ impl BackendMut for FakeHost {}
 /// own defaults are the whole shape, with no level reads behind it.
 impl LevelHost for FakeHost {}
 
+/// The level's attachments, for the one module that keeps an index there
+/// (`crate::wiring::colony_claims`).
+impl ModStateHost for FakeHost {
+    fn attachments(&mut self) -> &mut dyn AttachmentStore {
+        &mut self.attachments
+    }
+}
+
 // The areas this slice never touches keep the SDK's panicking defaults. Listing only
 // the ones above is the contract: a call outside it fails loudly, in the test that
 // made it, naming the method.
-mod_api::impl_host_areas!(FakeHost, except(block_entities, entities, keys, mobs));
+mod_api::impl_host_areas!(
+    FakeHost,
+    except(block_entities, entities, keys, mobs, mod_state)
+);
 mod_api::impl_server_host_areas!(FakeHost, except(services));
 mod_api::impl_backend_areas!(FakeHost, except(block_entities, levels, mobs, players));
 mod_api::impl_backend_mut_areas!(
