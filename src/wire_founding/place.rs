@@ -23,9 +23,21 @@
 //! the block is broken on a refusal (Java returns and leaves it standing), and a
 //! founding with no measurable spawn is refused instead of measured against a
 //! guess (`level_respawn_data` answers `None` before the world chose one).
+//!
+//! **The founding is also the `StructurePlaced` firing.** Java fires it from
+//! `SurvivalHandler.java:192` (the placer) and `:196` (the colony's managers);
+//! at this point the colony does not exist yet, so only the placer's firing is
+//! made, with the town hall's blueprint name. [`Placement::criteria`] carries the
+//! registered criteria that firing satisfies, attributed to the founder
+//! `founding::found` recorded — a refused founding carries **none**, because
+//! [`Placement::founded`] is the only constructor that can attach any.
 
+use crate::advancements_api::criterion::{Fired, Instance};
+use crate::advancements_api::listener::Listeners;
+use crate::advancements_api::site::{Audience, sites_of};
+use crate::advancements_api::trigger::Trigger;
 use crate::colony::Colony;
-use crate::founding::{self, Founded, Founding};
+use crate::founding::{self, Founded, Founder, Founding};
 use crate::manager::LookupRefusal;
 
 use super::messages;
@@ -44,6 +56,13 @@ pub struct Placement {
     pub effects: Vec<Effect>,
     /// The colony, when one was founded. **`None` on every refusal.**
     pub founded: Option<Founded>,
+    /// The engine id of the player the criteria belong to: the founder the
+    /// founding recorded (`Founding::founder`, `Write::OwnerSet`), never a
+    /// player made up at the call site. `None` exactly when nothing was founded.
+    pub founder: Option<u128>,
+    /// The `StructurePlaced` criteria that founding satisfies, in registration
+    /// order. **Empty on every refusal**, because `founded` is `None` there.
+    pub criteria: Vec<Instance>,
 }
 
 impl Placement {
@@ -53,6 +72,8 @@ impl Placement {
             line: Line::Silent,
             effects: Vec::new(),
             founded: None,
+            founder: None,
+            criteria: Vec::new(),
         }
     }
 
@@ -62,13 +83,23 @@ impl Placement {
             line,
             effects: vec![Effect::Break { at }],
             founded: None,
+            founder: None,
+            criteria: Vec::new(),
         }
     }
 
     /// A colony that exists, and the three writes that anchor it.
+    ///
+    /// `founder` is read from the founding's own journal (`Write::OwnerSet`),
+    /// which `founding::found` filled from its `Founder`: the criteria are
+    /// attributed to the player who actually founded, not to one supplied here.
     pub fn founded(founded: Founded) -> Placement {
         let at = founded.colony.center;
         let id = founded.colony.id;
+        let founder = founded.writes.iter().find_map(|write| match write {
+            founding::Write::OwnerSet { player } => Some(*player),
+            _ => None,
+        });
         let line = Line::Founded {
             id,
             name: founded.colony.name.clone(),
@@ -81,7 +112,17 @@ impl Placement {
                 Effect::Store { at },
             ],
             founded: Some(founded),
+            founder,
+            criteria: Vec::new(),
         }
+    }
+
+    /// The criteria this founding satisfies. Private: a refusal cannot be given
+    /// any, since [`Placement::founded`] is the only constructor with a colony
+    /// to fire for.
+    fn granting(mut self, criteria: Vec<Instance>) -> Placement {
+        self.criteria = criteria;
+        self
     }
 
     /// The colony this placement created, when it created one.
@@ -139,6 +180,16 @@ pub enum Line {
 /// (`CreateColonyMessage.java:107-110`), and the world must have said where its
 /// spawn is (`:147`).
 pub fn place(facts: &Facts<'_>) -> Placement {
+    place_with(facts, &[])
+}
+
+/// [`place`] with the criteria already registered for `StructurePlaced`.
+///
+/// `place` is the hook's entry point and has no advancement book to read, so it
+/// grants nothing; this is what a caller that *does* hold the waiting criteria
+/// (a test today, a content loader when one exists) calls. The firing itself is
+/// unchanged: it is the same decision, with the same founder.
+pub fn place_with(facts: &Facts<'_>, criteria: &[Instance]) -> Placement {
     // 1. The town hall is the only block Java founds a colony from: the placement
     //    of `minecolonies:blockhuttownhall` is where `CreateColonyMessage` is
     //    sent from (`BlockHutTownHall.onBlockPlacedBy`).
@@ -172,12 +223,45 @@ pub fn place(facts: &Facts<'_>) -> Placement {
     .with_rules(facts.rules);
 
     match founding::found(&founding) {
-        Ok(founded) => Placement::founded(founded),
-        Err(refusal) => Placement::refused(
-            facts.at,
-            Line::Refused(Refusal::Founding(refusal)),
-        ),
+        Ok(founded) => {
+            Placement::founded(founded).granting(structure_placed(facts.founder, criteria))
+        }
+        Err(refusal) => Placement::refused(facts.at, Line::Refused(Refusal::Founding(refusal))),
     }
+}
+
+/// The `StructurePlaced` criteria a founding satisfies.
+///
+/// The firing is the one the site table declares for the placer
+/// (`SurvivalHandler.java:192`), with the town hall's **blueprint** name — the
+/// building's name, not the block's (`AbstractBlockHut.getBlueprintName`,
+/// `:344-347`; `crate::building::Kind::TownHall.name()` is `townhall`). The
+/// managers' row (`:196`) goes through a colony that does not exist yet at this
+/// point, so it is not this firing.
+///
+/// `founder` is not decoration: `founding::found` refuses a founding by a player
+/// who owns a colony (`AlreadyOwns`), so an `Ok` means these criteria are this
+/// founder's own. Passing `None` (the hook never does: a placement without a
+/// player is `Placement::silent`) grants nothing.
+fn structure_placed(founder: Option<Founder<'_>>, registered: &[Instance]) -> Vec<Instance> {
+    if founder.is_none() {
+        return Vec::new();
+    }
+    let placer_site =
+        sites_of(Trigger::StructurePlaced).any(|site| site.audience == Audience::Placer);
+    if !placer_site {
+        return Vec::new();
+    }
+    let mut listeners = Listeners::new(Trigger::StructurePlaced);
+    for instance in registered {
+        listeners.add(*instance);
+    }
+    // `Fired::Hut` is exactly the shape the site's `argument` names, so this
+    // cannot be a `WrongArgument`; a value is returned rather than a panic so a
+    // hook never takes the server down.
+    listeners
+        .trigger(&Fired::Hut(crate::building::Kind::TownHall.name()))
+        .unwrap_or_default()
 }
 
 /// What [`apply`] managed to do.
@@ -238,6 +322,7 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::advancements_api::criterion::Field;
     use crate::colony::Colony as Record;
     use crate::founding::{
         Air, Colonies, Founder, Refusal as FoundingRefusal, Registry, Rules,
@@ -342,6 +427,43 @@ mod tests {
             placement.line,
             Line::Founded { id: 1, name: "Simon's Colony".to_owned() }
         );
+    }
+
+    #[test]
+    fn founding_fires_structure_placed() {
+        // One row narrowed to the town hall, one to another hut: founding a
+        // colony satisfies the first only.
+        let town_hall = Instance::from_fields(
+            Trigger::StructurePlaced,
+            &[("hut_name", Field::Text("townhall"))],
+        )
+        .expect("structure_placed reads its hut");
+        let builder = Instance::from_fields(
+            Trigger::StructurePlaced,
+            &[("hut_name", Field::Text("builder"))],
+        )
+        .expect("structure_placed reads its hut");
+        let criteria = [town_hall, builder];
+
+        let colonies = Registry::new();
+        let founding = facts(&WITH_HALL, &colonies);
+        let placement = place_with(&founding, &criteria);
+        assert_eq!(
+            placement.founder,
+            founding.founder.map(|founder| founder.player),
+            "the criteria are the placer's, not a player invented here"
+        );
+        assert_eq!(placement.criteria, vec![town_hall]);
+
+        // The same registered criteria, a refused founding: nothing fires.
+        let mut store = Manager::new();
+        store
+            .insert(Record::new(1, "Neighbour", OVERWORLD, [200, 70, 100], OTHER))
+            .expect("a free id");
+        let refused = place_with(&facts(&WITH_HALL, &store), &criteria);
+        assert!(refused.founded.is_none(), "the distance rule said no");
+        assert_eq!(refused.founder, None);
+        assert!(refused.criteria.is_empty(), "a refusal grants no criterion");
     }
 
     #[test]
@@ -525,6 +647,8 @@ mod tests {
             line: Line::Refused(Refusal::Founding(FoundingRefusal::AlreadyOwns { id: 1 })),
             effects: vec![Effect::Break { at: [4_000, 70, 4_000] }],
             founded: None,
+            founder: None,
+            criteria: Vec::new(),
         };
         let mut world = Recorder::default();
         apply(&mut store, &mut world, &second).expect("nothing to register");
