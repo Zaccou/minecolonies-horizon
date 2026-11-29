@@ -32,6 +32,9 @@
 //! deux gestes qu'elle ne porte pas : l'invalidation de l'inventaire combiné
 //! (`:455-459`) et la distinction serveur/client (`:470`).
 
+use mod_api::{Compound, Tag};
+
+use crate::colony::Colony;
 use crate::tile_entities::building::{BuildingEntity, Step};
 
 /// Le côté logique sur lequel la block entity ticke.
@@ -156,6 +159,76 @@ pub fn route(entity: &BuildingEntity, tick: u64, facts: HutFacts, side: Side) ->
         }
     }
     orders
+}
+
+/// Le compound du magasin de colonies, quand le block entity en porte un : la
+/// clé `colonyStore` que `wire_founding` écrit sur la mairie (`KEY_STORE`).
+///
+/// C'est le seul index des claims que le port ait aujourd'hui : `Manager::owner_at`
+/// lit `chunkClaims`, que ce compound porte. Le slot natif le relit donc à
+/// chaque adoption, et pas à chaque tick : une hutte qui a adopté porte son
+/// `colony` et ne repasse plus par ici.
+pub fn store_in(data: &Compound) -> Option<&Compound> {
+    match data.get(&crate::wire_founding::KEY_STORE.into())? {
+        Tag::Compound(store) => Some(store),
+        _ => None,
+    }
+}
+
+/// Le compound de colonie, quand ce block entity en porte un : la clé
+/// `colonyRecord` de `wiring` sur le bâtiment principal.
+pub fn record_in(data: &Compound) -> Option<&Compound> {
+    match data.get(&crate::wiring::KEY_RECORD.into())? {
+        Tag::Compound(record) => Some(record),
+        _ => None,
+    }
+}
+
+/// **`AdoptColony`, appliqué** : le lien que la hutte doit écrire, ou `None` si
+/// aucune colonie ne claim sa position.
+///
+/// `store` est le compound `colonyStore` d'une mairie. La question est celle de
+/// Java (`IColonyManager.getColonyByPosFromWorld`, `:460-467`) : le claim de la
+/// **position**, puis le record de la colonie. Le port n'a pas de carte des
+/// claims en mémoire ; il relit celle du magasin, et rend les deux clés que
+/// `hut::with_colony` écrit (`colony`, `main`), pour que l'appelant les fusionne
+/// dans le compound du block entity.
+pub fn adopt_from_store(store: &Compound, at: [i32; 3]) -> Option<Compound> {
+    let loaded = crate::manager::persist::read(store, false).ok()?;
+    let chunk = crate::founding::Rules::chunk(at);
+    for (_, claimed, claims) in loaded.manager.claims().chunks() {
+        if claimed != chunk {
+            continue;
+        }
+        let Some(id) = claims.owner() else {
+            continue;
+        };
+        let Ok(colony) = loaded.manager.record(id) else {
+            continue;
+        };
+        return Some(crate::hut::with_colony(id, colony.center));
+    }
+    None
+}
+
+/// **`ResolveColony`, appliqué** : le nom de registre que la hutte doit écrire,
+/// ou `None` quand le record ne liste pas de bâtiment à cette position.
+///
+/// `record` est le compound `colonyRecord` du bâtiment principal, `colony` l'id
+/// que la hutte croit suivre. Java écrit `registryName` depuis
+/// `buildingManager.getBuilding(getPosition())` (`:508-511` puis `:195-206`) ;
+/// le port n'a que la clé `type` à poser (`tile_entities::building::KEY_BUILDING_TYPE`).
+/// Un record dont l'id ne correspond pas est un lien mort et ne résout rien.
+pub fn resolve_from_record(record: &Compound, colony: i32, at: [i32; 3]) -> Option<Compound> {
+    let found = Colony::from_compound(record);
+    if found.id != colony {
+        return None;
+    }
+    let building = found.building_at(at)?;
+    Some(Compound::from([(
+        crate::tile_entities::building::KEY_BUILDING_TYPE.into(),
+        Tag::String(building.kind.as_str().into()),
+    )]))
 }
 
 #[cfg(test)]
@@ -285,5 +358,117 @@ mod tests {
             assert!(!order.module().is_empty(), "{order:?}");
         }
         assert_eq!(HutOrder::AdoptColony.module(), "manager::index::Manager::owner_at");
+    }
+
+    /// Le magasin d'une mairie (`wire_founding::KEY_STORE`) qui claim le chunk
+    /// de `at` pour la colonie `id`, dont le centre est `center`.
+    fn store_with_claim(id: i32, center: [i32; 3], at: [i32; 3]) -> Compound {
+        let mut manager = crate::manager::Manager::new();
+        manager
+            .insert(Colony::new(id, "Bridgewater", "minecraft:overworld", center, 7))
+            .expect("un id libre");
+        let mut claims = crate::manager::claims::ChunkClaims::new();
+        claims.add_static_claim(id, true);
+        manager.insert_claims(
+            "minecraft:overworld",
+            crate::founding::Rules::chunk(at),
+            claims,
+        );
+        crate::manager::persist::write(&manager)
+    }
+
+    #[test]
+    fn une_hutte_adopte_la_colonie_qui_claim_sa_position() {
+        let store = store_with_claim(7, [10, 64, -10], [4, 64, -2]);
+        let link = adopt_from_store(&store, [4, 64, -2]).expect("le claim est dans le magasin");
+        assert_eq!(crate::hut::colony_of(&link), Some(7));
+        assert_eq!(
+            crate::hut::position_in(&link, crate::hut::KEY_MAIN),
+            Some([10, 64, -10]),
+            "le lien pointe la mairie, pas la hutte"
+        );
+
+        let mut data = crate::hut::initial_data();
+        data.extend(link);
+        let building = BuildingEntity::from_compound(&data);
+        assert_eq!(building.colony(), Some(7), "l'écriture est restée dans le compound");
+    }
+
+    #[test]
+    fn la_resolution_ecrit_le_type_du_batiment_liste() {
+        let mut colony = Colony::new(7, "Bridgewater", "minecraft:overworld", [10, 64, -10], 7);
+        colony.buildings.push(crate::colony::Building::new(
+            "minecolonies:blockhutbuilder",
+            [4, 64, -2],
+            1,
+        ));
+        let record = colony.to_compound();
+
+        let payload = resolve_from_record(&record, 7, [4, 64, -2]).expect("le bâtiment est listé");
+        let mut data = crate::hut::initial_data();
+        data.extend(crate::hut::with_colony(7, [10, 64, -10]));
+        data.extend(payload);
+        let building = BuildingEntity::from_compound(&data);
+        assert_eq!(
+            building.building_type(),
+            Some("minecolonies:blockhutbuilder"),
+            "Java écrit registryName à :508-511"
+        );
+
+        assert!(
+            resolve_from_record(&record, 9, [4, 64, -2]).is_none(),
+            "un lien qui ne correspond pas à l'id du record ne résout rien"
+        );
+    }
+
+    #[test]
+    fn un_tick_applique_adoption_puis_resolution_et_se_tait_ensuite() {
+        let at = [4, 64, -2];
+        let store = store_with_claim(7, [10, 64, -10], at);
+
+        // Tick 1 : la hutte n'a pas de colonie, l'ordre est AdoptColony.
+        let mut data = crate::hut::initial_data();
+        let building = BuildingEntity::from_compound(&data);
+        let routed = route(&building, 20, HutFacts::default(), Side::Server);
+        assert!(orders(&routed).contains(&HutOrder::AdoptColony));
+        data.extend(adopt_from_store(&store, at).expect("le claim est dans le magasin"));
+
+        // Tick 2 : la colonie est liée, le type manque encore -> ResolveColony.
+        let building = BuildingEntity::from_compound(&data);
+        let facts = HutFacts {
+            has_blueprint: false,
+            colony_resolved: building.building_type().is_some(),
+        };
+        let routed = route(&building, 20, facts, Side::Server);
+        assert!(orders(&routed).contains(&HutOrder::ResolveColony));
+
+        let mut colony = Colony::new(7, "Bridgewater", "minecraft:overworld", [10, 64, -10], 7);
+        colony.buildings.push(crate::colony::Building::new(
+            "minecolonies:blockhutbuilder",
+            at,
+            1,
+        ));
+        data.extend(
+            resolve_from_record(&colony.to_compound(), 7, at).expect("le bâtiment est listé"),
+        );
+
+        // Tick 3 : plus rien n'est dû ; seul l'ordre sans effet de
+        // `:455-459` reste routé, et il n'écrit rien.
+        let building = BuildingEntity::from_compound(&data);
+        let facts = HutFacts {
+            has_blueprint: false,
+            colony_resolved: building.building_type().is_some(),
+        };
+        let routed = route(&building, 20, facts, Side::Server);
+        assert_eq!(
+            orders(&routed),
+            vec![HutOrder::InvalidateCombinedInventory],
+            "aucun ordre ne part quand rien n'est dû"
+        );
+        assert_eq!(
+            BuildingEntity::from_compound(&data),
+            building,
+            "un tick à jour ne réécrit pas le compound"
+        );
     }
 }
