@@ -163,3 +163,39 @@ Rien de tout cela ne demande une méthode d'hôte : c'est de la modélisation in
 - **La relecture de fidélité du 17/11/2026 n'a lancé aucune compilation** : le brief de la mission
   l'interdisait explicitement (l'orchestrateur compile et renvoie les erreurs). Les corrections de
   `RAPPORT_AUDIT.md` sont relues, pas exécutées ; c'est le prochain build qui tranche.
+
+---
+
+## 9. `structure_step` ne peut pas choisir sa cellule : `Scene` ne porte aucun blueprint — **structurel**
+
+**Voulu (T-0075).** `structure_step` (`src/ai/builder.rs:558`) obtient la cellule qu'il traite par
+`blueprint_iterators::walk`, avec un `next` tiré du blueprint que le constructeur porte **déjà**
+dans `Scene` — pas d'un second chargement —, et un `skip` qui appelle la règle existante.
+
+**Ce qui existe déjà.** Le parcours tourne : `facts::next_cell` (`src/ai/facts.rs:745-774`)
+construit un `Layer` (`:751`), y met la couche du progrès (`:755`), puis appelle `walk` (`:768`)
+avec le prédicat du port (blueprint en air **et** monde en air, `:758-766`). Son unique point
+d'entrée côté IA est `placement_step` (`src/ai/builder.rs:282-294`), qui reçoit le blueprint en
+**paramètre**. C'est pourquoi la mesure d'audit « `grep -rnF 'blueprint_iterators::' src` → 0 hors
+dossier » est **périmée** : T-0061 (`b955a06c`) l'a branché, le grep rend 19 lignes.
+
+**Ce qui manque, nommé.** `Scene` (`src/ai/worker.rs:513-520`) est `WorldFacts` + `Memory` +
+`JobProfile` : aucun blueprint. `WorldFacts` (`src/ai/facts.rs:932-943`) porte `blocks`, pas la
+structure ; `BuilderFacts` (`src/ai/facts.rs:782-847`) ne porte que `placer: bool` et
+`blueprint_lost: bool`. Le symbole exact à ajouter est
+`BuilderFacts::blueprint: Option<std::sync::Arc<crate::blueprint::format::Blueprint>>`, rempli par
+`BuilderFacts::for_order` (`src/ai/facts.rs:881`), ou `WorldFacts::structure` — deux fichiers que
+ce ticket n'a pas le droit de toucher. La table d'actions ne peut pas le transporter non plus :
+`structure_step` est un `Action::Run` (`src/ai/builder.rs:421`), de type
+`fn(&mut Scene, WorkerState) -> Option<WorkerState>` (`src/ai/state.rs:313`).
+
+**Fait à la place.** Rien d'inventé : aucun producteur écrit dans `builder.rs`, aucune seconde
+règle de saut. `placement_step` reste l'entrée, et `structure_step` continue de lire
+`BuilderFacts::placement` (`src/ai/facts.rs:805-806`), le fait que l'appelant remplit.
+
+**Coût.** `placement_step` n'a **aucun appelant dans `src`** hors de ses tests : le parcours tourne
+en test, pas dans le tick d'un citoyen. Pour le brancher, l'ordre Java à suivre est
+`AbstractEntityAIStructure.java:379-399` : un `switch` sur l'étape — `BUILD_FRAME` (`:381`) prend
+`BlueprintFrameIterator` (`:384-393`), toutes les autres, `BUILD_SOLID` en tête (`:398`), prennent
+`placer.getIterator()`, c'est-à-dire `LayerBlueprintIterator`. Le port a déjà `Stage::BuildFrame`
+(`src/ai/facts.rs:514`), donc le choix cadre/couche est exprimable dès que le blueprint est un fait.
