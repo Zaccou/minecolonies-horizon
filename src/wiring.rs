@@ -114,10 +114,8 @@ pub fn run(host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flo
 }
 
 /// The same dispatch, on an index the caller owns: what [`run`] calls once it has
-/// read the level's, and what lets the harness answer `/colony list` with two
-/// colonies — the fake host has no attachment store (`src/harness/host.rs:371`
-/// installs the SDK's panicking default), so a test that wants an index hands one
-/// in instead of asking the world for it.
+/// read the level's, and what lets a test answer `/colony list` from an index it
+/// already holds instead of reading the host's store a second time.
 pub fn run_with(
     host: &mut dyn ServerHost,
     event: &mut RunModCommandEvent<'_>,
@@ -545,13 +543,10 @@ mod tests {
     const MAIN: [i32; 3] = [10, 64, 10];
     const ID: i32 = 7;
 
-    /// A harness host with the one area `FakeHost` leaves out: a level attachment
-    /// store, where `crate::wiring::colony_claims` keeps the index. Everything
-    /// else is forwarded to it, so this adds the store and changes nothing.
-    ///
-    /// It lives here rather than in `src/harness/host.rs` because that file
-    /// belongs to another ticket; the harness keeps the SDK's panicking default
-    /// for every area it does not model (`src/harness/host.rs:373`).
+    /// A harness host with its attachment store visible to the test: the level
+    /// index `crate::wiring::colony_claims` keeps, which `FakeHost` now holds too
+    /// but does not expose. Everything else is forwarded to it, so this adds the
+    /// accessor and changes nothing.
     struct StoreHost {
         host: FakeHost,
         store: Attachments,
@@ -837,9 +832,9 @@ mod tests {
         );
     }
 
-    /// The `ID:` lines `/colony list` answered, ignoring what the host recorded
-    /// before this call.
-    fn listed(host: &mut StoreHost, claims: &colony_claims::Claims) -> Vec<String> {
+    /// The `ID:` lines `/colony list` answered through [`run`], ignoring what the
+    /// host recorded before this call.
+    fn listed(host: &mut StoreHost) -> Vec<String> {
         let seen = host.host.calls().len();
         let invocation = CommandInvocation::new(
             vec![ROOT.to_owned(), "list".to_owned()],
@@ -855,7 +850,7 @@ mod tests {
             command: &invocation,
             cancelled: false,
         };
-        assert_eq!(run_with(host, &mut event, claims), Flow::Cancel);
+        assert_eq!(run(host, &mut event), Flow::Cancel);
         host.host
             .calls()
             .into_iter()
@@ -871,7 +866,7 @@ mod tests {
     }
 
     /// **The ticket's proof on the path the game takes**: `write_colony` is the one
-    /// writer of the index, and `/colony list` reads it through `run_with`.
+    /// writer of the index, and `/colony list` reads it through `run`.
     #[test]
     fn writing_two_colonies_feeds_the_index_the_list_pages_through() {
         let mut host = StoreHost::new();
@@ -891,7 +886,7 @@ mod tests {
         // alone could never do.
         let claims = host.claims();
         assert_eq!(claims.len(), 2, "one entry per written record");
-        let lines = listed(&mut host, &claims);
+        let lines = listed(&mut host);
         assert_eq!(lines.len(), 2, "two colonies, two lines: {lines:?}");
         assert!(lines[0].starts_with("ID: 7"), "{lines:?}");
         assert!(lines[1].starts_with("ID: 8"), "{lines:?}");
@@ -902,7 +897,7 @@ mod tests {
         write_colony(&mut host, level, MAIN, &empty).expect("written");
         let claims = host.claims();
         assert_eq!(claims.len(), 1, "the emptied record forgot its position");
-        let lines = listed(&mut host, &claims);
+        let lines = listed(&mut host);
         assert_eq!(lines.len(), 1, "the deleted colony is gone: {lines:?}");
         assert!(lines[0].starts_with("ID: 8"), "{lines:?}");
 
@@ -911,7 +906,7 @@ mod tests {
         host.host.level.put_data(elsewhere, Compound::new());
         let claims = host.claims();
         assert_eq!(claims.len(), 1, "the index itself is not rewritten");
-        let lines = listed(&mut host, &claims);
+        let lines = listed(&mut host);
         assert!(lines.is_empty(), "a stale entry costs its line: {lines:?}");
     }
 
