@@ -3,11 +3,19 @@
 //! **One sentence.** A hut block that is placed, keeps its data, answers a
 //! right click, and a citizen that appears and walks.
 //!
-//! Six hooks (`block_entity`, `right_click_block`, `register_commands`,
-//! `run_mod_command`, `entity_join_level`, `finalize_spawn`), **no tick hook at
-//! all**, and no new API surface: every method this crate calls is declared in
-//! `crates/horizon-mod-vocab/src/host/`. Nothing here is written to
+//! Eight hooks (`block_entity`, `right_click_block`, `register_commands`,
+//! `run_mod_command`, `entity_join_level`, `finalize_spawn`, `entity_tick_listened`
+//! and `entity_tick_pre`), and no new API surface: every method this crate calls
+//! is declared in `crates/horizon-mod-vocab/src/host/`. Nothing here is written to
 //! `crates/`, and `cargo horizon-mod sdk diff` must stay empty.
+//!
+//! **The two tick hooks are the citizen's.** `entity_tick_pre` is global — every
+//! ticking entity, every tick (`hooks/entity_tick_pre.rs:13-14`) — and is only
+//! called once `entity_tick_listened` says this mod wants it
+//! (`hooks/entity_tick_listened.rs:5-16`). The pair exists here for one entity
+//! type: `wire_tick::citizen::entity_tick` compares the kind first and leaves
+//! every other entity alone. The citizen's state lives on the entity, in
+//! `wire_tick::citizen::CITIZEN`, which `entity_join_level` gives it on arrival.
 //!
 //! **The hooks are thin on purpose.** They decide *when*; the modules decide
 //! *what*. `wiring` is the one place that reads a colony out of the world's data
@@ -193,9 +201,9 @@ pub mod crafter_recipes;
 mod tests;
 
 use mod_api::{
-    AttributeTooltip, EntityJoinLevelEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide,
-    RegisterCommandsEvent, RegistrationContext, Registrar, RightClickBlockEvent,
-    RunModCommandEvent, Sentiment, ServerHost,
+    AttributeTooltip, EntityJoinLevelEvent, EntityTickListenedEvent, EntityTickPreEvent,
+    FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, RegisterCommandsEvent, RegistrationContext,
+    Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost,
 };
 
 /// The mod id of the package this code ships in (`horizon-mod.toml`).
@@ -398,12 +406,44 @@ impl Hooks for Mod {
     /// The only window in which a citizen can be disarmed: it is already in the
     /// level's lists here, and its own tick has not started
     /// (`crates/horizon-mod-vocab/src/hooks/entity_join_level.rs:20-32`).
+    ///
+    /// The same window gives the citizen the state of its job machine
+    /// (`wire_tick::citizen::enrol`): it is written once, and a citizen coming
+    /// back from a save keeps the one its compound holds.
     fn entity_join_level(
         &self,
         host: &mut dyn ServerHost,
         event: &mut EntityJoinLevelEvent<'_>,
     ) -> Flow {
-        citizen::join(host, event)
+        citizen::join(host, event);
+        wire_tick::citizen::enrol(host, event.entity, event.kind);
+        Flow::Continue
+    }
+
+    /// Whether this mod wants `entity_tick_pre` told at all: it does.
+    ///
+    /// The declaration has a single boolean per family and no per-type filter
+    /// (`crates/horizon-mod-vocab/src/hooks/entity_tick_listened.rs:5-16`), so the
+    /// kind is filtered in [`Self::entity_tick_pre`], which is the cheaper place
+    /// than asking the game to keep a list.
+    fn entity_tick_listened(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut EntityTickListenedEvent,
+    ) {
+        event.listened = true;
+    }
+
+    /// The citizen's own clock: one pass of `CitizenAI`'s machine per game tick,
+    /// for the citizen entity type and no other family
+    /// (`crates/horizon-mod-vocab/src/hooks/entity_tick_pre.rs:7-26`).
+    fn entity_tick_pre(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut EntityTickPreEvent<'_>,
+    ) -> Flow {
+        wire_tick::citizen::entity_tick(host, event);
+        Flow::Continue
     }
 
     /// A mob the game has just made, before it runs: Java's `finalizeSpawn`
@@ -450,3 +490,106 @@ mod register_tests {
     }
 }
 pub mod loops;
+
+/// Les deux hooks de tick, au niveau du trait : ce que le port branche, pas la
+/// machine qu'il appelle (celle-là est testée dans `wire_tick::citizen`).
+///
+/// **Ce que le faux hôte ne sait pas faire.** `harness::FakeHost` laisse toutes
+/// les aires de `ServerHost` au défaut paniquant du SDK sauf `services`
+/// (`src/harness/host.rs:373`), et `mod_state` en fait partie : `attachments()`
+/// est `unimplemented!`. Or c'est le seul appel d'hôte du chemin citoyen
+/// (`wire_tick::citizen::enrol`, `wire_tick::citizen::entity_tick` lisent et
+/// écrivent l'attachement `CITIZEN`). Un citoyen ne peut donc pas être tické
+/// jusqu'au bout ici : la panique `attachments` est **la** preuve que le hook a
+/// délégué, puisqu'aucune autre branche ne touche l'hôte. Le rapport dit ce qui
+/// manque pour aller plus loin.
+#[cfg(test)]
+mod tick_hook_tests {
+    use super::*;
+
+    #[test]
+    fn le_hook_ecoute_demande_les_ticks_d_entite() {
+        let mut host = crate::harness::FakeHost::new();
+        let mut event = EntityTickListenedEvent { listened: false };
+        Mod.entity_tick_listened(&mut host, &mut event);
+        assert!(
+            event.listened,
+            "sans `listened`, le jeu ne dit aucun tick (`entity_tick_listened.rs:5-16`)"
+        );
+        assert!(
+            host.calls().is_empty(),
+            "demander les ticks ne coûte aucun appel d'hôte"
+        );
+    }
+
+    #[test]
+    fn une_entite_qui_n_est_pas_un_citoyen_ne_coute_aucun_appel() {
+        let mut host = crate::harness::FakeHost::new();
+        let mut event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 42,
+            kind: "minecraft:wandering_trader",
+            cancelled: false,
+        };
+        assert_eq!(Mod.entity_tick_pre(&mut host, &mut event), Flow::Continue);
+        assert!(
+            host.calls().is_empty(),
+            "le type est comparé avant tout appel (`wire_tick/citizen.rs:473-475`, `:495-497`)"
+        );
+    }
+
+    /// `entity_join_level` porte deux appels : `citizen::join` puis
+    /// `wire_tick::citizen::enrol`. Les deux rendent `Continue` sans rien
+    /// demander pour une entité ordinaire, qui rejoint un niveau à chaque
+    /// chargement de chunk.
+    #[test]
+    fn une_entite_ordinaire_qui_rejoint_le_niveau_ne_coute_aucun_appel() {
+        let mut host = crate::harness::FakeHost::new();
+        let mut event = EntityJoinLevelEvent {
+            dimension: "minecraft:overworld",
+            entity: 43,
+            kind: "minecraft:item",
+            pos: [0.0, 64.0, 0.0],
+            loaded_from_disk: false,
+            cancelled: false,
+        };
+        assert_eq!(Mod.entity_join_level(&mut host, &mut event), Flow::Continue);
+        assert!(
+            host.calls().is_empty(),
+            "`citizen::join` et `enrol` filtrent le type avant l'hôte"
+        );
+    }
+
+    /// Le hook **atteint** `wire_tick::citizen::entity_tick` : pour la sorte
+    /// citoyenne, la seule chose que la machine fait de l'hôte est
+    /// `attachments()`, que `FakeHost` ne fournit pas
+    /// (`src/harness/host.rs:373`). La panique le nomme ; l'entité ordinaire du
+    /// test précédent, elle, passe sans paniquer.
+    #[test]
+    fn un_citoyen_atteint_entity_tick_que_le_faux_hote_interrompt() {
+        let mut host = crate::harness::FakeHost::new();
+        let mut event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Mod.entity_tick_pre(&mut host, &mut event)
+        }));
+        let payload = outcome.expect_err("entity_tick lit l'attachement du citoyen");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+            })
+            .unwrap_or_default();
+        assert!(
+            message.contains("attachments"),
+            "panique hors du chemin attendu : {message}"
+        );
+    }
+}
