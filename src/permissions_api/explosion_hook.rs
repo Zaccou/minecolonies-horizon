@@ -10,19 +10,24 @@
 //! le `FakeHost` du port répond pour le monde, et le test garde l'`Attachments`
 //! où l'index vit, parce que `FakeHost` ne l'expose pas.
 //!
-//! **La classification des entités n'est pas exercée jusqu'à l'hôte** :
-//! `harness::host.rs:144-152` n'implémente que `EntitiesHost::entity`, donc
-//! `entity_kind`, `entity_type_key_id` et `entity_classification` gardent le
-//! défaut qui panique (`MANQUANT.md` §8). Les genres sont donc testés sur
-//! `entity_victim_of`, la décision que l'hôte alimente.
+//! **La classification des entités passe par `ClaimHost`** : le backend du faux
+//! hôte du port (`harness::host.rs`) ne rend pas les trois lectures d'entité
+//! (`entity_kind`, `entity_classification`, `entity_block_position`) ; `ClaimHost`
+//! fournit donc son propre backend et les répond pour les entités qu'il a
+//! inscrites, si bien que la liste d'entités est filtrée de bout en bout par
+//! `detonate_with`.
 
+use mod_api::__private::game::BackendRefOf;
+use mod_api::__private::resolved_entity_type_key;
 use mod_api::prelude::*;
 use mod_api::{
-    AttachmentStore, Attachments, BackendMutRef, BackendRef, BlockEntityRef, Commands, Compound,
-    ExplosionDetonateEvent, Host, LevelRef, Levels, MobCategory, Players, ServerHost, Tag,
+    AttachmentStore, Attachments, Backend, BackendMutRef, BackendRef, BlockEntityRef, Commands,
+    Compound, EntityRef, EntityTypeKey, ExplosionDetonateEvent, Host, LevelRef, Levels, MobCategory,
+    Players, ServerHost, Tag, WorldEpoch,
 };
 
 use crate::colony::Colony;
+use crate::harness::EPOCH;
 use crate::harness::FakeHost;
 use crate::manager::Manager;
 use crate::wire_founding::{KEY_STORE, OVERWORLD, TOWN_HALL_BLOCK};
@@ -40,9 +45,38 @@ const BROKEN: [i32; 3] = [900, 64, 900];
 
 /// `FakeHost` plus the level's attachment store, which is where
 /// [`colony_claims`] keeps the index and which the fake does not expose.
+///
+/// It is also the backend its own reads go through, because the fake's backend
+/// answers no entity read: the kind, category and block position an explosion asks
+/// for are the [`FakeEntity`] fields.
 struct ClaimHost {
     host: FakeHost,
     store: Attachments,
+    entities: Vec<FakeEntity>,
+}
+
+/// The entity-type names the fixture spawns. This test binary installs no parts, so
+/// the registry the SDK names kinds from is exactly these (`testing.rs:235-262`
+/// resolves the same way for its own fake host).
+fn resolve_kinds() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        mod_api::__private::resolve_entity_types([
+            "minecraft:player",
+            "minecraft:zombie",
+            "minecraft:cow",
+        ])
+        .expect("the fixture's three entity types resolve");
+    });
+}
+
+/// One entity an event can carry: what the three SDK reads answer for it.
+struct FakeEntity {
+    handle: EntityRef,
+    kind: &'static str,
+    key: EntityTypeKey,
+    category: MobCategory,
+    at: [i32; 3],
 }
 
 impl ClaimHost {
@@ -50,7 +84,27 @@ impl ClaimHost {
         ClaimHost {
             host: FakeHost::new(),
             store: Attachments::default(),
+            entities: Vec::new(),
         }
+    }
+
+    /// An entity the event will carry at `at`, whose type `kind` is a built-in one.
+    fn spawn(&mut self, kind: &'static str, category: MobCategory, at: [i32; 3]) -> EntityRef {
+        resolve_kinds();
+        let key = resolved_entity_type_key(kind).expect("a built-in entity type");
+        let handle = EntityRef::new(WorldEpoch::new(EPOCH), self.entities.len() as u32 + 1);
+        self.entities.push(FakeEntity {
+            handle,
+            kind,
+            key,
+            category,
+            at,
+        });
+        handle
+    }
+
+    fn facts(&self, entity: EntityRef) -> Option<&FakeEntity> {
+        self.entities.iter().find(|facts| facts.handle == entity)
     }
 
     /// Writes `id` at `main` in the index, as `wiring::write_colony` does.
@@ -81,7 +135,38 @@ impl ClaimHost {
 
 impl Host for ClaimHost {
     fn backend(&self) -> Option<BackendRef<'_>> {
-        self.host.backend()
+        Some(<BackendRef<'_> as BackendRefOf<'_>>::of(self))
+    }
+}
+
+impl Backend for ClaimHost {}
+
+impl BlockEntitiesBackend for ClaimHost {
+    fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
+        self.host.block_entity_data(entity)
+    }
+}
+
+impl EntitiesBackend for ClaimHost {
+    fn entity_kind(&self, entity: EntityRef) -> Option<EntityTypeKey> {
+        self.facts(entity).map(|facts| facts.key)
+    }
+    fn entity_classification(&self, entity: EntityRef) -> Option<MobCategory> {
+        self.facts(entity).map(|facts| facts.category)
+    }
+    fn entity_block_position(&self, entity: EntityRef) -> Option<[i32; 3]> {
+        self.facts(entity).map(|facts| facts.at)
+    }
+}
+
+impl KeysBackend for ClaimHost {
+    fn entity_type_key_id(&self, key: EntityTypeKey) -> String {
+        self.entities
+            .iter()
+            .find(|facts| facts.key == key)
+            .expect("the test names a type it spawned")
+            .kind
+            .to_owned()
     }
 }
 
@@ -117,24 +202,36 @@ impl ServicesServerHost for ClaimHost {
 
 mod_api::impl_host_areas!(ClaimHost, except(block_entities, mod_state));
 mod_api::impl_server_host_areas!(ClaimHost, except(services));
+mod_api::impl_backend_areas!(ClaimHost, except(block_entities, entities, keys));
 
 /// The event an explosion at the colony's centre reports: `blocks` are the
-/// positions it would break.
-fn detonate_blocks(
+/// positions it would break, `entities` those it would touch.
+fn detonate(
     host: &mut ClaimHost,
     setting: Explosions,
     blocks: Vec<[i32; 3]>,
-) -> (Vec<[i32; 3]>, usize) {
+    entities: Vec<EntityRef>,
+) -> (Vec<[i32; 3]>, Vec<EntityRef>, usize) {
     let mut blocks = blocks;
-    let mut entities = Vec::new();
+    let mut entities = entities;
     let mut event = ExplosionDetonateEvent {
         dimension: OVERWORLD,
         center: [f64::from(MAIN[0]), f64::from(MAIN[1]), f64::from(MAIN[2])],
         entities: &mut entities,
         blocks: &mut blocks,
     };
-    let unreadable = detonate_with(host, &mut event, setting);
-    (blocks, unreadable)
+    let skipped = detonate_with(host, &mut event, setting);
+    (blocks, entities, skipped)
+}
+
+/// [`detonate`] for a block-only event.
+fn detonate_blocks(
+    host: &mut ClaimHost,
+    setting: Explosions,
+    blocks: Vec<[i32; 3]>,
+) -> (Vec<[i32; 3]>, usize) {
+    let (blocks, _, skipped) = detonate(host, setting, blocks, Vec::new());
+    (blocks, skipped)
 }
 
 /// The four values of `Explosions.java:3-9`.
@@ -234,4 +331,47 @@ fn a_player_is_never_spared_and_a_monster_follows_the_setting() {
     assert!(!spares(Explosions::DamagePlayers, monster, true), ":286 lets an Enemy through");
     assert!(!spares(Explosions::DamageEntities, monster, true), ":302-308");
     assert!(!spares(Explosions::DamageEverything, monster, true));
+}
+
+#[test]
+fn a_blast_removes_the_entities_the_setting_spares_and_keeps_the_players() {
+    // `:285-300` : le prédicat d'entités lit `entity.blockPosition()`, les joueurs
+    // étant écartés du retrait (`:298`) ; les deux listes d'un même événement sont
+    // filtrées.
+    let mut host = ClaimHost::new();
+    host.found(MAIN, ID, 4);
+    let zombie = host.spawn("minecraft:zombie", MobCategory::Monster, [101, 64, 100]);
+    let cow = host.spawn("minecraft:cow", MobCategory::Creature, [102, 64, 100]);
+    let far = host.spawn("minecraft:zombie", MobCategory::Monster, [500, 64, 500]);
+    let player = host.spawn("minecraft:player", MobCategory::Misc, [103, 64, 100]);
+
+    // `DAMAGE_NOTHING` : toutes les entités non-joueurs de la colonie s'en vont, et
+    // les blocs aussi ; un joueur et une entité hors colonie restent.
+    let (kept_blocks, kept, skipped) = detonate(
+        &mut host,
+        Explosions::DamageNothing,
+        vec![[101, 64, 100], [500, 64, 500]],
+        vec![zombie, cow, far, player],
+    );
+    assert_eq!(kept_blocks, vec![[500, 64, 500]], "the colony's block goes");
+    assert_eq!(kept, vec![far, player], "the zombie and the cow go, the player stays");
+    assert_eq!(skipped, 0, "the store is readable, no colony is skipped");
+
+    // `DAMAGE_PLAYERS` : un monstre prend les dégâts (`:286`), le reste est épargné.
+    let (_, kept, _) = detonate(
+        &mut host,
+        Explosions::DamagePlayers,
+        Vec::new(),
+        vec![zombie, cow, far, player],
+    );
+    assert_eq!(kept, vec![zombie, far, player], "the cow goes, the monster stays");
+
+    // `DAMAGE_ENTITIES` : plus aucun filtre d'entité (`:302-308`), seuls les blocs.
+    let (_, kept, _) = detonate(
+        &mut host,
+        Explosions::DamageEntities,
+        Vec::new(),
+        vec![zombie, cow, player],
+    );
+    assert_eq!(kept, vec![zombie, cow, player]);
 }

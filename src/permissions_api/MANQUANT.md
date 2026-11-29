@@ -117,23 +117,26 @@ non par clic.
 **Coût.** Un appelant qui répond `free: false` par défaut rend les blocs déclarés libres
 par le joueur protégés comme les autres : plus strict que le Java, jamais moins.
 
-## 8. L'explosion : la décision et le câblage, l'hôte de test manque pour les entités
+## 8. L'explosion : la décision et le câblage, les entités exercées par `ClaimHost`
 
 `ExplosionEvent.Detonate` (`:276-313`) retire des entrées de `event.getAffectedEntities()`
 et `event.getAffectedBlocks()`. Le hook du SDK existe et **rend les listes**
 (`explosion_detonate`, contrat `collect`, `blocks`) : `explosions::detonate` les filtre,
 `spares` répond pour une victime, `Manager::owner_at` pour l'appartenance.
 
-**Ce qui n'est pas exercé jusqu'à l'hôte.** `harness::host.rs:144-152` n'implémente
-que `EntitiesHost::entity` ; `entity_kind` (`host/entities.rs:183`),
-`entity_type_key_id` (`host/keys.rs:130`), `entity_classification` (`:154`) et
-`entity_block_position` (`:173`) gardent le défaut qui panique
-(`world/phase.rs`, `unprovided`). Les genres d'entité sont donc testés sur
-`entity_victim_of` — la décision que l'hôte alimente — et non par un
-`detonate` complet sur une liste d'entités. Le bloc, lui, est testé de bout en bout
-sur `ClaimHost` (`explosion_hook.rs`). Même manque que `entity_mobs/MANQUANT.md`
-M-18, et la même conclusion : écrire la lecture, dire qu'elle n'est pas couverte
-par le harnais.
+**La lecture des genres passe par la surface publique du SDK.** `EntityRef::kind`
+(`generated/mod_api_generated_host.rs:550`) rend un `EntityTypeKey`, `EntityTypeKey::id`
+(`:1472`, qui lit `host/keys.rs:130`) son nom canonique, `EntityRef::classification`
+(`host/entities.rs:154`) sa catégorie, `EntityRef::block_position`
+(`host/entities.rs:173`) sa position. Les traits backend du même nom sont
+`#[doc(hidden)]` : un mod ne les appelle pas.
+
+**Ce qui est exercé jusqu'à l'hôte.** Le backend du faux hôte du port
+(`harness::host.rs`) ne rend aucune lecture d'entité ; `ClaimHost`
+(`explosion_hook.rs`) implémente donc son propre `Backend` et répond aux quatre
+lectures pour les entités qu'il inscrit. La liste d'entités est ainsi filtrée de bout
+en bout par `detonate_with`, en même temps que les blocs, joueur et monstre compris.
+Aucun manque du SDK ne subsiste ici.
 
 ## 9. `getValidBreak` dépend d'un compteur de minage non porté
 

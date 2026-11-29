@@ -157,7 +157,8 @@ pub fn detonate(host: &mut dyn ServerHost, event: &mut ExplosionDetonateEvent<'_
 }
 
 /// [`detonate`] sur un réglage donné, et le nombre de colonies sautées faute de
-/// compound lisible. Les tests passent par ici pour les quatre valeurs.
+/// compound lisible (mairie absente, donnée absente, `KEY_STORE` absent, ou lecture
+/// en échec). Les tests passent par ici pour les quatre valeurs.
 pub fn detonate_with(
     host: &mut dyn ServerHost,
     event: &mut ExplosionDetonateEvent<'_>,
@@ -171,7 +172,7 @@ pub fn detonate_with(
     let Some(level) = level_of(host, dimension) else {
         return 0;
     };
-    let (colonies, unreadable) = colonies_of(host, level, dimension);
+    let (colonies, skipped) = colonies_of(host, level, dimension);
 
     // `:302-308` : `getAffectedBlocks` filtré par `isCoordInColony`, puis retiré.
     let blocks = &mut *event.blocks;
@@ -187,12 +188,12 @@ pub fn detonate_with(
         let Some(victim) = entity_victim(reads, *entity) else {
             return true;
         };
-        let Some(at) = reads.entity_block_position(*entity) else {
+        let Some(at) = entity.block_position(reads) else {
             return true;
         };
         !spares(setting, victim, owned(&colonies, dimension, at))
     });
-    unreadable
+    skipped
 }
 
 /// Le niveau que `dimension` nomme, quand le serveur l'a ouvert : la même
@@ -206,14 +207,15 @@ fn level_of(host: &dyn ServerHost, dimension: &str) -> Option<LevelRef> {
 }
 
 /// Chaque colonie que l'index du niveau nomme, lue à sa mairie, et le nombre de
-/// mairies dont le compound n'a pas pu être lu.
+/// mairies sautées faute de compound lisible.
 ///
 /// C'est le chemin de `wire_founding/hook.rs:197-214` (`store_at`) : l'entrée de
 /// l'index donne la position de la mairie, `host.block_entity` son compound,
-/// `KEY_STORE` le manager, `manager::persist::read` le relit. Une mairie sans
-/// block entity, sans donnée ou sans `KEY_STORE` n'est pas une erreur — c'est une
-/// entrée d'index que la fondation n'a jamais écrite, et elle est sautée sans
-/// compter ; seule une lecture qui **échoue** compte.
+/// `KEY_STORE` le manager, `manager::persist::read` le relit. Les trois façons de
+/// manquer un compound — pas de block entity, pas de donnée, pas de `KEY_STORE` —
+/// comme une lecture qui **échoue** comptent également : la colonie est sautée pour
+/// cette passe, et le compte le dit au lieu de laisser croire qu'elle possède zéro
+/// position.
 fn colonies_of(
     host: &mut dyn ServerHost,
     level: LevelRef,
@@ -221,25 +223,28 @@ fn colonies_of(
 ) -> (Vec<Manager>, usize) {
     let claims = colony_claims::read(&mut *host);
     let mut colonies = Vec::new();
-    let mut unreadable = 0usize;
+    let mut skipped = 0usize;
     for (main, _id) in claims.mains() {
         let Some(entity) = host.block_entity(level, main) else {
+            skipped += 1;
             continue;
         };
         let Some(data) = entity.data(&*host) else {
+            skipped += 1;
             continue;
         };
         let Some(Tag::Compound(store)) = data.get(&KEY_STORE.into()) else {
+            skipped += 1;
             continue;
         };
         match manager::persist::read(store, dimension == OVERWORLD) {
             Ok(loaded) => colonies.push(loaded.manager),
             // `Colony.java:740-744` : une colonie illisible coûte cette colonie,
             // pas la passe.
-            Err(_) => unreadable += 1,
+            Err(_) => skipped += 1,
         }
     }
-    (colonies, unreadable)
+    (colonies, skipped)
 }
 
 /// Cette position appartient-elle à une des colonies lues ?
@@ -250,8 +255,9 @@ fn owned(colonies: &[Manager], dimension: &str, at: [i32; 3]) -> bool {
 }
 
 /// Le genre de la victime tel que `spares` le lit, à partir des deux réponses du
-/// SDK : le nom canonique du type (`Host::entity_type_key_id`,
-/// `host/keys.rs:130`) et sa catégorie (`Host::entity_classification`,
+/// SDK : le nom canonique du type (`EntityRef::kind` puis `EntityTypeKey::id`,
+/// `generated/mod_api_generated_host.rs:1472`, qui lit
+/// `host/keys.rs:130`) et sa catégorie (`EntityRef::classification`,
 /// `host/entities.rs:154`).
 ///
 /// Java teste `entity instanceof Enemy` (`:286`) et
@@ -262,10 +268,10 @@ fn owned(colonies: &[Manager], dimension: &str, at: [i32; 3]) -> bool {
 /// Un lama tombe en [`Victim::Other`], ce qui ne change aucune réponse : la
 /// clause du Java est morte ([`spares`] le teste).
 pub fn entity_victim(host: &dyn Host, entity: EntityRef) -> Option<Victim> {
-    let kind = host.entity_kind(entity)?;
+    let kind = entity.kind(host)?;
     Some(entity_victim_of(
-        &host.entity_type_key_id(kind),
-        host.entity_classification(entity),
+        &kind.id(host),
+        entity.classification(host),
     ))
 }
 
