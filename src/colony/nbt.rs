@@ -54,7 +54,8 @@ pub fn int(data: &Compound, key: &str) -> Option<i32> {
 }
 
 /// A string under `key`. A tag of another kind is `None`, not its debug form.
-pub fn text(data: &Compound, key: &str) -> Option<String> {    match data.get(&key.into())? {
+pub fn text(data: &Compound, key: &str) -> Option<String> {
+    match data.get(&key.into())? {
         Tag::String(value) => Some(value.to_string_lossy()),
         _ => None,
     }

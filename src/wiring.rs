@@ -179,7 +179,7 @@ fn run_sibling(
     let mut world = World::read(&*host, invocation, claims);
     let actor = actor(event.source);
     let answer = commands::run(&mut world.fleet, actor, Config::default(), asked);
-    for line in world.told(&answer, asked, actor) {
+    for line in world.told(&mut *host, &answer, asked, actor) {
         let _ = host.commands().feedback(line);
     }
     if answer.success {
@@ -519,12 +519,19 @@ impl World {
     /// Two answers carry more than the command tree can write. `/colony info` on
     /// a colony the read could name appends the town hall's numbers from
     /// [`Facts`] — `commands::reply` has no wording for them and is not this
-    /// ticket's file. And an `info` that asked about the colony it stands in,
-    /// where the read named none, sends the cause [`World::refusal`] carries
-    /// instead of the one sentence Java uses for all four: the four situations are
-    /// indistinguishable in `CommandColonyInfo`, and this is the layer that can
-    /// tell them.
-    fn told(&self, answer: &commands::Answer, asked: &[&str], actor: Actor) -> Vec<Text> {
+    /// ticket's file — then one line per citizen from the record's `entity` and
+    /// the attachment on it ([`wire_commands::citizen_lines`]). And an `info` that
+    /// asked about the colony it stands in, where the read named none, sends the
+    /// cause [`World::refusal`] carries instead of the one sentence Java uses for
+    /// all four: the four situations are indistinguishable in
+    /// `CommandColonyInfo`, and this is the layer that can tell them.
+    fn told(
+        &self,
+        host: &mut dyn ServerHost,
+        answer: &commands::Answer,
+        asked: &[&str],
+        actor: Actor,
+    ) -> Vec<Text> {
         let Ok(ColonyCommand::Info { colony }) = commands::parse(asked) else {
             return answer.lines.clone();
         };
@@ -550,6 +557,9 @@ impl World {
         };
         let mut lines = answer.lines.clone();
         lines.extend(facts_lines(&facts));
+        if let Some((colony, _)) = self.access.as_ref().and_then(|access| access.here().ok()) {
+            lines.extend(wire_commands::citizen_lines(host, colony));
+        }
         lines
     }
 
@@ -1763,14 +1773,57 @@ mod tests {
             "the four lines `commands::reply::info` wrote before this change"
         );
         assert_eq!(
-            told[6..],
+            told[6..9],
             ["Level: 3", "Buildings: 1", "Research: none"],
             "then the numbers only the record can answer — after the member list"
+        );
+        assert_eq!(
+            told[9..],
+            [
+                "Citizen 1: Job: none, Refusal: none",
+                "Citizen 2: Job: none, Refusal: none",
+            ],
+            "then one line per citizen, in record order; neither names an entity"
         );
         assert_eq!(
             told[2],
             format!("Citizens: {}", facts.citizens),
             "the citizens line and `Access::facts` are the same record"
+        );
+    }
+
+    /// One line per citizen, in record order: the job and the refusal the
+    /// attachment holds, then `none` / `none` for a citizen whose entity carries
+    /// no attachment. The record's `entity` key is what ties the two together.
+    #[test]
+    fn info_names_each_citizens_job_and_refusal_in_record_order() {
+        use crate::jobs::Job;
+        use crate::wire_tick::citizen::{Saved, CITIZEN};
+        use mod_api::Holder;
+
+        let mut host = FakeHost::new();
+        let mut town = colony();
+        town.citizens[0] = Citizen::new(1, "Ada").with_entity(1);
+        town.citizens.push(Citizen::new(2, "Bram").with_entity(2));
+        host.level.put_block(MAIN, hut::BLOCK_ID, None);
+        host.level.put_data(
+            MAIN,
+            Compound::from([(KEY_RECORD.into(), Tag::Compound(town.to_compound()))]),
+        );
+        let mut refused = Saved::with_job(Job::Builder);
+        refused.unported = Some(Job::Builder);
+        CITIZEN
+            .set(host.attachments(), Holder::Entity(1), refused)
+            .expect("the attachment store answers");
+
+        let told = info_here(&mut host, at_main());
+        assert_eq!(
+            told[9..],
+            [
+                "Citizen 1: Job: Builder, Refusal: Builder",
+                "Citizen 2: Job: none, Refusal: none",
+            ],
+            "a Builder that refused, then an unattached citizen: none / none"
         );
     }
 
