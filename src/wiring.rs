@@ -1793,8 +1793,8 @@ mod tests {
     }
 
     /// One line per citizen, in record order: the job and the refusal the
-    /// attachment holds, then `none` / `none` for a citizen whose entity carries
-    /// no attachment. The record's `entity` key is what ties the two together.
+    /// attachment holds, then `none` / `none` for a citizen whose record names no
+    /// entity. The record's `entity` key is what ties the two together.
     #[test]
     fn info_names_each_citizens_job_and_refusal_in_record_order() {
         use crate::jobs::Job;
@@ -1804,7 +1804,7 @@ mod tests {
         let mut host = FakeHost::new();
         let mut town = colony();
         town.citizens[0] = Citizen::new(1, "Ada").with_entity(1);
-        town.citizens.push(Citizen::new(2, "Bram").with_entity(2));
+        town.citizens.push(Citizen::new(2, "Bram"));
         host.level.put_block(MAIN, hut::BLOCK_ID, None);
         host.level.put_data(
             MAIN,

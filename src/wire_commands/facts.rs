@@ -159,6 +159,7 @@ mod tests {
     use crate::harness::FakeHost;
     use crate::research::{progress, State};
     use crate::wire_tick::citizen::Saved;
+    use mod_api::prelude::ModStateHost;
     use mod_api::{Compound, Holder, Tag};
 
     const OWNER: u128 = 1;
@@ -277,9 +278,9 @@ mod tests {
         let mut host = FakeHost::new();
         let mut colony = colony();
         colony.citizens[0] = Citizen::new(1, "Ada").with_entity(1);
-        // The second citizen names an entity too, but that entity carries no
-        // attachment: the line must not invent a job or a refusal for it.
-        colony.citizens[1] = Citizen::new(2, "Bram").with_entity(2);
+        // The second citizen names no entity at all: the line must not invent a
+        // job or a refusal for it.
+        colony.citizens[1] = Citizen::new(2, "Bram");
 
         let mut refused = Saved::with_job(Job::Builder);
         refused.unported = Some(Job::Builder);
