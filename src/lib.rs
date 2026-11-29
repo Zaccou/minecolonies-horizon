@@ -3,11 +3,19 @@
 //! **One sentence.** A hut block that is placed, keeps its data, answers a
 //! right click, and a citizen that appears and walks.
 //!
-//! Six hooks (`block_entity`, `right_click_block`, `register_commands`,
-//! `run_mod_command`, `entity_join_level`, `finalize_spawn`), **no tick hook at
-//! all**, and no new API surface: every method this crate calls is declared in
-//! `crates/horizon-mod-vocab/src/host/`. Nothing here is written to
+//! Eight hooks (`block_entity`, `right_click_block`, `register_commands`,
+//! `run_mod_command`, `entity_join_level`, `finalize_spawn`, `entity_tick_listened`
+//! and `entity_tick_pre`), and no new API surface: every method this crate calls
+//! is declared in `crates/horizon-mod-vocab/src/host/`. Nothing here is written to
 //! `crates/`, and `cargo horizon-mod sdk diff` must stay empty.
+//!
+//! **The two tick hooks are the citizen's.** `entity_tick_pre` is global — every
+//! ticking entity, every tick (`hooks/entity_tick_pre.rs:19-23`) — and is only
+//! called once `entity_tick_listened` says this mod wants it
+//! (`hooks/entity_tick_listened.rs:5-16`). The pair exists here for one entity
+//! type: `wire_tick::citizen::entity_tick` compares the kind first and leaves
+//! every other entity alone. The citizen's state lives on the entity, in
+//! `wire_tick::citizen::CITIZEN`, which `entity_join_level` gives it on arrival.
 //!
 //! **The hooks are thin on purpose.** They decide *when*; the modules decide
 //! *what*. `wiring` is the one place that reads a colony out of the world's data
@@ -193,9 +201,9 @@ pub mod crafter_recipes;
 mod tests;
 
 use mod_api::{
-    AttributeTooltip, EntityJoinLevelEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide,
-    RegisterCommandsEvent, RegistrationContext, Registrar, RightClickBlockEvent,
-    RunModCommandEvent, Sentiment, ServerHost,
+    AttributeTooltip, EntityJoinLevelEvent, EntityTickListenedEvent, EntityTickPreEvent,
+    FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, RegisterCommandsEvent, RegistrationContext,
+    Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost,
 };
 
 /// The mod id of the package this code ships in (`horizon-mod.toml`).
@@ -398,12 +406,44 @@ impl Hooks for Mod {
     /// The only window in which a citizen can be disarmed: it is already in the
     /// level's lists here, and its own tick has not started
     /// (`crates/horizon-mod-vocab/src/hooks/entity_join_level.rs:20-32`).
+    ///
+    /// The same window gives the citizen the state of its job machine
+    /// (`wire_tick::citizen::enrol`): it is written once, and a citizen coming
+    /// back from a save keeps the one its compound holds.
     fn entity_join_level(
         &self,
         host: &mut dyn ServerHost,
         event: &mut EntityJoinLevelEvent<'_>,
     ) -> Flow {
-        citizen::join(host, event)
+        citizen::join(host, event);
+        wire_tick::citizen::enrol(host, event.entity, event.kind);
+        Flow::Continue
+    }
+
+    /// Whether this mod wants `entity_tick_pre` told at all: it does.
+    ///
+    /// The declaration has a single boolean per family and no per-type filter
+    /// (`crates/horizon-mod-vocab/src/hooks/entity_tick_listened.rs:5-16`), so the
+    /// kind is filtered in [`Self::entity_tick_pre`], which is the cheaper place
+    /// than asking the game to keep a list.
+    fn entity_tick_listened(
+        &self,
+        _host: &mut dyn ServerHost,
+        event: &mut EntityTickListenedEvent,
+    ) {
+        event.listened = true;
+    }
+
+    /// The citizen's own clock: one pass of `CitizenAI`'s machine per game tick,
+    /// for the citizen entity type and no other family
+    /// (`crates/horizon-mod-vocab/src/hooks/entity_tick_pre.rs:7-26`).
+    fn entity_tick_pre(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut EntityTickPreEvent<'_>,
+    ) -> Flow {
+        wire_tick::citizen::entity_tick(host, event);
+        Flow::Continue
     }
 
     /// A mob the game has just made, before it runs: Java's `finalizeSpawn`
