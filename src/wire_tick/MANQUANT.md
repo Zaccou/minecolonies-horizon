@@ -33,8 +33,10 @@ Les deux autres hooks utiles existent aussi : `block_entity_ticks`
 `event.ticks = true`.
 
 **Ce que le code fait à la place :** `src/wire_tick/hut.rs` porte le corps complet de ce hook —
-l'ordre des gestes, leur côté, la source de chacun — et se termine sur `Vec<Routed>`. Il ne reste que
-la souscription à écrire, et elle est dans `src/hut.rs`, hors du dossier de cet agent.
+l'ordre des gestes, leur côté, la source de chacun — et se termine sur `Vec<Routed>`. La souscription
+`block_entity_tick` (`src/hut.rs`) n'est toujours pas écrite ; c'est le **slot natif**
+`src/loops/hut_tick.rs` qui appelle `route(...)` et applique `AdoptColony` / `ResolveColony` dans le
+compound, un seul chemin par tick (la Part ne déclare que `block_entity_ticks`).
 
 **La ligne exacte à ajouter** (elle n'est pas posée ici parce qu'elle n'est pas dans mon dossier) :
 
@@ -173,7 +175,31 @@ citoyen reste en `WORKING`. Sur cent ticks, le rebond donne **neuf** tics d'IA a
 `CitizenState::may_become` (`src/citizens/state.rs:289-302`). Rien n'est dupliqué d'autre que
 le compteur de `lastState`.
 
-## 10. Ce que j'ai regardé et qui n'était pas nécessaire
+## 10. `has_blueprint` n'a aucune clé dans le compound
+
+**Manque :** le fait « un schéma asynchrone est arrivé » (`pendingBlueprintFuture.isDone()`,
+`TileEntityColonyBuilding.java:513`). Un `Future` n'est pas une donnée sauvée : aucune clé NBT ne le
+porte, ni dans `BuildingEntity::merge` (`src/tile_entities/building.rs`, cinq clés : `colony`,
+`mirror`, `pack`, `path`, `type`), ni dans `hut::initial_data` (`src/hut.rs`, cinq autres : `style`,
+`mirror`, `blueprint`, `level`, `hired`). La clé `blueprint` est un **nom de schéma par défaut**, pas
+un drapeau « chargé » : la lire comme `has_blueprint` appliquerait un schéma à chaque tick.
+
+**Ce que le slot fait :** `HutFacts::has_blueprint = false`, donc `ApplyBlueprint` n'est jamais routé.
+Il faudra une clé de port (par exemple `blueprintReady: byte`) écrite par le chargeur asynchrone,
+puis effacée par `ApplyBlueprint`.
+
+## 11. Les panneaux n'ont pas de clé non plus
+
+**Manque :** `SignBlockEntity.setText` / `SignText` (`:470-505`), et le texte découpé par la police
+(`Minecraft.getInstance().font.getSplitter()`, `:485`). Le compound de la hutte ne porte ni les quatre
+lignes, ni la position des panneaux (`getWorldTagNamePosMap()`, `:478`). `RefreshSigns` est de côté
+`Side::Client` et n'est donc pas routé par `route(..., Side::Server)` ; il n'y a rien à écrire dans
+`entity.nbt` même côté client.
+
+**Ce que le port fait :** l'ordre reste routé et nommé (`HutOrder::RefreshSigns`), et
+`src/tile_entities/MANQUANT.md` §14 porte le panneau. Aucune clé n'est inventée.
+
+## 12. Ce que j'ai regardé et qui n'était pas nécessaire
 
 - **`block_entity_client_tick`** (`hooks/block_entity_client_tick.rs`) : inutile ici, la colonie et
   ses règles sont côté serveur.
