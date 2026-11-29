@@ -8,9 +8,30 @@
 //! n'existe pas (`hook.rs`) : `entity_tick_pre` est global (toutes les entités,
 //! chaque tick, `entity_tick_pre.rs:19`) et `general_entity_tick` ne voit que les
 //! lignes d'entité **propres au mod** (`general_entity_tick.rs:19-21`) ; or le
-//! citoyen du port est un `minecraft:wandering_trader` (`src/lib.rs:31-33`). C'est
-//! pourquoi ce fichier prend la place du tick : une fonction que l'hôte appelle
-//! quand il veut, avec le nombre de ticks écoulés.
+//! citoyen du port est un `minecolonies:citizen` dont le modèle est un
+//! `minecraft:wandering_trader` (`src/lib.rs:26-28`), une famille vanilla.
+//!
+//! **Le montage, et il ne coûte rien aux autres entités.** Le câblage dans
+//! `src/lib.rs` appartient au ticket suivant ; quand il sera fait, il souscrira
+//! aux deux hooks : `entity_tick_listened` (`entity_tick_listened.rs:5-16`, un
+//! booléen par famille — le hook n'a pas de granularité par type) puis
+//! `entity_tick_pre`, dont [`entity_tick`] **compare le type d'abord** et ne
+//! touche à l'hôte que pour un citoyen. C'est le filtre que la déclaration du hook
+//! réclame (« this runs for every ticking entity each tick, so keep it cheap »,
+//! `entity_tick_pre.rs:19-23`).
+//!
+//! **Où vit l'état, et pourquoi sur l'entité.** Java ne sauvegarde pas cette
+//! machine : elle est un champ de l'IA (`CitizenAI.java:54`), reconstruit depuis
+//! `CitizenData` au chargement. Le citoyen du port étant l'entité elle-même, son
+//! état vit sur elle, en [`CITIZEN`] — un `AttachmentType` à codec, le seul
+//! porteur d'état qui survit à une sauvegarde
+//! (`crates/horizon-mod-runtime/src/attachments.rs:355-372`), le même choix que
+//! `entity_mobs::state::RAIDER` et `cavalry::persistence::CAVALRY_HORSE`. La
+//! porte écartée est un champ de `colony::Citizen` : `entity_tick_pre` ne donne
+//! qu'un identifiant d'entité, donc il faudrait relire le record de colonie dans
+//! le fichier du monde (ou son ancre) à chaque tick et par citoyen pour retrouver
+//! l'entité dans une liste, et l'écriture du lien appartient à `src/hire.rs`,
+//! hors du périmètre de ce ticket.
 //!
 //! **Trois cadences, une machine, et deux champs.**
 //!
@@ -47,6 +68,11 @@
 //! (`CitizenAI.java:68-73` : éviter un monstre, manger, errer, maladie, dormir,
 //! deuil) : Java les met dans une liste que `CitizenAI` ne tique nulle part dans
 //! ce fichier, et leurs 34 états internes sont le sujet de `crate::citizens`.
+
+use mod_api::{
+    AttachmentCodec, AttachmentError, AttachmentType, Compound, EntityTickPreEvent, Holder,
+    ServerHost, Tag,
+};
 
 use crate::ai::state::ENTITY_AI_TICKRATE;
 use crate::citizens::{Branch, CitizenState, Decision, IllegalTransition, Situation};
@@ -275,6 +301,232 @@ pub fn tick(
     Ok(None)
 }
 
+// ---------------------------------------------------------------------------
+// Où l'état vit : sur l'entité citoyenne.
+// ---------------------------------------------------------------------------
+
+/// Le namespace de tous les identifiants du mod (`Constants.MOD_ID`).
+pub const NAMESPACE: &str = "minecolonies";
+
+/// Le nom de l'attachement : `minecolonies:citizen_tick`.
+///
+/// Il ne reprend aucun nom de Java : la machine de `CitizenAI` n'est **pas**
+/// sauvegardée là-bas (elle vit dans l'IA, `CitizenAI.java:54`), donc la forme du
+/// compound est celle de ce port et rien d'autre.
+pub const ATTACHMENT_NAME: &str = "citizen_tick";
+
+/// L'état de `CitizenAI` tel qu'il tient sur l'entité.
+pub const KEY_STATE: &str = "state";
+pub const KEY_LAST_STATE: &str = "lastState";
+pub const KEY_DECIDE: &str = "decide";
+pub const KEY_START_WORKING: &str = "startWorking";
+pub const KEY_JOB: &str = "job";
+
+/// Les deux champs de [`Citizen`] et les trois compteurs de [`CitizenCadence`],
+/// tels qu'ils sont relus et réécrits à chaque tick.
+///
+/// C'est la valeur de [`CITIZEN`] : un `Copy` de deux états et trois entiers, donc
+/// rien qu'un test ne puisse relire sans monde.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Saved {
+    /// `state` (`CitizenAI.java:54`).
+    pub state: CitizenState,
+    /// `lastState` (`:54`).
+    pub last: CitizenState,
+    /// Les trois compteurs de la machine.
+    pub cadence: CitizenCadence,
+}
+
+impl Default for Saved {
+    fn default() -> Saved {
+        Saved::new()
+    }
+}
+
+impl Saved {
+    /// Un citoyen neuf : `IDLE` et les trois compteurs au décalage zéro
+    /// (`CitizenAI.java:54`).
+    pub fn new() -> Saved {
+        Saved {
+            state: CitizenState::Idle,
+            last: CitizenState::Idle,
+            cadence: CitizenCadence::first_of_each(),
+        }
+    }
+
+    /// Une passe de [`tick`], lue et réécrite dans l'état persisté.
+    ///
+    /// Une transition illégale rend l'erreur avant d'écrire `state` et `last` :
+    /// ces deux champs restent ceux d'avant le tick. Les compteurs, eux, ont déjà
+    /// été décrémentés par [`tick`] — Java les décrémente avant d'examiner la
+    /// transition (`TickRateStateMachine.java:116-125`), donc on ne les rétablit
+    /// pas.
+    pub fn advance(
+        &mut self,
+        situation: &Situation,
+        job: Option<Job>,
+    ) -> Result<Option<CitizenStep>, IllegalTransition> {
+        let mut citizen = Citizen {
+            state: self.state,
+            last: self.last,
+        };
+        let step = tick(&mut self.cadence, &mut citizen, situation, job)?;
+        self.state = citizen.state;
+        self.last = citizen.last;
+        Ok(step)
+    }
+}
+
+/// **L'attachement** : `minecolonies:citizen_tick`, sauvegardé avec l'entité.
+///
+/// `copy_on_death` est faux : le citoyen *est* l'entité, donc sa mort ne se
+/// recopie sur personne.
+///
+/// `sync` est faux : aucun client ne lit cet état. Ce que Java synchronise, c'est
+/// l'icône de statut (`VisibleCitizenStatus`), qui n'est pas cette machine.
+pub static CITIZEN: AttachmentType<Saved> = AttachmentType {
+    namespace: NAMESPACE,
+    name: ATTACHMENT_NAME,
+    default: Saved::new,
+    codec: Some(AttachmentCodec {
+        encode,
+        decode,
+    }),
+    copy_on_death: false,
+    sync: false,
+};
+
+/// La forme sauvegardée : les deux états par leur nom de Java, les trois
+/// compteurs entiers.
+pub fn to_compound(saved: &Saved) -> Compound {
+    Compound::from([
+        (
+            KEY_STATE.into(),
+            Tag::String(saved.state.java_name().into()),
+        ),
+        (
+            KEY_LAST_STATE.into(),
+            Tag::String(saved.last.java_name().into()),
+        ),
+        (KEY_DECIDE.into(), Tag::Int(saved.cadence.decide)),
+        (
+            KEY_START_WORKING.into(),
+            Tag::Int(saved.cadence.start_working),
+        ),
+        (KEY_JOB.into(), Tag::Int(saved.cadence.job)),
+    ])
+}
+
+/// Le [`Saved`] d'un compound. Un état illisible ou absent est `IDLE`, un
+/// compteur absent est zéro : une machine neuve, jamais un refus — le refus
+/// retirerait l'état d'une entité que seule une main a abîmée.
+pub fn from_compound(data: &Compound) -> Saved {
+    Saved {
+        state: state_of(data, KEY_STATE).unwrap_or(CitizenState::Idle),
+        last: state_of(data, KEY_LAST_STATE).unwrap_or(CitizenState::Idle),
+        cadence: CitizenCadence {
+            decide: int(data, KEY_DECIDE).unwrap_or(0),
+            start_working: int(data, KEY_START_WORKING).unwrap_or(0),
+            job: int(data, KEY_JOB).unwrap_or(0),
+        },
+    }
+}
+
+/// Un état par son nom de Java (`CitizenAI`'s `CitizenAIState` names).
+fn state_of(data: &Compound, key: &str) -> Option<CitizenState> {
+    let Some(Tag::String(name)) = data.get(&key.into()) else {
+        return None;
+    };
+    let name = name.to_string_lossy();
+    CitizenState::ALL
+        .into_iter()
+        .find(|state| state.java_name() == name)
+}
+
+/// Un entier dans la largeur où il a été écrit, comme `CompoundTag.getInt` les
+/// accepte toutes.
+fn int(data: &Compound, key: &str) -> Option<i32> {
+    match data.get(&key.into())? {
+        Tag::Byte(value) => Some(i32::from(*value)),
+        Tag::Short(value) => Some(i32::from(*value)),
+        Tag::Int(value) => Some(*value),
+        Tag::Long(value) => i32::try_from(*value).ok(),
+        _ => None,
+    }
+}
+
+/// L'encodeur du codec : [`to_compound`], qui ne peut pas échouer.
+fn encode(saved: &Saved) -> Result<Compound, AttachmentError> {
+    Ok(to_compound(saved))
+}
+
+/// Le décodeur du codec : [`from_compound`], qui ne peut pas échouer.
+fn decode(data: &Compound) -> Result<Saved, AttachmentError> {
+    Ok(from_compound(data))
+}
+
+/// Le type d'entité que ce module tique, et lui seul.
+///
+/// Le hook tourne pour **chaque** entité qui tique, chaque tick
+/// (`entity_tick_pre.rs:19-23`) : cette comparaison est tout ce qu'une entité
+/// qui n'est pas un citoyen coûte.
+pub fn is_citizen(kind: &str) -> bool {
+    kind == crate::citizen::KIND
+}
+
+/// `entity_join_level` : une entité citoyenne reçoit l'état de sa machine, une
+/// fois, à son entrée dans le niveau.
+///
+/// `get` et non `set` : il n'écrit le défaut que si l'entité n'en porte pas. Un
+/// citoyen qui revient de la sauvegarde a son compound, que le même `get` décode
+/// (`crates/horizon-mod-runtime/src/attachments.rs:404-455`) — un `set` ici
+/// effacerait l'état à chaque chargement de chunk.
+pub fn enrol(host: &mut dyn ServerHost, entity: u32, kind: &str) -> bool {
+    if !is_citizen(kind) {
+        return false;
+    }
+    CITIZEN
+        .get(host.attachments(), Holder::Entity(entity))
+        .is_ok()
+}
+
+/// `entity_tick_pre` : une passe de la machine, lue et réécrite sur l'entité qui
+/// la porte.
+pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
+    if !is_citizen(event.kind) {
+        return;
+    }
+    let Ok(Some(mut saved)) =
+        CITIZEN.get_existing(host.attachments(), Holder::Entity(event.entity))
+    else {
+        // Pas d'état : l'entité n'a pas été embauchée par ce port (ou elle est
+        // antérieure à ce ticket et `enrol` la prendra à sa prochaine entrée).
+        return;
+    };
+    let situation = situation();
+    if saved.advance(&situation, None).is_err() {
+        // Une transition illégale n'est pas un tick : rien n'est réécrit.
+        return;
+    }
+    let _ = CITIZEN.set(host.attachments(), Holder::Entity(event.entity), saved);
+}
+
+/// Les faits que ce tick a sous la main : ceux de `Situation::worker`, et rien
+/// de plus.
+///
+/// **Le host d'un hook ne donne aucun fait de monde.** `level_day_time`
+/// (`host/levels.rs:432`), `level_is_raining` (`:604`) et `entity_block_position`
+/// (`host/entities.rs:173`) sont des méthodes de **backend** (`LevelsBackend`,
+/// `EntitiesBackend`), que l'API ne remet pas à un mod : un hook n'a que
+/// [`ServerHost`]. La position, l'heure et la pluie restent donc aux défauts d'un
+/// citoyen chez lui — et c'est sans effet sur la décision du jour, où Java répond
+/// `WORK` (`CitizenAI.java:250-257`) ; les rungs qui ont besoin de ce que le port
+/// n'a pas encore (repas, maladie, deuil, raid) gardent leur défaut, comme dans
+/// le reste du port.
+fn situation() -> Situation {
+    Situation::worker([0, 0, 0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,5 +663,117 @@ mod tests {
             assert!(!step.module().is_empty(), "{step:?}");
         }
         assert_eq!(JOB_TICKRATE, 5, "ENTITY_AI_TICKRATE, src/ai/state.rs:50");
+    }
+
+    /// **Le chemin branché, pas seulement la machine.** Le citoyen embauché avance
+    /// de tick en tick avec ses trois cadences : la décision (`CitizenAI.java:65`),
+    /// `WORK -> WORKING` (`:81-90`), l'IA du métier (`:92-104`).
+    #[test]
+    fn un_citoyen_embauche_avance_a_ses_trois_cadences() {
+        let situation = worker();
+        let mut saved = Saved::new();
+
+        // :65 — la première visite décide, et le compteur repart à dix.
+        let first = saved.advance(&situation, None).expect("Idle -> Work est légal");
+        assert_eq!(
+            first.map(CitizenStep::source),
+            Some("CitizenAI.java:65"),
+            "la décision tombe au premier tick"
+        );
+        assert_eq!(saved.state, CitizenState::Work);
+        assert_eq!(saved.last, CitizenState::Work);
+        assert_eq!(saved.cadence.decide_left(), DECIDE_TICKRATE as i32);
+
+        // :81-90 — le métier démarre au tick suivant, sans toucher `lastState`.
+        let second = saved.advance(&situation, None).expect("Work -> Working est légal");
+        assert_eq!(second.map(CitizenStep::source), Some("CitizenAI.java:81-90"));
+        assert_eq!(saved.state, CitizenState::Working);
+        assert_eq!(saved.last, CitizenState::Work);
+
+        // :65 — dix ticks entre deux décisions : `WORK -> WORKING` a consommé une
+        // visite du compteur, donc huit ticks plus tard il en reste un, et le
+        // neuvième le ramène à dix.
+        assert_eq!(saved.cadence.decide_left(), 9, "le tick de :81-90 compte aussi");
+        for _ in 0..8 {
+            saved.advance(&situation, None).expect("légal");
+        }
+        assert_eq!(saved.cadence.decide_left(), 1, "neuf ticks après la décision");
+        saved.advance(&situation, None).expect("légal");
+        assert_eq!(
+            saved.cadence.decide_left(),
+            DECIDE_TICKRATE as i32,
+            "le dixième tick est la décision (CitizenAI.java:65)"
+        );
+
+        // :92-104 — l'IA du métier tique un tick sur cinq : deux fois sur dix.
+        let mut job_ticks = 0;
+        for _ in 0..10 {
+            if let Some(CitizenStep::JobAi) = saved.advance(&situation, None).expect("légal") {
+                job_ticks += 1;
+            }
+        }
+        assert_eq!(job_ticks, 2, "10 / JOB_TICKRATE (CitizenAI.java:92-104)");
+        assert_eq!(
+            saved.state,
+            CitizenState::Working,
+            "le citoyen reste en WORKING : c'est la décision répétée qui le tient là"
+        );
+    }
+
+    /// **La survie.** Écrit dans le compound, relu depuis le compound, même
+    /// citoyen — état et compteurs.
+    #[test]
+    fn l_etat_du_citoyen_survit_a_une_relecture_du_compound() {
+        let situation = worker();
+        let mut saved = Saved::new();
+        saved.advance(&situation, None).expect("légal"); // Work
+        saved.advance(&situation, None).expect("légal"); // Working
+        saved.advance(&situation, None).expect("légal"); // un tic d'IA
+
+        let data = to_compound(&saved);
+        let back = from_compound(&data);
+        assert_eq!(back, saved, "même état, mêmes compteurs");
+        assert_eq!(back.state, CitizenState::Working);
+        assert_eq!(back.last, CitizenState::Work);
+        assert_eq!(back.cadence.job_left(), JOB_TICKRATE as i32);
+
+        // Un compound vide est une machine neuve, jamais un refus.
+        assert_eq!(from_compound(&Compound::default()), Saved::new());
+    }
+
+    #[test]
+    fn l_attachement_porte_un_codec_et_ni_copie_a_la_mort_ni_sync() {
+        assert_eq!(CITIZEN.namespace, NAMESPACE);
+        assert_eq!(CITIZEN.name, ATTACHMENT_NAME);
+        assert!(
+            CITIZEN.codec.is_some(),
+            "sans codec, rien ne survit à une sauvegarde"
+        );
+        assert!(!CITIZEN.copy_on_death, "le citoyen est l'entité");
+        assert!(!CITIZEN.sync, "aucun client ne lit cet état");
+        assert_eq!((CITIZEN.default)(), Saved::new());
+    }
+
+    /// **Le filtre du hook.** `entity_tick_pre` est appelé pour chaque entité qui
+    /// tique ; un marchand errant ordinaire ne doit rien coûter. Le faux hôte
+    /// panique sur tout appel non prévu (`harness/host.rs:1-10`) : s'il était
+    /// touché, ce test tomberait.
+    #[test]
+    fn un_marchand_errant_qui_n_est_pas_un_citoyen_n_est_pas_ticke() {
+        assert!(is_citizen(crate::citizen::KIND));
+        assert!(
+            !is_citizen("minecraft:wandering_trader"),
+            "le modèle n'est pas le type : `src/citizen.rs:14`"
+        );
+
+        let mut host = crate::harness::FakeHost::new();
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 42,
+            kind: "minecraft:wandering_trader",
+            cancelled: false,
+        };
+        entity_tick(&mut host, &event);
+        assert!(host.calls().is_empty(), "aucun appel pour un marchand errant");
     }
 }
