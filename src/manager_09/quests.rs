@@ -77,6 +77,11 @@ use std::collections::BTreeMap;
 
 use mod_api::{Compound, Identifier, Tag};
 
+use crate::quests::instance::{Holdings, Step};
+use crate::quests::objective::Hand;
+use crate::quests::template::Template as QuestTemplate;
+use crate::quests_api::{Refus, Reponse, Tour, repondre, tenue, verifier_index};
+
 use super::nbt;
 
 /// Java's `TAG_AVAILABLE` (`NbtTagConstants.java:739`).
@@ -499,11 +504,58 @@ impl QuestBook {
         self.dirty = true;
     }
 
+    /// Put an instance's compound back where the book held it, after a dialogue
+    /// answer moved it. `started` is `Step::Moved`'s flag
+    /// (`QuestInstance.java:217-220`): the first objective was completed, so
+    /// `onStart` accepted the quest and the manager moves it from
+    /// `availableQuests` to `inProgressQuests` (`QuestManager.java:70-81`).
+    ///
+    /// The map lookup follows [`QuestBook::held`] (`:181-184`), available first,
+    /// so the instance read is the instance written back.
+    fn store(&mut self, id: &Identifier, data: Compound, started: bool) {
+        if started {
+            self.available.remove(id);
+            self.in_progress.insert(id.clone(), Instance::new(data));
+        } else if let Some(slot) = self.available.get_mut(id) {
+            *slot = Instance::new(data);
+        } else if let Some(slot) = self.in_progress.get_mut(id) {
+            *slot = Instance::new(data);
+        }
+        self.dirty = true;
+    }
+
     /// `getAvailableOrInProgressQuest` (`:181-184`): available wins the tie.
     pub fn held(&self, id: &Identifier) -> Option<&Instance> {
         self.available
             .get(id)
             .or_else(|| self.in_progress.get(id))
+    }
+
+    /// Open the dialogue of the quest `template` this book holds — the book half
+    /// of `QuestDialogueInteraction.isValid` (`:269-272`): the instance must
+    /// still be held, and its objective is the one the interaction is for.
+    ///
+    /// The node is `getDialogueTree()` (`QuestDialogueInteraction.java:86`),
+    /// which a delivery recomputes from the hand
+    /// (`QuestDeliveryInteraction.java:130-143`); [`Tour::open`] is that choice.
+    pub fn interact(
+        &self,
+        template: &QuestTemplate,
+        hand: &dyn Hand,
+    ) -> Result<Interaction, Refus> {
+        let instance = tenue(self, template)?;
+        let objective = template
+            .objective(instance.objective())
+            .ok_or(Refus::NoSuchObjective {
+                index: instance.objective(),
+            })?;
+        let node = Tour::open(objective, hand);
+        Ok(Interaction {
+            quest: template.id().clone(),
+            objective: instance.objective(),
+            root: node.clone(),
+            node,
+        })
     }
 
     /// `onWorldLoad` (`:187-193`): in-progress only, and nothing is marked.
@@ -676,6 +728,102 @@ impl QuestBook {
         let payload = if send { Some(self.serialize()) } else { None };
         self.dirty = false;
         payload
+    }
+}
+
+/// One dialogue open on a quest the book holds — Java's
+/// `QuestDialogueInteraction`, reduced to what the port keeps on the server.
+///
+/// Java keeps three things on the interaction: the quest (the object the manager
+/// also holds), `currentElement` (`:74`) and `startElement` (`:86`, restored at
+/// `:112-120`). Here the quest stays in the book as its compound — the single
+/// store a save round-trips — so the interaction holds its id, the objective
+/// index it was opened on (`isValid`, `:271`) and the two nodes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Interaction {
+    /// The quest this dialogue answers for; every write goes back under this id.
+    quest: Identifier,
+    /// The objective index the tree was opened on.
+    objective: i32,
+    /// `startElement`: the node a "later" answer returns to (`:112-120`).
+    root: Tour,
+    /// `currentElement`: the node the citizen is showing (`:74`).
+    node: Tour,
+}
+
+impl Interaction {
+    /// The quest this dialogue answers for.
+    pub fn quest(&self) -> &Identifier {
+        &self.quest
+    }
+
+    /// The node the citizen is showing: its text and its replies, in file order.
+    pub fn node(&self) -> &Tour {
+        &self.node
+    }
+
+    /// `onServerResponseTriggered` (`:100-130`): resolve one reply through
+    /// [`repondre`] and apply its answer to the book, in Java's order.
+    ///
+    /// - [`Reponse::Node`] shows the next node and writes nothing — the quest
+    ///   did not move.
+    /// - [`Reponse::Restarted`] shows the root again (`:112-120`), and the quest
+    ///   did not move either.
+    /// - [`Reponse::Advanced`] stores the instance back where the book held it. A
+    ///   moved answer that left objective 0 is `onStart` → `attemptAcceptQuest`
+    ///   (`QuestInstance.java:217-220`, `QuestManager.java:70-81`), so the quest
+    ///   leaves the offer list; a completed answer is `onCompletion` →
+    ///   `completeQuest` (`:231-259`, `QuestManager.java:97-114`) and the instance
+    ///   leaves the book.
+    /// - [`Reponse::Deleted`] is `onDeletion` (`:161-183`), whose last effect is
+    ///   `deleteQuest` (`:182`, `QuestManager.java:173-178`): the id leaves both
+    ///   maps. Telling the giver and the participants is the caller's job, from
+    ///   the [`Deletion`](crate::quests::instance::Deletion) this answers.
+    ///
+    /// An answer the turn does not offer, and every other refusal, writes
+    /// nothing: `repondre` resolves the reply before its first effect.
+    #[allow(clippy::too_many_arguments)]
+    pub fn answer(
+        &mut self,
+        book: &mut QuestBook,
+        index: i32,
+        template: &QuestTemplate,
+        today: i32,
+        player: Option<[i32; 4]>,
+        hand: &mut dyn Hand,
+        holdings: &dyn Holdings,
+    ) -> Result<Reponse, Refus> {
+        if template.id() != &self.quest {
+            return Err(Refus::QuestNotHeld {
+                quest: self.quest.clone(),
+            });
+        }
+        let mut instance = tenue(book, template)?;
+        verifier_index(&instance, self.objective)?;
+        let reponse = repondre(
+            &self.node,
+            index,
+            &mut instance,
+            template,
+            today,
+            player,
+            hand,
+            holdings,
+        )?;
+        match &reponse {
+            Reponse::Node(node) => self.node = node.clone(),
+            Reponse::Restarted => self.node = self.root.clone(),
+            Reponse::Advanced(advance) => match &advance.step {
+                Step::Completed => {
+                    book.complete(&self.quest);
+                }
+                Step::Moved { started, .. } => {
+                    book.store(&self.quest, instance.to_compound(), *started);
+                }
+            },
+            Reponse::Deleted(_) => book.delete(&self.quest),
+        }
+        Ok(reponse)
     }
 }
 

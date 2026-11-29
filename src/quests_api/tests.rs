@@ -5,8 +5,8 @@
 use mod_api::Identifier;
 
 use crate::inventory::ItemName;
-use crate::manager_09::quests::{Instance as BookInstance, QuestBook};
-use crate::quests::instance::{Holdings, Instance, Step, NO_GIVER};
+use crate::manager_09::quests::{Instance as BookInstance, QuestBook, Registry};
+use crate::quests::instance::{Advance, Holdings, Instance, NO_GIVER, Step};
 use crate::quests::objective::{Dialogue, Hand, Progress, Target};
 use crate::quests::template::Template;
 use crate::quests::trigger::Return;
@@ -70,6 +70,36 @@ const BAD_NEXT: &str = r#"{
   "name": "a quest", "parents": [], "triggers": [],
   "objectives": [
     {"type":"minecolonies:breakblock","details":{"target":0,"block":"minecraft:dirt","qty":1,"next-objective":-2}}
+  ],
+  "rewards": []
+}"#;
+
+/// A dialogue whose only answer ends the quest: `go-to` `-1` is
+/// `advanceObjective`'s "the quest ends" (`QuestInstance.java:211-215`).
+const CLOSING: &str = r#"{
+  "name": "a closing quest", "parents": [], "triggers": [],
+  "objectives": [
+    {"type":"minecolonies:dialogue","target":0,"text":"done?","options":[
+      {"answer":"yes","result":{"type":"minecolonies:advanceobjective","go-to":-1}}
+    ]}
+  ],
+  "rewards": []
+}"#;
+
+/// A dialogue with a "back" answer **inside** a nested node, so a test can see
+/// that "later" returns to the root of the tree and not to the node it left.
+const DIALOGUE_TREE: &str = r#"{
+  "name": "a dialogue quest", "parents": [], "triggers": [],
+  "objectives": [
+    {"type":"minecolonies:dialogue","target":0,"text":"root","options":[
+      {"answer":"deeper","result":{"type":"minecolonies:dialogue","text":"deeper","options":[
+        {"answer":"back","result":{"type":"minecolonies:return"}}
+      ]}},
+      {"answer":"later","result":{"type":"minecolonies:return"}},
+      {"answer":"ok","result":{"type":"minecolonies:advanceobjective","go-to":1}},
+      {"answer":"bye","result":{"type":"minecolonies:cancel"}}
+    ]},
+    {"type":"minecolonies:breakblock","details":{"target":0,"block":"minecraft:dirt","qty":2,"next-objective":-1}}
   ],
   "rewards": []
 }"#;
@@ -439,6 +469,152 @@ fn the_cancel_answer_deletes_the_quest_and_names_who_to_tell() {
         }
         other => panic!("a cancel answer deletes, got {other:?}"),
     }
+}
+
+/// The other half of `onServerResponseTriggered` (`:100-130`): the answer must
+/// reach the **book's** instance, not a copy of it. The four shapes are applied
+/// where Java applies them — the node here, the instance in the book — and an
+/// index the turn does not offer writes nothing.
+///
+/// The tree is the test's own because the "back" answer has to be reachable from
+/// a deeper node: that is the only way to see that "later" returns to the
+/// **root** and not to the node it came from (`:112-120`).
+#[test]
+fn dialogue_answer_closes_the_quest() {
+    let template = parse(DIALOGUE_TREE);
+    let mut pocket = Pocket::with(0);
+    let mut book = QuestBook::new();
+    book.inject(BookInstance::new(instance().to_compound()))
+        .expect("the model's compound carries the quest id");
+    let mut exchange = book
+        .interact(&template, &pocket)
+        .expect("the book holds the quest");
+    assert_eq!(exchange.quest(), template.id());
+    assert_eq!(exchange.node().text(), "root");
+
+    // `getOptionResult` answers `null` past the end, and nothing is applied.
+    let before = book
+        .held(template.id())
+        .expect("the quest is held")
+        .data()
+        .clone();
+    assert_eq!(
+        exchange.answer(&mut book, 9, &template, 12, None, &mut pocket, &BARE),
+        Err(Refus::ReplyOutOfRange {
+            given: 9,
+            offered: 4
+        })
+    );
+    assert_eq!(
+        book.held(template.id()).expect("the quest is held").data(),
+        &before,
+        "a refused index leaves the instance byte for byte"
+    );
+    assert_eq!(exchange.node().text(), "root", "and the node did not move");
+
+    // A `DialogueElement` shows the next node; the quest does not move.
+    let answered = exchange
+        .answer(&mut book, 0, &template, 12, None, &mut pocket, &BARE)
+        .expect("an offered reply");
+    assert!(
+        matches!(answered, Reponse::Node(ref node) if node.text() == "deeper"),
+        "the deeper node is reported, got {answered:?}"
+    );
+    assert_eq!(exchange.node().text(), "deeper");
+    assert_eq!(
+        tenue(&book, &template).expect("held").objective(),
+        0,
+        "opening a node is not an advance"
+    );
+
+    // "back" resets the tree to its **root**, not to the node it came from.
+    assert_eq!(
+        exchange.answer(&mut book, 0, &template, 12, None, &mut pocket, &BARE),
+        Ok(Reponse::Restarted)
+    );
+    assert_eq!(exchange.node().text(), "root");
+
+    // "ok" is an `Effect::Advance(1)`: the instance the book holds moves.
+    let answered = exchange
+        .answer(
+            &mut book,
+            2,
+            &template,
+            12,
+            Some([1, 2, 3, 4]),
+            &mut pocket,
+            &BARE,
+        )
+        .expect("an offered reply");
+    assert!(
+        matches!(
+            answered,
+            Reponse::Advanced(Advance {
+                step: Step::Moved {
+                    index: 1,
+                    started: true,
+                    ..
+                },
+                ..
+            })
+        ),
+        "the advance is reported, got {answered:?}"
+    );
+    let moved = tenue(&book, &template).expect("the quest is still held");
+    assert_eq!(moved.objective(), 1, "the book's instance is the one moved");
+    assert_eq!(moved.player(), Some([1, 2, 3, 4]), "`onStart` stored it");
+    assert_eq!(book.available().count(), 0, "accepting moved the offer");
+    assert_eq!(book.in_progress().count(), 1);
+
+    // "bye" is `QuestCancellationDialogueAnswer`: `onDeletion` ends in
+    // `deleteQuest` (`QuestInstance.java:182`, `QuestManager.java:173-178`).
+    let mut book = QuestBook::new();
+    book.inject(BookInstance::new(instance().to_compound()))
+        .expect("the same quest id");
+    let mut exchange = book
+        .interact(&template, &pocket)
+        .expect("the book holds the quest");
+    let answered = exchange
+        .answer(&mut book, 3, &template, 12, None, &mut pocket, &BARE)
+        .expect("an offered reply");
+    match answered {
+        Reponse::Deleted(deletion) => assert_eq!(deletion.giver, 4),
+        other => panic!("a cancel answer deletes, got {other:?}"),
+    }
+    assert_eq!(book.held(template.id()), None, "the quest left the book");
+
+    // A `-1` answer completes the quest, and `completeQuest` counts it out.
+    let closing = parse(CLOSING);
+    let mut book = QuestBook::new();
+    book.inject(BookInstance::new(instance().to_compound()))
+        .expect("the same quest id");
+    let mut exchange = book
+        .interact(&closing, &pocket)
+        .expect("the book holds the quest");
+    let answered = exchange
+        .answer(&mut book, 0, &closing, 12, None, &mut pocket, &BARE)
+        .expect("an offered reply");
+    assert!(
+        matches!(
+            answered,
+            Reponse::Advanced(Advance {
+                step: Step::Completed,
+                ..
+            })
+        ),
+        "a `-1` answer closes the quest, got {answered:?}"
+    );
+    assert_eq!(book.held(closing.id()), None, "the quest left the book");
+    let mut registry = Registry::new();
+    registry.insert(
+        closing.id().clone(),
+        crate::manager_09::quests::Template {
+            max_occurrence: 1,
+            parents: Vec::new(),
+        },
+    );
+    assert_eq!(book.finished(&registry).len(), 1);
+    assert_eq!(book.finished(&registry)[0].count, 1);
 }
 
 /// `QuestDeliveryInteraction.java:130-143` chooses `ready` or `waiting` from the
