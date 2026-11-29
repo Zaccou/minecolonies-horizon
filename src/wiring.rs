@@ -53,6 +53,12 @@ use mod_api::{
     Text,
 };
 
+/// The index of a level's colonies: the module [`World::read`] asks which colonies
+/// exist, and the one [`write_colony`] feeds. `#[path]` because `src/lib.rs` belongs
+/// to another ticket of this wave; the module path is still `wiring::colony_claims`.
+#[path = "colony_claims/mod.rs"]
+pub mod colony_claims;
+
 /// The root literal of the tree this module registers, as Java spells it
 /// (`CommandTree.java:60-68`).
 pub const ROOT: &str = "colony";
