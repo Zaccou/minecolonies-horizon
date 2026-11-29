@@ -25,9 +25,14 @@ etait fausse ; elle est corrigee ici.
 - **chemins** : chaque segment en `[a-z0-9_.-]` — pas d'espace, pas d'apostrophe, **pas de majuscule**
   (`content.rs::check_path`) ; 18 fichiers de blueprints et de structures ont ete renommes pour ca ;
 - **contenu** : 65 536 fichiers, 512 Mio au total, 16 Mio par fichier (`content.rs:22-24`) ;
-- **source native** : **511 fichiers** (`src/**/*.rs`, `src/**/*.toml`, `Cargo.toml`, `Cargo.lock`,
-  `build.rs`) et 64 Mio (`manifest.rs:677-689` et `:980-982`). Le port en a **681** : c'est le blocage
-  ouvert, voir `PLAFOND_511.md` ;
+- **source native** : le build épinglé `f1bb66f3` (22/11 14:54) borne à **511 fichiers** en dur
+  (`manifest.rs:1068`, lecture d'un `.hmod`, et `:1179`, lecture d'un dossier), pour 64 Mio. Il mord à
+  l'**empaquetage** (`pack_directory_with` → `directory_files`) **et** à la **lecture** (`read_zip`,
+  appelé par `Package::read`) : le `.hmod` du 25/11 (1 006 fichiers source, 1 001 `.rs`) n'a donc pu
+  être écrit que par un outil ≥ `10e755a8e3` (23/11), qui relève la borne à 65 536
+  (`MAX_SOURCE_FILES = crate::content::MAX_FILES`, `manifest.rs:46` ; `content.rs:23`), et il n'est pas
+  lisible par l'épinglage. Le port en a aujourd'hui **1 003** `.rs` / **1 008** fichiers source
+  (20,5 Mio) : voir `PLAFOND_511.md` §0 ;
 - `data/minecolonies/structure/` (19 488 fichiers, **1,9 Gio**, genere localement) est ignore par git et
   **doit rester hors du paquet** : il a ete deplace en `~/wsgp/structure-hors-paquet/`.
 

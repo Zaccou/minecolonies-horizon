@@ -1,4 +1,41 @@
-# PLAFOND 511 — 684 fichiers source pour 511 places : le dépassement est de 173
+# PLAFOND 511 — 684 fichiers source pour 511 places : le dépassement est de 173 (périmé, voir §0)
+
+> ## §0 — Correction du 29/11/2026 : ce document est périmé
+>
+> Les mesures qui suivent datent du 18/11/2026 (base `e39e9bc`). Elles décrivent un blocage qui
+> n'existe plus tel qu'écrit. Ce qui les contredit, mesuré le 29/11/2026 sur
+> `/home/zaccou/partage-mc/ported_minecolonies.hmod` (41 966 234 octets, `2026-11-25 18:21`) :
+>
+> - le paquet contient **1 001** `.rs` sous `src/` et **1 006** fichiers sélectionnés par
+>   `source_file()` (1 001 + `Cargo.toml` + `Cargo.lock` + `README.md` + `LICENSE` + `NOTICE`) ;
+> - le build épinglé `f1bb66f353cf67f2aa4665293fc75c8d91186fc7` (22/11 14:54, celui de
+>   `horizon-mod.toml`) refuse toujours à **511**, sans constante nommée :
+>   `crates/horizon-mod-package/src/manifest.rs:1068` (`read_zip`, donc toute lecture d'un `.hmod`)
+>   et `:1179` (`directory_files`, donc `Package::pack_directory_with`) ;
+> - le relèvement est le commit **`10e755a8e3`** (23/11 12:48, postérieur à l'épinglage : `git
+>   merge-base --is-ancestor 10e755a8e3 f1bb66f3` → non). Il écrit
+>   `pub const MAX_SOURCE_FILES: usize = crate::content::MAX_FILES;` (`manifest.rs:46`) avec
+>   `MAX_FILES = 65_536` (`content.rs:23`), et change la table de
+>   `docs/modding/src/reference/manifest.md:255`. Un outil épinglé ne pouvait donc pas produire le
+>   paquet du 25/11 : `pack_directory_with` passe par `:1179`, et `write_files` revalide par
+>   `read_zip` (`:1288`) ;
+> - comptes actuels du port : `find src -name '*.rs' | wc -l` = **1 003** ; **1 008** fichiers
+>   `source_file()` (1 003 + `Cargo.toml` + `Cargo.lock` + `README.md` + `LICENSE` + `NOTICE`,
+>   règle `manifest.rs:704-716`) ; **20,5 Mio**. Les 684 du 18/11 (681 `.rs`) sont périmés.
+>
+> **Conséquence** : le plafond mord sur l'épinglage à l'empaquetage **et** à la lecture — réponse 2
+> du ticket T-0022. Côté client, `not_built`
+> (`crates/horizon-client/src/game/modding/mods/mod.rs:1434` → `Bundle::read` → `read_zip`) ignore
+> ce `.hmod`, et `selection::content_packages_read`
+> (`crates/horizon-mod-package/src/selection.rs:40-44` → `Package::read`) l'écarte. Le code natif
+> lui-même est compilé dans le binaire par le launcher
+> (`docs/modding/src/how-to/native-mods.md:3-6`), dont le lecteur de paquets n'est pas dans cet
+> arbre : la lecture du paquet est mesurée, le binaire ne l'est pas.
+>
+> Le §4 ci-dessous (« non configurable », lignes `:981` / `:1092`) est exact pour le commit où il a
+> été écrit, mais ses numéros de ligne ne sont pas ceux de `f1bb66f3` (1068 / 1179). Le
+> raisonnement des §2-§3 (fusion, découpage) n'a plus d'objet : aucun des deux n'est nécessaire avec
+> `MAX_SOURCE_FILES = 65_536`.
 
 Dossier de décision. **Aucun fichier de code du port n'est touché ici** : ce document mesure, il ne
 corrige pas.
