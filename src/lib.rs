@@ -390,6 +390,12 @@ impl Hooks for Mod {
         registrar
             .block_entity_part(&kind, hut::Hut)
             .expect("a mod's own block entity type takes its Part");
+        // `EntityCitizen.initTasks` (`core/entity/citizen/EntityCitizen.java:350-355`)
+        // remplit le sélecteur du citoyen. Le type `minecolonies:citizen` vient du
+        // contenu, donc la table `CITIZEN` ne peut entrer dans ce sélecteur que par
+        // une `EntityPart` : `register_goals` la remet au jeu à chaque construction
+        // du mob (`src/goal_selector/part.rs`).
+        registrar.entity_part(goal_selector::CITIZEN_ENTITY, goal_selector::CitizenPart);
         // La mairie porte le meme type de block entity que la hutte, et c'est son
         // item qui recoit le hook de pose (`wire_founding/hook.rs:22-40`). Sans ces
         // deux lignes, poser une mairie ne fonde rien : `founding::found` refuse
