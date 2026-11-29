@@ -23,6 +23,7 @@
 //! | [`route::Envelope`] | `SimpleChannel`'s index codec + `IMessage.toBytes` | a message id and its body |
 //! | [`route::Channel`] | `SimpleChannel.send*` and `handleSplitting`'s class lookup (`:437-441`) | who may treat an envelope, from which side |
 //! | [`split::Assembly`] | `SplitPacketMessage.onExecute` (`:85-153`) | fragments back into one body |
+//! | [`handler::Handler`] | `SplitPacketMessage.onExecute` + the class lookup (`:110-113`) | the engine's payload entry: bytes in, `Routed` out |
 //!
 //! **The count, and it closes.** 138 classes go through `registerMessage(++idx, …)`
 //! and get ids 1 to 138; `SplitPacketMessage` is registered by hand on `id 0`
@@ -62,25 +63,20 @@
 //!    yields a body that decodes as garbage; [`Assembly::accept`] answers
 //!    [`Refusal::Gap`] when the terminator arrives with an index missing.
 //!
-//! **Two things this module cannot do, said here and in `MANQUANT.md`.**
+//! **One thing this module cannot do, said here and in `MANQUANT.md`.**
 //!
-//! - It cannot turn a [`mod_api::Compound`] into the bytes a
-//!   [`mod_api::PayloadBytes`] carries. The engine's network NBT codec exists
-//!   (`horizon_core::nbt::write_network` / `read_network`) but `horizon-mod-api`
-//!   re-exports only `NbtError` and `NETWORK_NBT_QUOTA` from it
-//!   (`crates/horizon-mod-vocab/src/exports/horizon_core.rs:13`). So the body crosses
-//!   this module as a compound, [the splitter](split) works on `&[u8]` as Java's does
-//!   (`NetworkChannel.java:446-448` treats the serialized message as opaque bytes),
-//!   and the one step between them is `MANQUANT.md` §1.
 //! - It cannot *execute* a message. There is no `onExecute` here for the reason
 //!   [`crate::network`] gives: opening a window or hiring a citizen needs a `Host`,
 //!   and that is the session layer's business. [`route::Routed`] is the call that
-//!   layer receives — the entry, the body, and the side it came from.
+//!   layer receives — the entry, the body, and the side it came from — and
+//!   [`handler::Receiver`] is where a later consumer takes it.
 
+pub mod handler;
 pub mod registry;
 pub mod route;
 pub mod split;
 
+pub use handler::{Discard, Handler, Receiver};
 pub use registry::{Entry, MessageId, Registry, ALL, NO_ID, SPLIT_PACKET};
 pub use route::{Channel, Envelope, Routed, CHANNEL, CHANNEL_VERSION, MAX_PAYLOAD};
 pub use split::{Assembly, Complete, Fragment, Splitter};
@@ -90,8 +86,9 @@ pub use split::{Assembly, Complete, Fragment, Splitter};
 /// One set for the three pieces: two ways a registration collides, an id nobody
 /// registered, a row this port has no type for, a message travelling the wrong way, a
 /// peer on another version, a field the codec could not read, a position out of the
-/// range its message documents, and the five ways a fragment is not a fragment.
-/// Thirteen variants for thirteen different senders' bugs — a caller that cannot tell
+/// range its message documents, the five ways a fragment is not a fragment, and the
+/// bytes that are not the Wire form they claim.
+/// Fourteen variants for fourteen different senders' bugs — a caller that cannot tell
 /// "never registered" from "registered but not ported" retries the wrong thing, and one
 /// that cannot tell "gap" from "duplicate" silently reassembles a corrupt body.
 ///
@@ -145,6 +142,12 @@ pub enum Refusal {
     /// A reassembled body past the engine's payload bound
     /// (`crates/horizon-mod-vocab/src/payload.rs:148-157`).
     TooLarge { size: u64, limit: u64 },
+    /// The payload bytes are not the shared Wire form of the value they claim: `stage`
+    /// is `"fragment"` for the bytes a client sends, `"body"` for the reassembled
+    /// envelope. The port's compounds cross the payload boundary through the SDK's
+    /// [`wire`](mod_api::wire) form of [`Tag`](mod_api::Tag) — see
+    /// [`handler`](crate::channel::handler).
+    Bytes { stage: &'static str },
 }
 
 impl Refusal {
@@ -165,6 +168,7 @@ impl Refusal {
             Self::Gap { .. } => "channel.refusal.gap",
             Self::TooMany { .. } => "channel.refusal.too_many",
             Self::TooLarge { .. } => "channel.refusal.too_large",
+            Self::Bytes { .. } => "channel.refusal.bytes",
         }
     }
 }
@@ -201,6 +205,7 @@ impl std::fmt::Display for Refusal {
             Self::Gap { communication, missing } => write!(f, ": {communication} missing {missing}"),
             Self::TooMany { count, limit } => write!(f, ": {count} asked, limit {limit}"),
             Self::TooLarge { size, limit } => write!(f, ": {size} bytes, limit {limit}"),
+            Self::Bytes { stage } => write!(f, ": {stage}"),
         }
     }
 }
@@ -232,13 +237,14 @@ mod tests {
             Refusal::Gap { communication: 10, missing: 11 },
             Refusal::TooMany { count: 12, limit: 13 },
             Refusal::TooLarge { size: 14, limit: 15 },
+            Refusal::Bytes { stage: "fragment" },
         ]
     }
 
     #[test]
     fn every_refusal_has_its_own_name_and_it_is_namespaced() {
         let all = all();
-        assert_eq!(all.len(), 13, "thirteen variants, thirteen names");
+        assert_eq!(all.len(), 14, "fourteen variants, fourteen names");
         for (index, refusal) in all.iter().enumerate() {
             assert!(refusal.name().starts_with("channel.refusal."), "{} is not namespaced", refusal.name());
             for other in &all[index + 1..] {
@@ -266,6 +272,10 @@ mod tests {
             Refusal::Field(crate::network::common::Refusal::Missing { key: "payload" }).to_string(),
             "channel.refusal.field: network.refusal.missing: payload",
             "the codec's own sentence, kept whole"
+        );
+        assert_eq!(
+            Refusal::Bytes { stage: "fragment" }.to_string(),
+            "channel.refusal.bytes: fragment"
         );
     }
 }
