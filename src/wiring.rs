@@ -53,8 +53,11 @@
 
 use crate::colony::permissions::uuid;
 use crate::colony::Colony;
+use crate::colony_commands;
 use crate::commands::{self, Actor, ColonyCommand, ColonyRef, Config, Effect, Fleet};
+use crate::commands_general::Players;
 use crate::hut;
+use crate::manager::Manager;
 use mod_api::{
     Command, CommandArgumentValue, CommandInvocation, CommandSource, Compound, DimensionKey, Flow,
     Host, LevelRef, PermissionLevel, RegisterCommandsEvent, RunModCommandEvent, ServerHost, Tag,
@@ -86,17 +89,34 @@ pub enum WriteRefusal {
     NoRecordHolder,
 }
 
-/// `register_commands`: the ten usages of the tree, aliases included, from the
-/// one table `commands::SPECS` holds.
+/// `register_commands`: the ten usages of `commands::SPECS`, aliases included,
+/// then the twenty-six of `colony_commands::SPECS` under the same root —
+/// twenty-two commands, and `raid` alone carries five shapes because
+/// `CommandRaid.build()` is a chain of optional steps.
 pub fn register_commands(_host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
-    event.commands.extend(
-        commands::usages()
-            .into_iter()
-            .map(|usage| Command::new(&usage)),
-    );
+    event
+        .commands
+        .extend(usages().into_iter().map(|usage| Command::new(&usage)));
 }
 
-/// `run_mod_command`: `/colony …`, answered by `commands::run` and written back.
+/// Every usage this module registers, under [`ROOT`]: the sibling's first, so a
+/// word both trees name (`info`, `delete`…) is still the sibling's, then
+/// `colony_commands`' with the root prepended — its own table spells a subcommand
+/// alone (`claim <colonyID:word> …`), while `commands::SPECS` already writes
+/// `colony …`.
+pub fn usages() -> Vec<String> {
+    commands::usages()
+        .into_iter()
+        .chain(
+            colony_commands::usages()
+                .into_iter()
+                .map(|usage| format!("{ROOT} {usage}")),
+        )
+        .collect()
+}
+
+/// `run_mod_command`: `/colony …`, answered by one of the two trees this module
+/// registers and written back.
 ///
 /// `Flow::Continue` for a command that is not this tree's: a mod sharing the
 /// root literal keeps its own words, and `/mcproto` is answered before this runs
@@ -128,16 +148,75 @@ pub fn run_with(
     let words = words(invocation);
     let asked: Vec<&str> = words.iter().map(String::as_str).collect();
 
+    // `src/commands` keeps the words it answers to — `info`, `list`,
+    // `tp`/`teleport`, `add`/`addOfficer`, `delete`, `here`, `remove`, `rename` —
+    // and the bare root, so a `/colony info` is still the sibling's answer and a
+    // mistyped word keeps the sentence that tree has always sent. Every other
+    // word is `colony_commands`'.
+    let sibling_owns = match asked.first() {
+        Some(word) => commands::spec_for(word).is_some(),
+        None => true,
+    };
+    if sibling_owns {
+        run_sibling(host, event, claims, &asked)
+    } else {
+        run_colony_commands(host, event, claims, &words, &asked)
+    }
+}
+
+/// The words `src/commands` reads: its `Fleet`, its `run` and its `Effect`.
+fn run_sibling(
+    host: &mut dyn ServerHost,
+    event: &mut RunModCommandEvent<'_>,
+    claims: &colony_claims::Claims,
+    asked: &[&str],
+) -> Flow {
+    let invocation = event.command;
     let mut world = World::read(&*host, invocation, claims);
-    let answer = commands::run(&mut world.fleet, actor(event.source), Config::default(), &asked);
+    let answer = commands::run(&mut world.fleet, actor(event.source), Config::default(), asked);
     for line in &answer.lines {
         let _ = host.commands().feedback(line.clone());
     }
     if answer.success {
-        world.apply(&mut *host, &answer.effect, &asked, event.source);
+        world.apply(&mut *host, &answer.effect, asked, event.source);
     }
     // The port answered, refusal included: no other mod is asked about a word
     // this tree claimed.
+    Flow::Cancel
+}
+
+/// The words `colony_commands` reads: parse, then the pipeline, over a `Session`
+/// built from the same world read `src/commands` does.
+///
+/// The session's one colony is the anchored one, as `Fleet` holds one — so a
+/// command naming an id reaches it, `@mine` reaches its owner, and a word naming
+/// a colony the world cannot see is refused by name (`UnknownColony`), never
+/// left silent.
+fn run_colony_commands(
+    host: &mut dyn ServerHost,
+    event: &mut RunModCommandEvent<'_>,
+    claims: &colony_claims::Claims,
+    _words: &[String],
+    asked: &[&str],
+) -> Flow {
+    let invocation = event.command;
+    let mut world = World::read(&*host, invocation, claims);
+    // Parsed once more than `run` needs, because the roster reads the names the
+    // command actually carries; a word that does not parse costs one call and
+    // `run` then sends its own refusal.
+    let command = colony_commands::parse(asked).ok();
+    let session = world.session(&*host, event.source, invocation, command.as_ref());
+    let source = colony_commands::Source {
+        actor: actor(event.source),
+        at: block_of(invocation.position),
+    };
+    let answer = colony_commands::run(&session, &source, Config::default(), asked);
+    for line in &answer.lines {
+        let _ = host.commands().feedback(line.clone());
+    }
+    if answer.success {
+        world.apply_colony(&mut *host, &answer.effect, event.source);
+    }
     Flow::Cancel
 }
 
@@ -382,6 +461,9 @@ struct World {
     /// what [`World::apply`] writes back, so a fleet of several colonies cannot
     /// make it write the wrong one.
     anchor: Option<(LevelRef, [i32; 3], i32)>,
+    /// The level the command runs in, also when no colony stands at the source:
+    /// `colony_commands::Session` names it for `@mine` and the record reads.
+    level: Option<LevelRef>,
 }
 
 impl World {
@@ -414,11 +496,11 @@ impl World {
             return World {
                 fleet: Fleet::new(Vec::new()),
                 anchor: None,
+                level: None,
             };
         };
         let at = block_of(invocation.position);
         let reads: &dyn Host = host;
-
         // Every colony the index names, read at its main building, id ascending.
         let mut colonies: Vec<Colony> = claims
             .mains()
@@ -463,7 +545,101 @@ impl World {
                 fleet = fleet.with_name(found.uuid(), &player);
             }
         }
-        World { fleet, anchor }
+        World {
+            fleet,
+            anchor,
+            level: Some(level),
+        }
+    }
+
+    /// The dimension a `colony_commands::Session` runs in, which `@mine` compares
+    /// against the record's own (`owned_colony`). `None` when the world named no
+    /// level: the session then reaches no colony, and every word that needs one is
+    /// refused as `UnknownColony`.
+    fn dimension(&self) -> &'static str {
+        self.level.map(|level| level.dimension_id()).unwrap_or("")
+    }
+
+    /// The `colony_commands::Session`: the one colony the world read, in a
+    /// `Manager` (the store its resolver and its claim questions read), and the
+    /// roster the command's own names need.
+    ///
+    /// The manager is built from the record this wiring already holds, as
+    /// `src/commands` builds its `Fleet` — one colony, because the port has no
+    /// index. The claim book therefore starts empty: `claim`/`claiminfo` answer
+    /// from what the session was given, and their effects have no store on this
+    /// path yet (`RAPPORT.md`, §4).
+    fn session(
+        &self,
+        host: &dyn ServerHost,
+        source: &CommandSource,
+        invocation: &CommandInvocation,
+        command: Option<&colony_commands::Command>,
+    ) -> colony_commands::Session {
+        let mut manager = Manager::new();
+        for colony in self.fleet.iter() {
+            // A record with id `0` is a deleted one and `insert` refuses it, as
+            // the store's own rule says; the fleet only holds records that read.
+            let _ = manager.insert(colony.clone());
+        }
+        colony_commands::Session::new(manager, self.dimension())
+            .with_players(roster(host, source, invocation, command))
+    }
+
+    /// Writes what a `colony_commands` answer asks for. The three member writes
+    /// (`setRank`, `setowner`, `setAbandoned`) and the `home` teleport are the
+    /// ones this wiring can carry: the record is here and the player's entity is
+    /// reachable. The claim book, the raid manager and the auto-delete flag have
+    /// no store on this path, so those effects stop at the answer (`RAPPORT.md`,
+    /// §4).
+    fn apply_colony(
+        &mut self,
+        host: &mut dyn ServerHost,
+        effect: &colony_commands::Effect,
+        source: &CommandSource,
+    ) {
+        match effect {
+            colony_commands::Effect::None => {}
+            // `TeleportHelper.colonyTeleport` (`:140-195`) landing on the town
+            // hall, and the one line the caller owes once the player stands there
+            // (`reply::teleport_success`, which `home` leaves to its caller).
+            colony_commands::Effect::TeleportToColony {
+                colony, dimension, at, ..
+            } => {
+                let Some(player) = player_of(source) else {
+                    return;
+                };
+                player
+                    .entity()
+                    .teleport_to_level(&mut *host, dimension, centre(*at), None);
+                let name = self
+                    .fleet
+                    .get(*colony)
+                    .map(|found| found.name.clone())
+                    .unwrap_or_else(|| colony.to_string());
+                let _ = host.commands().feedback(colony_commands::reply::teleport_success(&name));
+            }
+            // `grant::apply` is the module's own reference implementation: it
+            // answers `false` for every effect that is not one of these three.
+            other => {
+                let id = match other {
+                    colony_commands::Effect::SetRank { colony, .. }
+                    | colony_commands::Effect::SetOwner { colony, .. }
+                    | colony_commands::Effect::Abandon { colony, .. } => *colony,
+                    _ => return,
+                };
+                let Some((level, main, _)) = self.anchor else {
+                    return;
+                };
+                let Some(colony) = self.fleet.get_mut(id) else {
+                    return;
+                };
+                if !colony_commands::grant::apply(colony, other) {
+                    return;
+                }
+                let _ = write_colony(&mut *host, level, main, colony);
+            }
+        }
     }
 
     /// Writes the record back, and performs the two world actions a colony
@@ -523,6 +699,63 @@ fn player_of(source: &CommandSource) -> Option<mod_api::PlayerRef> {
     match source {
         CommandSource::Player { player, .. } => Some(*player),
         _ => None,
+    }
+}
+
+/// The roster a `colony_commands::Session` reads: who the command names, and who
+/// is on the server. Built the way [`World::read`] fills `Fleet::names` — the host
+/// answers one name at a time, and a name nobody answers to stays missing, so
+/// `Refusal::UnknownPlayer` is the rule that fires.
+///
+/// A `player` argument arrives as a uuid, not a name, and the host exposes no
+/// name for a uuid: it is registered under its own text, which is what
+/// `Permissions` prints for a player the roster has no name for
+/// (`owner_name`).
+fn roster(
+    host: &dyn ServerHost,
+    source: &CommandSource,
+    invocation: &CommandInvocation,
+    command: Option<&colony_commands::Command>,
+) -> Players {
+    let mut players = Players::new();
+    if let CommandSource::Player { player, .. } = source {
+        players = online(players, player.uuid());
+    }
+    for argument in &invocation.arguments {
+        if let CommandArgumentValue::Player(player) = &argument.value {
+            players = online(players, player.uuid());
+        }
+    }
+    if let Some(command) = command {
+        for name in named_players(command) {
+            if let Some(found) = host.players().player_by_name(name) {
+                players = online(players, found.uuid()).with_name(found.uuid(), name);
+            }
+        }
+    }
+    players
+}
+
+/// A player the roster knows and holds: `Players::with_online` is
+/// `PlayerList.getPlayer(UUID)`, which `setRank`/`setowner` require
+/// (`CommandSetRank.java:45-50`).
+fn online(players: Players, player: u128) -> Players {
+    players
+        .with_name(player, &uuid::to_text(player))
+        .with_online(player)
+}
+
+/// The player names a `colony_commands` command carries: the two commands that
+/// take one, and the colony references that name an owner (`@owner` is a uuid,
+/// a name is `ColonyIdArgument`'s fifth option).
+fn named_players(command: &colony_commands::Command) -> Vec<&str> {
+    match command {
+        colony_commands::Command::SetRank { player, .. }
+        | colony_commands::Command::SetOwner { player, .. } => vec![player.as_str()],
+        _ => match command.colony() {
+            Some(ColonyRef::OwnerName(name)) => vec![name.as_str()],
+            _ => Vec::new(),
+        },
     }
 }
 
@@ -1026,5 +1259,144 @@ mod tests {
             ],
             "the same lines `colony info` answers with, joined on one action-bar line"
         );
+    }
+
+    fn at_main() -> [f64; 3] {
+        [
+            f64::from(MAIN[0]) + 0.5,
+            f64::from(MAIN[1]),
+            f64::from(MAIN[2]) + 0.5,
+        ]
+    }
+
+    /// Run one `/colony …` through the hook, as an operator, and read what the
+    /// player would have been told.
+    fn left(host: &mut FakeHost, invocation: &CommandInvocation) -> Vec<String> {
+        let source = CommandSource::Console {
+            permission: PermissionLevel::Owners,
+        };
+        let mut event = RunModCommandEvent {
+            source: &source,
+            command: invocation,
+            cancelled: false,
+        };
+        assert_eq!(run(host, &mut event), Flow::Cancel);
+        host.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                crate::harness::Call::Feedback(line) => Some(text(&line)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The one `colonyID` argument every usage of the tree takes.
+    fn colony_id(id: i32) -> Vec<CommandArgument> {
+        vec![CommandArgument::new(
+            "colonyID".to_owned(),
+            CommandArgumentValue::String(id.to_string()),
+        )]
+    }
+
+    #[test]
+    fn the_root_registers_the_twenty_two_commands_of_colony_commands() {
+        let registered = usages();
+        let ours: Vec<String> = colony_commands::usages()
+            .into_iter()
+            .map(|usage| format!("{ROOT} {usage}"))
+            .collect();
+        for usage in &ours {
+            assert!(registered.contains(usage), "`{usage}` is registered as is");
+        }
+        let mut words: Vec<&str> = ours
+            .iter()
+            .filter_map(|usage| usage.split(' ').nth(1))
+            .collect();
+        words.sort_unstable();
+        words.dedup();
+        assert_eq!(
+            words.len(),
+            colony_commands::Subcommand::ALL.len(),
+            "the twenty-two commands of `Subcommand::ALL`, under the one root"
+        );
+        assert_eq!(ours.len(), 26, "`raid` alone carries five shapes");
+    }
+
+    #[test]
+    fn a_word_of_the_colony_commands_tree_is_answered_by_it() {
+        let mut host = world();
+        // `printStats` exists only in `colony_commands`' table, and its first line
+        // has Java's missing space (`CommandColonyPrintStats.java:48`) where
+        // `commands::reply::info` writes `ID: 7 Name:` — so the sentence alone says
+        // which tree answered.
+        let invocation = CommandInvocation::new(
+            vec![ROOT.to_owned(), "printStats".to_owned()],
+            colony_id(ID),
+            DimensionKey::OVERWORLD,
+            at_main(),
+        );
+        assert_eq!(left(&mut host, &invocation)[0], "ID: 7Name: Bridgewater");
+    }
+
+    #[test]
+    fn a_word_five_commands_share_is_still_the_siblings_answer() {
+        let mut host = world();
+        let invocation = CommandInvocation::new(
+            vec![ROOT.to_owned(), "info".to_owned()],
+            colony_id(ID),
+            DimensionKey::OVERWORLD,
+            at_main(),
+        );
+        assert_eq!(
+            left(&mut host, &invocation)[0],
+            "ID: 7 Name: Bridgewater",
+            "`commands::reply::info` on the same record; `colony_commands::run` \
+             refuses `info` as delegated"
+        );
+    }
+
+    #[test]
+    fn the_five_delegated_words_are_claimed_by_the_sibling_tree() {
+        let mut delegated = 0;
+        for kind in colony_commands::Subcommand::ALL {
+            if let Some(sibling) = kind.delegated() {
+                delegated += 1;
+                assert_eq!(
+                    commands::spec_for(kind.name()).map(|spec| spec.kind),
+                    Some(sibling),
+                    "`{}` is the sibling's word, so the routing sends it there",
+                    kind.name()
+                );
+            }
+        }
+        assert_eq!(delegated, 5, "info, list, teleport, delete, addOfficer");
+    }
+
+    #[test]
+    fn a_grant_effect_rewrites_the_record_the_sibling_commands_read() {
+        let mut host = world();
+        let level = host.level.level();
+        let invocation = CommandInvocation::new(
+            vec![ROOT.to_owned(), "setRank".to_owned()],
+            Vec::new(),
+            DimensionKey::OVERWORLD,
+            at_main(),
+        );
+        let mut read_world = World::read(&host, &invocation, &colony_claims::Claims::new());
+        let source = CommandSource::Console {
+            permission: PermissionLevel::Owners,
+        };
+        read_world.apply_colony(
+            &mut host,
+            &colony_commands::Effect::SetRank {
+                colony: ID,
+                player: 99,
+                previous: crate::colony::Rank::Neutral,
+                now: crate::colony::Rank::Officer,
+            },
+            &source,
+        );
+        let written = record_at(&host, level, MAIN).expect("the record is still there");
+        assert_eq!(written.members.rank_of(99), crate::colony::Rank::Officer);
     }
 }
