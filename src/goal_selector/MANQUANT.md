@@ -46,15 +46,22 @@ SDK qui les donne, et celui qui manque.
 
 | But (`table.rs:220-244`) | Comportement porté | Faits portés | Ce que `GoalContext` donne | Ce qui manque |
 | --- | --- | --- | --- | --- |
-| `FloatMinecolonies` | `float_tick` (`avoid.rs:392`), le `tick` seul | trois `bool` (`avoid.rs:393-395`) ; `can_use` est celui de `FloatGoal` vanilla | `entity_eye_fluid` (`entities.rs:482`), `level_block` (`levels.rs:351`), `move_to_path` (`goals.rs:254`) | `FluidType.canSwim` ; `Mob.getFluidJumpThreshold` ; la pause de navigation ; un job à prédicat (`EscapeWater`) |
+| `FloatMinecolonies` | `float_tick` (`avoid.rs:392`), le `tick` seul | trois `bool` (`avoid.rs:393-395`) ; `can_use` est celui de `FloatGoal` vanilla | `entity_eye_fluid` (`entities.rs:482`), `fluid_type_properties` (`block_states.rs:186`) pour `canSwim`, `entity_fluid_heights` (`entities.rs:475`), `level_block` (`levels.rs:351`), `move_to_path` (`goals.rs:254`) | `Mob.getFluidJumpThreshold` ; la pause de navigation ; un job à prédicat (`EscapeWater`) |
 | `InteractToggleAble` | `toggle_can_use` (`:257`), `toggle_can_continue` (`:287`), `toggle_tick` (`:312`) | `ToggleFacts` (`facts.rs:796-812`) | `entity_is_passenger` (`entities.rs:367`), `entity_vehicle` (`:362`), `entity_on_ground` (`:255`), `level_block_property` (`levels.rs:357`), `random` (`goals.rs:235`) | `Entity.hadHorizontalCollision` (monture et soi) ; la collision verticale ; `getNavigation().getPath()` (nœuds, index) ; le type `ICitizenJobMount` ; `ColonyConstants.rand` |
 | `LookPlayerInteract` | `look_can_use` (`:197`), `look_can_continue` (`:213`), `look_tick` (`:220`) | `LookFacts` (`facts.rs:725-746`) | `level_entities_in` (`levels.rs:308`), `entity_kind` (`entities.rs:183`), `entity_block_position` (`:173`), `entity_distance_to_sqr` (`:324`), `entity_is_invisible` (`:544`), `living_has_line_of_sight` (`living.rs:147`), `living_alive` (`:123`) | `ColonyConstants.rand` ; `AbstractJobGuard.isAsleep` ; `LivingEntity.getVisibilityPercent` |
 | `LookCitizenInteract` | idem | idem | idem | idem |
 | `LookLiving` | idem | idem | idem | idem |
 
 Chemins complets des identifiants du SDK :
-`.horizon/sdk/api/crates/horizon-mod-vocab/src/host/{entities,levels,mobs,living}.rs` et
-`.../src/entity/goals.rs` ; `random` est `GoalContext::random` (`goals.rs:235`).
+`.horizon/sdk/api/crates/horizon-mod-vocab/src/host/{entities,levels,mobs,living,block_states}.rs`
+et `.../src/entity/goals.rs` ; `random` est `GoalContext::random` (`goals.rs:235`).
+
+`cx.host()` (`goals.rs:230`) rend le `&dyn Host` entier : toutes les lectures des zones `host/*`
+sont ouvertes à un but, y compris celles que le corps de ce ticket croyait hors d'atteinte
+(`fluid_type_properties`, `block_states.rs:186`). La seule limite est celle du commentaire de
+`GoalContext` : un autre mob que celui du but répond depuis l'instantané du tick, donc ses
+lectures non portées par l'instantané rendent `None`. Ce qui manque n'est donc pas la portée du
+contexte, mais des **identifiants** précis — c'est ce que nomme la colonne de droite.
 
 ### 3.1 `FloatMinecolonies` (`EntityAIFloat`)
 
@@ -63,9 +70,9 @@ Chemins complets des identifiants du SDK :
 getFluidJumpThreshold()` et `isInLava()` : trois sur quatre ont un identifiant
 (`entity_is_in_water` `entities.rs:487`, `entity_fluid_heights` `:475`, `entity_is_in_lava` `:491`),
 **`getFluidJumpThreshold` n'en a pas**. Le `tick` demande en plus `getEyeInFluidType().canSwim(owner)`
-(`:42`) : `entity_eye_fluid` (`:482`) rend l'identifiant du fluide, mais aucune lecture ne porte
-`canSwim` (`host/fluids.rs` n'a que les trois lectures de chaudron), et comparer l'identifiant à
-`minecraft:water` serait une hypothèse sur les fluides de mods. L'évasion elle-même
+(`:42`) : `entity_eye_fluid` (`:482`) rend l'identifiant du fluide, `fluid_key` (`block_states.rs:14`)
+en fait la clé et `fluid_type_properties` (`block_states.rs:186`) en donne `can_swim`
+(`block/fluid_states.rs:41`) — le fait est donc lisible, sans hypothèse sur `minecraft:water`. L'évasion elle-même
 (`nav.setPathJob(new PathJobEscapeWater(...))`, `setPauseTicks(20 * 15)`) n'a pas de primitive :
 `move_to_path` (`goals.rs:254`) prend un chemin déjà calculé, et la recherche du port ne sait pas
 répondre à un job à prédicat (`src/pathfinding_api/MANQUANT.md` §2).
