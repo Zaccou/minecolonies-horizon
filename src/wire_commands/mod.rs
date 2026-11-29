@@ -19,11 +19,14 @@
 //! | does the store hold it, and who owns it? | [`Access::here`], [`Access::mine`] | `crate::manager::Manager` |
 //! | may this player read it? | [`Access::require`] | `crate::commands::rules::authorize` |
 //!
-//! The refusal set, [`AccessRefusal`], is **thin on purpose**: two variants are
-//! facts of this layer, and two borrow the name of the rule that decided
-//! (`manager::LookupRefusal`, `commands::Refusal`). One rule, one name — a
-//! reader never has to guess whether `unknown_colony` came from the store or
-//! from the command tree.
+//! The refusal set, [`AccessRefusal`], is **thin on purpose**: four variants are
+//! facts of this layer (a block entity that stands nowhere, one that holds no
+//! record, one whose record was deleted, a hut link that names another colony),
+//! and two borrow the name of the rule that decided (`manager::LookupRefusal`,
+//! `commands::Refusal`). One rule, one name — a reader never has to guess whether
+//! `unknown_colony` came from the store or from the command tree. The four are
+//! the situations Java's `getIColony` answers null for, one sentence in Java and
+//! four named causes here.
 //!
 //! **What a caller plugs where.** `wiring::World` is `fleet` plus `anchor`; this
 //! layer is the same shape with the refusals spelled out:
