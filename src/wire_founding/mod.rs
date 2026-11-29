@@ -81,7 +81,7 @@ mod world;
 
 pub use hook::{on_block_placed, on_block_placed_with, Placed};
 pub use messages::{key, Msg};
-pub use place::{apply, place, Applied, Effect, Line, Placement};
+pub use place::{apply, place, place_with, Applied, Effect, Line, Placement};
 pub use world::{Facts, Store, Writes};
 
 /// The block a colony is founded from, by full registry name: Java's
