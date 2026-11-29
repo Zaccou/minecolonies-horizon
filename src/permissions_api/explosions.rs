@@ -216,7 +216,7 @@ fn level_of(host: &dyn ServerHost, dimension: &str) -> Option<LevelRef> {
 /// comme une lecture qui **échoue** comptent également : la colonie est sautée pour
 /// cette passe, et le compte le dit au lieu de laisser croire qu'elle possède zéro
 /// position.
-fn colonies_of(
+pub(super) fn colonies_of(
     host: &mut dyn ServerHost,
     level: LevelRef,
     dimension: &str,

@@ -153,7 +153,7 @@ sait pas répondre doit passer `valid_break: true` hors pvp, et `false` en pvp t
 compteur n'est pas porté, sinon n'importe qui casse l'hôtel de ville et supprime la
 colonie (`:252-255`).
 
-## 10. Seul `explosion_detonate` est câblé
+## 10. Trois hooks sont câblés, douze ne le sont pas
 
 Chacun des quinze événements que `ColonyPermissionEventHandler` écoute a son hook dans
 `crates/horizon-mod-vocab/src/hooks/` : `entity_place`, `break_block`, `explosion_detonate`,
@@ -161,10 +161,28 @@ Chacun des quinze événements que `ColonyPermissionEventHandler` écoute a son 
 `item_toss`, `item_picked_up` / `player_pick_item`, `fill_bucket`, `arrow_loose`,
 `living_damage_pre`, `attack_entity`.
 
-**Conséquence.** Le port des règles est complet ; le corps d'`impl Hooks` vit dans
-`src/lib.rs`. `explosion_detonate` y est depuis T-0038 ; les quatorze autres ne le sont
-pas encore, et leurs règles restent testées et **inertes** — un joueur peut encore
-casser les blocs d'une colonie. Chaque hook restant est un ticket à part.
+**Câblés.** `explosion_detonate` depuis T-0038 (`explosions.rs`), et depuis T-0068
+`break_block` et `entity_place` (`gestures.rs`) : un joueur sans `BREAK_BLOCKS` ne casse
+plus un bloc d'une colonie, un joueur sans `PLACE_BLOCKS` (ou `PLACE_HUTS` pour une hutte)
+n'en pose plus. La décision est celle de [`policy::Rules`]; le hook ne décide rien.
+
+**Ce que le câblage de T-0068 ne fait pas, et ce que ça coûte.**
+
+- `Config::default()` : le fichier de configuration reste le trou du §11 ; la protection
+  est donc `true` et `pvp_mode` `false`, quel que soit le réglage du serveur.
+- L'abandon vaut `false` : le record ne porte pas de nom de propriétaire (§2), donc
+  `fully_abandoned` ne se calcule pas.
+- La hutte **cassée** passe par `BREAK_BLOCKS` : Java distingue `BREAK_HUTS`
+  (`:244`, `break_hut`) pour un `AbstractBlockHut`. L'événement `break_block` ne porte
+  ni le bâtiment ni `valid_break`, donc le ticket demande `break_block`, et c'est ce qui
+  est branché.
+- Une colonie dont le compound de mairie est illisible est sautée par
+  `explosions::colonies_of` : sa position ne lui appartient pas pour cette passe, et le
+  geste passe.
+
+**Conséquence.** Les douze autres hooks ne sont pas câblés, et leurs règles restent
+testées et **inertes** — un joueur peut encore ouvrir un conteneur, tirer une flèche ou
+frapper un citoyen dans une colonie. Chaque hook restant est un ticket à part.
 
 ## 11. Le réglage d'explosion est le défaut, pas le fichier
 
