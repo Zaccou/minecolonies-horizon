@@ -47,7 +47,7 @@ Les onze lignes de tableau se recomptent à la main : §1 en a six, §2 en a cin
 1. **Un `.hmod` construit depuis cet arbre.** Celui de `~/partage-mc/` date du **25/11 18:21**,
    41 966 234 o, sha256 `f1af089aa163c38f95cc789b269c81153a9718c56e3a5ea4ae79e24c31633250`, et
    contient **1 001 `.rs`** sur 12 815 fichiers ; l'arbre en porte **1 008** et `src/` a reçu
-   **98 commits** depuis le 25/11. Le binaire ne prouve donc pas la base `2a35406` : à refaire par
+   **98 commits** depuis le 25/11 (mesuré à `2a35406`, hors cet audit). Le binaire ne prouve donc pas la base `2a35406` : à refaire par
    `cargo horizon-mod build` (`BUILD.md:15`), puis re-sha.
 2. **Le geste 2** : aucun test ne prouve que `registrar.item_key(TOWN_HALL_BLOCK)` donne l'item de
    `/give` ; à couvrir par un test d'enregistrement ou par l'étape 2 du run.
