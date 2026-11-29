@@ -490,3 +490,102 @@ mod register_tests {
     }
 }
 pub mod loops;
+
+/// Les deux hooks de tick, au niveau du trait : ce que le port branche, pas la
+/// machine qu'il appelle (celle-là est testée dans `wire_tick::citizen`).
+///
+/// **Ce que le faux hôte ne sait pas faire.** `harness::FakeHost` laisse toutes
+/// les aires de `ServerHost` au défaut paniquant du SDK sauf `services`
+/// (`src/harness/host.rs:373`), et `mod_state` en fait partie : `attachments()`
+/// est `unimplemented!`. Or c'est le seul appel d'hôte du chemin citoyen
+/// (`wire_tick::citizen::enrol`, `wire_tick::citizen::entity_tick` lisent et
+/// écrivent l'attachement `CITIZEN`). Un citoyen ne peut donc pas être tické
+/// jusqu'au bout ici : la panique `attachments` est **la** preuve que le hook a
+/// délégué, puisqu'aucune autre branche ne touche l'hôte. Le rapport dit ce qui
+/// manque pour aller plus loin.
+#[cfg(test)]
+mod tick_hook_tests {
+    use super::*;
+
+    #[test]
+    fn le_hook_ecoute_demande_les_ticks_d_entite() {
+        let mut host = crate::harness::FakeHost::new();
+        let mut event = EntityTickListenedEvent { listened: false };
+        Mod.entity_tick_listened(&mut host, &mut event);
+        assert!(
+            event.listened,
+            "sans `listened`, le jeu ne dit aucun tick (`entity_tick_listened.rs:5-16`)"
+        );
+        assert!(
+            host.calls().is_empty(),
+            "demander les ticks ne coûte aucun appel d'hôte"
+        );
+    }
+
+    #[test]
+    fn une_entite_qui_n_est_pas_un_citoyen_ne_coute_aucun_appel() {
+        let mut host = crate::harness::FakeHost::new();
+        let mut event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 42,
+            kind: "minecraft:wandering_trader",
+            cancelled: false,
+        };
+        assert_eq!(Mod.entity_tick_pre(&mut host, &mut event), Flow::Continue);
+        assert!(
+            host.calls().is_empty(),
+            "le type est comparé avant tout appel (`wire_tick/citizen.rs:473-475`, `:495-497`)"
+        );
+    }
+
+    /// `entity_join_level` porte deux appels : `citizen::join` puis
+    /// `wire_tick::citizen::enrol`. Les deux rendent `Continue` sans rien
+    /// demander pour une entité ordinaire, qui rejoint un niveau à chaque
+    /// chargement de chunk.
+    #[test]
+    fn une_entite_ordinaire_qui_rejoint_le_niveau_ne_coute_aucun_appel() {
+        let mut host = crate::harness::FakeHost::new();
+        let mut event = EntityJoinLevelEvent {
+            dimension: "minecraft:overworld",
+            entity: 43,
+            kind: "minecraft:item",
+            pos: [0.0, 64.0, 0.0],
+            loaded_from_disk: false,
+            cancelled: false,
+        };
+        assert_eq!(Mod.entity_join_level(&mut host, &mut event), Flow::Continue);
+        assert!(
+            host.calls().is_empty(),
+            "`citizen::join` et `enrol` filtrent le type avant l'hôte"
+        );
+    }
+
+    /// Le hook **atteint** `wire_tick::citizen::entity_tick` : pour la sorte
+    /// citoyenne, la seule chose que la machine fait de l'hôte est
+    /// `attachments()`, que `FakeHost` ne fournit pas
+    /// (`src/harness/host.rs:373`). La panique le nomme ; l'entité ordinaire du
+    /// test précédent, elle, passe sans paniquer.
+    #[test]
+    fn un_citoyen_atteint_entity_tick_que_le_faux_hote_interrompt() {
+        let mut host = crate::harness::FakeHost::new();
+        let mut event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Mod.entity_tick_pre(&mut host, &mut event)
+        }));
+        let payload = outcome.expect_err("entity_tick lit l'attachement du citoyen");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+            .unwrap_or_default();
+        assert!(
+            message.contains("attachments"),
+            "panique hors du chemin attendu : {message}"
+        );
+    }
+}
