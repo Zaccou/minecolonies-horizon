@@ -9,9 +9,10 @@
 //! chaque tick, `entity_tick_pre.rs:19`) et `general_entity_tick` ne voit que les
 //! lignes d'entité **propres au mod** (`general_entity_tick.rs:19-21`) ; or le
 //! citoyen du port est un `minecolonies:citizen` dont le modèle est un
-//! `minecraft:wandering_trader` (`src/lib.rs:31-33`), une famille vanilla.
+//! `minecraft:wandering_trader` (`src/lib.rs:26-28`), une famille vanilla.
 //!
-//! **Le montage, et il ne coûte rien aux autres entités.** `src/lib.rs` souscrit
+//! **Le montage, et il ne coûte rien aux autres entités.** Le câblage dans
+//! `src/lib.rs` appartient au ticket suivant ; quand il sera fait, il souscrira
 //! aux deux hooks : `entity_tick_listened` (`entity_tick_listened.rs:5-16`, un
 //! booléen par famille — le hook n'a pas de granularité par type) puis
 //! `entity_tick_pre`, dont [`entity_tick`] **compare le type d'abord** et ne
@@ -355,8 +356,11 @@ impl Saved {
 
     /// Une passe de [`tick`], lue et réécrite dans l'état persisté.
     ///
-    /// Une transition illégale rend l'erreur **avant** d'écrire : l'état
-    /// sauvegardé reste celui d'avant le tick.
+    /// Une transition illégale rend l'erreur avant d'écrire `state` et `last` :
+    /// ces deux champs restent ceux d'avant le tick. Les compteurs, eux, ont déjà
+    /// été décrémentés par [`tick`] — Java les décrémente avant d'examiner la
+    /// transition (`TickRateStateMachine.java:116-125`), donc on ne les rétablit
+    /// pas.
     pub fn advance(
         &mut self,
         situation: &Situation,
@@ -473,8 +477,8 @@ pub fn is_citizen(kind: &str) -> bool {
 /// `entity_join_level` : une entité citoyenne reçoit l'état de sa machine, une
 /// fois, à son entrée dans le niveau.
 ///
-/// `get` et non `set` : il n'écrit le défaut que si l'entité n'en porte pas. Une
-/// bête qui revient de la sauvegarde a son compound, que le même `get` décode
+/// `get` et non `set` : il n'écrit le défaut que si l'entité n'en porte pas. Un
+/// citoyen qui revient de la sauvegarde a son compound, que le même `get` décode
 /// (`crates/horizon-mod-runtime/src/attachments.rs:404-455`) — un `set` ici
 /// effacerait l'état à chaque chargement de chunk.
 pub fn enrol(host: &mut dyn ServerHost, entity: u32, kind: &str) -> bool {
@@ -738,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn l_attachement_est_sauvegarde_sans_codec_ni_copie_a_la_mort() {
+    fn l_attachement_porte_un_codec_et_ni_copie_a_la_mort_ni_sync() {
         assert_eq!(CITIZEN.namespace, NAMESPACE);
         assert_eq!(CITIZEN.name, ATTACHMENT_NAME);
         assert!(
