@@ -189,11 +189,15 @@ pub fn flee_table() -> &'static [super::goals::Rule<FleeState>] {
 // Looking at somebody — `LookAtEntityGoal`
 // ---------------------------------------------------------------------------
 
-/// `canUse` (`:48-80`).
+/// `canUse` (`LookAtEntityGoal.java:54-78`).
 ///
 /// The probability is checked **first** (`:51`), before anything is looked up, and
 /// a sleeping guard never looks (`:73-76`) — the same `isAsleep()` test the guard's
 /// own `skipSearch` uses to wake a comrade.
+///
+/// The answer is `this.lookAt != null` (`:78`) and nothing else: `this.lookAt` is
+/// **overwritten** by the nearest player (`:61`) or entity (`:65-69`) even when
+/// that nearest is `null`, so a `target` alone never starts the goal.
 pub fn look_can_use(facts: &LookFacts) -> bool {
     if facts.probability_roll >= facts.probability {
         return false;
@@ -201,7 +205,7 @@ pub fn look_can_use(facts: &LookFacts) -> bool {
     if facts.guard_asleep {
         return false;
     }
-    facts.target.is_some() || facts.nearest.is_some()
+    facts.nearest.is_some()
 }
 
 /// `start` (`:99-103`): a fresh timer of forty to eighty ticks.
@@ -549,8 +553,10 @@ mod tests {
     }
 
     #[test]
-    fn looking_at_somebody_needs_the_probability_then_a_target_then_an_awake_guard() {
-        // `:48-80`.
+    fn the_nearest_entity_overwrites_the_target_and_a_target_alone_starts_nothing() {
+        // `LookAtEntityGoal.java:54-78` : `this.lookAt` est ecrase par
+        // `getNearestPlayer` (`:61`) / `getNearestEntity` (`:65-69`), meme quand le
+        // plus proche est `null` ; la reponse est `this.lookAt != null` (`:78`).
         let mut facts = LookFacts {
             probability_roll: 0.01,
             probability: 0.02,
@@ -569,9 +575,32 @@ mod tests {
         assert!(!look_can_use(&facts), "a sleeping guard does not look");
         facts.guard_asleep = false;
         facts.nearest = None;
-        assert!(!look_can_use(&facts));
+        assert!(!look_can_use(&facts), "a nearest of null erases the lookAt");
         facts.target = Some(Pos::new(1, 64, 1));
-        assert!(look_can_use(&facts));
+        assert!(!look_can_use(&facts), "a target alone never starts the goal");
+        facts.nearest = Some(Pos::new(2, 64, 2));
+        facts.target = None;
+        assert!(look_can_use(&facts), "the nearest alone is enough");
+    }
+
+    #[test]
+    fn a_target_and_a_nearest_both_present_start_the_goal_on_the_nearest() {
+        // `LookAtEntityGoal.java:54-69` : le `target` est affecte d'abord, puis
+        // ecrase par le plus proche — c'est donc le plus proche qui est retenu.
+        let mut facts = LookFacts {
+            probability_roll: 0.01,
+            probability: 0.02,
+            nearest: Some(Pos::new(2, 64, 2)),
+            target: Some(Pos::new(1, 64, 1)),
+            alive: true,
+            look_distance: 8.0,
+            look_time: 40,
+            distance_sqr: 4.0,
+            ..LookFacts::default()
+        };
+        assert!(look_can_use(&facts), "both present, the goal starts");
+        facts.nearest = None;
+        assert!(!look_can_use(&facts), "the target left over is not looked at");
     }
 
     #[test]
