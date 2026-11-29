@@ -323,7 +323,7 @@ impl Subcommand {
             Self::List => crate::commands::Subcommand::List.tail(),
             // `CommandSetRank.build()` (`:92-105`): `greedyString()`, because the
             // suggestion is `"<id> <name>"` and the player may type either.
-            Self::SetRank => "<colonyID:word> <playername:player> <rank:greedy>",
+            Self::SetRank => "<colonyID:word> <playername:player> <rank:text>",
             // `CommandChangeOwner.build()` (`:66-72`).
             Self::SetOwner => "<colonyID:word> <playername:player>",
             // `CommandClaimChunks.java:88-90`: `integer(0, 10)` then `bool()`.
@@ -1672,6 +1672,71 @@ mod tests {
         );
         assert!(spec_for("add").is_none(), "`add` is the sibling's word");
         assert!(spec_for("Bridgewater").is_none());
+    }
+
+    /// The argument kinds `register_commands` reads: the eighteen built-ins of
+    /// `argument_kinds.rs:16-35`, and on top a `resource:<registry>` or the namespaced
+    /// id of a kind a mod registered (`native_server.rs:95-130`). `greedy` is not one
+    /// of them: `text` is the greedy string (`argument_kinds.rs:129-131`).
+    const KINDS: [&str; 18] = [
+        "word",
+        "text",
+        "integer",
+        "number",
+        "boolean",
+        "player",
+        "entity",
+        "entities",
+        "players",
+        "item",
+        "block_pos",
+        "vec3",
+        "vec3_uncentered",
+        "column_pos",
+        "rotation",
+        "dimension",
+        "nbt",
+        "id",
+    ];
+
+    #[test]
+    fn every_usage_is_a_command_the_api_can_register() {
+        // `Command::new` is a plain record in this SDK (`command/types.rs:43-48`); the
+        // refusal the game applies is `usage_nodes`' (`native_server.rs:75-130`), so the
+        // kind check below repeats it on the same accepted set.
+        for usage in usages() {
+            let command = mod_api::Command::new(&usage);
+            assert_eq!(command.usage, usage);
+            for word in usage.split_whitespace() {
+                let Some(argument) = word.strip_prefix('<').or_else(|| word.strip_prefix('['))
+                else {
+                    continue;
+                };
+                let argument = argument
+                    .strip_suffix('>')
+                    .or_else(|| argument.strip_suffix(']'))
+                    .expect("every argument opens and closes");
+                let (name, kind) = argument
+                    .split_once(':')
+                    .expect("every argument is <name:kind>");
+                assert!(!name.is_empty(), "`{usage}`: an argument has a name");
+                assert!(
+                    KINDS.contains(&kind) || kind.contains(':'),
+                    "`{usage}`: unknown kind `{kind}`"
+                );
+            }
+        }
+        assert_eq!(
+            Subcommand::ALL.len(),
+            22,
+            "the table at src/colony_commands/mod.rs:252"
+        );
+        assert_eq!(
+            usages().len(),
+            26,
+            "twenty-one single usages, and raid's five branches"
+        );
+        assert_eq!(Subcommand::Raid.usages().len(), 5);
     }
 
     #[test]
