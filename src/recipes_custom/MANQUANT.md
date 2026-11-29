@@ -118,7 +118,7 @@ dossiers (`src/recipes_custom/mod.rs`, `custom_files`) et comptent la table comm
 
 ## 3. Un seul des deux enregistrements doit être branché, sinon le démarrage est refusé
 
-`src/crafting/register.rs:56-62` déclare déjà les deux mêmes noms, en brut :
+`src/crafting/register.rs` déclarait les deux mêmes noms, en brut :
 
 ```rust
 registrar.register_recipe_type(COMPOSTING);
@@ -131,8 +131,8 @@ ensemble dans `Hooks::register` font refuser le démarrage, par nom :
 `horizon-mod-api/src/parts/crafting_recipes.rs:12-17` (« registered recipe type … twice ») et `:40-46`
 (« registered recipe serializer … twice »).
 
-**Recommandation** : brancher `recipes_custom::register(registrar)` et supprimer
-`src/crafting/register.rs` (son test `the_two_names_belong_to_the_namespace_the_package_declares`
-garde sa valeur et peut être déplacé ici). Tant que ce n'est pas fait, `recipes_custom::register`
-n'est appelé par personne : le module compile, ses tests tournent, mais aucun type n'est déclaré en
-jeu.
+**Fait (T-0042)** : `Hooks::register` appelle `recipes_custom::register(registrar)`
+(`src/lib.rs:406`), et `src/crafting/register.rs` ne déclare plus rien — ses constantes sont
+ré-exportées d'ici, et ses deux tests sur les noms ont été déplacés dans ce dossier. Le test
+`composting_and_zero_waste_are_registered_read_only` compte les gestes : deux lus seulement, un
+type, aucun brut.

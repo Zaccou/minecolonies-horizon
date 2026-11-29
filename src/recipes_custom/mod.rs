@@ -140,6 +140,52 @@ pub fn registration(serializer: &str) -> Option<&'static Registration> {
         .find(|declared| declared.serializer == serializer)
 }
 
+/// Les trois gestes que [`register`] demande à un `Registrar`, nommés.
+///
+/// Aucun `Registrar` factice n'est exporté par le SDK (`PartRegistrar::new` est
+/// `pub(crate)`, `horizon-mod-api/src/parts/shared.rs:99`), et ses deux helpers sont des
+/// méthodes inhérentes sur `dyn Registrar` qui retombent **toutes les deux** sur
+/// `add_recipe_serializer` (`parts/recipe_serializers.rs:65-69` : le brut passe par le
+/// lu-seulement avec `Raw`). Un faux `dyn Registrar` ne pourrait donc pas distinguer un
+/// enregistrement lu d'un enregistrement brut. Cette couture nomme les trois gestes :
+/// [`Live`] les transmet au SDK, et le test les compte.
+trait Recipes {
+    fn register_recipe_type(&mut self, name: &str);
+    fn register_read_only_recipe_serializer<S: RecipeSerializer>(
+        &mut self,
+        name: &str,
+        recipe_type: &str,
+        serializer: S,
+    );
+    /// Jamais demandé par [`register`] : c'est précisément ce que le test vérifie (« aucun
+    /// brut »). La méthode existe pour que cette absence soit observable, d'où l'`allow`.
+    #[allow(dead_code)]
+    fn register_raw_recipe_serializer(&mut self, name: &str, recipe_type: &str);
+}
+
+/// Le `Registrar` du jeu, vu par [`register`] : chaque geste part tel quel au SDK.
+struct Live<'a>(&'a mut dyn Registrar);
+
+impl Recipes for Live<'_> {
+    fn register_recipe_type(&mut self, name: &str) {
+        self.0.register_recipe_type(name);
+    }
+
+    fn register_read_only_recipe_serializer<S: RecipeSerializer>(
+        &mut self,
+        name: &str,
+        recipe_type: &str,
+        serializer: S,
+    ) {
+        self.0
+            .register_read_only_recipe_serializer(name, recipe_type, serializer);
+    }
+
+    fn register_raw_recipe_serializer(&mut self, name: &str, recipe_type: &str) {
+        self.0.register_raw_recipe_serializer(name, recipe_type);
+    }
+}
+
 /// Déclare les deux types, une fois, depuis `Hooks::register`.
 ///
 /// Les deux sont enregistrés **lus seulement** : le moteur publie leur JSON par
@@ -153,25 +199,26 @@ pub fn registration(serializer: &str) -> Option<&'static Registration> {
 /// `minecraft:crafting` n'a pas à l'être (`horizon-mod-api/src/parts/crafting_recipes.rs:192-203`),
 /// d'où le test sur [`CRAFTING`].
 pub fn register(registrar: &mut dyn Registrar) {
+    declare(&mut Live(registrar));
+}
+
+/// Le corps de [`register`], au-dessus de la couture [`Recipes`] que les tests comptent.
+fn declare(recipes: &mut impl Recipes) {
     for entry in REGISTRATIONS.iter() {
         if entry.recipe_type != CRAFTING {
-            registrar.register_recipe_type(entry.recipe_type);
+            recipes.register_recipe_type(entry.recipe_type);
         }
         match entry.kind {
-            Kind::Composting => {
-                registrar.register_read_only_recipe_serializer(
-                    entry.serializer,
-                    entry.recipe_type,
-                    CompostingKind,
-                );
-            }
-            Kind::ZeroWaste => {
-                registrar.register_read_only_recipe_serializer(
-                    entry.serializer,
-                    entry.recipe_type,
-                    ZeroWasteKind,
-                );
-            }
+            Kind::Composting => recipes.register_read_only_recipe_serializer(
+                entry.serializer,
+                entry.recipe_type,
+                CompostingKind,
+            ),
+            Kind::ZeroWaste => recipes.register_read_only_recipe_serializer(
+                entry.serializer,
+                entry.recipe_type,
+                ZeroWasteKind,
+            ),
         }
     }
 }
@@ -345,5 +392,71 @@ mod tests {
             in_pack, 154,
             "avant : 154 fichiers dans `{PACK}/`, aucun des quatre types maison (mesuré)"
         );
+    }
+
+    /// Un `Registrar` qui ne déclare rien et se souvient de ce qu'on lui demande.
+    #[derive(Default)]
+    struct Recording {
+        recipe_types: Vec<String>,
+        read_only: Vec<(String, String)>,
+        raw: usize,
+    }
+
+    impl Recipes for Recording {
+        fn register_recipe_type(&mut self, name: &str) {
+            self.recipe_types.push(name.to_owned());
+        }
+
+        fn register_read_only_recipe_serializer<S: RecipeSerializer>(
+            &mut self,
+            name: &str,
+            recipe_type: &str,
+            _serializer: S,
+        ) {
+            self.read_only
+                .push((name.to_owned(), recipe_type.to_owned()));
+        }
+
+        fn register_raw_recipe_serializer(&mut self, _name: &str, _recipe_type: &str) {
+            self.raw += 1;
+        }
+    }
+
+    #[test]
+    fn composting_and_zero_waste_are_registered_read_only() {
+        let mut recording = Recording::default();
+        declare(&mut recording);
+        assert_eq!(
+            recording.recipe_types,
+            [COMPOSTING.to_owned()],
+            "seul `composting` a un type à lui ; `zero_waste` répond à `minecraft:crafting`"
+        );
+        assert_eq!(
+            recording.read_only,
+            [
+                (COMPOSTING.to_owned(), COMPOSTING.to_owned()),
+                (ZERO_WASTE.to_owned(), CRAFTING.to_owned()),
+            ],
+            "deux sérialiseurs lus seulement, chacun sur son type"
+        );
+        assert_eq!(
+            recording.raw, 0,
+            "aucun sérialiseur brut : un brut ne valide pas le fichier au chargement"
+        );
+    }
+
+    #[test]
+    fn the_registered_names_are_the_types_the_files_write() {
+        assert_eq!(COMPOSTING, crate::crafting::Kind::Composting.type_name());
+        assert_eq!(ZERO_WASTE, crate::crafting::Kind::ZeroWaste.type_name());
+    }
+
+    #[test]
+    fn the_two_names_belong_to_the_namespace_the_package_declares() {
+        // `horizon-mod.toml` declares `namespaces = ["minecolonies"]`, and a mod
+        // cannot register a name outside it.
+        assert_eq!(COMPOSTING.split_once(':').map(|(ns, _)| ns), Some("minecolonies"));
+        assert_eq!(ZERO_WASTE.split_once(':').map(|(ns, _)| ns), Some("minecolonies"));
+        assert_eq!(CRAFTING, "minecraft:crafting");
     }
 }

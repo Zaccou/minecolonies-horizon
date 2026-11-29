@@ -301,8 +301,8 @@ pub struct Mod;
 impl Hooks for Mod {
     /// Declarations, once: the raider damage attribute this mod owns and the 36
     /// entity types that carry it, the block entity type and the block that
-    /// carries it, its `BlockEntityPart`, and the block's container with the menu
-    /// it opens.
+    /// carries it, its `BlockEntityPart`, the block's container with the menu
+    /// it opens, and the two recipe types the mod reads.
     ///
     /// The block names are **full registry names**: a bare name would be
     /// qualified with the mod id (`ported_minecolonies`), not with the
@@ -398,6 +398,12 @@ impl Hooks for Mod {
         registrar.item_part(town_hall_item, wire_founding::Placed);
         let block = registrar.block_key(hut::BLOCK_ID);
         registrar.block_container(&block, hut::container());
+        // Les deux types de recette que MineColonies déclare lui-même, `composting` et
+        // `zero_waste`, lus et validés au chargement (`src/recipes_custom/mod.rs`). C'est le
+        // seul enregistrement de ces deux noms : `src/crafting/register.rs` ne les déclare
+        // plus, parce que deux déclarations du même nom font refuser le démarrage
+        // (`horizon-mod-api/src/parts/crafting_recipes.rs:12-17`, `:40-46`).
+        recipes_custom::register(registrar);
     }
 
     /// The click: a status line, the colony's summary when the hut knows one,
