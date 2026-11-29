@@ -29,7 +29,7 @@ use crate::manager::{LookupRefusal, Manager};
 use crate::persistence::format;
 use crate::research::{Progress, Tree};
 use crate::wire_commands::facts::Facts;
-use mod_api::{Compound, Host, LevelRef, Tag, Text};
+use mod_api::{Host, LevelRef, Tag, Text};
 
 /// Why a command read no colony, or read one it may not use.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -457,6 +457,7 @@ mod tests {
     use crate::commands::ColonyRef;
     use crate::harness::FakeHost;
     use crate::research::{State, Tree};
+    use mod_api::Compound;
 
     const OWNER: u128 = 7;
     const STRANGER: u128 = 9;
