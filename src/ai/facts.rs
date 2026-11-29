@@ -69,6 +69,13 @@ impl Pos {
     }
 }
 
+impl From<[i32; 3]> for Pos {
+    /// A position as the colony's order stores one (`ordre::WorkOrder::at`).
+    fn from(at: [i32; 3]) -> Pos {
+        Pos::new(at[0], at[1], at[2])
+    }
+}
+
 impl fmt::Display for Pos {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{},{},{}", self.x, self.y, self.z)
@@ -611,26 +618,38 @@ impl Stages {
     }
 }
 
-/// What kind of order a builder is working on.
+/// What kind of order a builder is working on, under the name Java gives it.
 ///
 /// Java reference: `api/colony/workorders/WorkOrderType.java` — the four the builder
 /// meets, and the one rule they change: a `REMOVE` order is requested as soon as its
 /// blueprint loads (`AbstractEntityAIStructureWithWorkOrder.java:117`, `:139-141`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the four order types a builder's structure AI distinguishes
-pub enum OrderKind {
-    /// `BUILD` — a new building.
-    Build,
-    /// `UPGRADE` — the same hut, one level up.
-    Upgrade,
-    /// `REPAIR`.
-    Repair,
-    /// `REMOVE` — a deconstruction.
-    Remove,
-}
+///
+/// **Not a copy.** The type is the port's own [`crate::colony::ordre::WorkType`] — the
+/// one `workorders_core::Order` saves as `workOrderType` — read here under Java's name,
+/// so the builder's decision and the saved order cannot disagree on what `REMOVE`
+/// means.
+pub use crate::colony::ordre::WorkType as OrderKind;
 
+/// A builder's work order, as the AI reads it — **the port's own order**, not a copy.
+///
+/// Java reference: `IBuilderWorkOrder` — `getLocation` (`EntityAIStructureBuilder.java:
+/// 169`) and `getWorkOrderType` (`:117`) are [`WorkOrder::at`] and [`WorkOrder::work`].
+///
+/// **The other two reads stay with the AI, because that is where the port keeps
+/// them.** `workorders_core::Order` holds one Java order in two halves, and its
+/// `base` is this record. It deliberately does not save `isRequested` (`:131`) nor the
+/// loaded blueprint (`:110`) — `workorders_core/order.rs` says why: they are the
+/// builder's working memory, and copying them there would give the port two writers
+/// of one fact. So `isRequested` is [`BuilderFacts::requested`] and the blueprint is
+/// [`BuilderFacts::has_blueprint`], both facts of the scene the caller fills.
+pub use crate::colony::ordre::WorkOrder;
+
+/// `AbstractEntityAIStructure.java:762-786`: which stage list an order type walks.
+///
+/// The table belongs to the AI, so it lives here even though the type is the
+/// colony's — `ai_build::order` reads the same method.
 impl OrderKind {
-    /// Which stage list this order walks (`AbstractEntityAIStructure.java:762-786`).
+    /// `workOrder.getWorkOrderType()` against the three stage arrays.
     pub fn stages(self) -> Stages {
         match self {
             OrderKind::Remove => Stages::REMOVAL,
@@ -645,33 +664,13 @@ impl OrderKind {
     }
 }
 
-/// A builder's work order, as the AI reads it.
-///
-/// Java reference: `IBuilderWorkOrder` — `getLocation` (`EntityAIStructureBuilder.java:
-/// 169`), `isRequested` (`AbstractEntityAIStructureWithWorkOrder.java:131`),
-/// `getBlueprint` (`:110`), `getIteratorType` (`EntityAIStructureBuilder.java:128`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WorkOrder {
-    /// `wo.getLocation()` — the hut being built, and where the builder walks.
-    pub at: Pos,
-    /// `wo.getWorkOrderType()`.
-    pub kind: OrderKind,
-    /// `wo.isRequested()`: the materials have been asked for once already
-    /// (`:131`, `:139`).
-    pub requested: bool,
-    /// `wo.getBlueprint() != null`.
-    pub has_blueprint: bool,
-}
-
+#[cfg(test)]
 impl WorkOrder {
-    /// A new building at `at`, blueprint loaded, materials not yet requested.
+    /// A fresh `BUILD` order at `at`, level 0 to 1 — the shortest order a builder test
+    /// can hold. Tests only: a real order comes from
+    /// [`crate::workorders_core::Order::hut`], which names its schematic.
     pub fn new_build(at: Pos) -> WorkOrder {
-        WorkOrder {
-            at,
-            kind: OrderKind::Build,
-            requested: false,
-            has_blueprint: true,
-        }
+        WorkOrder::new(0, "", [at.x, at.y, at.z], OrderKind::Build, 1)
     }
 }
 
@@ -709,7 +708,18 @@ pub enum Placement {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuilderFacts {
     /// `building.getWorkOrder()`, `None` when the hut has none (`:98`).
+    ///
+    /// The port's own order ([`crate::colony::ordre::WorkOrder`]), which
+    /// `workorders_core::Order` carries in its `base` — see [`WorkOrder`].
     pub work_order: Option<WorkOrder>,
+    /// `wo.isRequested()` (`AbstractEntityAIStructureWithWorkOrder.java:131`): the
+    /// materials have been asked for once already (`:139`). The builder's working
+    /// memory, kept here for the reason [`WorkOrder`] gives.
+    pub requested: bool,
+    /// `wo.getBlueprint() == null` (`:110`, `:482`): the order names no schematic the
+    /// placer could load, so the structure is unbuildable until it is asked again.
+    /// [`BuilderFacts::has_blueprint`] is the Java predicate.
+    pub blueprint_lost: bool,
     /// The stage the placer is on: `building.getProgress()`'s second half
     /// (`:360-363`), `None` before the first step.
     pub stage: Option<Stage>,
@@ -765,6 +775,8 @@ impl Default for BuilderFacts {
     fn default() -> BuilderFacts {
         BuilderFacts {
             work_order: None,
+            requested: false,
+            blueprint_lost: false,
             stage: None,
             progress: None,
             limit_reached: false,
@@ -782,6 +794,36 @@ impl Default for BuilderFacts {
             at_construction_site: false,
             mining_done: false,
         }
+    }
+}
+
+impl BuilderFacts {
+    /// A builder's facts as the port's order hands them over: the order's `base` half
+    /// is what the AI reads, and the order's own schematic decides whether there is a
+    /// blueprint to load.
+    ///
+    /// This is the one projection from [`crate::workorders_core::Order`]; nothing is
+    /// copied out of it beyond `base`, so the builder and the saved order cannot
+    /// disagree on what is asked (`:98`, `:110`, `:117`).
+    pub fn for_order(order: &crate::workorders_core::Order) -> BuilderFacts {
+        BuilderFacts {
+            // `IBuilderWorkOrder.getLocation`/`getWorkOrderType` (`:169`, `:117`) read
+            // the colony's half of the order.
+            work_order: Some(order.base.clone()),
+            // `wo.getBlueprint() != null` (`:110`): an order names its schematic
+            // unless the request came back without one.
+            blueprint_lost: order.path.is_empty(),
+            // A fresh order has asked for nothing yet (`:139-141` requests a removal
+            // here).
+            requested: false,
+            ..BuilderFacts::default()
+        }
+    }
+
+    /// `wo.getBlueprint() != null` (`AbstractEntityAIStructureWithWorkOrder.java:110`,
+    /// `:482`): the order has a structure the placer can load.
+    pub fn has_blueprint(&self) -> bool {
+        self.work_order.is_some() && !self.blueprint_lost
     }
 }
 
@@ -923,6 +965,8 @@ mod tests {
         assert_eq!(OrderKind::Upgrade.stages(), Stages::UPGRADE);
         assert_eq!(OrderKind::Repair.stages(), Stages::UPGRADE);
         assert_eq!(OrderKind::Remove.stages(), Stages::REMOVAL);
+        assert!(OrderKind::Remove.is_removal());
+        assert!(!OrderKind::Build.is_removal());
     }
 
     #[test]

@@ -178,28 +178,25 @@ impl MiningOutcome {
 pub fn is_there_a_structure(scene: &Scene) -> bool {
     match scene.facts.builder() {
         None => false,
-        Some(builder) => {
-            builder.placer
-                && builder
-                    .work_order
-                    .map(|order| order.has_blueprint)
-                    .unwrap_or(false)
-        }
+        // `:1057-1062`: an order behind the hut, a placer, and a blueprint in it.
+        Some(builder) => builder.work_order.is_some() && builder.placer && builder.has_blueprint(),
     }
 }
 
 /// `checkForWorkOrder` (`EntityAIStructureBuilder.java:96-123`).
 ///
 /// The order's own building is a fact (`order_building_exists`), because Java reaches
-/// it through the colony's building manager (`:115`).
+/// it through the colony's building manager (`:115`). The order type — the one thing
+/// this rule branches on besides that fact — is read from the port's order
+/// ([`WorkOrder::work`]), never from a copy of it.
 pub fn check_for_work_order(scene: &Scene) -> WorkOrderCheck {
     let Some(builder) = scene.facts.builder() else {
         return WorkOrderCheck::NoOrder;
     };
-    let Some(order) = builder.work_order else {
+    let Some(order) = builder.work_order.as_ref() else {
         return WorkOrderCheck::NoOrder; // :98-113
     };
-    if !order.kind.is_removal() && !builder.order_building_exists {
+    if !order.work.is_removal() && !builder.order_building_exists {
         return WorkOrderCheck::BuildingMissing; // :115-120
     }
     WorkOrderCheck::Ready // :122
@@ -210,15 +207,15 @@ pub fn check_if_canceled(scene: &Scene) -> Option<CancelReason> {
     let Some(builder) = scene.facts.builder() else {
         return None;
     };
-    let order = builder.work_order;
+    let order = builder.work_order.as_ref();
     if order.is_none() && builder.placer {
         return Some(CancelReason::OrderLost); // :482
     }
-    if builder.placer && !order.map(|order| order.has_blueprint).unwrap_or(false) {
+    if builder.placer && !builder.has_blueprint() {
         return Some(CancelReason::BlueprintLost); // :482
     }
     match order {
-        Some(order) if !scene.facts.blocks.is_loaded(order.at) => {
+        Some(order) if !scene.facts.blocks.is_loaded(Pos::from(order.at)) => {
             Some(CancelReason::ChunkUnloaded) // :496
         }
         _ => None,
@@ -249,7 +246,8 @@ pub fn step_outcome(scene: &Scene) -> BuilderStep {
         Some(Placement::Finished) => {
             let stages = builder
                 .work_order
-                .map(|order| order.kind.stages())
+                .as_ref()
+                .map(|order| order.work.stages())
                 .unwrap_or(Stages::NEW_BUILD);
             match stages.next(stage) {
                 // :471-476 — `goToNextStage` said no: the build is over.
@@ -297,9 +295,9 @@ pub fn mining_decision(scene: &Scene) -> MiningOutcome {
 }
 
 /// The stage list a work order type walks (`AbstractEntityAIStructure.java:762-786`).
-pub fn stages_for(order: Option<WorkOrder>) -> Stages {
+pub fn stages_for(order: Option<&WorkOrder>) -> Stages {
     match order {
-        Some(order) => order.kind.stages(),
+        Some(order) => order.work.stages(),
         None => Stages::NEW_BUILD,
     }
 }
@@ -323,15 +321,11 @@ pub fn structure_check_if_needs_item(scene: &Scene, state: WorkerState) -> bool 
     let Some(builder) = scene.facts.builder() else {
         return false;
     };
-    let quiet = match builder.work_order {
-        None => false,
-        Some(order) => {
-            builder.needed_resources_empty
-                && scene.facts.building.completed_requests == 0 // :225
-                && !builder.recalculate
-                && (!builder.placer || !order.has_blueprint || !order.requested)
-        }
-    };
+    let quiet = builder.work_order.is_some()
+        && builder.needed_resources_empty
+        && scene.facts.building.completed_requests == 0 // :225
+        && !builder.recalculate
+        && (!builder.placer || !builder.has_blueprint() || !builder.requested);
     if quiet {
         return false; // :227
     }
@@ -452,7 +446,7 @@ fn load_requirements(scene: &mut Scene, state: WorkerState) -> Option<WorkerStat
             scene.refuse(Refusal::NoWorkOrder);
             Some(WorkerState::Idle)
         }
-        Some(order) if !order.has_blueprint => {
+        Some(_) if !builder.has_blueprint() => {
             scene.refuse(Refusal::NoBlueprint);
             Some(WorkerState::Idle)
         }
@@ -460,7 +454,7 @@ fn load_requirements(scene: &mut Scene, state: WorkerState) -> Option<WorkerStat
             // A load is starting (`:118-122`): hold the state until it finishes.
             Some(state)
         }
-        Some(order) if order.requested => Some(WorkerState::StartBuilding), // :129-134
+        Some(_) if builder.requested => Some(WorkerState::StartBuilding), // :129-134
         Some(_) => Some(state), // `requestMaterialsState()` (`:136-138`)
     }
 }
@@ -591,12 +585,7 @@ fn pick_up_material(scene: &mut Scene, _: WorkerState) -> Option<WorkerState> {
     let Some(builder) = scene.facts.builder().cloned() else {
         return Some(WorkerState::Idle);
     };
-    if !builder.placer
-        || !builder
-            .work_order
-            .map(|order| order.has_blueprint)
-            .unwrap_or(false)
-    {
+    if !builder.placer || !builder.has_blueprint() {
         return Some(WorkerState::Idle); // :223-226
     }
     match builder.stage {
@@ -604,7 +593,7 @@ fn pick_up_material(scene: &mut Scene, _: WorkerState) -> Option<WorkerState> {
             scene.memory.picked = 0;
             Some(WorkerState::StartWorking) // :228-232
         }
-        Some(stage) if !stages_for(builder.work_order).is_work(stage) => {
+        Some(stage) if !stages_for(builder.work_order.as_ref()).is_work(stage) => {
             scene.memory.picked = 0;
             Some(WorkerState::StartWorking) // :228-232
         }
@@ -655,8 +644,11 @@ fn builder_mut(facts: &mut super::facts::WorldFacts) -> Option<&mut super::facts
 mod tests {
     use super::*;
     use crate::ai::facts::{
-        Block, BuilderFacts, InventoryFacts, JobFacts, Stage, WorkerFacts, WorldFacts,
+        Block, BuilderFacts, InventoryFacts, JobFacts, OrderKind, Stage, WorkerFacts, WorldFacts,
     };
+    use crate::building::Kind;
+    use crate::colony::ordre::WorkType;
+    use crate::workorders_core::{Draft, HutRequest, Order};
 
     /// A builder standing at its hut, with `builder` facts and the builder profile.
     fn builder_scene(builder: BuilderFacts) -> Scene {
@@ -667,6 +659,11 @@ mod tests {
             },
             PROFILE,
         )
+    }
+
+    /// An order of `work` at `at` — the colony's half only, no schematic.
+    fn order(work: OrderKind, at: Pos) -> WorkOrder {
+        WorkOrder::new(0, "", [at.x, at.y, at.z], work, 1)
     }
 
     fn ready(work_order: WorkOrder) -> BuilderFacts {
@@ -706,14 +703,75 @@ mod tests {
         assert_eq!(check_for_work_order(&scene), WorkOrderCheck::BuildingMissing);
         // …unless the order is a removal, which has no building to point at.
         if let JobFacts::Builder(builder) = &mut scene.facts.job {
-            builder.work_order = Some(WorkOrder {
-                at: Pos::new(1, 64, 1),
-                kind: crate::ai::facts::OrderKind::Remove,
-                requested: false,
-                has_blueprint: true,
-            });
+            builder.work_order = Some(order(OrderKind::Remove, Pos::new(1, 64, 1)));
         }
         assert_eq!(check_for_work_order(&scene), WorkOrderCheck::Ready);
+    }
+
+    #[test]
+    fn work_order_drives_the_builder_decision() {
+        // The builder reads the port's own order — `workorders_core::Order`, projected
+        // by `BuilderFacts::for_order` — so the operation type `checkForWorkOrder`
+        // and the stage table branch on is the order's, not a copy of it: a REMOVE
+        // order on a hut that is gone is still ready
+        // (`EntityAIStructureBuilder.java:115-120`) and walks the two-stage removal
+        // list (`AbstractEntityAIStructure.java:762-786`).
+        let at = Pos::new(1, 64, 1);
+        let draft = Draft {
+            pack: "minecolonies",
+            path: "minecolonies:builder1.blueprint",
+            at: [at.x, at.y, at.z],
+            rotation: 0,
+            mirrored: false,
+            current_level: 2,
+        };
+        let request = HutRequest {
+            kind: Kind::Builder,
+            draft,
+            custom_name: "",
+            parent: None,
+        };
+        let removal =
+            Order::hut(WorkType::Remove, request).expect("a level-2 hut names its schematic");
+        assert_eq!(removal.base.at, [1, 64, 1], "the place is the order's");
+        assert_eq!(
+            removal.path, "minecolonies:builder2.blueprint",
+            "a removal tears down the level that stands (`WorkOrderBuilding.java:63`)"
+        );
+
+        let mut builder = BuilderFacts::for_order(&removal);
+        assert_eq!(
+            builder.work_order.as_ref().map(|order| order.work),
+            Some(OrderKind::Remove),
+            "the decision input is the port's order, not a copy"
+        );
+        assert!(builder.has_blueprint(), "the order names its schematic");
+        builder.stage = Some(Stage::RemoveWater);
+        builder.placer = true;
+        builder.at_construction_site = true;
+        builder.placement = Some(Placement::Finished);
+        builder.order_building_exists = false; // the hut this removal tears down is gone
+        let scene = builder_scene(builder);
+        assert_eq!(check_for_work_order(&scene), WorkOrderCheck::Ready);
+        assert_eq!(
+            stages_for(scene.facts.builder().and_then(|facts| facts.work_order.as_ref())),
+            Stages::REMOVAL
+        );
+        assert_eq!(step_outcome(&scene), BuilderStep::StageAdvanced);
+
+        // The same missing hut stops a BUILD order: one field, read the other way.
+        let build = Order::hut(WorkType::Build, request).expect("the same schematic, one level up");
+        let mut builder = BuilderFacts::for_order(&build);
+        builder.placer = true;
+        builder.stage = Some(Stage::BuildSolid);
+        builder.at_construction_site = true;
+        builder.order_building_exists = false;
+        let scene = builder_scene(builder);
+        assert_eq!(check_for_work_order(&scene), WorkOrderCheck::BuildingMissing);
+        assert_eq!(
+            stages_for(scene.facts.builder().and_then(|facts| facts.work_order.as_ref())),
+            Stages::NEW_BUILD
+        );
     }
 
     #[test]
@@ -728,12 +786,8 @@ mod tests {
 
         let mut scene = builder_scene(ready(WorkOrder::new_build(Pos::new(1, 64, 1))));
         if let JobFacts::Builder(builder) = &mut scene.facts.job {
-            builder.work_order = Some(WorkOrder {
-                at: Pos::new(1, 64, 1),
-                kind: crate::ai::facts::OrderKind::Build,
-                requested: false,
-                has_blueprint: false,
-            });
+            builder.work_order = Some(order(OrderKind::Build, Pos::new(1, 64, 1)));
+            builder.blueprint_lost = true;
         }
         assert_eq!(check_if_canceled(&scene), Some(CancelReason::BlueprintLost));
 
@@ -789,12 +843,8 @@ mod tests {
         builder.stage = Some(Stage::Spawn); // the last of the eight
         assert_eq!(step_outcome(&builder_scene(builder.clone())), BuilderStep::Complete);
         // A removal has two stages, so REMOVE_WATER finishes into REMOVE.
-        let mut removal = ready(WorkOrder {
-            at: Pos::new(1, 64, 1),
-            kind: crate::ai::facts::OrderKind::Remove,
-            requested: true,
-            has_blueprint: true,
-        });
+        let mut removal = ready(order(OrderKind::Remove, Pos::new(1, 64, 1)));
+        removal.requested = true;
         removal.stage = Some(Stage::RemoveWater);
         removal.placement = Some(Placement::Finished);
         assert_eq!(step_outcome(&builder_scene(removal.clone())), BuilderStep::StageAdvanced);
@@ -868,12 +918,8 @@ mod tests {
         assert_eq!(scene.memory.refusal, Some(Refusal::NoWorkOrder));
 
         let mut builder = ready(WorkOrder::new_build(Pos::new(1, 64, 1)));
-        builder.work_order = Some(WorkOrder {
-            at: Pos::new(1, 64, 1),
-            kind: crate::ai::facts::OrderKind::Build,
-            requested: false,
-            has_blueprint: false,
-        });
+        builder.work_order = Some(order(OrderKind::Build, Pos::new(1, 64, 1)));
+        builder.blueprint_lost = true;
         let mut scene = builder_scene(builder.clone());
         assert_eq!(
             load_requirements(&mut scene, WorkerState::LoadStructure),
@@ -889,12 +935,8 @@ mod tests {
         );
 
         // Requested: afterStructureLoading answers START_BUILDING.
-        let mut builder = ready(WorkOrder {
-            at: Pos::new(1, 64, 1),
-            kind: crate::ai::facts::OrderKind::Build,
-            requested: true,
-            has_blueprint: true,
-        });
+        let mut builder = ready(order(OrderKind::Build, Pos::new(1, 64, 1)));
+        builder.requested = true;
         builder.stage = None;
         let mut scene = builder_scene(builder.clone());
         assert_eq!(
