@@ -327,22 +327,22 @@ impl Subcommand {
             // `CommandChangeOwner.build()` (`:66-72`).
             Self::SetOwner => "<colonyID:word> <playername:player>",
             // `CommandClaimChunks.java:88-90`: `integer(0, 10)` then `bool()`.
-            Self::Claim => "<colonyID:word> <range:integer> <add:bool>",
+            Self::Claim => "<colonyID:word> <range:integer> <add:boolean>",
             // `CommandShowClaim.build()` (`:128-132`): the position is optional, and
             // the bare literal runs too.
             Self::ClaimInfo => "[location:block_pos]",
             // `CommandCanRaiderSpawn.java:54-58`.
-            Self::CanSpawnRaiders => "<colonyID:word> <canSpawn:bool>",
+            Self::CanSpawnRaiders => "<colonyID:word> <canSpawn:boolean>",
             // `CommandRaid.build()` (`:135-166`), the longest chain of this subtree:
             // a time, then optional type, ships, amount and location.
             Self::Raid => {
-                "<colonyID:word> <raidtime:word> [raidtype:word] [allowships:bool] \
+                "<colonyID:word> <raidtime:word> [raidtype:word] [allowships:boolean] \
                  [raidamount:integer] [raidlocation:block_pos]"
             }
             // `CommandHomeTeleport` overrides no `build()`: one literal, no argument.
             Self::Home | Self::LoadAllBackups => "",
             // `CommandSetDeletable.build()` (`:51-58`).
-            Self::SetDeletable => "<colonyID:word> <deletable:bool>",
+            Self::SetDeletable => "<colonyID:word> <deletable:boolean>",
             Self::ReclaimChunks
             | Self::LoadBackup
             | Self::PrintStats
@@ -375,10 +375,10 @@ impl Subcommand {
         vec![
             head.to_owned(),
             format!("{head} <raidtype:word>"),
-            format!("{head} <raidtype:word> <allowships:bool>"),
-            format!("{head} <raidtype:word> <allowships:bool> <raidamount:integer>"),
+            format!("{head} <raidtype:word> <allowships:boolean>"),
+            format!("{head} <raidtype:word> <allowships:boolean> <raidamount:integer>"),
             format!(
-                "{head} <raidtype:word> <allowships:bool> <raidamount:integer> \
+                "{head} <raidtype:word> <allowships:boolean> <raidamount:integer> \
                  <raidlocation:block_pos>"
             ),
         ]
