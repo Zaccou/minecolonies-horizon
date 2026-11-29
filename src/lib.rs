@@ -204,11 +204,11 @@ mod tests;
 use std::sync::Mutex;
 
 use mod_api::{
-    AddServerReloadListenersEvent, AttributeTooltip, ContainerLootFilledEvent,
-    EntityJoinLevelEvent, EntityTickListenedEvent, EntityTickPreEvent, ExplosionDetonateEvent,
-    FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, LevelHost, LootConditionEvent,
-    RegisterCommandsEvent, RegistrationContext, Registrar, RightClickBlockEvent,
-    RunModCommandEvent, Sentiment, ServerHost,
+    AddServerReloadListenersEvent, AttributeTooltip, BreakBlockEvent, ContainerLootFilledEvent,
+    EntityJoinLevelEvent, EntityPlaceEvent, EntityTickListenedEvent, EntityTickPreEvent,
+    ExplosionDetonateEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, LevelHost,
+    LootConditionEvent, RegisterCommandsEvent, RegistrationContext, Registrar,
+    RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost,
 };
 
 use crate::compat_mods::{Installation, ThirdParty};
@@ -416,6 +416,24 @@ impl Hooks for Mod {
     /// and `Continue` so the engine's own menu opens.
     fn right_click_block(&self, host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
         menu::right_click_block(host, event)
+    }
+
+    /// A block about to be broken: a player the colony does not allow to break
+    /// blocks there keeps it
+    /// (`ColonyPermissionEventHandler.java:222-268`). The rule is
+    /// [`permissions_api::policy::Rules::break_block`]; this method is the
+    /// subscription and nothing else.
+    fn break_block(&self, host: &mut dyn ServerHost, event: &mut BreakBlockEvent<'_>) -> Flow {
+        permissions_api::gestures::break_block(host, event)
+    }
+
+    /// A block about to be placed (`BlockEvent.EntityPlaceEvent`): a player the
+    /// colony does not allow to place blocks — or huts, when the block is one —
+    /// keeps it (`ColonyPermissionEventHandler.java:95-149`). A mob's placement
+    /// is never refused (`:143-148`); the rule is
+    /// [`permissions_api::policy::Rules::place`].
+    fn entity_place(&self, host: &mut dyn ServerHost, event: &mut EntityPlaceEvent) -> Flow {
+        permissions_api::gestures::place(host, event)
     }
 
     /// `/mcproto hire <pos>` and `/colony …`: the two roots this slice answers
