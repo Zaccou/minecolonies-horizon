@@ -560,6 +560,18 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         }
     }
 
+    /// A machine that starts in `current` while remembering `init` as the state a
+    /// [`Machine::reset`] goes back to — the two states [`Machine::new`] keeps equal.
+    ///
+    /// The transitions are registered afterwards, as for [`Machine::new`]; only the
+    /// starting state differs. This is what lets a saved worker resume where its
+    /// previous tick left the table instead of replaying the entry state.
+    pub fn resume(init: S, current: S, tick_rate: u32) -> Machine<S, F> {
+        let mut machine = Machine::new(init, tick_rate);
+        machine.set_state(current);
+        machine
+    }
+
     /// `BasicStateMachine.addTransition` (`:99-110`): a state transition joins its
     /// state's list, a global one joins its pass's list.
     pub fn add(&mut self, transition: Transition<S, F>) {
@@ -626,6 +638,15 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
     /// The state the machine is in (`AbstractAISkeleton.getState`, `:106-109`).
     pub fn state(&self) -> S {
         self.state
+    }
+
+    /// Move the machine to `state`, leaving `init` — and therefore [`Machine::reset`]
+    /// — untouched.
+    ///
+    /// The registered transitions and their countdowns survive: this is the reprise
+    /// a [`Machine::resume`] starts from, on a machine that already has its table.
+    pub fn set_state(&mut self, state: S) {
+        self.state = state;
     }
 
     /// How many ticks one machine tick covers (`getTickRate`, `:129-133`).
@@ -1123,6 +1144,22 @@ mod tests {
         let mut facts = Facts::default();
         machine.tick(&mut facts);
         assert_eq!(machine.state(), WorkerState::Idle);
+        machine.reset();
+        assert_eq!(machine.state(), WorkerState::Init);
+        assert_eq!(machine.init_state(), WorkerState::Init);
+    }
+
+    #[test]
+    fn resume_starts_at_the_current_state_and_reset_still_goes_to_init() {
+        // The two states `Machine::new` keeps equal come apart: the machine starts
+        // where the saved worker left it, but its entry state stays `INIT`.
+        let mut machine: Machine<WorkerState, Facts> = Machine::resume(
+            WorkerState::Init,
+            WorkerState::StartWorking,
+            ENTITY_AI_TICKRATE,
+        );
+        assert_eq!(machine.state(), WorkerState::StartWorking);
+        assert_eq!(machine.init_state(), WorkerState::Init);
         machine.reset();
         assert_eq!(machine.state(), WorkerState::Init);
         assert_eq!(machine.init_state(), WorkerState::Init);

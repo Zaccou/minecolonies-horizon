@@ -650,6 +650,26 @@ impl JobAi {
         Ok(ai)
     }
 
+    /// The full AI for `job`, with its machine resumed at `state` instead of at
+    /// `INIT` — the state a caller saved at the previous passage, so that the table
+    /// continues where it stopped rather than replaying its entry rules.
+    ///
+    /// `Err(Unported)` means the same as for [`JobAi::for_job`]. `reset()` still
+    /// goes back to `INIT`: only the current state is resumed, not the entry one.
+    ///
+    /// **Nine trades ignore `state`.** The farmer, fisherman, florist, swineherder,
+    /// cook and deliveryman keep their state in `crate::ai_work_08` /
+    /// `crate::ai_work_11`'s own machine, and the alchemist, baker and blacksmith in
+    /// `crate::ai_work_01`'s; the saved citizen state does not carry those machines'
+    /// states. They are built exactly as [`JobAi::for_job`] builds them and start
+    /// again at their module's entry state (`IDLE`). Resuming them is a later
+    /// ticket's job, not a silently different behaviour here.
+    pub fn at(job: Job, state: WorkerState) -> Result<JobAi, Unported> {
+        let mut ai = JobAi::for_job(job)?;
+        ai.machine.set_state(state);
+        Ok(ai)
+    }
+
     /// The trade this AI belongs to.
     pub fn job(&self) -> Job {
         self.job
