@@ -15,9 +15,10 @@
 //! so is cheaper than writing a fourth copy that would drift:
 //!
 //! * `ILocation` — the position, the dimension and `isReachableFromLocation` — is
-//!   `rs_management::requester::Location` (`requester.rs:78-140`), with
-//!   `StaticLocation`'s "the dimension and nothing else" rule at `:102-109`
-//!   (`StaticLocation.java:67-70`) pinned by `reachable_from` (`:385-395`).
+//!   the request system's own address, `requestsystem_location::Location`
+//!   (`address.rs:136`), re-exported by `rs_management::requester`, with
+//!   `StaticLocation`'s "the dimension and nothing else" rule
+//!   (`StaticLocation.java:67-70`) pinned by `is_reachable_from` (`address.rs:191-215`).
 //! * `InteractionResponseHandlerManager` — the seven kinds, the bare-path
 //!   `handlertype`, the missing-key fallback to `standard` and the unknown kind — is
 //!   `manager_03::interaction` (`interaction.rs:1-519`, 7 tests) **and**
