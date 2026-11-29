@@ -10,7 +10,7 @@
 //! `crates/`, and `cargo horizon-mod sdk diff` must stay empty.
 //!
 //! **The two tick hooks are the citizen's.** `entity_tick_pre` is global — every
-//! ticking entity, every tick (`hooks/entity_tick_pre.rs:19-23`) — and is only
+//! ticking entity, every tick (`hooks/entity_tick_pre.rs:13-14`) — and is only
 //! called once `entity_tick_listened` says this mod wants it
 //! (`hooks/entity_tick_listened.rs:5-16`). The pair exists here for one entity
 //! type: `wire_tick::citizen::entity_tick` compares the kind first and leaves
