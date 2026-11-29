@@ -42,8 +42,10 @@
 //! **`getMostSignificantFall()` n'est pas dans cet arbre.** C'est une méthode privée
 //! de `CombatTracker` vanilla que la classe du mod appelle sans la redéfinir ; la
 //! règle retenue ([`most_significant_fall`] : plus gros dégât parmi les entrées
-//! `IS_FALL`, la première l'emporte à égalité) vient de la lecture de vanilla 1.20.1,
-//! pas d'un fichier de cette machine — voir `RAPPORT.md`.
+//! `IS_FALL` ou `ALWAYS_MOST_SIGNIFICANT_FALL`, la première l'emporte à égalité, puis
+//! [`fall_message_entry`] : l'entrée qui **précède** cette chute, ou elle-même quand
+//! elle ouvre le journal) vient de la lecture de vanilla 1.20.1, pas d'un fichier de
+//! cette machine — voir `RAPPORT.md`.
 
 use crate::jobs::Job;
 // Les quatre types viennent du module `text` du SDK, déclaré `pub mod text`
@@ -287,15 +289,20 @@ pub fn name_component(citizen: &str, job: Option<Job>) -> Line {
     }
 }
 
-/// `CombatTracker.getMostSignificantFall()` : l'entrée de chute la plus lourde, la
-/// première l'emporte à égalité (la comparaison de vanilla est `damage() >`).
+/// `CombatTracker.getMostSignificantFall()`, première moitié : la chute la plus
+/// lourde, la première l'emporte à égalité (la comparaison de vanilla est `damage() >`).
+/// Une entrée est candidate par `IS_FALL` **ou** par `ALWAYS_MOST_SIGNIFICANT_FALL`.
+/// Ce que la fonction vanilla rend n'est pas cette entrée mais celle d'avant, voir
+/// [`fall_message_entry`].
 ///
 /// **Voir la note du module** : la méthode est privée dans `CombatTracker` et
 /// absente de cet arbre ; la règle ci-dessus est celle de vanilla 1.20.1.
 pub fn most_significant_fall<'e, 'a>(entries: &'e [Entry<'a>]) -> Option<&'e Entry<'a>> {
     let mut best: Option<&Entry<'a>> = None;
     for entry in entries {
-        if !entry.blow.is_fall {
+        // `IS_FALL` ou `ALWAYS_MOST_SIGNIFICANT_FALL` : le second tag rend une entrée
+        // candidate sans le premier (`CitizenCombatTracker.java:65`).
+        if !entry.blow.is_fall && !entry.blow.always_most_significant_fall {
             continue;
         }
         match best {
@@ -304,6 +311,28 @@ pub fn most_significant_fall<'e, 'a>(entries: &'e [Entry<'a>]) -> Option<&'e Ent
         }
     }
     best
+}
+
+/// L'entrée que `CombatTracker#getFallMessage` décrit vraiment (`:70-90`) : celle
+/// qui **précède** la chute la plus lourde, puisqu'elle nomme le pousseur et porte
+/// son arme ; quand la chute est la première entrée, rien ne la précède et elle se
+/// décrit elle-même, ce qui sort par la phrase du lieu (`:65`).
+///
+/// C'est la forme de `getMostSignificantFall()` en 1.20.1 : elle retient la chute
+/// et rend celle d'avant. La source du mod le prouve : le
+/// `!is(IS_FALL) && !is(ALWAYS_MOST_SIGNIFICANT_FALL)` de `:65` serait toujours faux
+/// si la fonction rendait l'entrée taguée elle-même, et les branches `assist`/
+/// `finish` de `:70-90` ne seraient jamais atteintes.
+fn fall_message_entry<'e, 'a>(entries: &'e [Entry<'a>], fall: &'e Entry<'a>) -> &'e Entry<'a> {
+    let index = entries
+        .iter()
+        .position(|entry| std::ptr::eq(entry as *const Entry<'a>, fall as *const Entry<'a>))
+        .unwrap_or(0);
+    if index == 0 {
+        fall
+    } else {
+        &entries[index - 1]
+    }
 }
 
 /// `CitizenCombatTracker.getDeathMessage()` (`:33-123`), du point de vue de ses
@@ -328,7 +357,7 @@ pub fn death_message(
         // `:60-96` : `FALL_VARIANTS` **et** une entrée de chute, sinon on tombe dans
         // la branche par défaut du bas — pas dans `death.fell.killer`.
         Kind::FallVariants => match most_significant_fall(entries) {
-            Some(fall) => fell_message(name, fall, last),
+            Some(fall) => fell_message(name, fall_message_entry(entries, fall), last),
             None => attack_message(name, last.blow, kill_credit),
         },
         // `:97-101`.
@@ -650,6 +679,9 @@ mod tests {
 
     #[test]
     fn a_named_fall_and_the_same_last_name_end_the_message_with_finish() {
+        // La chute mortelle est la **dernière** entrée : c'est elle que `IS_FALL`
+        // marque (`:65`), et c'est l'entrée qui la précède que `getFallMessage`
+        // décrit. Sans le fait, aucune chute n'est retenue et la branche se tait.
         let fall = Blow {
             kind: Kind::FallVariants,
             attacker: Some("Zombie"),
@@ -657,6 +689,7 @@ mod tests {
         };
         let last = Blow {
             kind: Kind::FallVariants,
+            is_fall: true,
             attacker: Some("Zombie"),
             ..anonymous("fall")
         };
@@ -679,6 +712,7 @@ mod tests {
         };
         let last = Blow {
             kind: Kind::FallVariants,
+            is_fall: true,
             ..anonymous("fall")
         };
         let entries = [Entry::new(5.0, fall), Entry::new(3.0, last)];
@@ -697,6 +731,7 @@ mod tests {
         };
         let last = Blow {
             kind: Kind::FallVariants,
+            is_fall: true,
             ..anonymous("fall")
         };
         let entries = [Entry::new(5.0, fall), Entry::new(3.0, last)];
@@ -717,6 +752,7 @@ mod tests {
         };
         let last = Blow {
             kind: Kind::FallVariants,
+            is_fall: true,
             attacker: Some("Skeleton"),
             weapon: Some("Bow"),
             ..anonymous("fall")
@@ -731,7 +767,12 @@ mod tests {
             "`:73` : l'objet lu est celui de l'entité de la **chute**"
         );
 
-        let entries = [Entry::new(5.0, fall), Entry::new(3.0, fall)];
+        // La même chute deux fois : seule la seconde, mortelle, porte `IS_FALL`.
+        let fatal = Blow {
+            is_fall: true,
+            ..fall
+        };
+        let entries = [Entry::new(5.0, fall), Entry::new(3.0, fatal)];
         assert_eq!(
             death_message("Simon", None, None, &entries),
             Line::with(
@@ -804,6 +845,7 @@ mod tests {
         };
         let last = Blow {
             kind: Kind::FallVariants,
+            is_fall: true,
             ..anonymous("fall")
         };
         let entries = [Entry::new(5.0, fall), Entry::new(3.0, last)];
