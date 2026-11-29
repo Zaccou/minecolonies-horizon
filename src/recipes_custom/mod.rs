@@ -157,6 +157,9 @@ trait Recipes {
         recipe_type: &str,
         serializer: S,
     );
+    /// Jamais demandé par [`register`] : c'est précisément ce que le test vérifie (« aucun
+    /// brut »). La méthode existe pour que cette absence soit observable, d'où l'`allow`.
+    #[allow(dead_code)]
     fn register_raw_recipe_serializer(&mut self, name: &str, recipe_type: &str);
 }
 
