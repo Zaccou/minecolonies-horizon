@@ -21,16 +21,20 @@
 >   `read_zip` (`:1288`) ;
 > - comptes actuels du port : `find src -name '*.rs' | wc -l` = **1 003** ; **1 008** fichiers
 >   `source_file()` (1 003 + `Cargo.toml` + `Cargo.lock` + `README.md` + `LICENSE` + `NOTICE`,
->   règle `manifest.rs:704-716`) ; **20,5 Mio**. Les 684 du 18/11 (681 `.rs`) sont périmés.
+>   règle `source_file()` à `manifest.rs:710-722` au commit `10e755a8e3`) ; **20,5 Mio**. Les 684
+>   du 18/11 (681 `.rs`) sont périmés.
 >
 > **Conséquence** : le plafond mord sur l'épinglage à l'empaquetage **et** à la lecture — réponse 2
-> du ticket T-0022. Côté client, `not_built`
-> (`crates/horizon-client/src/game/modding/mods/mod.rs:1434` → `Bundle::read` → `read_zip`) ignore
-> ce `.hmod`, et `selection::content_packages_read`
-> (`crates/horizon-mod-package/src/selection.rs:40-44` → `Package::read`) l'écarte. Le code natif
-> lui-même est compilé dans le binaire par le launcher
-> (`docs/modding/src/how-to/native-mods.md:3-6`), dont le lecteur de paquets n'est pas dans cet
-> arbre : la lecture du paquet est mesurée, le binaire ne l'est pas.
+> du ticket T-0022. Côté client, seul le chemin natif lit ce `.hmod` : `not_built`
+> (`crates/horizon-client/src/game/modding/mods/mod.rs:1434` → `Bundle::read` → `read_zip:1068`)
+> l'écarte ; `selection::content_packages_read` lit les candidats mais exclut les natifs
+> (`selection.rs:21-22,45-46`), ce n'est pas un chemin de chargement. Le code natif lui-même est
+> compilé dans le binaire par le launcher (`docs/modding/src/how-to/native-mods.md:3-6`). Le lecteur
+> de paquets du launcher est bien dans l'arbre épinglé : `stage_installed` appelle `Bundle::read`
+> (`launcher/src/native_mods.rs:558`, via `horizon-platform` → `mod_package` :
+> `launcher/Cargo.toml:55`, `crates/horizon-platform/src/lib.rs:120`), et la borne `read_zip:1068`
+> remonte en erreur à `:1069`. Ce qui n'est pas mesuré, c'est la version du launcher **installé** :
+> ≥ `10e755a8e3` il lit le paquet, à l'épinglage `stage_installed` le refuse.
 >
 > Le §4 ci-dessous (« non configurable », lignes `:981` / `:1092`) est exact pour le commit où il a
 > été écrit, mais ses numéros de ligne ne sont pas ceux de `f1bb66f3` (1068 / 1179). Le

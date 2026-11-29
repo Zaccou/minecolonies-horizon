@@ -21,10 +21,12 @@ cargo horizon-mod build
 `--wasm` est refuse (`error: ... native mod in wasm group`). Le 18/11/2026 la commande de ce fichier
 etait fausse ; elle est corrigee ici.
 
-**Ce que le chargeur exige, mesure le 18/11/2026** (`crates/horizon-mod-package/src/manifest.rs`) :
+**Ce que le chargeur exige** (`crates/horizon-mod-package/src/manifest.rs`), daté puce par puce :
 - **chemins** : chaque segment en `[a-z0-9_.-]` — pas d'espace, pas d'apostrophe, **pas de majuscule**
-  (`content.rs::check_path`) ; 18 fichiers de blueprints et de structures ont ete renommes pour ca ;
-- **contenu** : 65 536 fichiers, 512 Mio au total, 16 Mio par fichier (`content.rs:22-24`) ;
+  (`content.rs::check_path`) ; 18 fichiers de blueprints et de structures ont ete renommes pour ca
+  (mesure du 18/11/2026) ;
+- **contenu** : 65 536 fichiers, 512 Mio au total, 16 Mio par fichier (`content.rs:22-24`, identique
+  sur `f1bb66f3`) ;
 - **source native** : le build épinglé `f1bb66f3` (22/11 14:54) borne à **511 fichiers** en dur
   (`manifest.rs:1068`, lecture d'un `.hmod`, et `:1179`, lecture d'un dossier), pour 64 Mio. Il mord à
   l'**empaquetage** (`pack_directory_with` → `directory_files`) **et** à la **lecture** (`read_zip`,
