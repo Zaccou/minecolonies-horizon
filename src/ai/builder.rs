@@ -268,6 +268,29 @@ pub fn step_outcome(scene: &Scene) -> BuilderStep {
     }
 }
 
+/// The [`Placement`] the next structure step means, read from the blueprint.
+///
+/// Java reference: `AbstractEntityAIStructure.structureStep` (`:517-534`) asks the
+/// placer for one cell of the layer the iterator is on. The walk itself is
+/// [`crate::ai::facts::next_cell`]; this function supplies what it needs — the
+/// builder's saved progress and the world blocks — and maps its refusal to
+/// `Placement::Fail`, the branch `structureStep` only logs (`:461-464`).
+///
+/// The layer is the `y` of `progress`, and `0` before the first step. Choosing it
+/// from the stage instead is `blueprint_iterators::next_layer`'s rule, which no
+/// caller applies yet.
+pub fn placement_step(
+    scene: &Scene,
+    blueprint: &crate::blueprint::format::Blueprint,
+) -> Placement {
+    let progress = scene.facts.builder().and_then(|builder| builder.progress);
+    let layer = progress.map(|at| at.y).unwrap_or(0);
+    match crate::ai::facts::next_cell(blueprint, &scene.facts.blocks, layer, progress) {
+        Ok((placement, _)) => placement,
+        Err(_) => Placement::Fail, // :461-464
+    }
+}
+
 /// `doMining` (`:704-734`), without swinging.
 pub fn mining_decision(scene: &Scene) -> MiningOutcome {
     let Some(block) = scene.memory.block_to_mine else {
@@ -1145,6 +1168,63 @@ mod tests {
             );
         }
         assert_eq!(ai.machine().transitions().len(), 14 + 9);
+    }
+
+    #[test]
+    fn placement_step_walks_the_layer_and_its_answer_reaches_the_decision() {
+        // A 2x1x1 structure in memory: two stone cells, no file read.
+        let stone = std::sync::Arc::new(crate::blueprint::format::BlockState {
+            name: "minecraft:stone".into(),
+            properties: Default::default(),
+        });
+        let blueprint = crate::blueprint::format::Blueprint {
+            format_version: 1,
+            data_version: 1343,
+            size: crate::blueprint::format::Size { x: 2, y: 1, z: 1 },
+            name: None,
+            architects: Vec::new(),
+            required_mods: Vec::new(),
+            primary_offset: None,
+            palette: vec![stone.clone()],
+            blocks: (0..2)
+                .map(|x| crate::blueprint::format::Block {
+                    pos: crate::blueprint::format::Pos::new(x, 0, 0),
+                    palette_index: 0,
+                    state: stone.clone(),
+                })
+                .collect(),
+            block_entities: Vec::new(),
+            entities: Vec::new(),
+        };
+
+        // One cell per step, then the layer's end: `Placed`, `Placed`, `Finished`.
+        let mut scene = builder_scene(ready(WorkOrder::new_build(Pos::new(1, 64, 1))));
+        assert_eq!(placement_step(&scene, &blueprint), Placement::Placed);
+        if let JobFacts::Builder(builder) = &mut scene.facts.job {
+            builder.progress = Some(Pos::new(0, 0, 0));
+        }
+        assert_eq!(placement_step(&scene, &blueprint), Placement::Placed);
+        if let JobFacts::Builder(builder) = &mut scene.facts.job {
+            builder.progress = Some(Pos::new(1, 0, 0));
+        }
+        assert_eq!(placement_step(&scene, &blueprint), Placement::Finished);
+
+        // The answer reaches `step_outcome`: `Placed` instead of `Run`, then the
+        // stage advances instead of running the step again.
+        let mut scene = builder_scene(ready(WorkOrder::new_build(Pos::new(1, 64, 1))));
+        let placed = placement_step(&scene, &blueprint);
+        if let JobFacts::Builder(builder) = &mut scene.facts.job {
+            builder.placement = Some(placed);
+        }
+        assert_eq!(step_outcome(&scene), BuilderStep::Placed);
+        if let JobFacts::Builder(builder) = &mut scene.facts.job {
+            builder.progress = Some(Pos::new(1, 0, 0));
+        }
+        let finished = placement_step(&scene, &blueprint);
+        if let JobFacts::Builder(builder) = &mut scene.facts.job {
+            builder.placement = Some(finished);
+        }
+        assert_eq!(step_outcome(&scene), BuilderStep::StageAdvanced);
     }
 
     #[test]
