@@ -94,3 +94,26 @@ pub fn display_name(custom: &str, kind: Kind) -> String {
         custom.to_owned()
     }
 }
+
+/// The name to show for the hut a save records under `kind`: its registry path, as
+/// [`Identity::key`] holds it.
+///
+/// **Why not [`display_name`].** Java's
+/// `BuildingBasedRequester.getRequesterDisplayName`
+/// (`BuildingBasedRequester.java:97-102`) asks the building for a translatable
+/// component; the port has no `Component`, and the record a colony keeps
+/// ([`crate::colony::Building`]) carries the registry path and **no custom name**,
+/// so the only name it can answer is the one the hut is filed under — the same
+/// compromise `requests::Requester::building` and
+/// `ui_window_13::select_request::requester_name` already make.
+///
+/// **A path this port does not register comes back as it stands.** The hut exists
+/// in the colony, so hiding its name would be worse than showing one a newer
+/// version knows; the read side that must recognise the kind is
+/// [`Identity::kind`]'s job, not this one's.
+pub fn saved_name(kind: &str) -> String {
+    match Kind::from_path(kind) {
+        Some(kind) => kind.path(),
+        None => kind.to_owned(),
+    }
+}

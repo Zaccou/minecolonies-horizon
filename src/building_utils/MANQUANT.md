@@ -5,27 +5,25 @@ la place**, et **ce que ça coûte**. Rien de ce qui suit n'est simulé dans le 
 
 ## 0. À réconcilier : la cascade d'états existe à deux endroits
 
-`BuildingBuilderResource.getAvailabilityStatus` (`BuildingBuilderResource.java:95-118`) et son énumération
-(`:194-201`) sont portées **deux fois** :
+`BuildingBuilderResource.getAvailabilityStatus` (`BuildingBuilderResource.java:95-118`) est portée **deux
+fois**. Son énumération (`:194-201`), elle, ne l'est plus :
 
 | Où | Quoi | Depuis quand |
 | --- | --- | --- |
-| `ui_window_06/resources.rs` | `Availability`, `status()`, `missing_from_player()`, `ORDER` | avant ce module |
-| `src/building_utils/resource.rs` | `Availability`, `BuilderResource::availability()`, `ResourceOrder` | ce module |
+| `ui_window_06/resources.rs` | `status()`, `missing_from_player()`, `ORDER`, le rang de tri ; **réexporte** `Availability` | avant ce module |
+| `src/building_utils/resource.rs` | `Availability` (la seule définition), `BuilderResource::availability()`, `ResourceOrder` | ce module |
 
-Ce n'est pas un choix : la fenêtre a porté la règle la première, et `ui_window_11/builder.rs:75` la réexporte
-déjà depuis elle. La place de cette règle est `building_utils` — Java la déclare dans
-`BuildingBuilderResource` et **deux fenêtres l'importent** (`WindowResourceList.java:20`,
-`WarehouseOptionsModuleWindow.java:14`), donc une fenêtre n'est pas son propriétaire.
+L'énumération est réglée : `ui_window_06/resources.rs` fait
+`pub use crate::building_utils::resource::Availability` et n'y ajoute que `rank()` (le rang dans `ORDER`,
+l'ordre de `WindowResourceList.java:131`), qui n'est pas `declaration_rank()` (l'`ordinal()` de Java).
 
-**Ce qu'il faudrait :** dans `ui_window_06/resources.rs`, remplacer les définitions par
-`pub use crate::building_utils::resource::{Availability, …};` et faire de `Row::status()` un appel à
-`BuilderResource::availability`. Deux fichiers, ~30 lignes supprimées, aucun appelant à changer (`ui_window_11`
+**Ce qu'il faudrait, pour la cascade :** faire de `Row::status()` un appel à
+`BuilderResource::availability`. Un fichier, ~20 lignes supprimées, aucun appelant à changer (`ui_window_11`
 réexporte déjà `ui_window_06::resources::…`).
 
-**Pourquoi ce n'est pas fait :** ces deux fichiers sont hors du périmètre d'écriture de cet agent (une
-écriture concurrente les casserait). En attendant, `tests::le_port_et_la_fenetre_disent_la_meme_chose` compare
-les deux implémentations ligne à ligne : une divergence casse un test.
+**Pourquoi ce n'est pas fait :** le ticket qui a supprimé l'énumération ne couvrait qu'elle. En attendant,
+`tests::le_port_et_la_fenetre_disent_la_meme_chose` compare les deux implémentations ligne à ligne : une
+divergence casse un test.
 
 ## 1. Le nom affiché d'un item
 

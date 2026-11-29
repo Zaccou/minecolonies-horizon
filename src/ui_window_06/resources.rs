@@ -85,17 +85,15 @@ pub const ORDER: [Availability; 5] = [
     Availability::DontHave,
 ];
 
-/// L'état d'une ressource, dans l'ordre où Java le déclare
-/// (`BuildingBuilderResource.java:196-202`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-// exhaustive: the five tags the enum declares, in its declaration order
-pub enum Availability {
-    NotNeeded,
-    InDelivery,
-    DontHave,
-    NeedMore,
-    HaveEnough,
-}
+/// L'état d'une ressource : **la définition de [`crate::building_utils::resource`]**
+/// (`building_utils::resource::Availability`), pas une seconde copie.
+///
+/// Java le déclare une fois, dans `BuildingBuilderResource.java:196-202`, et les
+/// deux fenêtres l'importent (`WindowResourceList.java:20`,
+/// `WarehouseOptionsModuleWindow.java:14`). Ce module-ci en portait une copie
+/// identique, variante pour variante et dans le même ordre ; il réexporte
+/// désormais l'original, et n'y ajoute que le rang de tri ([`Availability::rank`]).
+pub use crate::building_utils::resource::Availability;
 
 /// Le manque du joueur : `player + available - amount` (`:79-83`).
 ///
@@ -106,18 +104,8 @@ pub fn missing_from_player(player: i32, available: i32, amount: i32) -> i32 {
 }
 
 impl Availability {
-    /// Un nom stable, pour un journal ou un test.
-    pub fn name(self) -> &'static str {
-        match self {
-            Availability::NotNeeded => "not-needed",
-            Availability::InDelivery => "in-delivery",
-            Availability::DontHave => "dont-have",
-            Availability::NeedMore => "need-more",
-            Availability::HaveEnough => "have-enough",
-        }
-    }
-
-    /// Le rang dans [`ORDER`] — l'ordre du tri, pas celui de la déclaration.
+    /// Le rang dans [`ORDER`] — l'ordre du tri, pas celui de la déclaration (qui
+    /// est `declaration_rank`, dans `building_utils::resource`).
     pub fn rank(self) -> u8 {
         ORDER.iter().position(|other| *other == self).unwrap_or(0) as u8
     }
