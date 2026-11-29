@@ -47,28 +47,28 @@ Variante qui ne touche pas le curseur : un second paramètre au trait, `fn befor
 
 ---
 
-## 2. La carte des claims n'existe pas, donc `AdoptColony` ne peut pas adopter
+## 2. La carte des claims n'est qu'un compound relu, et le slot n'a pas la dimension
 
 **Manque :** `IColonyManager.getColonyByPosFromWorld(level, pos)`, que
 `TileEntityColonyBuilding.tick` appelle quand le bloc ne connaît aucune colonie
 (`TileEntityColonyBuilding.java:460-466`).
 
-**Où je l'ai rencontré :** `src/tile_entities/tick.rs`, `hut_tick` : la hutte **décide** ses travaux
-(`BuildingEntity::steps`, `src/tile_entities/building.rs:231-247`) et rend
-`Outcome::NeedsWorld { kind, step }` au lieu d'écrire une valeur inventée.
+**Ce que le slot fait depuis T-0021 :** le magasin du port est le compound `colonyStore` que
+`wire_founding` écrit sur la mairie (`src/wire_founding/mod.rs:103`) ; il porte les claims de
+`manager::persist` (`src/manager/persist.rs:75-90`). `src/loops/hut_tick.rs` le lit, appelle
+`wire_tick::hut::adopt_from_store`, et fusionne `colony` + `main` dans le compound de la hutte.
+C'est la même question que Java, servie par l'index que le port possède déjà.
 
-**Mesure :** le port n'a aucun index des colonies, et le dit déjà
-(`src/wiring.rs:36-40`) : le seul ancrage est un block entity lu à une position
-(`src/wiring.rs:267-279`). Une hutte qui ne connaît aucune colonie ne peut donc pas en trouver une :
-son propre compound ne porte pas encore le lien, et rien ne l'énumère.
+**Ce qui reste faux, et qu'il faut savoir :**
 
-**Ce que le code fait à la place :** rien, et c'est nommé. Le step refusé est rendu à l'appelant
-(`Outcome::NeedsWorld`), le compound n'est pas touché, et `block_entity_set_changed` n'est pas appelé.
-
-**Signature proposée :** un service d'hôte, pas une surface de boucle —
-`fn colonies(&self) -> &dyn ColonyRegistry` avec
-`fn claiming(&self, level: LevelRef, pos: [i32; 3]) -> Option<ColonyRef>`, sur le modèle de
-`host.players()` / `host.levels()`. `src/wiring.rs::anchor_at` deviendrait son premier client.
+- le slot ne donne **pas la dimension** (`BlockEntityTick` n'a que `game`, `pos`, `kind`,
+  `block_entity()`, `crates/horizon-client/src/game/blocks/block_entity_ticks.rs:109-129`) ;
+  l'adoption cherche donc la position dans **tous** les claims du magasin. Deux dimensions qui
+  claimeraient le même chunk donneraient la première en ordre de clé, pas celle de la hutte. La
+  signature qui fermerait ça est `BlockEntityTick::level(&self) -> LevelRef` (ou un
+  `dimension_id()`), sur le modèle de `host.levels()` ;
+- un magasin n'est lu que s'il est **chargé** : une mairie hors des chunks chargés n'est pas vue,
+  comme dans Java où le manager est en mémoire mais où le bloc, lui, n'est tické que chargé.
 
 ---
 
@@ -109,6 +109,17 @@ ressynchronise son compound seulement : la récolte est juste, l'apparence du bl
 retard — et `resync_at` dit déjà où.
 
 ---
+
+## 4. Ce que `cargo test` voit du slot, et ce qu'il ne voit pas
+
+`hut_tick.rs` n'est pas un module du crate : `cargo test` ne compile pas son
+`before`. Ce qui est sous test, c'est la **dérivation des faits** que le slot
+appelle (`loops::facts_of`, `src/loops/tests.rs`) et l'ordre que
+`wire_tick::hut::route` en tire : une hutte non résolue demande sa résolution,
+une hutte à jour ne demande que l'invalidation de l'inventaire combiné. Le
+reste — la copie du compound, la lecture du magasin et du record, la
+réécriture et `container_changed` — n'a pas de test dans ce crate : il faut le
+build natif et un monde chargé.
 
 ## Ce qui n'est pas ici, et pourquoi
 
