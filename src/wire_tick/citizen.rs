@@ -1031,4 +1031,43 @@ mod tests {
     fn un_fleuriste_tique_son_ia() {
         un_metier_agricole_tique(Job::Florist);
     }
+
+    /// **Les trois métiers de `ai_work_11` tiquent au lieu d'être marqués.** Même
+    /// point d'appel que Java (`CitizenAI.java:92-104`) : `Saved::job_ai` construit
+    /// `JobAi::for_job`, qui rend maintenant `Ok` (`crate::ai_work_11`), tique une
+    /// passe sur la scène des défauts et écrit [`Saved::worker`].
+    fn un_metier_de_trade_tique(job: Job) {
+        let mut saved = Saved::with_job(job);
+        let step = saved.job_ai(saved.job);
+        assert!(
+            matches!(step, JobAiStep::Ticked(_)),
+            "{job:?} doit tiquer, pas être marqué : {step:?}"
+        );
+        assert_eq!(saved.unported, None, "{job:?} a une table");
+        assert_ne!(
+            saved.worker,
+            WorkerState::Init,
+            "la table du métier a tiqué et son état est remis dans Saved"
+        );
+        assert_eq!(
+            saved.worker,
+            WorkerState::StartWorking,
+            "{job:?} sort de IDLE pour START_WORKING au premier tick"
+        );
+    }
+
+    #[test]
+    fn un_eleveur_de_porcs_tique_son_ia() {
+        un_metier_de_trade_tique(Job::SwineHerder);
+    }
+
+    #[test]
+    fn un_cuisinier_tique_son_ia() {
+        un_metier_de_trade_tique(Job::Cook);
+    }
+
+    #[test]
+    fn un_livreur_tique_son_ia() {
+        un_metier_de_trade_tique(Job::Deliveryman);
+    }
 }
