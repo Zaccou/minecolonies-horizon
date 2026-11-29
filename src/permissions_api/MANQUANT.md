@@ -117,19 +117,23 @@ non par clic.
 **Coût.** Un appelant qui répond `free: false` par défaut rend les blocs déclarés libres
 par le joueur protégés comme les autres : plus strict que le Java, jamais moins.
 
-## 8. L'explosion : la décision est là, la liste ne l'est pas
+## 8. L'explosion : la décision et le câblage, l'hôte de test manque pour les entités
 
 `ExplosionEvent.Detonate` (`:276-313`) retire des entrées de `event.getAffectedEntities()`
 et `event.getAffectedBlocks()`. Le hook du SDK existe et **rend les listes**
-(`explosion_detonate`, contrat `collect`, `blocks`) : `explosions::spares` répond pour une
-victime, l'appelant retire.
+(`explosion_detonate`, contrat `collect`, `blocks`) : `explosions::detonate` les filtre,
+`spares` répond pour une victime, `Manager::owner_at` pour l'appartenance.
 
-**Conséquence.** Le port ne peut pas écrire la boucle `event.getAffectedEntities().removeAll(...)`
-lui-même : il ne détient pas les listes.
-
-**Coût.** Aucun, si l'appelant applique `spares` à chaque entrée **avant** de rendre la
-liste ; un appelant qui n'appelle `spares` que pour les blocs reproduit le bug du Java
-d'origine, il ne le corrige pas.
+**Ce qui n'est pas exercé jusqu'à l'hôte.** `harness::host.rs:144-152` n'implémente
+que `EntitiesHost::entity` ; `entity_kind` (`host/entities.rs:183`),
+`entity_type_key_id` (`host/keys.rs:130`), `entity_classification` (`:154`) et
+`entity_block_position` (`:173`) gardent le défaut qui panique
+(`world/phase.rs`, `unprovided`). Les genres d'entité sont donc testés sur
+`entity_victim_of` — la décision que l'hôte alimente — et non par un
+`detonate` complet sur une liste d'entités. Le bloc, lui, est testé de bout en bout
+sur `ClaimHost` (`explosion_hook.rs`). Même manque que `entity_mobs/MANQUANT.md`
+M-18, et la même conclusion : écrire la lecture, dire qu'elle n'est pas couverte
+par le harnais.
 
 ## 9. `getValidBreak` dépend d'un compteur de minage non porté
 
@@ -146,7 +150,7 @@ sait pas répondre doit passer `valid_break: true` hors pvp, et `false` en pvp t
 compteur n'est pas porté, sinon n'importe qui casse l'hôtel de ville et supprime la
 colonie (`:252-255`).
 
-## 10. Les quinze hooks existent, le câblage n'est pas ici
+## 10. Seul `explosion_detonate` est câblé
 
 Chacun des quinze événements que `ColonyPermissionEventHandler` écoute a son hook dans
 `crates/horizon-mod-vocab/src/hooks/` : `entity_place`, `break_block`, `explosion_detonate`,
@@ -154,9 +158,19 @@ Chacun des quinze événements que `ColonyPermissionEventHandler` écoute a son 
 `item_toss`, `item_picked_up` / `player_pick_item`, `fill_bucket`, `arrow_loose`,
 `living_damage_pre`, `attack_entity`.
 
-**Conséquence.** Le port des règles est complet ; ce qui manque est le corps d'`impl Hooks`,
-qui vit dans `src/lib.rs` — un fichier que ce module n'a pas le droit d'éditer.
+**Conséquence.** Le port des règles est complet ; le corps d'`impl Hooks` vit dans
+`src/lib.rs`. `explosion_detonate` y est depuis T-0038 ; les quatorze autres ne le sont
+pas encore, et leurs règles restent testées et **inertes** — un joueur peut encore
+casser les blocs d'une colonie. Chaque hook restant est un ticket à part.
 
-**Coût.** Tant que le câblage n'est pas fait, les règles sont testées et **inertes** : un
-joueur peut casser les blocs d'une colonie. C'est le seul manque de cette liste qui change
-le jeu aujourd'hui.
+## 11. Le réglage d'explosion est le défaut, pas le fichier
+
+`detonate` lit `Config::default().explosions`, c'est-à-dire `DAMAGE_ENTITIES`
+(`ServerConfiguration.java:187`), la protection globale restant `true`. Le fichier de
+configuration du serveur n'est pas branché : `src/settings_factories/` est lui-même
+invisible au câblage (`MANQUANT.md` de ce module, §10 ci-dessus, décrit le même trou
+pour les autres réglages).
+
+**Coût.** Un serveur qui met `turnOffExplosionsInColonies` à `DAMAGE_NOTHING` ou
+`DAMAGE_EVERYTHING` verra la valeur par défaut du port, pas la sienne. La règle,
+elle, est complète et testée pour les quatre valeurs (`explosion_hook.rs`).

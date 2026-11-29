@@ -39,9 +39,12 @@
 //!   `AttackingPlayer.isValidAttack` est `crate::game_events::attacking_player`. Le
 //!   module reçoit leur verdict en [`policy::Attempt::war`] et l'utilise là où Java
 //!   l'utilise (`ColonyPermissionEventHandler.java:471`).
-//! - **Il n'appelle aucune API du SDK** : pas de monde, pas d'horloge, pas de fichier.
-//!   Les manques mesurés sont dans `MANQUANT.md`, les prémisses corrigées dans
-//!   `RAPPORT.md`.
+//! - **Il n'appelle aucune API du SDK pour décider** : `policy` ne lit que des faits
+//!   reçus. Le seul point qui touche le monde est [`explosions::detonate`], le corps
+//!   du hook `explosion_detonate` : il lit l'index du niveau
+//!   ([`crate::wiring::colony_claims`]) et le manager que garde chaque mairie, puis
+//!   appelle [`spares`](explosions::spares) sur chaque position. Les manques mesurés
+//!   sont dans `MANQUANT.md`, les prémisses corrigées dans `RAPPORT.md`.
 //!
 //! # Les fichiers
 //!
@@ -58,6 +61,8 @@ pub mod policy;
 
 #[cfg(test)]
 mod actions;
+#[cfg(test)]
+mod explosion_hook;
 
 pub use explosions::{stops_explosion, Explosions, Victim};
 pub use policy::{Allowance, Attempt, Config, Decision, Denial, Grant, Held, Prey, Rules, Touch};

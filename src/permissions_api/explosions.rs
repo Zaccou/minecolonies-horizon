@@ -20,6 +20,14 @@
 //! **Rien ici n'est une estimation** : chaque case du tableau de [`spares`] vient d'une
 //! ligne du Java, et les tests citent la ligne à côté de l'attente.
 
+use mod_api::{EntityRef, ExplosionDetonateEvent, Host, LevelRef, MobCategory, ServerHost, Tag};
+
+use crate::manager::{self, Manager};
+use crate::wire_founding::{KEY_STORE, OVERWORLD};
+use crate::wiring::colony_claims;
+
+use super::policy::Config;
+
 /// `api/colony/permissions/Explosions.java:3-9`, valeur pour valeur, dans l'ordre de
 /// déclaration (l'ordinal est ce que la configuration enregistre).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -120,6 +128,156 @@ pub fn spares(setting: Explosions, victim: Victim, inside: bool) -> bool {
         Explosions::DamageEntities => false,
         // Traité plus haut, et une seconde fois pour l'exhaustivité du `match`.
         Explosions::DamageEverything => false,
+    }
+}
+
+/// **Le câblage du hook `explosion_detonate`** : retirer des deux listes ce que le
+/// réglage épargne, aux positions que les colonies possèdent.
+///
+/// Java : `ColonyPermissionEventHandler.java:276-313`, et rien d'autre. `spares`
+/// portait déjà la règle ; ce qui manquait était le fait « cette position est-elle
+/// dans une colonie », que le port lit par l'index des mairies
+/// ([`crate::wiring::colony_claims`]) puis par le manager que chaque mairie garde
+/// (`wire_founding/hook.rs:188-215`), et la question finale
+/// [`Manager::owner_at`] (`manager/index.rs:189`).
+///
+/// Java ne teste **pas** `enableColonyProtection` ici (`:276-282` ne lit que le
+/// réglage d'explosions) : la protection globale n'est consultée que par
+/// `ExplosionEvent.Start` (`:321-329`, [`stops_explosion`]). La copie suit.
+///
+/// **Une colonie dont le compound est illisible est sautée, jamais devinée** :
+/// elle ne possède alors aucune position pour cette passe, et le nombre de mairies
+/// ainsi écartées est rendu à l'appelant, qui n'a pas de journal où l'écrire
+/// (`MANQUANT.md` §11).
+pub fn detonate(host: &mut dyn ServerHost, event: &mut ExplosionDetonateEvent<'_>) {
+    // Le fichier de configuration du serveur n'est pas encore branché
+    // (`settings_factories` est lui aussi invisible) : `Config::default()` est la
+    // seule valeur lisible, et elle active la règle en `DAMAGE_ENTITIES`.
+    let _ = detonate_with(host, event, Config::default().explosions);
+}
+
+/// [`detonate`] sur un réglage donné, et le nombre de colonies sautées faute de
+/// compound lisible. Les tests passent par ici pour les quatre valeurs.
+pub fn detonate_with(
+    host: &mut dyn ServerHost,
+    event: &mut ExplosionDetonateEvent<'_>,
+    setting: Explosions,
+) -> usize {
+    // `:279-282` : `DAMAGE_EVERYTHING` sort avant même de lire les listes.
+    if setting == Explosions::DamageEverything {
+        return 0;
+    }
+    let dimension = event.dimension;
+    let Some(level) = level_of(host, dimension) else {
+        return 0;
+    };
+    let (colonies, unreadable) = colonies_of(host, level, dimension);
+
+    // `:302-308` : `getAffectedBlocks` filtré par `isCoordInColony`, puis retiré.
+    let blocks = &mut *event.blocks;
+    blocks.retain(|at| !spares(setting, Victim::Block, owned(&colonies, dimension, *at)));
+
+    // `:285-300` : le prédicat d'entités, appliqué à la position du bloc de
+    // l'entité (`entity.blockPosition()`), puis les joueurs écartés du retrait.
+    // Une entité que le host ne sait pas nommer ou situer reste dans la liste :
+    // c'est la liste que Java laisserait, la supposition en moins.
+    let reads: &dyn Host = &*host;
+    let entities = &mut *event.entities;
+    entities.retain(|entity| {
+        let Some(victim) = entity_victim(reads, *entity) else {
+            return true;
+        };
+        let Some(at) = reads.entity_block_position(*entity) else {
+            return true;
+        };
+        !spares(setting, victim, owned(&colonies, dimension, at))
+    });
+    unreadable
+}
+
+/// Le niveau que `dimension` nomme, quand le serveur l'a ouvert : la même
+/// recherche que `wiring::level_of` (`levels().list_levels()`), sans le joueur
+/// qui agit, qu'une explosion n'a pas.
+fn level_of(host: &dyn ServerHost, dimension: &str) -> Option<LevelRef> {
+    host.levels()
+        .list_levels()
+        .into_iter()
+        .find(|level| level.dimension_id() == dimension)
+}
+
+/// Chaque colonie que l'index du niveau nomme, lue à sa mairie, et le nombre de
+/// mairies dont le compound n'a pas pu être lu.
+///
+/// C'est le chemin de `wire_founding/hook.rs:197-214` (`store_at`) : l'entrée de
+/// l'index donne la position de la mairie, `host.block_entity` son compound,
+/// `KEY_STORE` le manager, `manager::persist::read` le relit. Une mairie sans
+/// block entity, sans donnée ou sans `KEY_STORE` n'est pas une erreur — c'est une
+/// entrée d'index que la fondation n'a jamais écrite, et elle est sautée sans
+/// compter ; seule une lecture qui **échoue** compte.
+fn colonies_of(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    dimension: &str,
+) -> (Vec<Manager>, usize) {
+    let claims = colony_claims::read(&mut *host);
+    let mut colonies = Vec::new();
+    let mut unreadable = 0usize;
+    for (main, _id) in claims.mains() {
+        let Some(entity) = host.block_entity(level, main) else {
+            continue;
+        };
+        let Some(data) = entity.data(&*host) else {
+            continue;
+        };
+        let Some(Tag::Compound(store)) = data.get(&KEY_STORE.into()) else {
+            continue;
+        };
+        match manager::persist::read(store, dimension == OVERWORLD) {
+            Ok(loaded) => colonies.push(loaded.manager),
+            // `Colony.java:740-744` : une colonie illisible coûte cette colonie,
+            // pas la passe.
+            Err(_) => unreadable += 1,
+        }
+    }
+    (colonies, unreadable)
+}
+
+/// Cette position appartient-elle à une des colonies lues ?
+fn owned(colonies: &[Manager], dimension: &str, at: [i32; 3]) -> bool {
+    colonies
+        .iter()
+        .any(|colony| colony.owner_at(dimension, at).is_some())
+}
+
+/// Le genre de la victime tel que `spares` le lit, à partir des deux réponses du
+/// SDK : le nom canonique du type (`Host::entity_type_key_id`,
+/// `host/keys.rs:130`) et sa catégorie (`Host::entity_classification`,
+/// `host/entities.rs:154`).
+///
+/// Java teste `entity instanceof Enemy` (`:286`) et
+/// `entity instanceof ServerPlayer` (`:298`). Les monstres de vanilla sont
+/// exactement la catégorie `MONSTER` — les implémentations directes d'`Enemy`
+/// (`Ghast`, `Slime`, `Phantom`, `Shulker`, `Hoglin`, l'ender dragon) portent
+/// toutes cette catégorie — et un joueur est son type `minecraft:player`.
+/// Un lama tombe en [`Victim::Other`], ce qui ne change aucune réponse : la
+/// clause du Java est morte ([`spares`] le teste).
+pub fn entity_victim(host: &dyn Host, entity: EntityRef) -> Option<Victim> {
+    let kind = host.entity_kind(entity)?;
+    Some(entity_victim_of(
+        &host.entity_type_key_id(kind),
+        host.entity_classification(entity),
+    ))
+}
+
+/// La décision sur les deux valeurs déjà rendues, séparée pour qu'un test puisse
+/// la parcourir sans hôte qui sache nommer un type.
+pub fn entity_victim_of(kind: &str, category: Option<MobCategory>) -> Victim {
+    if kind == "minecraft:player" {
+        return Victim::Player;
+    }
+    match category {
+        Some(MobCategory::Monster) => Victim::Monster,
+        _ => Victim::Other,
     }
 }
 

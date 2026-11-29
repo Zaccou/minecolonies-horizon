@@ -3,9 +3,10 @@
 //! **One sentence.** A hut block that is placed, keeps its data, answers a
 //! right click, and a citizen that appears and walks.
 //!
-//! Eight hooks (`block_entity`, `right_click_block`, `register_commands`,
-//! `run_mod_command`, `entity_join_level`, `finalize_spawn`, `entity_tick_listened`
-//! and `entity_tick_pre`), and no new API surface: every method this crate calls
+//! Nine hooks (`block_entity`, `right_click_block`, `register_commands`,
+//! `run_mod_command`, `entity_join_level`, `finalize_spawn`, `entity_tick_listened`,
+//! `entity_tick_pre` and `explosion_detonate`), and no new API surface: every
+//! method this crate calls
 //! is declared in `crates/horizon-mod-vocab/src/host/`. Nothing here is written to
 //! `crates/`, and `cargo horizon-mod sdk diff` must stay empty.
 //!
@@ -202,8 +203,8 @@ mod tests;
 
 use mod_api::{
     AttributeTooltip, EntityJoinLevelEvent, EntityTickListenedEvent, EntityTickPreEvent,
-    FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, RegisterCommandsEvent, RegistrationContext,
-    Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost,
+    ExplosionDetonateEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, RegisterCommandsEvent,
+    RegistrationContext, Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost,
 };
 
 /// The mod id of the package this code ships in (`horizon-mod.toml`).
@@ -461,6 +462,24 @@ impl Hooks for Mod {
     /// (`entity_mobs/MANQUANT.md`, M-12).
     fn finalize_spawn(&self, host: &dyn Host, event: &mut FinalizeSpawnEvent<'_>) -> Flow {
         entity_mobs::spawn::finalize(host, event)
+    }
+
+    /// A blast about to break blocks and reach entities: what a colony is
+    /// configured to spare is taken out of both lists
+    /// (`ColonyPermissionEventHandler.java:276-313`).
+    ///
+    /// The rule and its tests are in `permissions_api::explosions`; this method
+    /// is the subscription the SDK requires and nothing else. The configuration
+    /// file is not wired yet, so the setting is `Config::default()` —
+    /// `DAMAGE_ENTITIES`, the Java default (`ServerConfiguration.java:187`) —
+    /// and `permissions_api/MANQUANT.md` §11 says so rather than pretending to
+    /// read a file.
+    fn explosion_detonate(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut ExplosionDetonateEvent<'_>,
+    ) {
+        permissions_api::explosions::detonate(host, event);
     }
 }
 
