@@ -18,9 +18,11 @@
 //! it refuses: [`Refusal::NoColonyRecord`].
 
 use crate::colony::Citizen;
+use crate::jobs::Job;
+use crate::wire_tick::citizen::{Saved, CITIZEN};
 use crate::{citizen, hut, wiring};
 use mod_api::{
-    Command, CommandArgumentValue, CommandInvocation, Flow, RegisterCommandsEvent,
+    Command, CommandArgumentValue, CommandInvocation, Flow, Holder, RegisterCommandsEvent,
     RunModCommandEvent, ServerHost, SpawnReason, Text,
 };
 
@@ -33,6 +35,12 @@ pub const POS: &str = "pos";
 /// The block state property the citizen walks away along.
 pub const FACING: &str = "facing";
 pub const FACING_DEFAULT: &str = "north";
+
+/// Le métier que la hutte embauche. `hut::BLOCK_ID` est la seule hutte du port,
+/// `minecolonies:blockhutbuilder` (`src/hut.rs:26`), et son métier est
+/// `Job::Builder` — celui dont `ai::worker::JobAi::for_job` porte la table
+/// (`src/ai/worker.rs:588-591`).
+pub const HIRED_JOB: Job = Job::Builder;
 
 /// Why a hire did nothing. Each variant is a `lang` key, never an English
 /// string in the code.
@@ -161,6 +169,17 @@ fn hire(host: &mut dyn ServerHost, pos: [i32; 3]) -> Result<i32, Refusal> {
         .ok_or(Refusal::NoRoomForCitizen)?;
     let mob = host.mob(spawned).ok_or(Refusal::NotACitizen)?;
     let _ = mob.move_to(&mut *host, hut::walk_to(pos, &facing), citizen::SPEED);
+    // Le métier est écrit sur le citoyen **avant** le record de colonie : c'est
+    // l'état que `entity_tick_pre` relit à chaque tick
+    // (`src/wire_tick/citizen.rs:614-631`), et sans lui la décision est celle
+    // d'un sans-métier et l'IA du métier ne tique jamais.
+    CITIZEN
+        .set(
+            host.attachments(),
+            Holder::Entity(spawned.id()),
+            Saved::with_job(HIRED_JOB),
+        )
+        .map_err(|_| Refusal::WriteFailed)?;
     let hired = match colony {
         // The colony's own list is the count: the citizen is appended, the
         // record is written back where it was read, and the hut's `hired` key
@@ -260,6 +279,24 @@ mod tests {
             .filter(|tag| *tag == "block_entity_merge_data")
             .count();
         assert_eq!(merges, 2, "the record at the main building, then the hut");
+    }
+
+    #[test]
+    fn a_hired_citizen_carries_the_hut_job() {
+        use mod_api::prelude::ModStateHost;
+
+        let mut world = linked(0);
+        assert_eq!(world.hire(), Flow::Cancel);
+        let saved = CITIZEN
+            .get_existing(world.host.attachments(), Holder::Entity(1))
+            .expect("the store answers")
+            .expect("the hired citizen carries its machine");
+        assert_eq!(
+            saved,
+            Saved::with_job(HIRED_JOB),
+            "the hut's job is written before the colony record (`src/hire.rs`)"
+        );
+        assert_eq!(saved.job, Some(Job::Builder), "blockhutbuilder -> Job::Builder");
     }
 
     #[test]
