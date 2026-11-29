@@ -7,7 +7,8 @@ Ces trois lignes sont **mesurées** sur la copie du jeu de ce conteneur
 dans ce clone, donc un numéro de ligne peut glisser de quelques unités).
 
 Aucune de ces lignes n'est un « pas eu le temps » : chacune est une surface absente, avec la
-signature qui la fermerait.
+signature qui la fermerait — sauf §3, livré depuis T-0064 et gardé ici comme le contrat qui l'a
+fermée.
 
 ---
 
@@ -72,41 +73,24 @@ C'est la même question que Java, servie par l'index que le port possède déjà
 
 ---
 
-## 3. Le slot ne dit pas quel état écrire sur le bloc
+## 3. L'état à écrire sur le bloc : le contrat est livré depuis T-0064
 
-**Manque :** `updateBlock` (`TileEntityBarrel.java:106`, `:288-291`) : la fin de fermentation remet
-le bloc du tonneau sur un autre état (`variant: working` → `done`, propriété de contenu dans
-`data/minecolonies/horizon/block/barrel_block.json`).
+**Fait depuis T-0064 (commit `675fb0f`).** `updateBlock` (`TileEntityBarrel.java:106`, `:288-291`)
+n'est plus un manque : le port nomme **quoi** écrire, en plus de **où**.
 
-**Où je l'ai rencontré :** `Outcome::Wrote { resync_at }` : le port sait **où** (`[i32; 3]`), pas
-**quoi**.
+**Le contrat.** `Outcome::Wrote { resync: Option<Resync> }` (`src/tile_entities/tick.rs:90`), avec
+`Resync { at, property, value }` (`:72`) : `at` est le bloc, `property` la propriété d'état
+(`variant`) et `value` sa valeur (`done`). `barrel_tick` le remplit quand la fermentation finit
+(`:127`).
 
-**Mesure :** le slot, lui, peut écrire un bloc : `Game::level_set` est appelé depuis le même module
-(`crates/horizon-client/src/game/blocks/block_entity_ticks.rs:729-737`, dans `tick_furnace`), et
-résoudre un état par propriété se fait avec le registre du pack
-(`self.pack.assets.registry.resolve(&state)`, même fichier, `:730-736`). Ce qui manque n'est donc pas
-le pouvoir d'écrire, c'est **la valeur** : le port ne la nomme pas.
+**Qui l'applique.** `src/loops/hut_tick.rs:156-166` : le slot lit l'état du bloc, insère
+`resync.property` / `resync.value` dans ses propriétés, le résout contre le registre du pack
+(`registry.resolve`) et l'écrit avec `Game::level_set`. Un état absent ou un `resolve` en erreur ne
+casse pas le tick : le compound, lui, est déjà écrit.
 
-**Signature proposée :** que l'issue porte la propriété à poser, et que le slot la résolve :
-
-```rust
-/// L'état que le bloc doit reprendre : une propriété et sa valeur, résolues par l'appelant
-/// contre le registre (Java `updateBlock`).
-pub enum Outcome {
-    Wrote { resync: Option<Resync> },
-    // …
-}
-
-pub struct Resync {
-    pub at: [i32; 3],
-    pub property: &'static str,   // "variant"
-    pub value: &'static str,      // "done"
-}
-```
-
-Tant que ce n'est pas fait, un tonneau qui finit sa fermentation garde son état `working` et
-ressynchronise son compound seulement : la récolte est juste, l'apparence du bloc a un tick de
-retard — et `resync_at` dit déjà où.
+**Ce qui restait déjà là.** Le pouvoir d'écrire un bloc n'a jamais manqué au slot : `tick_furnace`
+fait le même motif pour `lit` (`crates/horizon-client/src/game/blocks/block_entity_ticks.rs:729-737`).
+Ce qui manquait était la **valeur**, et elle est maintenant dans l'issue.
 
 ---
 
