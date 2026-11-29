@@ -362,8 +362,48 @@ mod tests {
                 other => panic!("{}: {other:?}", file.path),
             }
         }
-        assert_eq!(air, 26, "every recipe here is an air crafter");
-        assert_eq!(furnace, 0, "none of the six providers smelts");
+        assert_eq!(air, 155, "the thirteen tables are air crafters");
+        assert_eq!(furnace, 6, "the six providers that smelt");
+        assert_eq!(air + furnace, 161, "161 = 135 + 26, as in the datagen");
+    }
+
+    #[test]
+    fn the_thirteen_workers_have_their_recipes() {
+        // The pack now carries the files of `crate::worldgen_workers::files()`.
+        // The first folder of a `crafterrecipes/` path is the trade: thirteen
+        // tables, plus the sifter and the nether trips written by this module.
+        let pack = pack();
+        let mut folders: Vec<&str> = Vec::new();
+        for file in pack.under("minecolonies/crafterrecipes/") {
+            let rest = &file.path["minecolonies/crafterrecipes/".len()..];
+            let folder = &rest[..rest.find('/').expect("a crafterrecipes file names a trade")];
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders.sort_unstable();
+        assert_eq!(folders.len(), 15, "{folders:?}");
+        assert_eq!(
+            folders,
+            [
+                "alchemist",
+                "baker",
+                "blacksmith",
+                "chef",
+                "concretemixer",
+                "crusher",
+                "dyer",
+                "enchanter",
+                "farmer",
+                "fletcher",
+                "lumberjack",
+                "mechanic",
+                "netherworker",
+                "sifter",
+                "stonemason",
+            ],
+            "thirteen tables, plus the sifter and the nether trips"
+        );
     }
 
     #[test]
@@ -475,7 +515,7 @@ mod tests {
             assert!(crafter.contains('_'), "{}: {crafter}", file.path);
             let (name, module) = crafter.rsplit_once('_').unwrap();
             assert!(!name.is_empty());
-            assert!(module == "custom" || module == "crafting", "{module}");
+            assert!(module == "custom" || module == "crafting" || module == "smelting", "{module}");
             assert!(
                 file.path.contains(&format!("/{name}/")),
                 "{}: the folder is the crafter",

@@ -36,7 +36,7 @@
 //!
 //! # What is generated, and what is not
 //!
-//! [`Pack::build`] emits **287** files and **refuses five**, by name (see
+//! [`Pack::build`] emits **422** files and **refuses five**, by name (see
 //! [`Refusal`]). Counted on the delivered pack:
 //!
 //! | Family | Emitted | Delivered | Why the rest waits |
@@ -44,7 +44,7 @@
 //! | `loot_table/` | 141 | 146 | 141 of the delivered ones; the five enchanter tables are hand-written lists (`DefaultEnchanterCraftingProvider.java:51-435`) |
 //! | `minecraft/` | 35 | 7 | 32 banner tables the delivered pack does not carry, 3 damage tags it does |
 //! | `recipe/` | 76 | 154 | the 78 others are one entry per item in `buildOtherItems`/`buildFood` (`:367-1103`): content, not a rule |
-//! | `crafterrecipes/` | 26 | 0 | the delivered pack has none; the 161 of the datagen output are content too, but the 26 that derive from a loot table are here |
+//! | `crafterrecipes/` | 161 | 0 | the delivered pack has none; 135 of the datagen output's 161 come from the thirteen tables ([`crate::worldgen_workers`]), the 26 that derive from a loot table are here |
 //! | `tags/` | 12 | 98 + 7 | the 89 item and block tags are the crafter filters (`DefaultItemTagsProvider.java:47-596`) |
 //!
 //! **What the module does not do.** It does not write a byte to disk: [`File`]
@@ -160,6 +160,7 @@ impl Pack {
         pack.files.extend(workers::sifter_recipes());
         pack.files.extend(workers::nether_worker_recipes());
         pack.files.extend(workers::mesh_recipes());
+        pack.files.extend(crate::worldgen_workers::files());
 
         pack.files.extend(tags::biome_tags());
         pack.files.extend(tags::entity_type_tags());
@@ -258,15 +259,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_build_writes_the_287_files_the_module_doc_counts() {
+    fn the_build_writes_the_422_files_the_module_doc_counts() {
         // A move in any family shows up here before it shows up in a report:
-        // 141 loot tables, 32 banner tables, 76 recipes, 26 crafter recipes and
+        // 141 loot tables, 32 banner tables, 76 recipes, 161 crafter recipes and
         // 12 tags.
         let pack = Pack::build();
-        assert_eq!(pack.len(), 287, "{} files", pack.len());
+        assert_eq!(pack.len(), 422, "{} files", pack.len());
         assert_eq!(pack.under("minecolonies/loot_table/").len(), 141);
         assert_eq!(pack.under("minecraft/loot_table/").len(), 32);
-        assert_eq!(pack.under("minecolonies/crafterrecipes/").len(), 26);
+        assert_eq!(pack.under("minecolonies/crafterrecipes/").len(), 161);
         assert_eq!(pack.under("minecolonies/compatibility/").len(), 0);
     }
 
@@ -387,6 +388,6 @@ mod tests {
         assert_eq!(blocks.len(), 83);
         assert!(blocks.iter().all(|file| file.path.ends_with(".json")));
         assert_eq!(pack.under("minecolonies/recipe/").len(), 76);
-        assert_eq!(pack.under("minecolonies/crafterrecipes/").len(), 26);
+        assert_eq!(pack.under("minecolonies/crafterrecipes/").len(), 161);
     }
 }
