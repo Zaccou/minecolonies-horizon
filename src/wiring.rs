@@ -51,6 +51,8 @@
 //!   [`record_in`] reads an id of `0` as "no colony", which is what
 //!   `Colony::from_compound` gives an empty compound; the block entity stays.
 
+use std::collections::BTreeMap;
+
 use crate::colony::permissions::uuid;
 use crate::colony::Colony;
 use crate::colony_commands;
@@ -160,7 +162,7 @@ pub fn run_with(
     if sibling_owns {
         run_sibling(host, event, claims, &asked)
     } else {
-        run_colony_commands(host, event, claims, &words, &asked)
+        run_colony_commands(host, event, claims, &asked)
     }
 }
 
@@ -188,15 +190,16 @@ fn run_sibling(
 /// The words `colony_commands` reads: parse, then the pipeline, over a `Session`
 /// built from the same world read `src/commands` does.
 ///
-/// The session's one colony is the anchored one, as `Fleet` holds one — so a
-/// command naming an id reaches it, `@mine` reaches its owner, and a word naming
-/// a colony the world cannot see is refused by name (`UnknownColony`), never
-/// left silent.
+/// The session's colony table is the whole fleet the world read (so a command
+/// naming an id reaches it), and its claim book holds **one** claim: the main
+/// building's chunk, under the colony the source stands on. That is what makes
+/// `@here` resolve; the rest of the level's claims are not on this path
+/// (`RAPPORT.md`, §4), so `claiminfo` and `chunkstatus` answer from that one
+/// chunk and nothing else — see [`World::session`].
 fn run_colony_commands(
     host: &mut dyn ServerHost,
     event: &mut RunModCommandEvent<'_>,
     claims: &colony_claims::Claims,
-    _words: &[String],
     asked: &[&str],
 ) -> Flow {
     let invocation = event.command;
@@ -211,11 +214,22 @@ fn run_colony_commands(
         at: block_of(invocation.position),
     };
     let answer = colony_commands::run(&session, &source, Config::default(), asked);
-    for line in &answer.lines {
-        let _ = host.commands().feedback(line.clone());
-    }
-    if answer.success {
-        world.apply_colony(&mut *host, &answer.effect, event.source);
+    // The effect is carried **before** its lines go out: a colony record this
+    // wiring cannot find a main building for is a refusal, never a success the
+    // world then discards (`World::apply_colony` answers `false` there).
+    let carried =
+        !answer.success || world.apply_colony(&mut *host, &answer.effect, event.source);
+    if carried {
+        for line in &answer.lines {
+            let _ = host.commands().feedback(line.clone());
+        }
+    } else {
+        let reference = grant_colony(&answer.effect).map_or_else(String::new, |id| id.to_string());
+        let refusal =
+            colony_commands::Refusal::from(crate::commands::Refusal::UnknownColony { reference });
+        for line in colony_commands::reply::refusal(&refusal) {
+            let _ = host.commands().feedback(line);
+        }
     }
     Flow::Cancel
 }
@@ -449,6 +463,18 @@ fn writes_the_record(words: &[&str]) -> bool {
     )
 }
 
+/// The colony a grant effect rewrites: `setRank`, `setowner` and `setAbandoned`,
+/// the three [`colony_commands::grant::apply`] carries. `None` for every other
+/// effect, which writes no member list.
+fn grant_colony(effect: &colony_commands::Effect) -> Option<i32> {
+    match effect {
+        colony_commands::Effect::SetRank { colony, .. }
+        | colony_commands::Effect::SetOwner { colony, .. }
+        | colony_commands::Effect::Abandon { colony, .. } => Some(*colony),
+        _ => None,
+    }
+}
+
 /// What the world said: the fleet the command runs on, and where its record is.
 struct World {
     /// The colonies a command can reach: every colony the level's index names,
@@ -464,6 +490,12 @@ struct World {
     /// The level the command runs in, also when no colony stands at the source:
     /// `colony_commands::Session` names it for `@mine` and the record reads.
     level: Option<LevelRef>,
+    /// Where each colony's record stands, by id: the main building the record was
+    /// read at. Built beside [`World::fleet`], so **every colony a command can
+    /// name has an entry here** — [`World::apply_colony`] writes at this position
+    /// and never at the anchor's, which belongs to whichever colony the source
+    /// stands on.
+    mains: BTreeMap<i32, [i32; 3]>,
 }
 
 impl World {
@@ -497,17 +529,21 @@ impl World {
                 fleet: Fleet::new(Vec::new()),
                 anchor: None,
                 level: None,
+                mains: BTreeMap::new(),
             };
         };
         let at = block_of(invocation.position);
         let reads: &dyn Host = host;
         // Every colony the index names, read at its main building, id ascending.
-        let mut colonies: Vec<Colony> = claims
-            .mains()
-            .filter_map(|(main, id)| {
-                record_at(reads, level, main).filter(|colony| colony.id == id)
-            })
-            .collect();
+        let mut colonies: Vec<Colony> = Vec::new();
+        let mut mains: BTreeMap<i32, [i32; 3]> = BTreeMap::new();
+        for (main, id) in claims.mains() {
+            let Some(colony) = record_at(reads, level, main).filter(|colony| colony.id == id) else {
+                continue;
+            };
+            mains.entry(id).or_insert(main);
+            colonies.push(colony);
+        }
         colonies.sort_by_key(|colony| colony.id);
 
         // The colony the source stands on: the index first (any position it names),
@@ -526,6 +562,10 @@ impl World {
                 if !colonies.iter().any(|known| known.id == colony.id) {
                     colonies.push(colony.clone());
                 }
+                // The record was read here; if the index already named this id at
+                // another position, that entry wins — the fleet's copy was read
+                // there, and this block only handed back the same id.
+                mains.entry(colony.id).or_insert(main);
                 (Some((level, main, colony.id)), Some(colony.id))
             }
             None => (None, None),
@@ -549,6 +589,7 @@ impl World {
             fleet,
             anchor,
             level: Some(level),
+            mains,
         }
     }
 
@@ -560,15 +601,18 @@ impl World {
         self.level.map(|level| level.dimension_id()).unwrap_or("")
     }
 
-    /// The `colony_commands::Session`: the one colony the world read, in a
-    /// `Manager` (the store its resolver and its claim questions read), and the
-    /// roster the command's own names need.
+    /// The `colony_commands::Session`: every colony the world read, in a `Manager`
+    /// (the store its resolver and its claim questions read), and the roster the
+    /// command's own names need.
     ///
-    /// The manager is built from the record this wiring already holds, as
-    /// `src/commands` builds its `Fleet` — one colony, because the port has no
-    /// index. The claim book therefore starts empty: `claim`/`claiminfo` answer
-    /// from what the session was given, and their effects have no store on this
-    /// path yet (`RAPPORT.md`, §4).
+    /// **The claim book holds one chunk on purpose.** The port keeps no claim store
+    /// on this path (`RAPPORT.md`, §4), so the only claim this wiring can state is
+    /// the one the read proved: the main building's chunk belongs to the colony the
+    /// source stands on (`World::read` found it at or under the source). Seeding it
+    /// is what lets `resolve(@here)` answer that colony instead of `UnknownColony`.
+    /// Everything else stays empty and is declared as such: `claiminfo` shows that
+    /// one chunk and no other, `chunkstatus` counts that one claim, and
+    /// `claim`/`reclaim` still have no store to write.
     fn session(
         &self,
         host: &dyn ServerHost,
@@ -582,6 +626,10 @@ impl World {
             // the store's own rule says; the fleet only holds records that read.
             let _ = manager.insert(colony.clone());
         }
+        if let Some((level, main, id)) = self.anchor {
+            // Radius 0: the single chunk the main building stands in.
+            let _ = manager.claim_ground(level.dimension_id(), main, 0, id);
+        }
         colony_commands::Session::new(manager, self.dimension())
             .with_players(roster(host, source, invocation, command))
     }
@@ -592,14 +640,21 @@ impl World {
     /// reachable. The claim book, the raid manager and the auto-delete flag have
     /// no store on this path, so those effects stop at the answer (`RAPPORT.md`,
     /// §4).
+    ///
+    /// **A member write lands at the main building of the colony the effect names**,
+    /// never at the anchor's: an officer standing in colony 1 who runs
+    /// `setRank 2 …` writes colony 2's record where colony 2 lives, and
+    /// `write_colony` reindexes that block under id 2. `false` says no main
+    /// building is known for that colony — the caller then refuses instead of
+    /// announcing a write it did not make.
     fn apply_colony(
         &mut self,
         host: &mut dyn ServerHost,
         effect: &colony_commands::Effect,
         source: &CommandSource,
-    ) {
+    ) -> bool {
         match effect {
-            colony_commands::Effect::None => {}
+            colony_commands::Effect::None => true,
             // `TeleportHelper.colonyTeleport` (`:140-195`) landing on the town
             // hall, and the one line the caller owes once the player stands there
             // (`reply::teleport_success`, which `home` leaves to its caller).
@@ -607,7 +662,7 @@ impl World {
                 colony, dimension, at, ..
             } => {
                 let Some(player) = player_of(source) else {
-                    return;
+                    return true;
                 };
                 player
                     .entity()
@@ -618,26 +673,27 @@ impl World {
                     .map(|found| found.name.clone())
                     .unwrap_or_else(|| colony.to_string());
                 let _ = host.commands().feedback(colony_commands::reply::teleport_success(&name));
+                true
             }
             // `grant::apply` is the module's own reference implementation: it
             // answers `false` for every effect that is not one of these three.
             other => {
-                let id = match other {
-                    colony_commands::Effect::SetRank { colony, .. }
-                    | colony_commands::Effect::SetOwner { colony, .. }
-                    | colony_commands::Effect::Abandon { colony, .. } => *colony,
-                    _ => return,
+                let Some(id) = grant_colony(other) else {
+                    return true;
                 };
-                let Some((level, main, _)) = self.anchor else {
-                    return;
+                let Some(main) = self.mains.get(&id).copied() else {
+                    return false;
+                };
+                let Some(level) = self.level else {
+                    return false;
                 };
                 let Some(colony) = self.fleet.get_mut(id) else {
-                    return;
+                    return false;
                 };
                 if !colony_commands::grant::apply(colony, other) {
-                    return;
+                    return true;
                 }
-                let _ = write_colony(&mut *host, level, main, colony);
+                write_colony(&mut *host, level, main, colony).is_ok()
             }
         }
     }
@@ -1386,7 +1442,7 @@ mod tests {
         let source = CommandSource::Console {
             permission: PermissionLevel::Owners,
         };
-        read_world.apply_colony(
+        assert!(read_world.apply_colony(
             &mut host,
             &colony_commands::Effect::SetRank {
                 colony: ID,
@@ -1395,8 +1451,157 @@ mod tests {
                 now: crate::colony::Rank::Officer,
             },
             &source,
-        );
+        ));
         let written = record_at(&host, level, MAIN).expect("the record is still there");
         assert_eq!(written.members.rank_of(99), crate::colony::Rank::Officer);
+    }
+
+    /// `left`, on the host that owns the level's index: `/colony …` as an
+    /// operator, read back as the lines the player would see.
+    fn left_indexed(host: &mut StoreHost, invocation: &CommandInvocation) -> Vec<String> {
+        let source = CommandSource::Console {
+            permission: PermissionLevel::Owners,
+        };
+        let mut event = RunModCommandEvent {
+            source: &source,
+            command: invocation,
+            cancelled: false,
+        };
+        assert_eq!(run(host, &mut event), Flow::Cancel);
+        host.host
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                crate::harness::Call::Feedback(line) => Some(text(&line)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Two colonies written through the one writer, so the level's index names
+    /// both: Bridgewater at [`MAIN`] (id 7), Rivendell at `elsewhere` (id 8).
+    fn two_colonies() -> (StoreHost, [i32; 3]) {
+        let mut host = StoreHost::new();
+        let level = host.host.level.level();
+        let elsewhere = [40, 70, -30];
+        let second = Colony::new(8, "Rivendell", "minecraft:overworld", elsewhere, OWNER);
+        // Player 99 is Bridgewater's officer: the one an officer-only word lets
+        // through, and nobody in Rivendell — so abandoning Rivendell does not
+        // give them a rank there.
+        let mut bridgewater = colony();
+        bridgewater.members.set(99, crate::colony::Rank::Officer);
+        for (at, colony) in [(MAIN, bridgewater), (elsewhere, second)] {
+            host.host.level.put_block(at, hut::BLOCK_ID, None);
+            host.host.level.put_data(at, Compound::new());
+            write_colony(&mut host, level, at, &colony).expect("the record holder stands");
+        }
+        (host, elsewhere)
+    }
+
+    /// The player standing in colony 1 and running a member write for colony 2:
+    /// the record of 2 is written **where 2 lives**, and colony 1 keeps both its
+    /// block and its index entry.
+    #[test]
+    fn a_member_write_lands_on_the_main_of_the_colony_it_names() {
+        let (mut host, elsewhere) = two_colonies();
+        let level = host.host.level.level();
+        let invocation = CommandInvocation::new(
+            vec![ROOT.to_owned(), "setAbandoned".to_owned()],
+            colony_id(8),
+            DimensionKey::OVERWORLD,
+            at_main(),
+        );
+        let source = CommandSource::Player {
+            player: mod_api::__private::game::player_ref(
+                mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), 100),
+                99,
+            ),
+            permission: PermissionLevel::Owners,
+        };
+        let mut event = RunModCommandEvent {
+            source: &source,
+            command: &invocation,
+            cancelled: false,
+        };
+        assert_eq!(run(&mut host, &mut event), Flow::Cancel);
+
+        let written = record_at(&host, level, elsewhere).expect("Rivendell's record is still there");
+        assert_eq!(written.name, "Rivendell");
+        assert_eq!(
+            written.members.rank_of(OWNER),
+            crate::colony::Rank::Neutral,
+            "the abandoned owner left colony 2"
+        );
+        assert_eq!(
+            written.members.rank_of(99),
+            crate::colony::Rank::Neutral,
+            "the officer of colony 1 gained nothing in colony 2"
+        );
+        let untouched = record_at(&host, level, MAIN).expect("Bridgewater's record is still there");
+        assert_eq!(
+            untouched.members.rank_of(OWNER),
+            crate::colony::Rank::Owner,
+            "colony 1 was never written"
+        );
+        // And `write_colony` did not reindex colony 2 onto colony 1's block.
+        let claims = host.claims();
+        assert_eq!(claims.colony_at(MAIN), Some((MAIN, ID)));
+        assert_eq!(claims.colony_at(elsewhere), Some((elsewhere, 8)));
+    }
+
+    /// The same write from a source outside every colony: the index names colony
+    /// 2, so its record is reachable even though no anchor stands here.
+    #[test]
+    fn a_write_outside_every_colony_reaches_the_colony_it_names() {
+        let (mut host, elsewhere) = two_colonies();
+        let level = host.host.level.level();
+        let invocation = CommandInvocation::new(
+            vec![ROOT.to_owned(), "setAbandoned".to_owned()],
+            colony_id(8),
+            DimensionKey::OVERWORLD,
+            [0.5, 64.0, 0.5],
+        );
+        let told = left_indexed(&mut host, &invocation);
+        assert_eq!(
+            told[0], "Set [abandoned] as owner of colony Rivendell",
+            "the answer is sent"
+        );
+        let written = record_at(&host, level, elsewhere).expect("Rivendell's record is still there");
+        assert_eq!(
+            written.members.rank_of(OWNER),
+            crate::colony::Rank::Neutral,
+            "the write happened with no anchor at all"
+        );
+        let untouched = record_at(&host, level, MAIN).expect("Bridgewater's record is still there");
+        assert_eq!(untouched.members.rank_of(OWNER), crate::colony::Rank::Owner);
+    }
+
+    /// `@here` reads the claim book, and the book holds the one chunk the read
+    /// proved: the main building's. Standing on it names its colony.
+    #[test]
+    fn standing_on_a_main_building_resolves_here_to_that_colony() {
+        let mut host = StoreHost::new();
+        let level = host.host.level.level();
+        host.host.level.put_block(MAIN, hut::BLOCK_ID, None);
+        host.host.level.put_data(MAIN, Compound::new());
+        write_colony(&mut host, level, MAIN, &colony()).expect("the record holder stands");
+        let invocation = CommandInvocation::new(
+            vec![ROOT.to_owned(), "chunkstatus".to_owned()],
+            vec![CommandArgument::new(
+                "colonyID".to_owned(),
+                CommandArgumentValue::String("@here".to_owned()),
+            )],
+            DimensionKey::OVERWORLD,
+            at_main(),
+        );
+        let told = left_indexed(&mut host, &invocation);
+        assert_eq!(
+            told[0], "ID: 7 Name: Bridgewater",
+            "`@here` resolved to the anchored colony instead of `UnknownColony`"
+        );
+        assert_eq!(
+            told[1], "Loaded chunks: 1",
+            "the one claim this wiring can state, and no invented ones"
+        );
     }
 }
