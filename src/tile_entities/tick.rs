@@ -65,16 +65,29 @@ pub fn rule_for(type_id: &str) -> Option<Rule> {
 /// nomme la surface qui manque. Même durée, cadence régulière au lieu d'irrégulière.
 pub const DEFAULT_DRAW: u32 = barrel::AVERAGE_TICKS as u32;
 
+/// L'état que le bloc doit reprendre après un tick : une propriété et sa valeur, que
+/// l'appelant résout contre le registre (Java `updateBlock`, `TileEntityBarrel.java:106`,
+/// `:288-291`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resync {
+    /// Le bloc à remettre en accord avec l'état sauvé.
+    pub at: [i32; 3],
+    /// La propriété d'état à poser (`variant`).
+    pub property: &'static str,
+    /// Sa valeur (`done`).
+    pub value: &'static str,
+}
+
 /// Ce qu'un tick a fait de l'état sauvé.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustif : trois issues, aucune autre
 pub enum Outcome {
     /// Rien n'était dû ce tick : le compound n'a pas été touché.
     Idle,
-    /// L'état sauvé a changé. `resync_at` est le bloc que l'appelant doit remettre en
-    /// accord avec l'état (`updateBlock`, `TileEntityBarrel.java:106`) : la boucle ne le
-    /// fait pas encore (`src/loops/MANQUANT.md`).
-    Wrote { resync_at: Option<[i32; 3]> },
+    /// L'état sauvé a changé. `resync` est le bloc que l'appelant doit remettre en accord
+    /// avec l'état (`updateBlock`, `TileEntityBarrel.java:106`) : c'est à lui de résoudre
+    /// la propriété et de l'écrire.
+    Wrote { resync: Option<Resync> },
     /// Le tick de cette classe demande un fait du monde que la boucle ne donne pas :
     /// `step` est le travail que le port a décidé (`BuildingEntity::steps`), et il reste à
     /// faire dehors.
@@ -111,7 +124,11 @@ fn barrel_tick(at: [i32; 3], saved: &mut Compound, game_time: u64, draw: u32) ->
     }
     write_back(saved, &barrel);
     Outcome::Wrote {
-        resync_at: finished.then_some(at),
+        resync: finished.then_some(Resync {
+            at,
+            property: "variant",
+            value: "done",
+        }),
     }
 }
 
@@ -184,7 +201,7 @@ mod tests {
 
         assert_eq!(
             tick(Rule::Barrel, POS, &mut saved, 20, DEFAULT_DRAW),
-            Outcome::Wrote { resync_at: None }
+            Outcome::Wrote { resync: None }
         );
         // L'état **sauvé** a bougé : c'est ce compound que le jeu écrira avec le chunk.
         assert_eq!(nbt::int(&saved, KEY_TIMER), Some(1));
@@ -206,17 +223,27 @@ mod tests {
         // `TIMER_STEPS` (`TileEntityBarrel.java:101`).
         let last = TIMER_STEPS as i64 * i64::from(DEFAULT_DRAW);
         for time in 1..=last {
-            if let Outcome::Wrote { resync_at } =
+            if let Outcome::Wrote { resync } =
                 tick(Rule::Barrel, POS, &mut saved, time, DEFAULT_DRAW)
             {
                 worked += 1;
-                if resync_at.is_some() {
-                    resynced.push(resync_at);
+                if let Some(resync) = resync {
+                    resynced.push((time, resync));
                 }
             }
         }
         assert_eq!(worked, TIMER_STEPS, "un passage de travail par étape");
-        assert_eq!(resynced, vec![Some(POS)], "seul le dernier resynchronise");
+        assert_eq!(resynced.len(), 1, "une seule resynchronisation");
+        let (at_tick, resync) = resynced[0];
+        assert_eq!(at_tick, last, "au tick où `done` passe à vrai");
+        assert_eq!(
+            resync,
+            Resync {
+                at: POS,
+                property: "variant",
+                value: "done",
+            }
+        );
         // Les trois clés, relues dans le compound et non dans l'objet qui vient d'écrire.
         assert_eq!(nbt::int(&saved, KEY_ITEMS), Some(0));
         assert_eq!(nbt::int(&saved, KEY_TIMER), Some(0));
