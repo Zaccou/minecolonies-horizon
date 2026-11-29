@@ -700,6 +700,79 @@ pub enum Placement {
     BreakBlock(Pos),
 }
 
+/// The [`Placement`] a walk step means, for the three steps a walk can return.
+///
+/// Java reference: `AbstractEntityAIStructure.structureStep` (`:461-535`) branches
+/// on `BlockPlacementResult.Result`. The walk's values map onto its three branches
+/// that do not need the world: a new block keeps the builder in its step
+/// (`:517-534`), `FINISHED` advances the stage (`:467-482`), and `LIMIT_REACHED`
+/// stores the iterator position (`:483-487`).
+///
+/// `FAIL`, `MISSING_ITEMS` and `BREAK_BLOCK` are not reachable here: they are
+/// answers of the *placer*, not of the iterator, so no [`Step`] produces them.
+///
+/// [`Step`]: crate::blueprint_iterators::Step
+pub fn placement_of(step: crate::blueprint_iterators::Step) -> Placement {
+    match step {
+        crate::blueprint_iterators::Step::Cell(_) => Placement::Placed,
+        crate::blueprint_iterators::Step::Finished => Placement::Finished,
+        crate::blueprint_iterators::Step::ConfigLimit => Placement::LimitReached,
+    }
+}
+
+/// One cell of a blueprint walk, at `layer`, and the [`Placement`] it means.
+///
+/// Java reference: `AbstractBlueprintIterator.iterateWithCondition` (`:91-119`)
+/// through `LayerBlueprintIterator`. The skip predicate is the two `continue`s of
+/// the Java loop (`:105-113`) written as one test: a cell the blueprint wants
+/// empty **and** that the world reports as air has nothing to do, so the walk
+/// moves on. The other half matters too — a blueprint-air cell whose world block
+/// is still there is returned, because the builder has to break it.
+///
+/// **Order matters.** `setLayer` resets the progress to `NULL_POS`
+/// (`LayerBlueprintIterator.java:81`), so [`Layer::set_layer`] goes before
+/// [`Layer::set_progress`]; passing the position the previous call returned
+/// resumes the walk where it stopped. `ConfigLimit` carries no position: the
+/// walk spent its budget without finding a cell, and only [`Step::Cell`] has one.
+///
+/// The caller reads `blocks` in the blueprint's own frame, as the cell positions
+/// are structure-local; translating them to world coordinates is not this
+/// function's job.
+///
+/// [`Layer::set_layer`]: crate::blueprint_iterators::Layer::set_layer
+/// [`Layer::set_progress`]: crate::blueprint_iterators::Layer::set_progress
+/// [`Step::Cell`]: crate::blueprint_iterators::Step::Cell
+pub fn next_cell(
+    blueprint: &crate::blueprint::format::Blueprint,
+    blocks: &Blocks,
+    layer: i32,
+    progress: Option<Pos>,
+) -> Result<(Placement, Option<Pos>), crate::blueprint_iterators::Refusal> {
+    let mut walk = crate::blueprint_iterators::Layer::new(
+        crate::blueprint_iterators::Order::Default,
+        blueprint.size,
+    )?;
+    walk.set_layer(layer)?;
+    walk.set_progress(progress.map(|at| crate::blueprint::format::Pos::new(at.x, at.y, at.z)));
+
+    let mut skip = |at: crate::blueprint::format::Pos| -> bool {
+        let blueprint_wants_air = u16::try_from(at.x)
+            .ok()
+            .zip(u16::try_from(at.y).ok())
+            .zip(u16::try_from(at.z).ok())
+            .and_then(|((x, y), z)| blueprint.state_at(x, y, z))
+            .is_some_and(|state| state.is_air());
+        blueprint_wants_air && blocks.at(Pos::new(at.x, at.y, at.z)).is_air()
+    };
+
+    let step = walk.next(&mut skip);
+    let cell = match step {
+        crate::blueprint_iterators::Step::Cell(at) => Some(Pos::new(at.x, at.y, at.z)),
+        _ => None,
+    };
+    Ok((placement_of(step), cell))
+}
+
 /// Everything `EntityAIStructureBuilder` and its two parents read.
 ///
 /// Java reference: `AbstractEntityAIStructure` (the structure AI),
@@ -1016,5 +1089,133 @@ mod tests {
         assert_eq!(facts.job, JobFacts::Unported);
         assert!(facts.composter().is_none());
         assert!(facts.builder().is_none());
+    }
+
+    /// A palette entry with no properties — enough for a blueprint built by hand.
+    fn state(id: &str) -> crate::blueprint::format::StateRef {
+        std::sync::Arc::new(crate::blueprint::format::BlockState {
+            name: id.to_owned(),
+            properties: Default::default(),
+        })
+    }
+
+    /// A blueprint built in memory, `cells` in the parser's order: y, then z, then x
+    /// (`Blueprint::block_at`).
+    fn blueprint(size: (u16, u16, u16), cells: &[&str]) -> crate::blueprint::format::Blueprint {
+        let (sx, sy, sz) = size;
+        let mut blocks = Vec::with_capacity(cells.len());
+        for (index, id) in cells.iter().enumerate() {
+            let x = index % usize::from(sx);
+            let z = (index / usize::from(sx)) % usize::from(sz);
+            let y = index / (usize::from(sx) * usize::from(sz));
+            blocks.push(crate::blueprint::format::Block {
+                pos: crate::blueprint::format::Pos::new(x as i32, y as i32, z as i32),
+                palette_index: 0,
+                state: state(id),
+            });
+        }
+        crate::blueprint::format::Blueprint {
+            format_version: 1,
+            data_version: 3465,
+            size: crate::blueprint::format::Size {
+                x: sx,
+                y: sy,
+                z: sz,
+            },
+            name: None,
+            architects: Vec::new(),
+            required_mods: Vec::new(),
+            primary_offset: None,
+            palette: Vec::new(),
+            blocks,
+            block_entities: Vec::new(),
+            entities: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_walk_step_maps_to_the_placement_structure_step_reads() {
+        // `AbstractEntityAIStructure.java:467-487` and `:517-534`.
+        assert_eq!(
+            placement_of(crate::blueprint_iterators::Step::Cell(
+                crate::blueprint::format::Pos::new(3, 64, 5)
+            )),
+            Placement::Placed
+        );
+        assert_eq!(
+            placement_of(crate::blueprint_iterators::Step::Finished),
+            Placement::Finished
+        );
+        assert_eq!(
+            placement_of(crate::blueprint_iterators::Step::ConfigLimit),
+            Placement::LimitReached
+        );
+    }
+
+    #[test]
+    fn a_two_cell_layer_walks_both_cells_then_finishes() {
+        let structure = blueprint((2, 1, 1), &["minecraft:stone", "minecraft:stone"]);
+        let world = Blocks::new();
+        let (first, at) = next_cell(&structure, &world, 0, None).expect("layer 0 exists");
+        assert_eq!((first, at), (Placement::Placed, Some(Pos::new(0, 0, 0))));
+        let (second, at) = next_cell(&structure, &world, 0, at).expect("layer 0 exists");
+        assert_eq!((second, at), (Placement::Placed, Some(Pos::new(1, 0, 0))));
+        let (end, at) = next_cell(&structure, &world, 0, at).expect("layer 0 exists");
+        assert_eq!((end, at), (Placement::Finished, None));
+    }
+
+    #[test]
+    fn a_cell_the_blueprint_and_the_world_call_air_is_skipped() {
+        // `AbstractBlueprintIterator.java:105-113`, both `continue`s as one test.
+        let structure = blueprint(
+            (3, 1, 1),
+            &["minecraft:stone", "minecraft:air", "minecraft:stone"],
+        );
+        // Every unreported position is air (`Blocks::at`).
+        let world = Blocks::new();
+        let (first, at) = next_cell(&structure, &world, 0, None).expect("layer 0 exists");
+        assert_eq!((first, at), (Placement::Placed, Some(Pos::new(0, 0, 0))));
+        let (next, at) = next_cell(&structure, &world, 0, at).expect("layer 0 exists");
+        assert_eq!(
+            (next, at),
+            (Placement::Placed, Some(Pos::new(2, 0, 0))),
+            "the air cell is skipped, not returned"
+        );
+    }
+
+    #[test]
+    fn a_blueprint_air_cell_the_world_still_holds_is_not_skipped() {
+        // The second half of the predicate: the builder has to break it.
+        let structure = blueprint((2, 1, 1), &["minecraft:air", "minecraft:stone"]);
+        let mut world = Blocks::new();
+        world.set(Pos::new(0, 0, 0), Block::Solid);
+        let (placement, at) = next_cell(&structure, &world, 0, None).expect("layer 0 exists");
+        assert_eq!(
+            (placement, at),
+            (Placement::Placed, Some(Pos::new(0, 0, 0)))
+        );
+    }
+
+    #[test]
+    fn an_all_air_layer_finishes_on_the_first_call() {
+        let structure = blueprint((2, 1, 1), &["minecraft:air", "minecraft:air"]);
+        let world = Blocks::new();
+        assert_eq!(
+            next_cell(&structure, &world, 0, None).expect("layer 0 exists"),
+            (Placement::Finished, None)
+        );
+    }
+
+    #[test]
+    fn a_layer_outside_the_blueprint_is_refused() {
+        let structure = blueprint((1, 1, 1), &["minecraft:stone"]);
+        let world = Blocks::new();
+        assert_eq!(
+            next_cell(&structure, &world, 1, None),
+            Err(crate::blueprint_iterators::Refusal::LayerOutOfRange {
+                layer: 1,
+                height: 1
+            })
+        );
     }
 }
