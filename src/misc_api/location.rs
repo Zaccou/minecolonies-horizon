@@ -7,11 +7,12 @@
 //! `api/util/constant/SerializationIdentifierConstants.java:11-12` for the two ids.
 //!
 //! **`ILocation` is not here, on purpose.** The position, the dimension and
-//! `isReachableFromLocation` are `rs_management::requester::Location`
-//! (`requester.rs:78-140`), whose `reachable_from` is `StaticLocation`'s rule —
-//! dimensions are compared and positions are not (`StaticLocation.java:67-70`,
-//! test `:385-395`). Writing a second `Location` here would be the fourth answer to
-//! a question the crate already answers once.
+//! `isReachableFromLocation` are the request system's own address,
+//! `requestsystem_location::Location` (`address.rs:136`), which
+//! `rs_management::requester` re-exports — its `is_reachable_from` is
+//! `StaticLocation`'s rule, dimensions compared and positions not
+//! (`StaticLocation.java:67-70`, test `:385-395`). Writing a second `Location` here
+//! would be the fourth answer to a question the crate already answers once.
 //!
 //! **What is here is the factory's arity rule, and it is two rules.** Java's
 //! `ILocationFactory` overrides `getNewInstance` to throw unless the context array
@@ -37,7 +38,9 @@
 
 use mod_api::Tag;
 
-use crate::rs_management::{Location, Refusal as ModelRefusal};
+use crate::base::ident::Site;
+use crate::requestsystem_location::{Location, NoWorld};
+use crate::rs_management::Refusal as ModelRefusal;
 
 use super::Refusal;
 
@@ -89,7 +92,14 @@ pub fn static_location(at: [i32; 3], context: &[&str]) -> Result<Location, Refus
             wanted: STATIC_CONTEXTS,
         });
     };
-    Ok(Location::new(at, dimension)?)
+    // `Location::new`'s rule, still named by the model's own variant: an empty
+    // dimension is what `StaticLocation.java:202-205` answers with `Level.OVERWORLD`,
+    // and the packing grid `Location::fixed` also refuses belongs to the writer
+    // (`requestsystem_location::payload`), not to this factory.
+    if dimension.trim().is_empty() {
+        return Err(Refusal::Model(ModelRefusal::NoDimension));
+    }
+    Ok(Location::Fixed(Site::new(*dimension, at)))
 }
 
 /// `ILocatable` (`location/ILocatable.java:8-17`): an object a request system can
@@ -104,8 +114,13 @@ pub trait Locatable {
 
     /// `isReachableFromLocation` asked from this object's own location
     /// (`location/ILocation.java:30-36`).
+    ///
+    /// Both ends must be placeable, and the address type asks a world for the
+    /// tracked arm: [`NoWorld`] is the answer this trait needs, so a tracked address
+    /// reaches nothing rather than a default position in the overworld
+    /// (`EntityLocation.java:76-79`).
     fn reaches(&self, other: &Location) -> bool {
-        self.location().reachable_from(other)
+        self.location().is_reachable_from(other, &NoWorld)
     }
 }
 
@@ -149,13 +164,30 @@ impl TrackedEntity {
     /// Where the entity stands, or [`Refusal::VanishedEntity`] — Java answers
     /// `BlockPos.ZERO` (`:76-78`).
     pub fn at(&self) -> Result<[i32; 3], Refusal> {
-        Ok(self.location()?.at)
+        Ok(self.live_site()?.at)
     }
 
     /// The entity's dimension, or [`Refusal::VanishedEntity`] — Java answers
     /// `Level.OVERWORLD` (`:97-99`).
     pub fn dimension(&self) -> Result<&str, Refusal> {
-        Ok(self.location()?.dimension.as_str())
+        Ok(self.live_site()?.dimension.as_str())
+    }
+
+    /// The fixed address the look-up answered, or [`Refusal::VanishedEntity`].
+    ///
+    /// A live entity is a [`Location::Fixed`] by construction — the host answered
+    /// its block and its dimension (`EntityLocation.java:72-105`). A tracked
+    /// address cannot be placed without a world, and this struct *is* the answer a
+    /// world gave, so the only named answer is the one for an entity nothing can
+    /// place.
+    fn live_site(&self) -> Result<&Site, Refusal> {
+        match self.location()? {
+            Location::Fixed(site) => Ok(site),
+            Location::Tracked(_) => Err(Refusal::VanishedEntity {
+                msb: self.msb,
+                lsb: self.lsb,
+            }),
+        }
     }
 
     /// The location itself, or [`Refusal::VanishedEntity`].
@@ -178,7 +210,7 @@ impl TrackedEntity {
     /// undermines by answering `OVERWORLD` from `getDimension()`.
     pub fn reachable_from(&self, other: &Location) -> bool {
         match &self.live {
-            Some(live) => live.reachable_from(other),
+            Some(live) => live.is_reachable_from(other, &NoWorld),
             None => false,
         }
     }
@@ -221,8 +253,12 @@ mod tests {
     const OVERWORLD: &str = "minecraft:overworld";
     const NETHER: &str = "minecraft:the_nether";
 
+    fn address(at: [i32; 3], dimension: &str) -> Location {
+        Location::Fixed(Site::new(dimension, at))
+    }
+
     fn press() -> Location {
-        Location::new([10, 64, 10], OVERWORLD).expect("a named dimension")
+        address([10, 64, 10], OVERWORLD)
     }
 
     struct Chest {
@@ -239,16 +275,18 @@ mod tests {
     fn a_static_location_is_one_context_and_the_context_is_the_dimension() {
         // `StaticLocation.java:179-192`.
         let built = static_location([3, 70, -9], &[NETHER]).expect("one context");
-        assert_eq!(built.at, [3, 70, -9]);
-        assert_eq!(built.dimension, NETHER);
-        // The port's own comparison, not a second one (`rs_management/requester.rs:102-109`).
+        assert_eq!(built.site().map(|site| site.at), Some([3, 70, -9]));
+        assert_eq!(built.site().map(|site| site.dimension.as_str()), Some(NETHER));
+        // The port's own comparison, not a second one
+        // (`requestsystem_location/address.rs`, `StaticLocation.java:66-70`).
         assert!(
-            !built.reachable_from(&press()),
+            !built.is_reachable_from(&press(), &NoWorld),
             "the nether is not the overworld, whatever the position"
         );
         assert_eq!(
-            static_location([0, 0, 0], &[OVERWORLD]).map(|at| at.dimension),
-            Ok(OVERWORLD.to_owned())
+            static_location([0, 0, 0], &[OVERWORLD])
+                .map(|at| at.site().map(|site| site.dimension.as_str().to_owned())),
+            Ok(Some(OVERWORLD.to_owned()))
         );
     }
 
@@ -280,12 +318,16 @@ mod tests {
     #[test]
     fn a_locatable_answers_where_it_stands_and_reaches_by_dimension() {
         let chest = Chest { at: press() };
-        assert_eq!(chest.location().at, [10, 64, 10]);
+        assert_eq!(chest.location().site().map(|site| site.at), Some([10, 64, 10]));
         // Same dimension, a thousand blocks away, and the position is not compared.
-        let far = Location::new([90_000, -40, 5], OVERWORLD).expect("named");
+        let far = address([90_000, -40, 5], OVERWORLD);
         assert!(chest.reaches(&far), "StaticLocation.java:67-70");
-        let elsewhere = Location::new([10, 64, 10], NETHER).expect("named");
+        let elsewhere = address([10, 64, 10], NETHER);
         assert!(!chest.reaches(&elsewhere), "one block over in another dimension");
+        // A tracked address has no place without a world, so `NoWorld` answers
+        // "unreachable" instead of the origin of the overworld.
+        let tracked = Location::tracked(crate::colony_requests::Token::from_halves(1, 2));
+        assert!(!chest.reaches(&tracked), "a tracked end is not placeable here");
     }
 
     #[test]
@@ -294,8 +336,8 @@ mod tests {
         // `EntityLocation.java:72-105` — both reads come from the entity.
         assert_eq!(tracked.at(), Ok([10, 64, 10]));
         assert_eq!(tracked.dimension(), Ok(OVERWORLD));
-        assert!(tracked.reachable_from(&Location::new([0, 0, 0], OVERWORLD).expect("named")));
-        assert!(!tracked.reachable_from(&Location::new([10, 64, 10], NETHER).expect("named")));
+        assert!(tracked.reachable_from(&address([0, 0, 0], OVERWORLD)));
+        assert!(!tracked.reachable_from(&address([10, 64, 10], NETHER)));
         assert_eq!(tracked.msb(), 7);
         assert_eq!(tracked.lsb(), -3);
     }
@@ -311,7 +353,7 @@ mod tests {
         assert_eq!(gone.dimension(), Err(Refusal::VanishedEntity { msb: 7, lsb: -3 }));
         assert_eq!(gone.location(), Err(Refusal::VanishedEntity { msb: 7, lsb: -3 }));
         // `:117` — a vanished entity reaches nothing, even from the overworld.
-        assert!(!gone.reachable_from(&Location::new([0, 0, 0], OVERWORLD).expect("named")));
+        assert!(!gone.reachable_from(&address([0, 0, 0], OVERWORLD)));
         // And the refusal names the uuid, so a log line says which entity.
         assert_eq!(
             Refusal::VanishedEntity { msb: 7, lsb: -3 }.name(),
