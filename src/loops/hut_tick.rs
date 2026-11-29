@@ -58,14 +58,9 @@ impl BlockEntityTickSlot for HutTick {
         if rule == ported_minecolonies::tile_entities::tick::Rule::Hut {
             let building =
                 ported_minecolonies::tile_entities::BuildingEntity::from_compound(&data);
-            // `has_blueprint` n'a pas de clé dans le compound : aucun chargement asynchrone
-            // n'existe dans le port (`src/wire_tick/MANQUANT.md`). `colony_resolved` est le
-            // `type` que Java écrit à `:508-511`, donc absent tant que la résolution n'a pas eu
-            // lieu. On ne l'invente pas : il vient du compound.
-            let facts = ported_minecolonies::wire_tick::HutFacts {
-                has_blueprint: false,
-                colony_resolved: building.building_type().is_some(),
-            };
+            // Les faits sont lus dans le compound seul, par la fonction que `cargo test` voit
+            // (`ported_minecolonies::loops::facts_of`, testée dans `src/loops/tests.rs`).
+            let facts = ported_minecolonies::loops::facts_of(&building);
             let time = u64::try_from(game_time).unwrap_or(0);
             let routed = ported_minecolonies::wire_tick::hut::route(
                 &building,

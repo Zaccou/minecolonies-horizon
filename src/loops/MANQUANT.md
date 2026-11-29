@@ -110,6 +110,17 @@ retard — et `resync_at` dit déjà où.
 
 ---
 
+## 4. Ce que `cargo test` voit du slot, et ce qu'il ne voit pas
+
+`hut_tick.rs` n'est pas un module du crate : `cargo test` ne compile pas son
+`before`. Ce qui est sous test, c'est la **dérivation des faits** que le slot
+appelle (`loops::facts_of`, `src/loops/tests.rs`) et l'ordre que
+`wire_tick::hut::route` en tire : une hutte non résolue demande sa résolution,
+une hutte à jour ne demande que l'invalidation de l'inventaire combiné. Le
+reste — la copie du compound, la lecture du magasin et du record, la
+réécriture et `container_changed` — n'a pas de test dans ce crate : il faut le
+build natif et un monde chargé.
+
 ## Ce qui n'est pas ici, et pourquoi
 
 - **Le type `minecolonies:barrel` n'est pas enregistré.** Ce n'est pas une surface d'API : c'est une
