@@ -54,9 +54,19 @@ pub fn int(data: &Compound, key: &str) -> Option<i32> {
 }
 
 /// A string under `key`. A tag of another kind is `None`, not its debug form.
-pub fn text(data: &Compound, key: &str) -> Option<String> {
-    match data.get(&key.into())? {
+pub fn text(data: &Compound, key: &str) -> Option<String> {    match data.get(&key.into())? {
         Tag::String(value) => Some(value.to_string_lossy()),
+        _ => None,
+    }
+}
+
+/// An entity handle under `key`. [`crate::colony::Citizen`] writes it as an NBT
+/// `Long` (a `u32` handle past 2^31 keeps its top bit); an `Int` written by hand
+/// reads too. A value outside `u32` is `None`, never a wrapped id.
+pub fn entity(data: &Compound, key: &str) -> Option<u32> {
+    match data.get(&key.into())? {
+        Tag::Long(value) => u32::try_from(*value).ok(),
+        Tag::Int(value) => u32::try_from(*value).ok(),
         _ => None,
     }
 }

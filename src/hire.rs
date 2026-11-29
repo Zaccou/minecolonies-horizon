@@ -188,7 +188,7 @@ fn hire(host: &mut dyn ServerHost, pos: [i32; 3]) -> Result<i32, Refusal> {
             let id = wiring::next_citizen_id(&colony);
             // No personal name exists in the port: Java draws one from a `lang`
             // list (`CitizenNameGenerator`), and this record states the type.
-            colony.citizens.push(Citizen::new(id, citizen::KIND));
+            colony.citizens.push(Citizen::new(id, citizen::KIND).with_entity(spawned.id()));
             wiring::write_colony(&mut *host, level, main, &colony)
                 .map_err(|_| Refusal::WriteFailed)?;
             colony.citizens.len() as i32
@@ -270,6 +270,11 @@ mod tests {
         assert_eq!(colony.citizens.len(), 1, "the count is the colony's");
         assert_eq!(colony.citizens[0].id, 1, "the first free id");
         assert_eq!(colony.citizens[0].name, citizen::KIND);
+        assert_eq!(
+            colony.citizens[0].entity,
+            Some(1),
+            "the record names the entity `spawn_mob` answered, and the compound keeps it"
+        );
         assert_eq!(world.state().hired, 1, "the hut mirrors the colony");
 
         let merges = world
