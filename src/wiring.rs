@@ -33,11 +33,19 @@
 //! - **One copy.** A hut stores two ints and a position, never a second copy of
 //!   the record; the record is read through the link each time, and a stale link
 //!   (the record's own `id` disagrees with the hut's) is not followed.
-//! - **No index.** Nothing enumerates the colonies of a world: `/colony` reads
-//!   the one whose block entity the command source stands on (see [`anchor_at`]),
-//!   not all of them. `list` therefore shows one line, and an id nobody can
-//!   reach is `UnknownColony`. A claim map (`getIColony(level, pos)`) is the
-//!   missing module; when it exists, only [`World::read`] changes.
+//! - **The index, and what changed with it.** A level's colonies are also written
+//!   down as `position of the main building -> colony id` in the level's own
+//!   attachment (`crate::wiring::colony_claims`), fed by [`write_colony`] — the one
+//!   place the record is written — and read by [`World::read`], which is the only
+//!   reader that changes. **The record stays the authority**: a colony with no
+//!   entry (founded before this index, or whose attachment write was refused) is
+//!   still read through the block entity it stands on, exactly as before. What the
+//!   index adds is the enumeration `/colony list` needed: with two colonies founded
+//!   at two places, it renders two lines.
+//! - **An id nobody can reach is `UnknownColony`.** The index names ids and
+//!   positions, not records: an entry whose main building no longer holds the
+//!   record naming that id is passed over, and the position answers as it did
+//!   before.
 //! - **A deleted record is an empty compound**, because `merge_data` merges and
 //!   cannot remove a key (`crates/horizon-mod-vocab/src/host/block_entities.rs:107-120`).
 //!   [`record_in`] reads an id of `0` as "no colony", which is what
@@ -94,6 +102,23 @@ pub fn register_commands(_host: &mut dyn ServerHost, event: &mut RegisterCommand
 /// root literal keeps its own words, and `/mcproto` is answered before this runs
 /// (`crate::lib`).
 pub fn run(host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow {
+    // The index first: it is the level's, and `/colony list` needs it before it
+    // knows a single colony. A refused or missing index reads as empty and the
+    // block entity under the source answers, which is the old path.
+    let claims = colony_claims::read(&mut *host);
+    run_with(host, event, &claims)
+}
+
+/// The same dispatch, on an index the caller owns: what [`run`] calls once it has
+/// read the level's, and what lets the harness answer `/colony list` with two
+/// colonies — the fake host has no attachment store (`src/harness/host.rs:371`
+/// installs the SDK's panicking default), so a test that wants an index hands one
+/// in instead of asking the world for it.
+pub fn run_with(
+    host: &mut dyn ServerHost,
+    event: &mut RunModCommandEvent<'_>,
+    claims: &colony_claims::Claims,
+) -> Flow {
     let invocation = event.command;
     if !is_colony(invocation) {
         return Flow::Continue;
@@ -101,7 +126,7 @@ pub fn run(host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flo
     let words = words(invocation);
     let asked: Vec<&str> = words.iter().map(String::as_str).collect();
 
-    let mut world = World::read(&*host, invocation);
+    let mut world = World::read(&*host, invocation, claims);
     let answer = commands::run(&mut world.fleet, actor(event.source), Config::default(), &asked);
     for line in &answer.lines {
         let _ = host.commands().feedback(line.clone());
@@ -333,18 +358,32 @@ fn writes_the_record(words: &[&str]) -> bool {
 
 /// What the world said: the fleet the command runs on, and where its record is.
 struct World {
-    /// The colonies a command can reach. One, because the port has no index
-    /// (module doc, *No index*).
+    /// The colonies a command can reach: every colony the level's index names,
+    /// with the one under the source added when the index does not name it (a
+    /// colony founded before the index existed). Id ascending, the order
+    /// `list` pages through.
     fleet: Fleet,
-    /// The colony the world could name: the level it stands in, and the
-    /// position of the block entity that holds its record.
-    anchor: Option<(LevelRef, [i32; 3])>,
+    /// The colony the command's source stands on: the level it stands in, the
+    /// position of the block entity that holds its record, and its id — the id is
+    /// what [`World::apply`] writes back, so a fleet of several colonies cannot
+    /// make it write the wrong one.
+    anchor: Option<(LevelRef, [i32; 3], i32)>,
 }
 
 impl World {
-    /// Reads the world: the level the command runs in, the colony its source
-    /// stands on, and the one answer `@here` has — plus the one player name the
-    /// words may carry.
+    /// Reads the world: **the colonies the level's index names**, the one the
+    /// command's source stands on, and the one answer `@here` has — plus the one
+    /// player name the words may carry.
+    ///
+    /// The index is what makes `/colony list` complete. It names a position and an
+    /// id; the record is still read at that position, and an entry whose main
+    /// building no longer holds the record naming that id is passed over — the
+    /// record is the authority, and a stale index costs one line, never a wrong
+    /// colony.
+    ///
+    /// A colony the index does not name is still reachable the old way: when the
+    /// source stands on its main building, `anchor_at` reads it and it joins the
+    /// fleet. That is the "addition, not a migration" of the module doc.
     ///
     /// `commands::run` resolves `add`/`remove`'s `playername` through the fleet,
     /// as Java does through `GameProfileCache` (`CommandAddOfficer.java:41-51`),
@@ -352,7 +391,11 @@ impl World {
     /// actually carries is looked up, so a command that names no player costs no
     /// host call, and a name nobody answers to stays missing —
     /// `Refusal::UnknownPlayer` is then the rule that fires, not a guess.
-    fn read(host: &dyn ServerHost, invocation: &CommandInvocation) -> World {
+    fn read(
+        host: &dyn ServerHost,
+        invocation: &CommandInvocation,
+        claims: &colony_claims::Claims,
+    ) -> World {
         let Some(level) = level_of(host, invocation.dimension) else {
             return World {
                 fleet: Fleet::new(Vec::new()),
@@ -361,14 +404,42 @@ impl World {
         };
         let at = block_of(invocation.position);
         let reads: &dyn Host = host;
-        let Some((colony, main)) = anchor_at(reads, level, at) else {
-            return World {
-                fleet: Fleet::new(Vec::new()),
-                anchor: None,
-            };
+
+        // Every colony the index names, read at its main building, id ascending.
+        let mut colonies: Vec<Colony> = claims
+            .mains()
+            .filter_map(|(main, id)| {
+                record_at(reads, level, main).filter(|colony| colony.id == id)
+            })
+            .collect();
+        colonies.sort_by_key(|colony| colony.id);
+
+        // The colony the source stands on: the index first (any position it names),
+        // then the block entity, which is where a colony with no entry still lives.
+        let anchored = claims
+            .colony_at(at)
+            .and_then(|(main, id)| {
+                record_at(reads, level, main)
+                    .filter(|colony| colony.id == id)
+                    .map(|colony| (colony, main))
+            })
+            .or_else(|| anchor_at(reads, level, at));
+
+        let (anchor, here) = match anchored {
+            Some((colony, main)) => {
+                if !colonies.iter().any(|known| known.id == colony.id) {
+                    colonies.push(colony.clone());
+                    colonies.sort_by_key(|colony| colony.id);
+                }
+                (Some((level, main, colony.id)), Some(colony.id))
+            }
+            None => (None, None),
         };
-        let id = colony.id;
-        let mut fleet = Fleet::new(vec![colony]).with_here(at, id);
+
+        let mut fleet = Fleet::new(colonies);
+        if let Some(id) = here {
+            fleet = fleet.with_here(at, id);
+        }
         let words = words(invocation);
         let asked: Vec<&str> = words.iter().map(String::as_str).collect();
         if let Ok(ColonyCommand::Add { player, .. } | ColonyCommand::Remove { player, .. }) =
@@ -378,10 +449,7 @@ impl World {
                 fleet = fleet.with_name(found.uuid(), &player);
             }
         }
-        World {
-            fleet,
-            anchor: Some((level, main)),
-        }
+        World { fleet, anchor }
     }
 
     /// Writes the record back, and performs the two world actions a colony
@@ -395,10 +463,10 @@ impl World {
         words: &[&str],
         source: &CommandSource,
     ) {
-        let Some((level, main)) = self.anchor else {
+        let Some((level, main, id)) = self.anchor else {
             return;
         };
-        let Some(colony) = self.fleet.iter().next() else {
+        let Some(colony) = self.fleet.get(id) else {
             return;
         };
         match effect {
