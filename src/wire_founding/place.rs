@@ -32,12 +32,15 @@
 //! `founding::found` recorded — a refused founding carries **none**, because
 //! [`Placement::founded`] is the only constructor that can attach any.
 
-use crate::advancements_api::criterion::{Fired, Instance};
+use crate::advancements::condition::Condition;
+use crate::advancements::state::Event;
+use crate::advancements::tree::TREE;
+use crate::advancements_api::criterion::{Field, Fired, Instance};
 use crate::advancements_api::listener::Listeners;
 use crate::advancements_api::site::{Audience, sites_of};
 use crate::advancements_api::trigger::Trigger;
 use crate::colony::Colony;
-use crate::founding::{self, Founded, Founder, Founding};
+use crate::founding::{self, Founded, Founding};
 use crate::manager::LookupRefusal;
 
 use super::messages;
@@ -180,15 +183,15 @@ pub enum Line {
 /// (`CreateColonyMessage.java:107-110`), and the world must have said where its
 /// spawn is (`:147`).
 pub fn place(facts: &Facts<'_>) -> Placement {
-    place_with(facts, &[])
+    place_with(facts, &registered_structure_placed())
 }
 
-/// [`place`] with the criteria already registered for `StructurePlaced`.
+/// [`place`] with the waiting criteria supplied by the caller.
 ///
-/// `place` is the hook's entry point and has no advancement book to read, so it
-/// grants nothing; this is what a caller that *does* hold the waiting criteria
-/// (a test today, a content loader when one exists) calls. The firing itself is
-/// unchanged: it is the same decision, with the same founder.
+/// [`place`] is the hook's entry point and reads them from the port's own book
+/// ([`TREE`]); this is the seam a content loader uses when one exists, and what
+/// a test uses to hand over an arbitrary list. The firing itself is unchanged:
+/// it is the same decision, with the same founder.
 pub fn place_with(facts: &Facts<'_>, criteria: &[Instance]) -> Placement {
     // 1. The town hall is the only block Java founds a colony from: the placement
     //    of `minecolonies:blockhuttownhall` is where `CreateColonyMessage` is
@@ -224,10 +227,46 @@ pub fn place_with(facts: &Facts<'_>, criteria: &[Instance]) -> Placement {
 
     match founding::found(&founding) {
         Ok(founded) => {
-            Placement::founded(founded).granting(structure_placed(facts.founder, criteria))
+            Placement::founded(founded).granting(structure_placed(criteria))
         }
         Err(refusal) => Placement::refused(facts.at, Line::Refused(Refusal::Founding(refusal))),
     }
+}
+
+/// The `StructurePlaced` criteria the port's own book waits for.
+///
+/// Java reads the registered criteria from the advancement data the game loads.
+/// The port's book is [`TREE`], the 62 rows that data holds
+/// (`crate::advancements::tree`), so the waiting criteria are the rows whose
+/// condition is a `StructurePlaced` event, narrowed by the `hut_name` that row
+/// carries — not a hut name written here.
+fn registered_structure_placed() -> Vec<Instance> {
+    let mut registered = Vec::new();
+    for advancement in TREE {
+        let mut huts: Vec<&'static str> = Vec::new();
+        match advancement.condition {
+            Condition::Happened(Event::StructurePlaced { hut }) => huts.push(hut),
+            Condition::HappenedAll(events) | Condition::HappenedAny(events) => {
+                huts.extend(events.iter().filter_map(|event| match event {
+                    Event::StructurePlaced { hut } => Some(*hut),
+                    _ => None,
+                }));
+            }
+            _ => {}
+        }
+        for hut in huts {
+            // The trigger reads `hut_name` and nothing else
+            // (`PlaceStructureCriterionInstance.java:52-62`), so `Text` is the
+            // one field it cannot refuse.
+            if let Ok(instance) = Instance::from_fields(
+                Trigger::StructurePlaced,
+                &[("hut_name", Field::Text(hut))],
+            ) {
+                registered.push(instance);
+            }
+        }
+    }
+    registered
 }
 
 /// The `StructurePlaced` criteria a founding satisfies.
@@ -238,15 +277,7 @@ pub fn place_with(facts: &Facts<'_>, criteria: &[Instance]) -> Placement {
 /// `:344-347`; `crate::building::Kind::TownHall.name()` is `townhall`). The
 /// managers' row (`:196`) goes through a colony that does not exist yet at this
 /// point, so it is not this firing.
-///
-/// `founder` is not decoration: `founding::found` refuses a founding by a player
-/// who owns a colony (`AlreadyOwns`), so an `Ok` means these criteria are this
-/// founder's own. Passing `None` (the hook never does: a placement without a
-/// player is `Placement::silent`) grants nothing.
-fn structure_placed(founder: Option<Founder<'_>>, registered: &[Instance]) -> Vec<Instance> {
-    if founder.is_none() {
-        return Vec::new();
-    }
+fn structure_placed(registered: &[Instance]) -> Vec<Instance> {
     let placer_site =
         sites_of(Trigger::StructurePlaced).any(|site| site.audience == Audience::Placer);
     if !placer_site {
@@ -431,8 +462,8 @@ mod tests {
 
     #[test]
     fn founding_fires_structure_placed() {
-        // One row narrowed to the town hall, one to another hut: founding a
-        // colony satisfies the first only.
+        // The row the book holds is narrowed to the town hall; a builder row is
+        // a different hut and must not pass the same firing.
         let town_hall = Instance::from_fields(
             Trigger::StructurePlaced,
             &[("hut_name", Field::Text("townhall"))],
@@ -443,11 +474,12 @@ mod tests {
             &[("hut_name", Field::Text("builder"))],
         )
         .expect("structure_placed reads its hut");
-        let criteria = [town_hall, builder];
 
+        // The in-game path: `place` is what the hook calls, and it takes the
+        // waiting criteria from the port's own book (`advancements::tree`).
         let colonies = Registry::new();
         let founding = facts(&WITH_HALL, &colonies);
-        let placement = place_with(&founding, &criteria);
+        let placement = place(&founding);
         assert_eq!(
             placement.founder,
             founding.founder.map(|founder| founder.player),
@@ -455,13 +487,25 @@ mod tests {
         );
         assert_eq!(placement.criteria, vec![town_hall]);
 
-        // The same registered criteria, a refused founding: nothing fires.
+        // A registered criterion the firing does not satisfy is not granted.
+        let filtered = place_with(&facts(&WITH_HALL, &colonies), &[town_hall, builder]);
+        assert_eq!(filtered.criteria, vec![town_hall]);
+
+        // The same book, a refused founding: nothing fires, and the refusal is
+        // the distance rule and not just "no colony".
         let mut store = Manager::new();
         store
             .insert(Record::new(1, "Neighbour", OVERWORLD, [200, 70, 100], OTHER))
             .expect("a free id");
-        let refused = place_with(&facts(&WITH_HALL, &store), &criteria);
-        assert!(refused.founded.is_none(), "the distance rule said no");
+        let refused = place(&facts(&WITH_HALL, &store));
+        assert_eq!(
+            refused.line,
+            Line::Refused(Refusal::Founding(FoundingRefusal::TooCloseToColony {
+                id: 1,
+                distance: 100,
+                required: 128,
+            }))
+        );
         assert_eq!(refused.founder, None);
         assert!(refused.criteria.is_empty(), "a refusal grants no criterion");
     }
