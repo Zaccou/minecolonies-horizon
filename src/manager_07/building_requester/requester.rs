@@ -24,6 +24,7 @@
 //! same demolished hut.
 
 use crate::base::ident::{is_reachable, Site};
+use crate::buildings_api::identity::saved_name;
 use crate::colony::{Building, Colony};
 use crate::colony_buildings::ModuleKey;
 use crate::colony_requests::Token;
@@ -264,17 +265,21 @@ impl BuildingRequester {
     /// own when it can be reached, `<UNKNOWN>` when it cannot.
     ///
     /// Java asks the *building object* for a translatable component; the port has
-    /// no `Component`, so it answers the registry name the hut is filed under —
-    /// what `requests::Requester::building` already carries, and the same
-    /// compromise `ui_window_13::select_request::requester_name`
-    /// (`src/ui_window_13/select_request.rs:183-187`) made for a request.
+    /// no `Component`, so the name comes from
+    /// [`crate::buildings_api::identity::saved_name`] — the registry path the hut
+    /// is filed under, which is what `requests::Requester::building` already
+    /// carries too, and the same compromise
+    /// `ui_window_13::select_request::requester_name`
+    /// (`src/ui_window_13/select_request.rs:183-187`) made for a request. The rule
+    /// is not replayed here: `crate::colony::Building` keeps no custom name, and
+    /// `buildings_api::identity` is the module that owns what a hut is called.
     ///
     /// Reads through the cache, as Java does: a hut demolished after the first
     /// lookup still names itself here until [`Self::forget`].
-    pub fn display_name(&mut self, colony: Option<&Colony>) -> &str {
+    pub fn display_name(&mut self, colony: Option<&Colony>) -> String {
         match self.building(colony) {
-            Ok(building) => building.kind.as_str(),
-            Err(_) => UNKNOWN_NAME,
+            Ok(building) => saved_name(&building.kind),
+            Err(_) => UNKNOWN_NAME.to_owned(),
         }
     }
 

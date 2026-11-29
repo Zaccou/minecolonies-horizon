@@ -27,19 +27,24 @@
 //! | [`bucket`] | ce qu'un builder emporte, et combien de cases ça prend |
 //! | [`resource`] | une ressource du build : ce qu'il en faut, ce qu'on en a, ce qui arrive |
 //!
-//! # Le doublon qui existe, et qui n'est pas de moi
+//! # Le doublon qui existait, et ce qui en reste
 //!
-//! [`resource::Availability`] et [`resource::BuilderResource::availability`] sont
-//! la même règle que `ui_window_06::resources::{Availability, status}` — cette
-//! fenêtre a porté la cascade **avant** ce module, et `ui_window_11` la réexporte
-//! déjà (`ui_window_11/builder.rs:75`). La place de cette règle est ici : Java la
-//! déclare dans `BuildingBuilderResource` (`:95-118, :194-201`) et **deux fenêtres
-//! l'importent** (`WindowResourceList.java:20`, `WarehouseOptionsModuleWindow.java:14`).
-//! La bascule est d'une ligne par fenêtre (`pub use crate::building_utils::resource::…`)
-//! et sort du périmètre d'écriture de cet agent : elle est inscrite dans
-//! `MANQUANT.md`. En attendant, `tests::le_port_et_la_fenetre_disent_la_meme_chose`
-//! compare les deux implémentation par implémentation, donc une divergence casse
-//! un test au lieu de dormir.
+//! [`resource::Availability`] est la même règle que `ui_window_06::resources` —
+//! cette fenêtre a porté l'énumération **avant** ce module, et `ui_window_11` la
+//! réexporte déjà (`ui_window_11/builder.rs:75`). Elle n'en déclare plus de copie :
+//! `ui_window_06/resources.rs` réexporte celle d'ici, et n'y ajoute que son rang
+//! de tri (`ui_window_06::resources::Availability::rank`, l'ordre de
+//! `WindowResourceList.java:131`), à ne pas confondre avec
+//! [`resource::Availability::declaration_rank`], l'`ordinal()` de Java. La place
+//! de cette règle est ici : Java la déclare dans `BuildingBuilderResource`
+//! (`:194-201`) et **deux fenêtres l'importent** (`WindowResourceList.java:20`,
+//! `WarehouseOptionsModuleWindow.java:14`).
+//!
+//! La cascade, elle, reste écrite des deux côtés
+//! ([`resource::BuilderResource::availability`] et `ui_window_06::resources::status`) :
+//! `tests::le_port_et_la_fenetre_disent_la_meme_chose` les compare implémentation
+//! par implémentation, donc une divergence casse un test au lieu de dormir.
+//! `MANQUANT.md` §0 dit ce qu'il reste à faire.
 //!
 //! # Ce qui n'est pas ici, exprès
 //!
