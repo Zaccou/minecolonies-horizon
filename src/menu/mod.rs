@@ -63,9 +63,24 @@ pub fn right_click_block(host: HostSide<'_>, event: &mut RightClickBlockEvent<'_
     );
     // The colony's summary replaces no line: it is appended to the status the hut
     // already answered, so a broken link still reads as a hut with a level.
+    //
+    // `opened()` also answers `None` when the colony's record does not list the
+    // clicked building (`Click::Unlisted`). Java's hut reads its colony from the
+    // id its block entity stores (`TileEntityColonyBuilding.java:150-168`), not
+    // from the colony's building list, so the summary follows that link.
     let line = match clicked.opened() {
         Some(open) => wiring::summary(status, &open.colony),
-        None => status,
+        None => {
+            let linked = host
+                .players()
+                .acting_player()
+                .and_then(|player| player.level(&*host))
+                .and_then(|level| wiring::colony_of(&*host, level, &hut_click.state));
+            match linked {
+                Some((colony, _)) => wiring::summary(status, &colony),
+                None => status,
+            }
+        }
     };
     if let Some(player) = host.players().acting_player() {
         let _ = player.action_bar(&mut *host, line);
