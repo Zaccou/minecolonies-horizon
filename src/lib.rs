@@ -729,18 +729,26 @@ mod tick_hook_tests {
 ///
 /// The fourth hook the original ticket named, `on_block_placed_by`, is a Part
 /// hook (`scope = "item"`), already subscribed by `register` through
-/// `wire_founding::Placed`; the test that covers the single placement door is
-/// `the_founding_hook_is_the_one_hook_that_has_both_a_player_and_a_host`
-/// (`src/wire_founding/hook.rs:442`).
+/// `wire_founding::Placed`; the free `Hooks` method is only the empty default
+/// the generated trait declares, so no test calls it. The single-placement
+/// proof is the second door below: a committed founding refuses the next one.
 #[cfg(test)]
 mod server_hook_tests {
     use super::*;
 
     use crate::compat_mods::Presence;
+    use crate::founding::Ground;
+    use crate::harness::{FakeHost, block_key};
+    use crate::hook_placed::{Outcome, PlacedFacts, StoreFacts, commit, placed};
     use crate::manager::Manager;
-    use mod_api::ItemStack;
+    use crate::wire_founding::{TOWN_HALL_BLOCK, Writes};
+    use mod_api::__private::parts_installation;
+    use mod_api::prelude::{Players, ServicesServerHost};
+    use mod_api::{BlockStateRecord, Compound, ItemStack, PlayerRef, Text};
 
     const OVERWORLD: &str = "minecraft:overworld";
+    const AT: [i32; 3] = [100, 70, 100];
+    const SPAWN: [i32; 3] = [0, 70, 0];
 
     /// A host that answers only the mod list: the one read
     /// `add_server_reload_listeners` makes. Every other area panics, so a hook
@@ -785,14 +793,118 @@ mod server_hook_tests {
         assert_eq!(installation.count(), 1);
     }
 
+    /// A store that counts the writes a founding costs.
+    #[derive(Default)]
+    struct Recorder {
+        records: usize,
+    }
+
+    impl Writes for Recorder {
+        fn break_block(&mut self, _at: [i32; 3]) -> bool {
+            true
+        }
+
+        fn write_record(&mut self, _at: [i32; 3], colony: &crate::colony::Colony) -> bool {
+            self.records += 1;
+            colony.id > 0
+        }
+
+        fn link(&mut self, _at: [i32; 3], _colony: i32) -> bool {
+            true
+        }
+
+        fn write_store(&mut self, _at: [i32; 3], _store: &Compound) -> bool {
+            true
+        }
+
+        fn tell(&mut self, _line: Text) -> bool {
+            true
+        }
+    }
+
+    /// A ground that holds the hall everywhere: a fresh town hall sees itself.
+    struct Hall;
+
+    impl Ground for Hall {
+        fn is_free(&self, _at: [i32; 3]) -> bool {
+            true
+        }
+
+        fn holds_town_hall(&self, _at: [i32; 3]) -> bool {
+            true
+        }
+    }
+
+    const HALL: Hall = Hall;
+
+    fn stack() -> ItemStack {
+        ItemStack::new(parts_installation::item_key(1), 1).expect("one item")
+    }
+
+    fn state_of(name: &str) -> mod_api::BlockState {
+        BlockStateRecord::new(block_key(name), 0).into()
+    }
+
+    fn owner() -> PlayerRef {
+        let mut host = FakeHost::new();
+        host.join(7);
+        host.players().acting_player().expect("the player joined")
+    }
+
+    fn hall<'a>(stack: &'a ItemStack) -> PlacedFacts<'a> {
+        PlacedFacts::new(AT, state_of(TOWN_HALL_BLOCK), Some(owner()), stack)
+            .town_hall(block_key(TOWN_HALL_BLOCK))
+            .dimension(OVERWORLD)
+            .named("Simon")
+            .with_spawn(SPAWN)
+            .ground(&HALL)
+    }
+
+    /// The placement door founds once, and the same door, given the store the
+    /// first founding wrote, refuses the second placement: one placement, one
+    /// colony, not two.
+    ///
+    /// The Part hook (`wire_founding::Placed`) is the only placement writer and
+    /// its `ItemPart::on_block_placed_by` needs a full `ServerHost` the fake host
+    /// does not carry past the player read; `placed`/`commit` delegate to the
+    /// same `wire_founding::place`/`apply` the Part runs, so the test drives
+    /// exactly that pair.
+    #[test]
+    fn a_second_founding_door_is_refused_once_the_store_holds_the_colony() {
+        let stack = stack();
+        let mut manager = Manager::new();
+        let mut writes = Recorder::default();
+        let first = placed(&hall(&stack));
+        assert!(
+            matches!(first, Outcome::Founded { .. }),
+            "the first door founds the hall"
+        );
+        commit(&first, &mut manager, &mut writes).expect("the record is accepted");
+        assert_eq!(writes.records, 1, "one colony, one record");
+        assert_eq!(manager.len(), 1);
+
+        let again = hall(&stack).store(StoreFacts::Read(&manager));
+        assert!(
+            matches!(placed(&again), Outcome::Refused(_)),
+            "the second door, with the store the first one wrote, does not found again"
+        );
+        assert_eq!(manager.len(), 1, "still one colony");
+    }
+
     /// A level the loot hook can ask; all of `LevelHost`'s reads are defaults.
     struct OpenLevel;
 
     impl LevelHost for OpenLevel {}
 
     /// Each of the fourteen tables the camp modifier names passes the gate, and
-    /// the hook reaches that gate for a container fill. The append itself cannot
-    /// be observed: `LevelHost` names no item, so the drop list stays as rolled.
+    /// the hook reaches that gate for a container fill.
+    ///
+    /// What this test proves is the **predicate**: `Crate::hears` on the
+    /// fourteen tables and `inject(...).appends()`. The hook's call to `inject`
+    /// has no observable effect here — `LevelHost` names no item, so the drop
+    /// list cannot grow — and `drops.is_empty()` is true whether the branch runs
+    /// or not. The append is the limit named in the report, not a second
+    /// assertion.
     #[test]
     fn supply_crate_is_appended_to_the_14_camp_tables() {
         let camp = crate::loot_supply::Crate::Camp;
@@ -827,17 +939,17 @@ mod server_hook_tests {
         Mod.container_loot_filled(&OpenLevel, &mut event);
         assert!(
             drops.is_empty(),
-            "the missing `item_key` on `LevelHost` is the limit, not the gate"
+            "no `item_key` on `LevelHost`: the gate above is what this test proves, \
+             not an append"
         );
     }
 
     /// The condition answers true once the colony holds the effect, and the
-    /// killer branch is the source that answered.
-    ///
-    /// The hook itself cannot be driven to `true`: the SDK's loot context carries
-    /// no colony id, so `Parameters::of` leaves `Subject::colony` at `None`
-    /// (`research_unlocks/MANQUANT.md` §2). The test therefore feeds the decision
-    /// function the subject the living game would have to supply.
+    /// killer branch is the source that answered. The hook itself is then
+    /// called on the `KIND`: the SDK's loot context carries no colony id, so
+    /// `Parameters::of` leaves `Subject::colony` at `None`
+    /// (`research_unlocks/MANQUANT.md` §2) and `Absent` answers **false** — the
+    /// negative path of the wiring, not a shortcut around it.
     #[test]
     fn research_unlocked_condition_is_true_after_the_research() {
         use crate::research_unlocks::{Branch, Condition, Held, Parameters, Server, Step, Subject};
@@ -851,13 +963,32 @@ mod server_hook_tests {
             ..Parameters::default()
         };
 
-        let decision = Condition::effect("minecolonies:effects/fishingtreasure")
-            .evaluate(&parameters, &server);
+        let condition = Condition::effect("minecolonies:effects/fishingtreasure");
+        let decision = condition.evaluate(&parameters, &server);
         assert!(decision.value(), "the colony holds the effect");
         assert_eq!(
             decision.step(Branch::Killer),
             Step::Holds,
             "the killer's colony answered, and the chain stopped there"
+        );
+
+        /// No tag read: the condition's rule never asks for one.
+        struct NoTags;
+        impl mod_api::Tags for NoTags {}
+
+        let data = condition.json();
+        let ctx = mod_api::LootContext::new(7);
+        let mut event = LootConditionEvent {
+            kind: crate::research_unlocks::KIND,
+            data: &data,
+            ctx: &ctx,
+            tags: &NoTags,
+            holds: true,
+        };
+        Mod.loot_condition(&mut event);
+        assert!(
+            !event.holds,
+            "the hook reached `Condition::read` and `Absent` answered no"
         );
     }
 }
