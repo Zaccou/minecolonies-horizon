@@ -83,6 +83,12 @@ pub const KEY_ORDERS: &str = "workOrders";
 /// One citizen's keys (`NbtTagConstants.java:8`, `:9`).
 pub const KEY_CITIZEN_ID: &str = "id";
 pub const KEY_CITIZEN_NAME: &str = "name";
+/// The entity this record names, when it names one. Java has no such key: a
+/// citizen is re-spawned from its data when a colony loads, so `ICitizenData`
+/// never points at an entity. The port needs the pointer to read back what the
+/// hire wrote on the entity (`src/hire.rs`), so it is saved here — absent for a
+/// record read from a save that predates it, never `0` standing for "none".
+pub const KEY_CITIZEN_ENTITY: &str = "entity";
 
 /// One building's keys: its registry name and its position come from
 /// `BuildingDataManager.java:30-31` (`type`, `location`); its level is saved
@@ -114,6 +120,11 @@ pub const LEVEL_MAX: i32 = 5;
 pub struct Citizen {
     pub id: i32,
     pub name: String,
+    /// The entity this citizen is, when the record knows: the id `spawn_mob`
+    /// answered at the hire ([`KEY_CITIZEN_ENTITY`]). `None` for a citizen read
+    /// from a save that predates the key — the record then names no entity, and
+    /// the reader says so instead of guessing one.
+    pub entity: Option<u32>,
 }
 
 impl Citizen {
@@ -121,20 +132,36 @@ impl Citizen {
         Citizen {
             id,
             name: name.to_owned(),
+            entity: None,
         }
     }
 
+    /// The same citizen, naming the entity it was spawned as. A hire writes the
+    /// id `spawn_mob` returned here, so the record and the attachment on that
+    /// entity can be read together.
+    pub fn with_entity(mut self, entity: u32) -> Citizen {
+        self.entity = Some(entity);
+        self
+    }
+
     fn to_compound(&self) -> Compound {
-        Compound::from([
+        let mut data = Compound::from([
             (KEY_CITIZEN_ID.into(), Tag::Int(self.id)),
             (KEY_CITIZEN_NAME.into(), Tag::String(self.name.as_str().into())),
-        ])
+        ]);
+        if let Some(entity) = self.entity {
+            // A `Long` holds every `u32` handle whole; `Int` would lose the top
+            // bit of an id past 2^31.
+            data.insert(KEY_CITIZEN_ENTITY.into(), Tag::Long(i64::from(entity)));
+        }
+        data
     }
 
     fn from_compound(data: &Compound) -> Option<Citizen> {
         Some(Citizen {
             id: nbt::int(data, KEY_CITIZEN_ID)?,
             name: nbt::text(data, KEY_CITIZEN_NAME).unwrap_or_default(),
+            entity: nbt::entity(data, KEY_CITIZEN_ENTITY),
         })
     }
 }
@@ -755,6 +782,24 @@ mod tests {
 
         assert_eq!(colony.finish_order(id), Ok(()));
         assert_eq!(nbt::compounds(&colony.to_compound(), KEY_ORDERS).len(), 0);
+    }
+
+    #[test]
+    fn a_citizen_keeps_the_entity_it_names_and_a_nameless_one_stays_nameless() {
+        let mut colony = colony();
+        colony.citizens.push(Citizen::new(1, "Ada").with_entity(42));
+        colony.citizens.push(Citizen::new(2, "Bram"));
+
+        let read = Colony::from_compound(&colony.to_compound());
+        assert_eq!(read.citizens[0].entity, Some(42), "the hire's entity comes back");
+        assert_eq!(read.citizens[1].entity, None, "never a guessed entity");
+        let record = read.to_compound();
+        let citizens = nbt::compounds(&record, KEY_CITIZENS);
+        assert_eq!(nbt::entity(citizens[0], KEY_CITIZEN_ENTITY), Some(42));
+        assert!(
+            citizens[1].get(&KEY_CITIZEN_ENTITY.into()).is_none(),
+            "a nameless citizen writes no entity key, not a zero"
+        );
     }
 
     #[test]

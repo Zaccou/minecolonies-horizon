@@ -54,7 +54,7 @@ pub mod access;
 pub mod facts;
 
 pub use access::{read, Access, AccessRefusal, Holder};
-pub use facts::{Facts, Known, Running};
+pub use facts::{citizen_lines, Facts, Known, Running};
 
 #[cfg(test)]
 mod tests {

@@ -61,6 +61,17 @@ pub fn text(data: &Compound, key: &str) -> Option<String> {
     }
 }
 
+/// An entity handle under `key`. [`crate::colony::Citizen`] writes it as an NBT
+/// `Long` (a `u32` handle past 2^31 keeps its top bit); an `Int` written by hand
+/// reads too. A value outside `u32` is `None`, never a wrapped id.
+pub fn entity(data: &Compound, key: &str) -> Option<u32> {
+    match data.get(&key.into())? {
+        Tag::Long(value) => u32::try_from(*value).ok(),
+        Tag::Int(value) => u32::try_from(*value).ok(),
+        _ => None,
+    }
+}
+
 /// Every compound of the list under `key`, in order. An absent or corrupt list
 /// is empty: a colony with a broken citizen list still has its id.
 pub fn compounds<'a>(data: &'a Compound, key: &str) -> Vec<&'a Compound> {

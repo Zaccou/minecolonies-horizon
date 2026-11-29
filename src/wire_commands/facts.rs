@@ -7,8 +7,11 @@
 //! (`ICitizenManager.java:109`), the building count is the building manager's map
 //! (`RegisteredStructureManager.java:515`) and the running researches are the
 //! colony's `inProgress` set (`LocalResearchTree.java:41`, `:127`). This module
-//! reads all four off records that already exist and **renders nothing**: the
-//! wording is `commands::reply`'s, and this crate does not own that file.
+//! reads all four off records that already exist. The four numbers stay
+//! unrendered: the wording is `commands::reply`'s, and this crate does not own
+//! that file. The one line this module words itself is the per-citizen roster
+//! ([`citizen_lines`]), because it has to reach the attachment the record's
+//! `entity` key names.
 //!
 //! **Progress is study actions, not ticks.** `LocalResearch.progress` counts one
 //! per pass of `EntityAIWorkResearcher` (`LocalResearch.java:39`, `:56-75`, one
@@ -22,7 +25,10 @@
 //! rather than a total of zero, which would read as "finished".
 
 use crate::colony::Colony;
+use crate::jobs::Job;
 use crate::research::{Branch, Progress, Tree};
+use crate::wire_tick::citizen::CITIZEN;
+use mod_api::{Holder, ServerHost, Text};
 
 /// One research the colony is in the middle of, as the record keeps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,12 +118,49 @@ fn running(research: &Progress, tree: &Tree, id: &str) -> Running {
     }
 }
 
+/// One line per citizen of the record, in record order: the job the hire wrote
+/// on the entity the citizen names, and the last refusal its AI recorded.
+///
+/// `none` / `none` is the honest answer for a citizen whose record names no
+/// entity, or whose entity carries no [`CITIZEN`] attachment: the record does
+/// not know a job, so neither does the line. `Saved::unported` is the refusal
+/// T-0044 records (`src/wire_tick/citizen.rs`) — the job whose table
+/// `JobAi::for_job` refused; nothing here infers a second reason.
+pub fn citizen_lines(host: &mut dyn ServerHost, colony: &Colony) -> Vec<Text> {
+    colony
+        .citizens
+        .iter()
+        .map(|citizen| {
+            let saved = citizen.entity.and_then(|entity| {
+                CITIZEN
+                    .get_existing(host.attachments(), Holder::Entity(entity))
+                    .ok()
+                    .flatten()
+            });
+            Text::literal(format!(
+                "Citizen {}: Job: {}, Refusal: {}",
+                citizen.id,
+                saved
+                    .and_then(|value| value.job)
+                    .map_or("none", Job::display),
+                saved
+                    .and_then(|value| value.unported)
+                    .map_or("none", Job::display),
+            ))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::colony::{Building, Citizen};
+    use crate::commands::reply;
+    use crate::harness::FakeHost;
     use crate::research::{progress, State};
-    use mod_api::{Compound, Tag};
+    use crate::wire_tick::citizen::Saved;
+    use mod_api::prelude::ModStateHost;
+    use mod_api::{Compound, Holder, Tag};
 
     const OWNER: u128 = 1;
     /// A research of the shipped table, depth 1 in `technology`: 72 actions.
@@ -228,5 +271,34 @@ mod tests {
         let facts = Facts::of(&colony, &Progress::new(), &tree());
         assert_eq!((facts.level, facts.citizens, facts.buildings), (1, 0, 0));
         assert_eq!((facts.research.len(), facts.finished), (0, 0));
+    }
+
+    #[test]
+    fn a_colony_info_line_per_citizen_names_its_job_and_refusal_in_record_order() {
+        let mut host = FakeHost::new();
+        let mut colony = colony();
+        colony.citizens[0] = Citizen::new(1, "Ada").with_entity(1);
+        // The second citizen names no entity at all: the line must not invent a
+        // job or a refusal for it.
+        colony.citizens[1] = Citizen::new(2, "Bram");
+
+        let mut refused = Saved::with_job(Job::Builder);
+        refused.unported = Some(Job::Builder);
+        CITIZEN
+            .set(host.attachments(), Holder::Entity(1), refused)
+            .expect("the attachment store answers");
+
+        let lines: Vec<String> = citizen_lines(&mut host, &colony)
+            .iter()
+            .map(reply::plain)
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Citizen 1: Job: Builder, Refusal: Builder",
+                "Citizen 2: Job: none, Refusal: none",
+            ],
+            "one line per citizen, in record order; none/none for the unattached one"
+        );
     }
 }
