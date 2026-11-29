@@ -60,6 +60,8 @@ use crate::commands::{self, Actor, ColonyCommand, ColonyRef, Config, Effect, Fle
 use crate::commands_general::Players;
 use crate::hut;
 use crate::manager::Manager;
+use crate::research::Tree;
+use crate::wire_commands::{self, Access, AccessRefusal, Facts};
 use mod_api::{
     Command, CommandArgumentValue, CommandInvocation, CommandSource, Compound, DimensionKey, Flow,
     Host, LevelRef, PermissionLevel, RegisterCommandsEvent, RunModCommandEvent, ServerHost, Tag,
@@ -175,9 +177,10 @@ fn run_sibling(
 ) -> Flow {
     let invocation = event.command;
     let mut world = World::read(&*host, invocation, claims);
-    let answer = commands::run(&mut world.fleet, actor(event.source), Config::default(), asked);
-    for line in &answer.lines {
-        let _ = host.commands().feedback(line.clone());
+    let actor = actor(event.source);
+    let answer = commands::run(&mut world.fleet, actor, Config::default(), asked);
+    for line in world.told(&answer, asked, actor) {
+        let _ = host.commands().feedback(line);
     }
     if answer.success {
         world.apply(&mut *host, &answer.effect, asked, event.source);
@@ -375,7 +378,10 @@ fn value_words(value: &CommandArgumentValue) -> Vec<String> {
 
 /// The record a block entity holds, when it holds one: a colony whose `id` is
 /// `0` is a record that was deleted, and reads as no colony at all.
-fn record_in(data: &Compound) -> Option<Colony> {
+///
+/// `pub(crate)` because `crate::wire_commands` is the second reader of the same
+/// key and has no business spelling it twice (`MANQUANT.md` §1 there).
+pub(crate) fn record_in(data: &Compound) -> Option<Colony> {
     let Some(Tag::Compound(inner)) = data.get(&KEY_RECORD.into()) else {
         return None;
     };
@@ -390,31 +396,15 @@ fn record_at(host: &dyn Host, level: LevelRef, at: [i32; 3]) -> Option<Colony> {
     record_in(&data)
 }
 
-/// The colony a block entity at `pos` leads to. Two shapes, one question: the
-/// main building holds the record itself; a hut holds the link and the record is
-/// one hop away.
-fn colony_at(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> Option<(Colony, [i32; 3])> {
-    let entity = host.block_entity(level, pos)?;
-    let data = entity.data(host)?;
-    if let Some(colony) = record_in(&data) {
-        return Some((colony, pos));
-    }
-    colony_of(host, level, &hut::state_of(&data))
-}
-
 /// **The stand-in for `getIColony(level, pos)`.** The port has no claim map, so
 /// `/colony` reads the colony whose block entity the command source stands in,
 /// or the one it stands on — a player's feet are inside a block, and the block
 /// they stand on is the one under them. `/execute positioned <pos> run colony …`
 /// names any other.
-fn anchor_at(host: &dyn Host, level: LevelRef, at: [i32; 3]) -> Option<(Colony, [i32; 3])> {
-    for pos in [at, [at[0], at[1] - 1, at[2]]] {
-        if let Some(found) = colony_at(host, level, pos) {
-            return Some(found);
-        }
-    }
-    None
-}
+///
+/// The read itself is [`crate::wire_commands::read`], which reads the same two
+/// positions and names the reason when neither holds a colony. What used to be
+/// here (`colony_at`, `anchor_at`) was the same walk with the cause thrown away.
 
 /// The level a command runs in: the acting player's, else the one the invocation
 /// names. Both are answers the host gives; nothing here builds a `LevelRef`.
@@ -482,11 +472,12 @@ struct World {
     /// colony founded before the index existed). Id ascending, the order
     /// `list` pages through.
     fleet: Fleet,
-    /// The colony the command's source stands on: the level it stands in, the
-    /// position of the block entity that holds its record, and its id — the id is
-    /// what [`World::apply`] writes back, so a fleet of several colonies cannot
-    /// make it write the wrong one.
-    anchor: Option<(LevelRef, [i32; 3], i32)>,
+    /// The colony the command's source stands on, read by
+    /// [`crate::wire_commands::read`]: where its record stands, what that
+    /// compound says about its research, and — when the world named none — the
+    /// named refusal [`World::refusal`] hands back. `None` only when the world
+    /// named no level at all.
+    access: Option<Access>,
     /// The level the command runs in, also when no colony stands at the source:
     /// `colony_commands::Session` names it for `@mine` and the record reads.
     level: Option<LevelRef>,
@@ -499,6 +490,69 @@ struct World {
 }
 
 impl World {
+    /// The colony the command's source stands on: its level, the position of the
+    /// block entity that holds its record, and its id — the id is what
+    /// [`World::apply`] writes back, so a fleet of several colonies cannot make it
+    /// write the wrong one.
+    fn anchor(&self) -> Option<(LevelRef, [i32; 3], i32)> {
+        let (colony, holder) = self.access.as_ref()?.here().ok()?;
+        Some((holder.level, holder.at, colony.id))
+    }
+
+    /// Why the world named no colony where the source stands, when it named none:
+    /// the rule that fired, not the "There is no colony here" every cause used to
+    /// collapse into.
+    fn refusal(&self) -> Option<AccessRefusal> {
+        self.access.as_ref()?.here().err()
+    }
+
+    /// The four numbers of the colony the source stands in, read by the same
+    /// access: `None` when the world named no colony or the shipped research
+    /// table does not load.
+    fn facts(&self) -> Option<Facts> {
+        let tree = Tree::load().ok()?;
+        self.access.as_ref()?.facts(&tree).ok()
+    }
+
+    /// The lines the player is told for this answer.
+    ///
+    /// Two answers carry more than the command tree can write. `/colony info` on
+    /// a colony the read could name appends the town hall's numbers from
+    /// [`Facts`] — `commands::reply` has no wording for them and is not this
+    /// ticket's file. And an `info` that asked about the colony it stands in,
+    /// where the read named none, sends the cause [`World::refusal`] carries
+    /// instead of the one sentence Java uses for all four: the four situations are
+    /// indistinguishable in `CommandColonyInfo`, and this is the layer that can
+    /// tell them.
+    fn told(&self, answer: &commands::Answer, asked: &[&str], actor: Actor) -> Vec<Text> {
+        let Ok(ColonyCommand::Info { colony }) = commands::parse(asked) else {
+            return answer.lines.clone();
+        };
+        if !answer.success {
+            // Only an `@here` the fleet could not resolve: a rank, a console or a
+            // bad word is `commands`' sentence and stays untouched.
+            let here = matches!(colony, ColonyRef::Here { .. });
+            if here && self.fleet.resolve(&colony, actor).is_err() {
+                if let Some(message) = self.refusal().and_then(|refusal| refusal.message()) {
+                    return vec![message];
+                }
+            }
+            return answer.lines.clone();
+        }
+        // The numbers are the anchored colony's. An `info 42` naming another
+        // colony keeps the command's own lines: the access has no index to read 42
+        // with (`wire_commands/MANQUANT.md` §2).
+        if self.fleet.resolve(&colony, actor).ok() != self.anchor().map(|(_, _, id)| id) {
+            return answer.lines.clone();
+        }
+        let Some(facts) = self.facts() else {
+            return answer.lines.clone();
+        };
+        let mut lines = answer.lines.clone();
+        lines.extend(facts_lines(&facts));
+        lines
+    }
+
     /// Reads the world: **the colonies the level's index names**, the one the
     /// command's source stands on, and the one answer `@here` has — plus the one
     /// player name the words may carry.
@@ -510,7 +564,7 @@ impl World {
     /// colony.
     ///
     /// A colony the index does not name is still reachable the old way: when the
-    /// source stands on its main building, `anchor_at` reads it and it joins the
+    /// source stands on its main building, the access reads it and it joins the
     /// fleet. That is the "addition, not a migration" of the module doc.
     ///
     /// `commands::run` resolves `add`/`remove`'s `playername` through the fleet,
@@ -527,7 +581,7 @@ impl World {
         let Some(level) = level_of(host, invocation.dimension) else {
             return World {
                 fleet: Fleet::new(Vec::new()),
-                anchor: None,
+                access: None,
                 level: None,
                 mains: BTreeMap::new(),
             };
@@ -546,29 +600,28 @@ impl World {
         }
         colonies.sort_by_key(|colony| colony.id);
 
-        // The colony the source stands on: the index first (any position it names),
-        // then the block entity, which is where a colony with no entry still lives.
-        let anchored = claims
-            .colony_at(at)
-            .and_then(|(main, id)| {
-                record_at(reads, level, main)
-                    .filter(|colony| colony.id == id)
-                    .map(|colony| (colony, main))
-            })
-            .or_else(|| anchor_at(reads, level, at));
+        // The colony the source stands on, and the name of the reason when it
+        // stands in none: `wire_commands::read` walks the same two positions the
+        // old `anchor_at` walked (the block, then the one under the feet), follows
+        // a hut's link, and keeps the cause the walk used to drop.
+        let access = wire_commands::read(reads, level, at, None);
+        let stood = access
+            .here()
+            .map(|(colony, holder)| (colony.clone(), holder.at, colony.id))
+            .ok();
 
-        let (anchor, here) = match anchored {
-            Some((colony, main)) => {
+        let here = match stood {
+            Some((colony, main, id)) => {
                 if !colonies.iter().any(|known| known.id == colony.id) {
-                    colonies.push(colony.clone());
+                    colonies.push(colony);
                 }
                 // The record was read here; if the index already named this id at
                 // another position, that entry wins — the fleet's copy was read
                 // there, and this block only handed back the same id.
-                mains.entry(colony.id).or_insert(main);
-                (Some((level, main, colony.id)), Some(colony.id))
+                mains.entry(id).or_insert(main);
+                Some(id)
             }
-            None => (None, None),
+            None => None,
         };
         colonies.sort_by_key(|colony| colony.id);
 
@@ -587,7 +640,7 @@ impl World {
         }
         World {
             fleet,
-            anchor,
+            access: Some(access),
             level: Some(level),
             mains,
         }
@@ -626,7 +679,7 @@ impl World {
             // the store's own rule says; the fleet only holds records that read.
             let _ = manager.insert(colony.clone());
         }
-        if let Some((level, main, id)) = self.anchor {
+        if let Some((level, main, id)) = self.anchor() {
             // Radius 0: the single chunk the main building stands in.
             let _ = manager.claim_ground(level.dimension_id(), main, 0, id);
         }
@@ -709,7 +762,7 @@ impl World {
         words: &[&str],
         source: &CommandSource,
     ) {
-        let Some((level, main, id)) = self.anchor else {
+        let Some((level, main, id)) = self.anchor() else {
             return;
         };
         let Some(colony) = self.fleet.get(id) else {
@@ -747,6 +800,41 @@ impl World {
             }
         }
     }
+}
+
+/// The three lines `/colony info` adds to the command tree's own: the town hall's
+/// level, the building count, and the researches running.
+///
+/// `Facts::citizens` is not repeated: `commands::reply::info` already prints
+/// `Citizens: n` from the same record, and
+/// `the_info_numbers_are_the_records_own` pins the two together.
+fn facts_lines(facts: &Facts) -> Vec<Text> {
+    vec![
+        Text::literal(format!("Level: {}", facts.level)),
+        Text::literal(format!("Buildings: {}", facts.buildings)),
+        Text::literal(research_line(facts)),
+    ]
+}
+
+/// `Research: none`, or one `id done/total` per running research — id ascending,
+/// the order `Progress` keeps them in, so two reads of one record agree.
+fn research_line(facts: &Facts) -> String {
+    if facts.research.is_empty() {
+        return if facts.finished == 0 {
+            "Research: none".to_owned()
+        } else {
+            format!("Research: none ({} finished)", facts.finished)
+        };
+    }
+    let running: Vec<String> = facts
+        .research
+        .iter()
+        .map(|running| match running.known {
+            Some(known) => format!("{} {}/{}", running.id, running.done, known.total),
+            None => format!("{} {}/?", running.id, running.done),
+        })
+        .collect();
+    format!("Research: {}", running.join(", "))
 }
 
 /// The player a source is, when it is one: the console and a command block have
@@ -1602,6 +1690,162 @@ mod tests {
         assert_eq!(
             told[1], "Loaded chunks: 1",
             "the one claim this wiring can state, and no invented ones"
+        );
+    }
+
+    /// Run `/colony info @here` from `at`, as the console, and read the lines.
+    fn info_here(host: &mut FakeHost, at: [f64; 3]) -> Vec<String> {
+        let invocation = CommandInvocation::new(
+            vec![ROOT.to_owned(), "info".to_owned()],
+            vec![CommandArgument::new(
+                "colonyID".to_owned(),
+                CommandArgumentValue::String("@here".to_owned()),
+            )],
+            DimensionKey::OVERWORLD,
+            at,
+        );
+        left(host, &invocation)
+    }
+
+    /// The name the read hands back for the same invocation, read on its own.
+    fn refusal_of(host: &FakeHost, at: [f64; 3]) -> Option<&'static str> {
+        let invocation = CommandInvocation::new(
+            vec![ROOT.to_owned(), "info".to_owned()],
+            vec![CommandArgument::new(
+                "colonyID".to_owned(),
+                CommandArgumentValue::String("@here".to_owned()),
+            )],
+            DimensionKey::OVERWORLD,
+            at,
+        );
+        World::read(host, &invocation, &colony_claims::Claims::new())
+            .refusal()
+            .map(|refusal| refusal.name())
+    }
+
+    /// The command's own lines are untouched, and the town hall's numbers are
+    /// appended from the same record — citizens included, which is the number
+    /// `commands::reply::info` already prints.
+    #[test]
+    fn info_appends_the_four_numbers_of_the_record_it_read() {
+        let mut host = FakeHost::new();
+        let mut town = colony();
+        town.set_level(3);
+        town.citizens.push(Citizen::new(2, "Bram"));
+        host.level.put_block(MAIN, hut::BLOCK_ID, None);
+        host.level.put_data(
+            MAIN,
+            Compound::from([(
+                KEY_RECORD.into(),
+                Tag::Compound(town.to_compound()),
+            )]),
+        );
+
+        let facts = wire_commands::read(&host, host.level.level(), MAIN, None)
+            .facts(&Tree::load().expect("the shipped table loads"))
+            .expect("the record stands here");
+        assert_eq!(
+            (facts.id, facts.level, facts.citizens, facts.buildings),
+            (ID, 3, 2, 1),
+            "the numbers are the record's own"
+        );
+
+        let told = info_here(&mut host, at_main());
+        let before: Vec<String> = vec![
+            "ID: 7 Name: Bridgewater".to_owned(),
+            format!("Mayor: {}", uuid::to_text(OWNER)),
+            "Citizens: 2".to_owned(),
+            format!("Coordinates: x={} y={} z={}", MAIN[0], MAIN[1], MAIN[2]),
+        ];
+        assert_eq!(
+            told[..4],
+            before[..],
+            "the four lines `commands::reply::info` wrote before this change"
+        );
+        assert_eq!(
+            told[6..],
+            ["Level: 3", "Buildings: 1", "Research: none"],
+            "then the numbers only the record can answer — after the member list"
+        );
+        assert_eq!(
+            told[2],
+            format!("Citizens: {}", facts.citizens),
+            "the citizens line and `Access::facts` are the same record"
+        );
+    }
+
+    /// One test per way the walk ends with no colony: the shared Java sentence,
+    /// then the cause. Four situations Java cannot tell apart, four names here.
+    #[test]
+    fn an_info_where_no_block_entity_stands_names_the_walk_and_java_sentence() {
+        let mut host = FakeHost::new();
+        assert_eq!(
+            info_here(&mut host, [1.5, 64.0, 3.5]),
+            ["There is no colony here"],
+            "Java's sentence alone: there is nothing here to describe"
+        );
+        assert_eq!(
+            refusal_of(&host, [1.5, 64.0, 3.5]),
+            Some("wire_commands.refusal.no_colony_here")
+        );
+    }
+
+    #[test]
+    fn an_info_on_a_block_entity_with_no_record_names_no_record() {
+        let mut host = FakeHost::new();
+        host.level.put_block(MAIN, hut::BLOCK_ID, None);
+        host.level.put_data(
+            MAIN,
+            Compound::from([("unrelated".into(), Tag::Int(1))]),
+        );
+        assert_eq!(
+            info_here(&mut host, at_main()),
+            ["There is no colony here (no colony record in the block entity at 10 64 10)"],
+            "a block entity that holds neither a record nor a link"
+        );
+        assert_eq!(
+            refusal_of(&host, at_main()),
+            Some("wire_commands.refusal.no_record")
+        );
+    }
+
+    #[test]
+    fn an_info_on_a_deleted_record_names_the_deletion() {
+        let mut host = FakeHost::new();
+        host.level.put_block(MAIN, hut::BLOCK_ID, None);
+        host.level.put_data(
+            MAIN,
+            Compound::from([(KEY_RECORD.into(), Tag::Compound(Compound::new()))]),
+        );
+        assert_eq!(
+            info_here(&mut host, at_main()),
+            ["There is no colony here (the record at 10 64 10 was deleted)"],
+            "the key is there and the colony is gone"
+        );
+        assert_eq!(
+            refusal_of(&host, at_main()),
+            Some("wire_commands.refusal.deleted_record")
+        );
+    }
+
+    #[test]
+    fn an_info_on_a_hut_whose_link_lies_names_the_stale_link() {
+        let mut host = world();
+        // The hut at HUT says colony 8; the record at MAIN holds 7.
+        host.level.put_block(HUT, hut::BLOCK_ID, None);
+        host.level.put_data(HUT, hut::initial_data());
+        assert!(host.level.merge_at(HUT, hut::with_colony(ID + 1, MAIN)));
+        assert_eq!(
+            info_here(&mut host, [4.5, 64.0, -1.5]),
+            [
+                "There is no colony here (the hut at 4 64 -2 names colony 8, \
+                 but the record there holds another)"
+            ],
+            "the link is not followed: the record is another colony's"
+        );
+        assert_eq!(
+            refusal_of(&host, [4.5, 64.0, -1.5]),
+            Some("wire_commands.refusal.stale_link")
         );
     }
 }

@@ -29,19 +29,24 @@ use crate::manager::{LookupRefusal, Manager};
 use crate::persistence::format;
 use crate::research::{Progress, Tree};
 use crate::wire_commands::facts::Facts;
-use mod_api::{Compound, Host, LevelRef, Tag};
+use mod_api::{Compound, Host, LevelRef, Tag, Text};
 
 /// Why a command read no colony, or read one it may not use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: this layer's own refusal set, closed on purpose
 pub enum AccessRefusal {
-    /// No colony record where the source stands, nor in the block under it: the
-    /// position is outside every colony the port can name. Java's `getIColony`
+    /// No block entity at all where the source stands, nor in the block under it:
+    /// the position is outside every colony the port can name. Java's `getIColony`
     /// answers null and `@here` throws `ERROR_UNKNOWN_COLONY`
     /// (`ColonyIdArgument.java:139-142`).
+    ///
+    /// The three other ways the same walk comes back empty are
+    /// [`Self::NoRecord`], [`Self::DeletedRecord`] and [`Self::StaleLink`]; Java
+    /// cannot tell them apart, this layer can, and [`Self::message`] says which.
     NoColonyHere {
-        /// The block the source stands in, which is what `@here` asks about
-        /// (`:139` — `BlockPos.containing(source.getPosition())`).
+        /// The first position the walk found empty: the block the source stands
+        /// in, or the one under it (`:139` — `BlockPos.containing(...)`, plus
+        /// this port's under-the-feet fallback).
         at: [i32; 3],
     },
     /// A hut's link names a colony the record it points at does not hold — the
@@ -57,6 +62,25 @@ pub enum AccessRefusal {
         /// The id the hut's link names (`hut::KEY_COLONY`).
         id: i32,
         /// The block entity holding the link, which is where it went wrong.
+        at: [i32; 3],
+    },
+    /// A block entity stands here and holds a record, but the record was deleted:
+    /// a deletion writes an empty record (`Colony::from_compound` of an empty
+    /// compound is an id of `0`) because a merge cannot remove the key
+    /// (`src/wiring.rs`, *Where a colony lives*).
+    ///
+    /// Java's `getIColony` answers null here too, and `@here` throws
+    /// `ERROR_UNKNOWN_COLONY` (`ColonyIdArgument.java:139-142`); the difference
+    /// from [`Self::NoColonyHere`] is what an operator reading the log needs.
+    DeletedRecord {
+        /// The block entity holding the emptied record.
+        at: [i32; 3],
+    },
+    /// A block entity stands here, and it holds neither a colony record nor a hut
+    /// link that leads to one: a hut placed before it was claimed, a chest, or a
+    /// main building whose payload was replaced.
+    NoRecord {
+        /// The block entity that holds no record.
         at: [i32; 3],
     },
     /// `@mine` from a player who owns no colony: `getIColonyByOwner` answers
@@ -84,10 +108,45 @@ impl AccessRefusal {
         match self {
             Self::NoColonyHere { .. } => "wire_commands.refusal.no_colony_here",
             Self::StaleLink { .. } => "wire_commands.refusal.stale_link",
+            Self::DeletedRecord { .. } => "wire_commands.refusal.deleted_record",
+            Self::NoRecord { .. } => "wire_commands.refusal.no_record",
             Self::NoColonyOwned { .. } => "wire_commands.refusal.no_colony_owned",
             Self::Lookup(refusal) => refusal.name(),
             Self::Denied(refusal) => refusal.name(),
         }
+    }
+
+    /// What `/colony info` tells the player: Java's sentence, kept word for word
+    /// (`ERROR_UNKNOWN_COLONY`, `manual_en_us.json:393`), then the cause this
+    /// layer can name and Java cannot. `None` for the two borrowed variants:
+    /// a rank refusal and an unknown id are `commands`' sentences, and the caller
+    /// must not paste this one over them.
+    ///
+    /// **The cause text is this port's, not Java's.** The four situations are one
+    /// sentence in Java because `getIColony` answers null for all of them; a port
+    /// that knows which one fired says so, and the vanilla sentence is still the
+    /// first thing the player reads.
+    pub fn message(&self) -> Option<Text> {
+        let cause = match self {
+            Self::NoColonyHere { .. } => return Some(Text::literal("There is no colony here")),
+            Self::NoRecord { at } => {
+                format!("no colony record in the block entity at {}", position(*at))
+            }
+            Self::DeletedRecord { at } => {
+                format!("the record at {} was deleted", position(*at))
+            }
+            Self::StaleLink { id, at } => format!(
+                "the hut at {} names colony {id}, but the record there holds another",
+                position(*at)
+            ),
+            Self::NoColonyOwned { .. } | Self::Lookup(_) | Self::Denied(_) => return None,
+        };
+        Some(
+            Text::literal("There is no colony here")
+                .append(Text::literal(" ("))
+                .append(Text::literal(cause))
+                .append(Text::literal(")")),
+        )
     }
 }
 
@@ -98,6 +157,11 @@ impl std::fmt::Display for AccessRefusal {
 }
 
 impl std::error::Error for AccessRefusal {}
+
+/// A block position as the port writes one in a sentence: `10 64 10`.
+fn position(at: [i32; 3]) -> String {
+    format!("{} {} {}", at[0], at[1], at[2])
+}
 
 /// Where a colony's record lives, and what the same block entity says about its
 /// research. The record itself is **not** copied here: it is the manager's
@@ -289,48 +353,73 @@ pub fn read(host: &dyn Host, level: LevelRef, at: [i32; 3], player: Option<u128>
 }
 
 /// The colony record a source can reach, and the position that holds it.
+///
+/// The first position that holds a record wins; a stale link refuses at once
+/// (following it would read a colony the hut does not own). When neither
+/// position holds one, the **first** cause is the answer — a player standing in
+/// air above a main building that is gone hears about the air, not about the
+/// block under it.
 fn anchor(
     host: &dyn Host,
     level: LevelRef,
     at: [i32; 3],
 ) -> Result<(Colony, [i32; 3]), AccessRefusal> {
+    let mut first = None;
     for pos in [at, [at[0], at[1] - 1, at[2]]] {
         match reached(host, level, pos) {
             Reached::Record(colony, holder) => return Ok((colony, holder)),
             Reached::Stale { id } => return Err(AccessRefusal::StaleLink { id, at: pos }),
-            Reached::Nothing => {}
+            Reached::NoBlockEntity => {
+                first.get_or_insert(AccessRefusal::NoColonyHere { at: pos });
+            }
+            Reached::Deleted => {
+                first.get_or_insert(AccessRefusal::DeletedRecord { at: pos });
+            }
+            Reached::NoRecord => {
+                first.get_or_insert(AccessRefusal::NoRecord { at: pos });
+            }
         }
     }
-    Err(AccessRefusal::NoColonyHere { at })
+    Err(first.unwrap_or(AccessRefusal::NoColonyHere { at }))
 }
 
 /// What one block entity says about a colony.
-// exhaustive: three answers, and only one of them is a record
+// exhaustive: the four ways the walk can end at one position, plus the record
 enum Reached {
-    /// No block entity here, or one that holds neither a record nor a link.
-    Nothing,
+    /// No block entity here.
+    NoBlockEntity,
+    /// A block entity that holds neither a record nor a link that leads to one.
+    NoRecord,
+    /// An emptied record: the key is there, the colony was deleted.
+    Deleted,
     /// The record, and the block entity that holds it.
     Record(Colony, [i32; 3]),
     /// A hut whose link names a colony the record there does not hold.
     Stale { id: i32 },
 }
 
-/// Two shapes, one question, exactly as `wiring::colony_at` asks it
+/// Two shapes, one question, exactly as `wiring::colony_of` asks it
 /// (`src/wiring.rs:255-265`): the main building holds the record itself; a hut
 /// holds the link and the record is one hop away.
 fn reached(host: &dyn Host, level: LevelRef, at: [i32; 3]) -> Reached {
     let Some(entity) = host.block_entity(level, at) else {
-        return Reached::Nothing;
+        return Reached::NoBlockEntity;
     };
     let Some(data) = entity.data(host) else {
-        return Reached::Nothing;
+        return Reached::NoRecord;
     };
-    if let Some(colony) = record_in(&data) {
-        return Reached::Record(colony, at);
+    // The key is present but reads no colony: a record written empty by a
+    // deletion (`wiring::record_in` reads an id of `0` as no colony). Told apart
+    // from a block entity that never held the key at all.
+    if let Some(Tag::Compound(_)) = data.get(&crate::wiring::KEY_RECORD.into()) {
+        return match crate::wiring::record_in(&data) {
+            Some(colony) => Reached::Record(colony, at),
+            None => Reached::Deleted,
+        };
     }
     let state = hut::state_of(&data);
     let (Some(id), Some(_)) = (state.colony, state.main) else {
-        return Reached::Nothing;
+        return Reached::NoRecord;
     };
     // `wiring::colony_of` follows the link and refuses one it cannot trust: a
     // record whose own `id` disagrees with the hut's (`src/wiring.rs:118-126`).
@@ -338,21 +427,6 @@ fn reached(host: &dyn Host, level: LevelRef, at: [i32; 3]) -> Reached {
         Some((colony, main)) => Reached::Record(colony, main),
         None => Reached::Stale { id },
     }
-}
-
-/// The record a block entity holds, when it holds one: a colony whose `id` is
-/// `0` is a record that was deleted — a merge cannot remove a key, so a deletion
-/// writes an empty record (`src/wiring.rs:419-427`) — and reads as no colony at
-/// all.
-///
-/// The six lines are `wiring::record_in`'s (`src/wiring.rs:240-246`), which is
-/// private; `MANQUANT.md` §1 says what would delete the copy.
-fn record_in(data: &Compound) -> Option<Colony> {
-    let Some(Tag::Compound(inner)) = data.get(&crate::wiring::KEY_RECORD.into()) else {
-        return None;
-    };
-    let colony = Colony::from_compound(inner);
-    (colony.id > 0).then_some(colony)
 }
 
 /// The research the block entity at `at` holds, where Java writes it: one level
@@ -487,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hut_with_no_link_reads_as_no_colony() {
+    fn a_hut_with_no_link_reads_as_no_record() {
         let mut host = world();
         host.level.put_block(HUT, hut::BLOCK_ID, None);
         host.level.put_data(HUT, hut::initial_data());
@@ -495,13 +569,13 @@ mod tests {
         let access = read(&host, level, HUT, Some(OWNER));
         assert_eq!(
             access.here().map(|(colony, _)| colony.id),
-            Err(AccessRefusal::NoColonyHere { at: HUT }),
+            Err(AccessRefusal::NoRecord { at: HUT }),
             "a hut placed before the link existed (`hut::initial_data`), not a stale one"
         );
     }
 
     #[test]
-    fn a_record_deleted_to_id_zero_reads_as_no_colony() {
+    fn a_record_deleted_to_id_zero_reads_as_a_deleted_record() {
         let mut host = FakeHost::new();
         host.level.put_block(MAIN, hut::BLOCK_ID, None);
         host.level.put_data(
@@ -515,8 +589,41 @@ mod tests {
         let access = read(&host, level, MAIN, Some(OWNER));
         assert_eq!(
             access.here().map(|(colony, _)| colony.id),
-            Err(AccessRefusal::NoColonyHere { at: MAIN }),
+            Err(AccessRefusal::DeletedRecord { at: MAIN }),
             "a deletion writes an empty record: a merge cannot remove the key"
+        );
+    }
+
+    /// The four ways the walk names no colony are four messages: Java's sentence
+    /// first, then the cause — and the same sentence, word for word, in all four.
+    #[test]
+    fn the_four_empty_walks_answer_four_messages_with_java_sentence_first() {
+        let cases = [
+            (AccessRefusal::NoColonyHere { at: MAIN }, "wire_commands.refusal.no_colony_here"),
+            (AccessRefusal::NoRecord { at: MAIN }, "wire_commands.refusal.no_record"),
+            (AccessRefusal::DeletedRecord { at: MAIN }, "wire_commands.refusal.deleted_record"),
+            (AccessRefusal::StaleLink { id: ID, at: HUT }, "wire_commands.refusal.stale_link"),
+        ];
+        let mut messages = Vec::new();
+        for (refusal, name) in cases {
+            assert_eq!(refusal.name(), name);
+            let message = refusal.message().expect("a cause this layer names");
+            let plain = crate::commands::reply::plain(&message);
+            assert!(
+                plain.starts_with("There is no colony here"),
+                "Java's sentence comes first: {plain}"
+            );
+            messages.push(plain);
+        }
+        messages.sort();
+        messages.dedup();
+        assert_eq!(messages.len(), 4, "one message per cause: {messages:?}");
+        assert_eq!(
+            AccessRefusal::NoColonyHere { at: MAIN }
+                .message()
+                .map(|text| crate::commands::reply::plain(&text)),
+            Some("There is no colony here".to_owned()),
+            "the commonest cause says exactly what Java says"
         );
     }
 
