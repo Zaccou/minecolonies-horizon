@@ -170,6 +170,10 @@ impl PlayersBackend for GestureHost {
     }
 }
 
+/// Empty: no client read is reachable from a server hook, exactly as `FakeHost`
+/// names it (`src/harness/host.rs:243`).
+impl PlayersClientBackend for GestureHost {}
+
 impl KeysBackend for GestureHost {
     fn block_key_id(&self, key: BlockKey) -> String {
         self.names
