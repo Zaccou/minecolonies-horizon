@@ -680,67 +680,67 @@ mod tick_hook_tests {
         );
     }
 
-    /// Le hook **atteint** `wire_tick::citizen::entity_tick` : pour la sorte
-    /// citoyenne, la seule chose que la machine fait de l'hôte est
-    /// `attachments()`, que `FakeHost` ne fournit pas
-    /// (`src/harness/host.rs:373`). La panique le nomme ; l'entité ordinaire du
-    /// test précédent, elle, passe sans paniquer.
+    /// Le hook **atteint** `wire_tick::citizen::entity_tick` : l'état qu'`enrol`
+    /// pose sur un citoyen est lu et réécrit par un tick.
+    ///
+    /// `FakeHost` porte le store d'attachements du niveau depuis le commit
+    /// `00795d9` (`src/harness/host.rs:378`), donc le chemin n'interrompt plus le
+    /// faux hôte : la preuve est l'état qui change, pas une panique. L'entité
+    /// ordinaire du test précédent, elle, laisse le store intact.
     #[test]
-    fn un_citoyen_atteint_entity_tick_que_le_faux_hote_interrompt() {
+    fn un_citoyen_atteint_entity_tick_et_sa_machine_avance() {
+        use crate::wire_tick::citizen::{CITIZEN, Saved, enrol};
+        use mod_api::Holder;
+        use mod_api::prelude::ModStateHost;
+
         let mut host = crate::harness::FakeHost::new();
+        assert!(
+            enrol(&mut host, 7, crate::citizen::KIND),
+            "l'état du citoyen est posé sur l'entité"
+        );
         let mut event = EntityTickPreEvent {
             dimension: "minecraft:overworld",
             entity: 7,
             kind: crate::citizen::KIND,
             cancelled: false,
         };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Mod.entity_tick_pre(&mut host, &mut event)
-        }));
-        let payload = outcome.expect_err("entity_tick lit l'attachement du citoyen");
-        let message = payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| {
-                payload
-                    .downcast_ref::<&str>()
-                    .map(|text| (*text).to_owned())
-            })
-            .unwrap_or_default();
-        assert!(
-            message.contains("attachments"),
-            "panique hors du chemin attendu : {message}"
+        assert_eq!(Mod.entity_tick_pre(&mut host, &mut event), Flow::Continue);
+        let after = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("l'état enrolé est encore là");
+        assert_ne!(
+            after,
+            Saved::new(),
+            "le tick a lu l'état et l'a réécrit (`wire_tick/citizen.rs:495-512`)"
         );
     }
 }
 
-/// The four server hooks this file was missing, each on the module that carries
+/// The three server hooks this file was missing, each on the module that carries
 /// its rule.
 ///
 /// The tests say what the wiring is worth without a game: the mod list is read
-/// from the host at the data load, the free placement door cannot found a second
-/// colony beside the `ItemPart` one, the fourteen camp tables pass the supply
+/// from the host at the data load, the fourteen camp tables pass the supply
 /// gate, and the research condition answers true once the colony holds the
 /// effect. The two limits the harness cannot cross are named in the report:
 /// `container_loot_filled` has no item accessor on its `LevelHost`, and
 /// `loot_condition` carries no colony id.
+///
+/// The fourth hook the original ticket named, `on_block_placed_by`, is a Part
+/// hook (`scope = "item"`), already subscribed by `register` through
+/// `wire_founding::Placed`; the test that covers the single placement door is
+/// `the_founding_hook_is_the_one_hook_that_has_both_a_player_and_a_host`
+/// (`src/wire_founding/hook.rs:442`).
 #[cfg(test)]
 mod server_hook_tests {
     use super::*;
 
     use crate::compat_mods::Presence;
-    use crate::founding::Ground;
-    use crate::harness::{FakeHost, block_key};
-    use crate::hook_placed::{Outcome, PlacedFacts, StoreFacts, commit, placed};
     use crate::manager::Manager;
-    use crate::wire_founding::{TOWN_HALL_BLOCK, Writes};
-    use mod_api::__private::parts_installation;
-    use mod_api::prelude::{Players, ServicesServerHost};
-    use mod_api::{BlockStateRecord, Compound, ItemStack, PlayerRef, Text};
+    use mod_api::ItemStack;
 
     const OVERWORLD: &str = "minecraft:overworld";
-    const AT: [i32; 3] = [100, 70, 100];
-    const SPAWN: [i32; 3] = [0, 70, 0];
 
     /// A host that answers only the mod list: the one read
     /// `add_server_reload_listeners` makes. Every other area panics, so a hook
@@ -783,118 +783,6 @@ mod server_hook_tests {
             "the scan is exact: an absent id does not install a layer"
         );
         assert_eq!(installation.count(), 1);
-    }
-
-    /// A store that counts the writes a founding costs.
-    #[derive(Default)]
-    struct Recorder {
-        records: usize,
-    }
-
-    impl Writes for Recorder {
-        fn break_block(&mut self, _at: [i32; 3]) -> bool {
-            true
-        }
-
-        fn write_record(&mut self, _at: [i32; 3], colony: &crate::colony::Colony) -> bool {
-            self.records += 1;
-            colony.id > 0
-        }
-
-        fn link(&mut self, _at: [i32; 3], _colony: i32) -> bool {
-            true
-        }
-
-        fn write_store(&mut self, _at: [i32; 3], _store: &Compound) -> bool {
-            true
-        }
-
-        fn tell(&mut self, _line: Text) -> bool {
-            true
-        }
-    }
-
-    /// A ground that holds the hall everywhere: a fresh town hall sees itself.
-    struct Hall;
-
-    impl Ground for Hall {
-        fn is_free(&self, _at: [i32; 3]) -> bool {
-            true
-        }
-
-        fn holds_town_hall(&self, _at: [i32; 3]) -> bool {
-            true
-        }
-    }
-
-    const HALL: Hall = Hall;
-
-    fn stack() -> ItemStack {
-        ItemStack::new(parts_installation::item_key(1), 1).expect("one item")
-    }
-
-    fn state_of(name: &str) -> mod_api::BlockState {
-        BlockStateRecord::new(block_key(name), 0).into()
-    }
-
-    fn owner() -> PlayerRef {
-        let mut host = FakeHost::new();
-        host.join(7);
-        host.players().acting_player().expect("the player joined")
-    }
-
-    fn hall<'a>(stack: &'a ItemStack) -> PlacedFacts<'a> {
-        PlacedFacts::new(AT, state_of(TOWN_HALL_BLOCK), Some(owner()), stack)
-            .town_hall(block_key(TOWN_HALL_BLOCK))
-            .dimension(OVERWORLD)
-            .named("Simon")
-            .with_spawn(SPAWN)
-            .ground(&HALL)
-    }
-
-    /// Two doors hear one placement; one colony is founded.
-    ///
-    /// The `ItemPart` route (`wire_founding::Placed`, attached in `register`) is
-    /// the writer: it founds once and its three writes land. The free hook is the
-    /// second door; it runs `hook_placed`'s decision and does not commit, so the
-    /// same placement cannot cost a second record. The test also calls the free
-    /// hook on a dispenser placement, which must reach the adapter and write
-    /// nothing.
-    #[test]
-    fn free_hook_founds_the_town_hall_once() {
-        let stack = stack();
-        let mut host = FakeHost::new();
-        let mut event = OnBlockPlacedByEvent {
-            stack: &stack,
-            placer: None,
-            pos: AT,
-            state: state_of(TOWN_HALL_BLOCK),
-            face: BlockFace::Up,
-            click: [0.0; 3],
-        };
-        Mod.on_block_placed_by(&mut host, &mut event);
-        assert!(
-            host.calls().is_empty(),
-            "a dispenser costs no host read in the adapter"
-        );
-
-        let mut manager = Manager::new();
-        let mut writes = Recorder::default();
-        let first = placed(&hall(&stack));
-        assert!(
-            matches!(first, Outcome::Founded { .. }),
-            "the first door founds the hall"
-        );
-        commit(&first, &mut manager, &mut writes).expect("the record is accepted");
-        assert_eq!(writes.records, 1, "one colony, one record");
-        assert_eq!(manager.len(), 1);
-
-        let again = hall(&stack).store(StoreFacts::Read(&manager));
-        assert!(
-            matches!(placed(&again), Outcome::Refused(_)),
-            "the second door, with the store the first one wrote, does not found again"
-        );
-        assert_eq!(manager.len(), 1, "still one colony");
     }
 
     /// A level the loot hook can ask; all of `LevelHost`'s reads are defaults.
