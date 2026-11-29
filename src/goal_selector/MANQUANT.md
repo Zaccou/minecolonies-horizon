@@ -36,22 +36,92 @@ Ce que j'aurais voulu écrire : `GoalRegistrar::registered() -> impl Iterator<It
 raison pour laquelle tous les tests de ce module sont des tests de la **règle**, pas des tests
 d'intégration.
 
-## 3. Exécuter les buts déjà portés
+## 3. Exécuter les buts déjà portés — la mesure, but par but (29/11/2026)
 
-Les comportements existent (`crate::entity_ai`, `crate::ai`), mais aucun n'implémente `mod_api::Goal` :
+Les cinq buts de `CITIZEN` ont leur comportement porté (`crate::entity_ai::avoid`), et aucun
+n'implémente `mod_api::Goal`. Ce n'est pas un oubli : **chacune des cinq lignes demande au moins un
+fait que l'API n'expose pas**, donc aucun adaptateur ne peut être écrit sans mentir. Le tableau
+nomme, ligne par ligne, le comportement qui devrait tourner, les faits qu'il lit, l'identifiant du
+SDK qui les donne, et celui qui manque.
 
-- `Goal` demande `flags()` (`goals.rs:107`)
-  et `is_interruptable` (`:130`), que ce module sait fournir
-  (`table::GoalKind::flags` → `Flags::to_goal_flags`) ;
-- `can_use`/`can_continue`/`start`/`stop`/`tick` demandent un `&mut GoalContext`, et les faits des
-  modules portés viennent d'ailleurs : `entity_ai::facts::CitizenFacts`, `WanderFacts::roll`,
-  `FoodFacts`, `GuardFacts`… Ces faits portent la colonie, la hutte, l'inventaire, la nourriture — que
-  `GoalContext` **n'expose pas** (il expose le mob, le monde, le hasard et cinq écritures de
-  déplacement/regard/saut/cible).
+| But (`table.rs:220-244`) | Comportement porté | Faits portés | Ce que `GoalContext` donne | Ce qui manque |
+| --- | --- | --- | --- | --- |
+| `FloatMinecolonies` | `float_tick` (`avoid.rs:392`), le `tick` seul | trois `bool` (`avoid.rs:393-395`) ; `can_use` est celui de `FloatGoal` vanilla | `entity_eye_fluid` (`entities.rs:482`), `level_block` (`levels.rs:351`), `move_to_path` (`goals.rs:254`) | `FluidType.canSwim` ; `Mob.getFluidJumpThreshold` ; la pause de navigation ; un job à prédicat (`EscapeWater`) |
+| `InteractToggleAble` | `toggle_can_use` (`:257`), `toggle_can_continue` (`:287`), `toggle_tick` (`:312`) | `ToggleFacts` (`facts.rs:796-812`) | `entity_is_passenger` (`entities.rs:367`), `entity_vehicle` (`:362`), `entity_on_ground` (`:255`), `level_block_property` (`levels.rs:357`), `random` (`goals.rs:235`) | `Entity.hadHorizontalCollision` (monture et soi) ; la collision verticale ; `getNavigation().getPath()` (nœuds, index) ; le type `ICitizenJobMount` ; `ColonyConstants.rand` |
+| `LookPlayerInteract` | `look_can_use` (`:197`), `look_can_continue` (`:213`), `look_tick` (`:220`) | `LookFacts` (`facts.rs:725-746`) | `level_entities_in` (`levels.rs:308`), `entity_kind` (`entities.rs:183`), `entity_block_position` (`:173`), `entity_distance_to_sqr` (`:324`), `entity_is_invisible` (`:544`), `living_has_line_of_sight` (`living.rs:147`), `living_alive` (`:123`) | `ColonyConstants.rand` ; `AbstractJobGuard.isAsleep` ; `LivingEntity.getVisibilityPercent` |
+| `LookCitizenInteract` | idem | idem | idem | idem |
+| `LookLiving` | idem | idem | idem | idem |
 
-Ce que j'aurais voulu écrire : un adaptateur `Goal for EntityAIFloat` qui traduit `GoalContext` en
-`facts::CitizenFacts`. Il n'y a rien à inventer côté API : c'est un travail d'adaptation qui n'entre pas
-dans ce dossier, et qui suppose le point 1 pour que le sélecteur soit celui de MineColonies.
+Chemins complets des identifiants du SDK :
+`.horizon/sdk/api/crates/horizon-mod-vocab/src/host/{entities,levels,mobs,living}.rs` et
+`.../src/entity/goals.rs` ; `random` est `GoalContext::random` (`goals.rs:235`).
+
+### 3.1 `FloatMinecolonies` (`EntityAIFloat`)
+
+`can_use` n'est pas dans le fichier : `EntityAIFloat extends FloatGoal` (`:16`) et ne redéfinit que
+`tick` (`EntityAIFloat.java:40-76`). Le `canUse` vanilla demande `isInWater()`, `getFluidHeight(WATER) >
+getFluidJumpThreshold()` et `isInLava()` : trois sur quatre ont un identifiant
+(`entity_is_in_water` `entities.rs:487`, `entity_fluid_heights` `:475`, `entity_is_in_lava` `:491`),
+**`getFluidJumpThreshold` n'en a pas**. Le `tick` demande en plus `getEyeInFluidType().canSwim(owner)`
+(`:42`) : `entity_eye_fluid` (`:482`) rend l'identifiant du fluide, mais aucune lecture ne porte
+`canSwim` (`host/fluids.rs` n'a que les trois lectures de chaudron), et comparer l'identifiant à
+`minecraft:water` serait une hypothèse sur les fluides de mods. L'évasion elle-même
+(`nav.setPathJob(new PathJobEscapeWater(...))`, `setPauseTicks(20 * 15)`) n'a pas de primitive :
+`move_to_path` (`goals.rs:254`) prend un chemin déjà calculé, et la recherche du port ne sait pas
+répondre à un job à prédicat (`src/pathfinding_api/MANQUANT.md` §2).
+
+### 3.2 `InteractToggleAble` (`EntityAIInteractToggleAble`)
+
+`can_use` (`:118-146`) lit trois faits de collision — `mount.hadHorizontalCollision()` (`:124`),
+`entity.hadHorizontalCollission()` et `entity.verticalCollision && !entity.onGround()` (`:132`) —
+puis `checkPath` lit `nav.getPath()` (`:163`) et ses nœuds (`:175-230`). Aucun des deux premiers n'a
+d'identifiant : la zone `MobsHost`/`EntitiesHost` donne `entity_on_ground` (`entities.rs:255`) mais
+pas les drapeaux de collision — `grep collision` sur `host/` ne rend que des lectures de **boîte**
+(`level_collision_boxes` `levels.rs:665`, `level_has_collisions` `:698`), une écriture
+(`entity_set_collision_exclusions` `entities.rs:828`) et `block_collision` (`client_view.rs:10`).
+`mob_is_done`
+(`mobs.rs:64`) est `isDone()` : il ne porte ni `getNodeCount`, ni `getNextNodeIndex`, ni `getNode(i)`,
+donc la liste `positions` (`facts.rs:806`) reste incalculable. Le type `ICitizenJobMount` n'existe pas
+côté port, et `update_roll` (`facts.rs:808`) est un tirage `ColonyConstants.rand` (voir 3.3).
+
+### 3.3 Les trois regards (`LookAtEntityGoal` et son sous-type)
+
+`LookAtEntityInteractGoal` n'ajoute que `MOVE` aux drapeaux (`LookAtEntityInteractGoal.java:12-18`) :
+les trois lignes exécutent `look_can_use` (`avoid.rs:197`) avec les constantes de leur appel —
+3,0 / 0,2 pour le joueur (`EntityCitizen.java:353`, `Constants.java:65`), 5,0 / 0,02 pour le citoyen
+(`:354`, `:66-67`), 6,0 / 0,02 pour le vivant (`:355`, `:64`). Presque tous les faits de `LookFacts`
+(`facts.rs:725-746`) ont un identifiant : le plus proche se calcule avec `level_entities_in`
+(`levels.rs:308`) filtré par `entity_kind` (`entities.rs:183`) ou `living` (`living.rs:15`), placé par
+`entity_block_position` (`:173`), mesuré par `entity_distance_to_sqr` (`:324`), filtré par
+`entity_is_invisible` (`:544`) et `living_has_line_of_sight` (`living.rs:147`) ; `alive` et
+`distance_sqr` par `living_alive` (`:123`) et `entity_distance_to_sqr` (`:324`). Trois faits manquent :
+
+- **`probability_roll`** — `ColonyConstants.rand.nextFloat()` (`LookAtEntityGoal.java:51`) est un
+  `Random` **statique partagé par tout le code de colonie**, pas le flux du mob.
+  `GoalContext::random` (`goals.rs:235`) est `mob.getRandom()`, `level_random` (`levels.rs:633`) est
+  celui du niveau : tirer dans l'un ou l'autre consommerait un autre flux et décalerait tous les
+  tirages suivants. Le port a déjà la doctrine inverse — un tirage `ColonyConstants.rand` **arrive
+  comme fait** (`src/data_listeners/recruitment.rs:42`) — et un but n'a personne à qui le demander.
+- **`guard_asleep`** — `citizen.getCitizenJobHandler().getColonyJob() instanceof AbstractJobGuard &&
+  job.isAsleep()` (`:73-76`). Rien dans l'API ne nomme un métier de colonie ; `living_is_sleeping`
+  (`living.rs:65`) est `Entity.isSleeping`, un autre fait. Le citoyen du port n'a pas encore de métier
+  (`src/citizen.rs`), donc aucune attache ne pourrait le porter non plus.
+- **la visibilité du plus proche** — `WorldUtil.getNearestEntity` (`WorldUtil.java:401-448`) écarte
+  sur `canBeSeenByAnyone()` (`:413`) et `getVisibilityPercent(livingEntity)` (`:424`).
+  `entity_is_invisible` couvre le premier ; **aucun identifiant ne couvre le second**.
+
+Un écart de port, noté ici et **non corrigé** (`src/entity_ai` est hors périmètre) :
+`look_can_use` (`avoid.rs:197-205`) répond vrai sur `facts.target.is_some() || facts.nearest.is_some()`,
+alors que Java **écrase** `lookAt` par le plus proche (`:62-72`) : un `target` sans `nearest` ne fait
+jamais démarrer le but. L'adaptateur devra lire le fait comme Java, pas comme `LookFacts` le compose.
+
+### 3.4 Pourquoi il n'y a pas d'adaptateur
+
+Aucune des cinq lignes n'a son compte de faits entier — un pour `FloatMinecolonies` (`can_use`), quatre
+pour `InteractToggleAble`, trois pour chacun des regards. `part.rs:60-62` garde donc `can_use` à
+`false` : ce n'est pas un contournement, c'est la seule réponse vraie tant que les identifiants
+ci-dessus manquent. Un adaptateur devra aussi porter les **paramètres de ligne** (3,0 / 0,2 …), que
+`table::Registration` (`table.rs:180-189`) ne porte pas encore : ils viennent avec les faits, pas avant.
 
 ## 4. Les drapeaux des buts vanilla
 
