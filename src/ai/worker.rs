@@ -3440,10 +3440,21 @@ mod tests {
     /// **Un métier d'élevage a maintenant sa machine.** `for_job` rendait
     /// `Err(Unported)` pour le lapinier, le berger et le palefrenier ; il leur donne
     /// la table de `crate::ai_work_10`, dont l'entrée est `DECIDE`. `herd_base` part
-    /// de `INIT`, donc le premier tick sur la scène par défaut — les faits par
-    /// défaut, aucune réponse du monde, comme `Saved::job_ai` — la fait sortir de
-    /// cet état d'entrée et rapporte `DECIDE`.
-    fn a_herd_trade_ticks(job: Job) {
+    /// de `INIT`, donc le premier tick rapporte un autre état que l'entrée du
+    /// rapporteur.
+    ///
+    /// Ce que la scène par défaut fait ensuite dépend du métier, et c'est le module
+    /// qui le dit : le lapinier et le berger restent en `DECIDE`, parce que la
+    /// surcharge refuse `BaseDecisionMissing` tant que la table du parent n'a pas
+    /// déposé de réponse (`ai_work_09::herder`, `MANQUANT.md` §6) ; le palefrenier,
+    /// dont le compte à rebours d'entraînement par défaut n'est pas écoulé, part en
+    /// `HERDER_READY_FOR_COMBAT`, un état de métier que `WorkerState` ne nomme pas,
+    /// donc le rapporteur reste `INIT`.
+    fn a_herd_trade_ticks(
+        job: Job,
+        after: crate::ai_work_10::HerdState,
+        reported: WorkerState,
+    ) {
         let mut ai = JobAi::for_job(job).expect("porté par ai_work_10");
         assert_eq!(ai.job(), job);
         assert!(
@@ -3453,31 +3464,42 @@ mod tests {
         assert_eq!(ai.state(), WorkerState::Init, "{job:?} part de INIT");
         let mut scene = ai.scene(WorldFacts::new());
         let outcome = ai.tick(&mut scene);
-        assert_ne!(outcome.state, WorkerState::Init, "{job:?} est resté à Init");
         assert_eq!(
-            outcome.state,
-            WorkerState::Decide,
-            "{job:?} ne rapporte pas l'entrée de la machine"
+            ai.herd_state(),
+            Some(after),
+            "{job:?} n'a pas tické sa machine"
         );
         assert_eq!(ai.state(), outcome.state);
         assert_eq!(
-            ai.herd_state(),
-            Some(crate::ai_work_10::HerdState::Base(WorkerState::Decide))
+            outcome.state, reported,
+            "{job:?} ne rapporte pas l'état de base attendu"
         );
     }
 
     #[test]
     fn a_rabbit_herder_ticks_its_herd_machine() {
-        a_herd_trade_ticks(Job::RabbitHerder);
+        a_herd_trade_ticks(
+            Job::RabbitHerder,
+            crate::ai_work_10::HerdState::Base(WorkerState::Decide),
+            WorkerState::Decide,
+        );
     }
 
     #[test]
     fn a_shepherd_ticks_its_herd_machine() {
-        a_herd_trade_ticks(Job::Shepherd);
+        a_herd_trade_ticks(
+            Job::Shepherd,
+            crate::ai_work_10::HerdState::Base(WorkerState::Decide),
+            WorkerState::Decide,
+        );
     }
 
     #[test]
     fn a_stablemaster_ticks_its_herd_machine() {
-        a_herd_trade_ticks(Job::Stablemaster);
+        a_herd_trade_ticks(
+            Job::Stablemaster,
+            crate::ai_work_10::HerdState::HerderReadyForCombat,
+            WorkerState::Init,
+        );
     }
 }
