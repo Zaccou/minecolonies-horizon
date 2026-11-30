@@ -106,20 +106,20 @@ souvent en `NoSeat` qu'en jeu.
 
 Rien à faire côté Horizon, mais à savoir avant de brancher :
 
-- **`Trade::StoneSmeltery` n'a pas de machine complète ici.** Sa table est celle du
-  crafter (`crate::ai_build::crafter`) **plus** les sept cibles de
-  `AbstractEntityAIRequestSmelter.java:71-82`, qui vivent sur d'autres états
-  (`RETRIEVING_END_PRODUCT_FROM_FURNACE`, `FILL_UP_FURNACES`, `ADD_FUEL_TO_FURNACE`,
-  `RETRIEVING_UNRELATED_PRODUCT_FROM_FURNACE`) et d'autres faits. Ces cibles sont
-  portées par `src/ai_work_01/furnace.rs`, `src/ai_work_02/smelter.rs` et
-  `src/ai_work_03/smelter.rs` ; ce module porte l'**ordre de décision**
-  (`ERRAND_ORDER`) et les **gardes** (`PRE_GUARDS`), pas une quatrième table.
+- **`Trade::StoneSmeltery` a sa machine dans `stone_smeltery.rs`.** Sa table est
+  celle du crafter **plus** les sept cibles de
+  `AbstractEntityAIRequestSmelter.java:71-82` ; les deux moitiés sont déjà portées
+  (`crate::ai_work_02::state::register_base`, `smelter::register_events` et
+  `smelter::register`), et `stone_smeltery::smeltery_machine()` les enregistre sur
+  une `Machine<WorkState, Scene>` neuve sans recopier une cible. `machine()` reste
+  pour le tailleur de pierre : elle rend `Machine<CraftState, CraftFacts>`, et c'est
+  pourquoi elle rend `None` pour la pierre taillée — la machine du four a un autre
+  type d'état et un autre type de faits.
 - **`Machine<S, F>` est monomorphique en `S` et en `F`.** Un métier ne peut donc pas
   *contenir* la table de base (`crate::ai::worker::register_base`, sur
-  `WorkerState`/`Scene`). Le pont est le même que `crate::ai_gather` : trois états de
-  base et leur sortie, avec la cadence et la condition de chaque cible Java
-  (`AbstractEntityAIBasic.java:226`, `:238`, `:251` — 20, 40 et 20 ticks, et
-  `afterDump` (`:1213-1222`) qui rend `PAUSED` quand le citoyen l'est).
+  `WorkerState`/`Scene`). C'est pourquoi `smeltery_machine()` rend le couple de
+  `crate::ai_work_02` (`WorkState`/`Scene`, où `WorkState::Base(CraftState)` porte
+  les états de l'atelier), et non le couple de `crate::ai::worker`.
 - **Le quadruple de la table de base n'est pas vérifié ici.** `PupilState::ALL`
   annonce huit états et `pupil::register` en couvre huit ; mais rien, à la
   compilation, n'empêche un métier futur d'en annoncer un de plus. Un
