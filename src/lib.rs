@@ -201,7 +201,7 @@ pub mod crafter_recipes;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use mod_api::{
     AddServerReloadListenersEvent, AttributeTooltip, BreakBlockEvent, ContainerLootFilledEvent,
@@ -410,6 +410,24 @@ impl Hooks for Mod {
         // plus, parce que deux déclarations du même nom font refuser le démarrage
         // (`horizon-mod-api/src/parts/crafting_recipes.rs:12-17`, `:40-46`).
         recipes_custom::register(registrar);
+        // Le canal réseau du port, déclaré une fois : Java n'a qu'un canal
+        // `minecolonies:net-channel` et 139 identifiants à l'intérieur
+        // (`src/channel/route.rs`, `Channel::declaration`). Sans cette ligne, l'id
+        // n'existe pas au chargement et le moteur refuse le premier octet qu'un client
+        // envoie — c'est ce que le ticket mesurait à zéro.
+        // Le gestionnaire décompose les fragments, recompose le corps et le remet à
+        // `Channel::receive`; le récepteur est encore `Discard`, un point d'entrée que
+        // T-0073 ne branche volontairement sur aucun écran.
+        let declaration = channel::Channel::declaration();
+        registrar
+            .payload_handlers()
+            .registrar(&declaration.version)
+            .executes_on(declaration.thread)
+            .play_bidirectional(
+                declaration.id,
+                Arc::new(channel::Handler::new(Arc::new(channel::Discard))),
+                None,
+            );
     }
 
     /// The click: a status line, the colony's summary when the hut knows one,

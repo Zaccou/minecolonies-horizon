@@ -1,8 +1,10 @@
 # Ce qui manque — `src/channel`
 
 Ce que j'ai voulu faire et que je n'ai pas pu, avec pour chaque ligne ce qui est porté à la
-place et où. Deux choses seulement sont **bloquantes** : une paire de fonctions du moteur
+place et où. Deux choses seulement étaient **bloquantes** : une paire de fonctions du moteur
 non réexportée, et deux points de câblage qui vivent dans `lib.rs` (hors de mon périmètre).
+**T-0073 (29/11) a écrit les deux appels du §3 et trouvé la conversion du §1** — les notes
+datées dans ces deux sections disent ce qui a changé, le reste de l'audit ne bouge pas.
 
 Compte : **1 paire de fonctions** manquante (§1), **1 famille de distributeurs** sans
 équivalent mod (§2), **2 appels de câblage** hors périmètre (§3), **1 trait qui vaudrait 132
@@ -14,6 +16,14 @@ découpage sont portés et testés (50 tests) ; ce qui manque est l'octet.
 ---
 
 ## 1. Le codec NBT réseau : `write_network` / `read_network`
+
+> **T-0073 (29/11) : la conclusion ci-dessous est incomplète.** `Tag` implémente la
+> **forme Wire partagée** (`crates/horizon-mod-vocab/src/wire/wire_types.rs:1148`) et
+> `Reader::decode` / `Writer::put` sont dans la surface du mod (`surface.json`,
+> `handle:wire::Reader::decode`, `handle:wire::Writer::put`). `handler::fragment_of` et
+> `handler::envelope_of` s'en servent : les octets d'une charge utile sont la forme Wire
+> du compound que le découpage écrit déjà. Le codec NBT **réseau** de Java reste, lui,
+> non réexporté — ce paragraphe garde sa valeur pour un pair Java, pas pour ce canal.
 
 **Ce que je voulais faire.** `Compound → PayloadBytes` à l'envoi, l'inverse à la réception :
 c'est la seule conversion qui sépare `route::Envelope` (un compound) du corps d'un
@@ -79,6 +89,13 @@ détail est dans `RAPPORT_AUDIT.md` §1.
 
 ## 3. Les deux appels de câblage (hors périmètre)
 
+> **T-0073 (29/11) : les deux appels sont écrits.** `Hooks::register` déclare la voie avec
+> l'id de `Channel::declaration()`, et [`handler::Handler`](handler) implémente
+> `IPayloadHandler` (fragments → `Assembly::accept` → `Channel::receive` → récepteur
+> injecté). [`handler::Discard`](handler) est le récepteur d'aujourd'hui ; brancher un
+> écran ou `interaction_registry` reste hors de ce ticket. Le paragraphe ci-dessous est
+> l'état d'avant.
+
 Je n'écris que dans `src/channel`. Ces deux lignes vivent donc ailleurs, et sans elles rien
 ne s'enregistre :
 
@@ -141,5 +158,5 @@ client, et aucune n'est un manque d'API :
 | portée (annoncée 38 × 5, 7 × 15, 94 sans ; appliquée 15 partout) | porté, `in_range` inclusif |
 | découpage (fragments, recomposition, trous refusés) | porté, 19 tests |
 | enveloppe (id + compound) | porté, aller-retour testé |
-| `Compound ↔ octets` | **manquant**, §1 |
-| `[[native]]` / câblage du hook | **hors périmètre**, §3 |
+| `Compound ↔ octets` | **fait par la forme Wire du SDK** (T-0073, `handler`) |
+| `[[native]]` / câblage du hook | **écrit** (T-0073, `src/lib.rs` + `handler`) |
