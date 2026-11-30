@@ -255,13 +255,14 @@ pub struct CellFacts {
     /// Le plan dit `ModBlocks.blockFluidSubstitution` (`AbstractEntityAIStructure.java:638`).
     pub blueprint_fluid_substitution: bool,
     /// `handler.getWorld().getBlockState(pos).getBlock() instanceof AirBlock`
-    /// (`AbstractEntityAIStructure.java:645`).
+    /// (`AbstractEntityAIStructure.java:646`, `state.isAir()`).
     pub world_is_air: bool,
-    /// `state.getBlock() instanceof IBuilderUndestroyable` (`:641`).
+    /// `state.getBlock() instanceof IBuilderUndestroyable`
+    /// (`AbstractEntityAIStructure.java:644`).
     pub world_undestroyable: bool,
-    /// `state.getBlock() == Blocks.BEDROCK` (`:642`).
+    /// `state.getBlock() == Blocks.BEDROCK` (`AbstractEntityAIStructure.java:645`).
     pub world_bedrock: bool,
-    /// `!state.getFluidState().isEmpty()` (`:645`).
+    /// `!state.getFluidState().isEmpty()` (`AbstractEntityAIStructure.java:647`).
     pub world_fluid: bool,
     /// `state.getBlock() == info...getState().getBlock()` (`:354`).
     pub world_same_block: bool,
@@ -488,14 +489,25 @@ fn load_requirements(scene: &mut Scene, _from: QuarrierState) -> Option<Quarrier
         scene.acts.push(act);
         return Some(QuarrierState::Base(WorkerState::LoadStructure));
     }
+    // `:217-225`, `:233-238` — blueprint absent : Java annule le chargement, retire le
+    // work order (`AbstractEntityAIStructureWithWorkOrder.java:540-544`) et reste sur
+    // place ; le refus nomme la raison.
+    if scene.facts.blueprint_missing {
+        scene.refusal = Some(Refusal::NoBlueprint);
+        scene.acts.push(Act::RemoveWorkOrder);
+        return Some(QuarrierState::Base(WorkerState::LoadStructure));
+    }
     // :373 — `requestLayer = sizeY - 1`, donc une hauteur nulle n'a pas de couche.
     let height = scene.facts.blueprint_height;
     if height == 0 {
         scene.refusal = Some(Refusal::EmptyBlueprint);
         return Some(QuarrierState::Base(WorkerState::LoadStructure));
     }
-    // :163-165 du parent (`AbstractEntityAIStructureWithWorkOrder`) : dès que le work
-    // order est demandé, `afterStructureLoading` rend `BUILDING_STEP` (`:614-619`).
+    // `AbstractEntityAIStructureWithWorkOrder.java:163-165` : dès que le work order
+    // est demandé, le parent appelle `afterStructureLoading()`. La carrière surcharge
+    // cette méthode (`EntityAIQuarrier.java:614-619`) et rend `BUILDING_STEP` ; la
+    // version du parent (`AbstractEntityAIStructure.java:306-309`) rendrait
+    // `START_BUILDING`, mais n'est jamais atteinte ici.
     if scene
         .facts
         .work_order
@@ -604,17 +616,21 @@ fn do_mining(scene: &mut Scene, _from: QuarrierState) -> Option<QuarrierState> {
         // :553-556
         return Some(resume);
     };
-    // :558-566 — chaque voisin fluide est rempli avec le bloc de remplissage.
-    let Some(fill) = scene.facts.fill_block else {
-        // :596-599 — `getSetting(FILL_BLOCK).getValue()` lèverait côté Java.
-        scene.refusal = Some(Refusal::NoFillBlock);
-        return Some(QuarrierState::Base(WorkerState::MineBlock));
-    };
-    for pos in &scene.facts.fluids_around {
-        scene.acts.push(Act::FillFluid {
-            pos: *pos,
-            block: fill,
-        });
+    // :558-566 — chaque voisin fluide est rempli avec le bloc de remplissage ; Java ne
+    // lit `FILL_BLOCK` que dans cette boucle (`:596-599`), donc sans voisin fluide le
+    // réglage n'est jamais demandé.
+    if !scene.facts.fluids_around.is_empty() {
+        let Some(fill) = scene.facts.fill_block else {
+            // :596-599 — `getSetting(FILL_BLOCK).getValue()` lèverait côté Java.
+            scene.refusal = Some(Refusal::NoFillBlock);
+            return Some(QuarrierState::Base(WorkerState::MineBlock));
+        };
+        for pos in &scene.facts.fluids_around {
+            scene.acts.push(Act::FillFluid {
+                pos: *pos,
+                block: fill,
+            });
+        }
     }
     // :568-572 — le bloc n'est plus là : `blockToMine = null`, retour au plan.
     if scene.facts.block_to_mine_is_air {

@@ -272,6 +272,22 @@ fn an_empty_blueprint_is_refused() {
 }
 
 #[test]
+fn a_missing_blueprint_is_refused_and_removes_the_work_order() {
+    // `:217-225`, `:233-238` : blueprint introuvable, Java annule le chargement et
+    // `handleSpecificCancelActions` retire le work order.
+    let mut facts = facts();
+    facts.blueprint_missing = true;
+    let (mut ai, mut scene) = at(QuarrierState::Base(WorkerState::LoadStructure), facts);
+    let outcome = ai.tick(&mut scene);
+    assert_eq!(
+        outcome.goal(),
+        QuarrierState::Base(WorkerState::LoadStructure)
+    );
+    assert_eq!(outcome.why_not(), Some(Refusal::NoBlueprint));
+    assert!(outcome.acted().contains(&Act::RemoveWorkOrder));
+}
+
+#[test]
 fn the_material_request_starts_on_the_top_layer() {
     // `:371-375` puis `:390-446` : échelle initialisée au sommet, passe `SOLID`.
     let (mut ai, mut scene) = at(QuarrierState::Base(WorkerState::LoadStructure), facts());
@@ -460,14 +476,31 @@ fn no_block_to_mine_returns_to_the_saved_stage() {
 
 #[test]
 fn a_missing_fill_block_is_refused_before_anything_is_filled() {
-    // `:596-599` : Java lèverait au `.getValue()` d'un réglage absent.
+    // `:596-599` : Java lèverait au `.getValue()` d'un réglage absent, mais seulement
+    // si un voisin fluide demande le remplissage (`:558-566`).
     let mut facts = facts();
     facts.fill_block = None;
+    facts.fluids_around = vec![Pos::new(0, 2, 3)];
     let (mut ai, mut scene) = at(QuarrierState::Base(WorkerState::MineBlock), facts);
     scene.memory.block_to_mine = Some(Pos::new(1, 2, 3));
     let outcome = ai.tick(&mut scene);
     assert_eq!(outcome.goal(), QuarrierState::Base(WorkerState::MineBlock));
     assert_eq!(outcome.why_not(), Some(Refusal::NoFillBlock));
+}
+
+#[test]
+fn without_a_fluid_neighbour_the_fill_block_is_not_read() {
+    // `:558-566` : `FILL_BLOCK` n'est lu que dans la boucle des voisins fluides.
+    let mut facts = facts();
+    facts.fill_block = None;
+    facts.block_to_mine_is_air = false;
+    facts.at_work_site = true;
+    facts.mine_done = true;
+    let (mut ai, mut scene) = at(QuarrierState::Base(WorkerState::MineBlock), facts);
+    scene.memory.block_to_mine = Some(Pos::new(1, 2, 3));
+    let outcome = ai.tick(&mut scene);
+    assert_eq!(outcome.why_not(), None);
+    assert_eq!(outcome.goal(), QuarrierState::BuildSolid);
 }
 
 #[test]

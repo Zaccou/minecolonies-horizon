@@ -129,6 +129,9 @@ pub struct QuarrierFacts {
     pub miner_hut: Pos,
     /// `building.getWorkOrder()` (`:131`, `:475`).
     pub work_order: Option<WorkOrderFacts>,
+    /// `blueprint == null` (`:217-225`) ou `!structure.hasBluePrint()` (`:233-238`) :
+    /// le work order existe mais son blueprint n'a pas pu être lu.
+    pub blueprint_missing: bool,
     /// `getBluePrint().getSizeY()` (`:373`, `:409`, `:500`).
     pub blueprint_height: u16,
     /// `getProgressPos().getA()` (`:264-268`) : la couche sauvegardée.
