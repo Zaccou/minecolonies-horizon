@@ -566,6 +566,12 @@ impl WorkAi {
         self.machine.state()
     }
 
+    /// `AbstractAISkeleton.resetAI` (`:145-152`) : retour à `IDLE`, l'état d'entrée
+    /// de [`WorkAi::new`].
+    pub fn reset(&mut self) {
+        self.machine.reset();
+    }
+
     /// La machine, pour un test qui veut ses transitions.
     pub fn machine(&self) -> &Machine<WorkState, Scene> {
         &self.machine
