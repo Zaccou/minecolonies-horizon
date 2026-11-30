@@ -632,6 +632,7 @@ mod tests {
     use crate::colony::ordre::OrderState;
     use crate::colony::Building;
     use crate::manager::ClaimBook;
+    use crate::workorders_core::{Names, NoHuts, Order, Payload};
 
     const HUT: [i32; 3] = [10, 64, 10];
     const OTHER: [i32; 3] = [20, 64, 10];
@@ -908,6 +909,60 @@ mod tests {
                 Write::ManagerDirty,
             ],
             "the incumbent is removed with its callbacks before the new one is placed"
+        );
+    }
+
+    #[test]
+    fn the_work_manager_adds_an_order_with_its_payload() {
+        let mut colony = colony();
+        let book = ClaimBook::new();
+        let mut journal: Vec<Write> = Vec::new();
+
+        // A hut block: Java's `WorkOrderBuilding`, whose payload is its three
+        // names. `add` receives no name, so they start empty
+        // (`WorkOrderBuilding.java:118-133`).
+        let hut = add(
+            &mut colony,
+            "minecolonies:blockhutbuilder",
+            HUT,
+            WorkType::Build,
+            1,
+            &Site { bounds: None, book: &book },
+            &mut journal,
+        )
+        .expect("no bounds, so no refusal");
+        let placed = colony.order(hut).expect("placed").clone();
+        assert_eq!(placed.payload, Payload::Building(Names::default()));
+        let saved = Order::from_base(placed.clone())
+            .to_compound()
+            .expect("a live order is saved");
+        let read = Order::from_compound(&saved, &NoHuts).expect("and reads back");
+        assert_eq!(read.payload, placed.payload, "the class survives the save");
+        assert_eq!(
+            read.base.payload, placed.payload,
+            "and the colony's half keeps the same payload"
+        );
+
+        // A miner's hut: `WorkOrderMiner`, whose payload adds the hut that owns
+        // the shaft (`WorkOrderMiner.java:29`).
+        let miner = add(
+            &mut colony,
+            "minecolonies:blockhutminer",
+            OTHER,
+            WorkType::Build,
+            1,
+            &Site { bounds: None, book: &book },
+            &mut journal,
+        )
+        .expect("a second place");
+        let placed = colony.order(miner).expect("placed").clone();
+        assert_eq!(placed.payload, Payload::Miner { hut: OTHER });
+        let saved = Order::from_base(placed).to_compound().expect("a live order is saved");
+        let read = Order::from_compound(&saved, &NoHuts).expect("and reads back");
+        assert_eq!(
+            read.payload,
+            Payload::Miner { hut: OTHER },
+            "the hut is a key of its own, not a field `WorkOrder` already had"
         );
     }
 
