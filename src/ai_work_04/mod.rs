@@ -131,3 +131,75 @@ pub use smelter::{
     smelt_request_count, start_working,
 };
 pub use states::{Refusal, SiftState, SmeltState};
+
+/// The three trades whose tables live in this module.
+///
+/// Java gives each one a class of `core/entity/ai/workers/crafting/`, and two of the
+/// three extend a different parent: the sawmill and the sifter extend
+/// `AbstractEntityAICrafting` (785 lines), the smelter extends
+/// `AbstractEntityAIUsesFurnace` (507 lines). What each class **adds** to its parent's
+/// table is in [`Trade::adds`], line by line; the tables themselves are already written
+/// and are reached through [`Trade::machine_transitions`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Trade {
+    /// `EntityAIWorkSawmill` — 45 lines, no target of its own.
+    Sawmill,
+    /// `EntityAIWorkSifter` — 223 lines, one target and two overrides.
+    Sifter,
+    /// `EntityAIWorkSmelter` — 239 lines, one target on the furnace table.
+    Smelter,
+}
+
+impl Trade {
+    /// The three trades, in the order of the module's tests.
+    pub const ALL: [Trade; 3] = [Trade::Sawmill, Trade::Sifter, Trade::Smelter];
+
+    /// The job this trade is registered under (`ModJobsInitializer`).
+    pub fn job(self) -> crate::jobs::Job {
+        match self {
+            Trade::Sawmill => crate::jobs::Job::Sawmill,
+            Trade::Sifter => crate::jobs::Job::Sifter,
+            Trade::Smelter => crate::jobs::Job::Smelter,
+        }
+    }
+
+    /// The Java class and the line that declares it.
+    pub fn java(self) -> &'static str {
+        match self {
+            Trade::Sawmill => "EntityAIWorkSawmill.java:15",
+            Trade::Sifter => "EntityAIWorkSifter.java:37",
+            Trade::Smelter => "EntityAIWorkSmelter.java:49",
+        }
+    }
+
+    /// What the class adds to its parent's table — `rien` when it adds none.
+    pub fn adds(self) -> &'static str {
+        match self {
+            // 45 lines: a `VisibleCitizenStatus` (`:20-21`), the expected building
+            // (`:33-37`) and a `craft` override that sets the status (`:39-44`). No
+            // constant, no target.
+            Trade::Sawmill => "rien (45 lignes, aucun AITarget)",
+            // The `SIFT` target (`:72-74`), `decide` answering `SIFT` (`:91-94`) and a
+            // `hasWorkToDo` widened to the daily quota (`:97-100`).
+            Trade::Sifter => "la cible SIFT (:72-74), decide (:91-94) et hasWorkToDo (:97-100)",
+            // One target behind the furnace parent's seven:
+            // `AbstractEntityAIUsesFurnace.java:76-82` + `BREAK_ORES` (`:69`).
+            Trade::Smelter => "la cible BREAK_ORES (:69), derriere les sept du four",
+        }
+    }
+
+    /// How many rules the trade's machine carries.
+    ///
+    /// The three machines have three different types — `Machine<CraftState, CraftFacts>`
+    /// for the sawmill, `Machine<SiftState, Scene<SiftFacts>>` and
+    /// `Machine<SmeltState, Scene<SmelterFacts>>` for the other two — so this is the
+    /// one place that names them all. There is deliberately **no** unified type and no
+    /// `Box<dyn …>`: this `match` compiles only because each trade's machine exists.
+    pub fn machine_transitions(self) -> usize {
+        match self {
+            Trade::Sawmill => sawmill::machine().transitions().len(),
+            Trade::Sifter => sifter::ai().transitions().len(),
+            Trade::Smelter => smelter::ai().transitions().len(),
+        }
+    }
+}

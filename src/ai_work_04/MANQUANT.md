@@ -115,3 +115,22 @@ Trois écritures Java passent par l'hôte, et il vaut mieux le dire que les appe
 
 **Ce que ça coûte.** La décision est complète et testable, l'effet est le contrat de l'appelant. C'est la
 même frontière que `crate::ai::facts::Placement` pour le placeur de blueprint.
+
+---
+
+## 6. La clé `Trade` existe, la couture `JobAi` reste ouverte
+
+**Voulu.** Une clé qui rende `Job::Sawmill`, `Job::Sifter` et `Job::Smelter` atteignables
+depuis ce module, pour cesser d'avoir trois tables sans porte d'entrée.
+
+**Ce qui existe maintenant.** `ai_work_04::Trade` (`mod.rs`) nomme les trois métiers, rend le
+`Job` (`:job`), la classe Java et sa ligne (`:java`), ce que la classe ajoute au parent
+(`:adds`) et le nombre de règles de sa machine (`:machine_transitions`, un `match` sur les
+trois fonctions `sawmill::machine`, `sifter::ai`, `smelter::ai`). Trois tests le prouvent.
+
+**Ce que ça ne ferme pas.** Une clé n'est pas un raccord : `crate::ai::worker::JobAi::for_job`
+répond toujours `Err(Unported { job })` pour ces trois métiers, et `crate::ai::facts::JobFacts`
+n'a toujours pas de variante de faits pour eux. Un hôte doit encore piloter deux machines et
+projeter ses faits deux fois — c'est exactement le §1, inchangé. Le `match` de
+`Trade::machine_transitions` ne contient volontairement aucun type unifié : les trois machines
+restent trois `Machine<_, _>` de types distincts.

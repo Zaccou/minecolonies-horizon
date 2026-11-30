@@ -22,7 +22,7 @@ use crate::ai_build::crafter::CraftFacts;
 
 use super::facts::{Scene, SiftFacts, SiftRecipe, SmelterFacts};
 use super::states::{Refusal, SiftState, SmeltState};
-use super::{sawmill, sifter, smelter};
+use super::{sawmill, sifter, smelter, Trade};
 
 /// Tick until a transition fires, and answer its rule. `None` when `max` ticks pass
 /// with nothing — a rate higher than the budget, or a state that holds.
@@ -316,4 +316,46 @@ fn every_rule_of_both_tables_cites_a_java_line() {
             transition.rule
         );
     }
+}
+
+#[test]
+fn the_sawmill_key_names_its_job_class_and_machine() {
+    use crate::jobs::Job;
+    // `EntityAIWorkSawmill.java:15`; its table is the crafter's, so the key has one.
+    assert_eq!(Trade::ALL.len(), 3);
+    assert!(Trade::ALL.contains(&Trade::Sawmill));
+    assert_eq!(Trade::Sawmill.job(), Job::Sawmill);
+    assert_eq!(Trade::Sawmill.java(), "EntityAIWorkSawmill.java:15");
+    assert_eq!(Trade::Sawmill.adds(), "rien (45 lignes, aucun AITarget)");
+    assert!(Trade::Sawmill.machine_transitions() > 0);
+}
+
+#[test]
+fn the_sifter_key_names_its_job_class_and_machine() {
+    use crate::jobs::Job;
+    // `EntityAIWorkSifter.java:37`, and `:72-74` is the one target it registers.
+    assert_eq!(Trade::ALL.len(), 3);
+    assert!(Trade::ALL.contains(&Trade::Sifter));
+    assert_eq!(Trade::Sifter.job(), Job::Sifter);
+    assert_eq!(Trade::Sifter.java(), "EntityAIWorkSifter.java:37");
+    assert_eq!(
+        Trade::Sifter.adds(),
+        "la cible SIFT (:72-74), decide (:91-94) et hasWorkToDo (:97-100)"
+    );
+    assert!(Trade::Sifter.machine_transitions() > 0);
+}
+
+#[test]
+fn the_smelter_key_names_its_job_class_and_machine() {
+    use crate::jobs::Job;
+    // `EntityAIWorkSmelter.java:49`, and `:69` is the one target it adds to the furnace.
+    assert_eq!(Trade::ALL.len(), 3);
+    assert!(Trade::ALL.contains(&Trade::Smelter));
+    assert_eq!(Trade::Smelter.job(), Job::Smelter);
+    assert_eq!(Trade::Smelter.java(), "EntityAIWorkSmelter.java:49");
+    assert_eq!(
+        Trade::Smelter.adds(),
+        "la cible BREAK_ORES (:69), derriere les sept du four"
+    );
+    assert!(Trade::Smelter.machine_transitions() > 0);
 }
