@@ -465,12 +465,13 @@ impl Saved {
     /// est rejouée au passage suivant au lieu d'attendre le reste de son délai.
     /// C'est le coût que `ai/RAPPORT.md` §2 nomme, et le ticket suivant.
     ///
-    /// **Neuf métiers repartent encore de zéro.** Le fermier, le pêcheur, le
+    /// **Douze métiers repartent encore de zéro.** Le fermier, le pêcheur, le
     /// fleuriste, l'éleveur de porcs, le cuisinier et le livreur portent leur état
-    /// dans la machine de `crate::ai_work_08` / `crate::ai_work_11`, l'alchimiste, le
-    /// boulanger et le forgeron dans celle de `crate::ai_work_01` ; `Saved` ne
-    /// retient pas ces états-là, donc [`JobAi::at`] les laisse repartir à leur
-    /// `IDLE` de module (limite nommée dans la doc de `at`).
+    /// dans la machine de `crate::ai_work_08` / `crate::ai_work_11`, le planteur,
+    /// l'éleveur de poulets et le cow-boy dans celle de `crate::ai_work_09`,
+    /// l'alchimiste, le boulanger et le forgeron dans celle de `crate::ai_work_01` ;
+    /// `Saved` ne retient pas ces états-là, donc [`JobAi::at`] les laisse repartir à
+    /// leur `IDLE` de module (limite nommée dans la doc de `at`).
     ///
     /// **La scène est celle des défauts.** Un hook n'a que `ServerHost` : ni
     /// l'heure, ni la pluie, ni la position (`situation`, plus bas), donc
