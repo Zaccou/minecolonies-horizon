@@ -3,32 +3,29 @@
 Aucune API n'est inventée dans ce dossier : tout ce qui n'existe pas dans
 `.horizon/sdk/api/crates/` est listé ici, avec ce que j'ai voulu faire à la place.
 
-## 1. Aucun magasin de colonies au niveau du monde (la vraie limite)
+## 1. L'index du level existe ; le tick de hutte natif, lui, n'a pas de `Host`
 
 **Ce que je voulais faire** : lire *toutes* les colonies du monde avant de fonder,
 pour que `TooCloseToColony`, `GroundClaimed` et `AlreadyOwns` mordent vraiment en jeu.
 
-**Ce qui existe** : en Java, le manager vit dans un fichier
-(`minecolonies/colonies.dat`, `ColonyManagerConstants.java:25-37`) et les claims
-sur la capability du chunk (`IColonyTagCapability`). Dans le SDK, un mod wasm n'a
-ni `std::fs`, ni NBT de chunk, ni attachement de niveau :
-`crates/horizon-mod-vocab/src/host/levels.rs:13-17` ne donne aucun endroit où
-poser les données d'un chunk, et `mod_state` n'expose que des attachements
-d'entités (`host/mod_state.rs:1-30`).
+**Ce qui existe** : `crate::colony_claims` tient cet index dans l'attachement de
+niveau `minecolonies:colony_claims` (`Holder::Level`), que `wiring::write_colony`
+remplit à chaque fondation (`remember`). `hook::store_at` le lit désormais en
+premier (`colony_claims::read(host.attachments())`), puis relit le record à la
+position de chaque `main` : les trois règles de `founding::found` voient donc les
+colonies que le hook n'a pas créées. Le compound `colonyStore` de la mairie ne
+sert plus que de **repli** pour une mairie fraîche ou une sauvegarde antérieure à
+l'index (rien n'y est écrit par une pose précédente).
 
-**Ce que fait le port, en attendant** : `hook::store_at` lit le compound
-`colonyStore` (`manager::persist::write`) sur le block entity de la mairie
-elle-même. Conséquences, mesurées et assumées :
+**La limite qui reste** : le lecteur du tick de hutte
+(`src/loops/hut_tick.rs:89`) tourne dans une boucle native du runtime, sans `Host`,
+et ne peut donc pas lire l'attachement de niveau. Il garde `colonyStore` comme
+cache d'adoption. C'est pour lui que le compound continue d'être écrit, et pour
+cette raison il n'est pas supprimé.
 
-- une mairie fraîchement posée ne voit aucune colonie : le premier fondateur
-  réussit toujours, où qu'il soit ;
-- les règles de distance ne mordent que contre les colonies enregistrées sur
-  *cette* mairie ;
-- `AlreadyOwns` ne peut pas voir un joueur qui possède déjà une colonie ailleurs.
-
-**Ce qu'il faudrait** : un `Host` qui donne un compound par monde (ou des
-attachements de niveau). Le jour où il existe, **seul `hook::store_at` change** :
-`place`, `apply` et `Writes` sont déjà écrits contre `Store`/`manager::Manager`.
+**Ce qui reste à faire** : donner un `Host` au tick de hutte natif ; ce jour-là,
+seul `loops/hut_tick.rs` change, et `colonyStore` pourra disparaître du block
+entity. `place`, `apply` et `Writes` restent écrits contre `Store`/`manager::Manager`.
 
 ## 2. La déclaration de l'item part et du block entity sont hors de mon dossier
 
@@ -66,12 +63,12 @@ La mairie reçoit trois écritures dans **le même** compound de block entity :
 | --- | --- | --- |
 | `colonyRecord` | `wiring::write_colony` | `menu` (clic) et `/colony` |
 | `colony` + `main` | `hut::with_colony` | `hire`, `menu`, `wiring` |
-| `colonyStore` | `apply` (`manager::persist::write`) | `hook::store_at` |
+| `colonyStore` | `apply` (`manager::persist::write`) | le tick de hutte natif, faute de `Host` (§1) |
 
 Deux copies de la colonie cohabitent donc dans un même block entity. Ce n'est
 pas un choix esthétique : le record est ce que lisent les lecteurs existants, et
-le store est ce qui rend le manager relisible. Quand le point 1 est résolu, le
-`colonyStore` disparaît de la mairie.
+le store est ce que le tick de hutte natif relit. Il reste tant que ce tick n'a
+pas d'hôte (§1).
 
 ## 5. Ce que la pose ne fait pas (et qui n'est pas de mon dossier)
 

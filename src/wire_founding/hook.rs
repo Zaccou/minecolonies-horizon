@@ -63,13 +63,12 @@ impl ItemPart for Placed {
 
 /// The whole path: recognise the block, decide, apply.
 ///
-/// **The manager's anchor is the block entity this placement created.** The port
-/// has no world-level store (`crate::wiring`, *Where a colony lives*;
-/// `src/wire_founding/MANQUANT.md`), so the colonies a founding must reckon with
-/// are read from [`KEY_STORE`] on the town hall itself. From a *fresh* town hall
-/// that is an empty store: a second colony elsewhere in the world is invisible to
-/// this hook until a world-level store exists, which is the gap `MANQUANT.md`
-/// names, not a rule of the port.
+/// **The manager's anchor is the level's own colony index.** Every founding writes
+/// it (`crate::wiring::colony_claims`, `wiring::write_colony`), so the colonies this
+/// placement must reckon with are the ones already indexed for the level, read
+/// through [`store_at`]. A save written before that index existed still founds
+/// from the compound on the town hall itself, which is the fallback
+/// [`store_at`] keeps.
 pub fn on_block_placed(host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEvent<'_>) {
     let Some((player, level, town_hall)) = heard(host, event) else {
         return;
@@ -79,7 +78,7 @@ pub fn on_block_placed(host: &mut dyn ServerHost, event: &mut OnBlockPlacedByEve
 
     // The store, or the named reason it could not be read: a founding on top of a
     // save the port does not understand is worse than no founding.
-    let mut store = match store_at(&*host, level, at, dimension) {
+    let mut store = match store_at(&mut *host, level, at, dimension) {
         Ok(store) => store,
         Err(refusal) => {
             let placement =
@@ -185,19 +184,52 @@ fn mount(
     }
 }
 
-/// The manager compound at `at`, or an empty one: `manager::persist::read` on the
-/// compound this port writes under [`KEY_STORE`]. A block entity with no such key
-/// is a town hall no colony was founded from yet, which is every fresh placement.
+/// The manager the level's index names, or the one on the block entity at `at`.
+///
+/// **The index first.** `crate::wiring::colony_claims` is the level attachment every
+/// founding writes (`wiring::write_colony`, which `HostWrites::write_record`
+/// calls), so it knows the colonies the hook did not create. Its entries are
+/// positions and ids only; the record itself is still the block entity at the
+/// main position, read the same way `wiring` reads it.
+///
+/// **The compound at `at` is the fallback**, and only when the index is empty: a
+/// town hall freshly placed and a save written before the index existed have no
+/// entry yet and keep founding from their own block entity. A record the index
+/// names but the port cannot read is skipped, not a reason to fail: that is
+/// Java's own tolerance (`Colony.java:740-744`).
 fn store_at(
-    host: &dyn Host,
+    host: &mut dyn Host,
     level: LevelRef,
     at: [i32; 3],
     dimension: &str,
 ) -> Result<Manager, manager::LoadRefusal> {
+    let claims = crate::wiring::colony_claims::read(host.attachments());
+    let mut store = Manager::new();
+    let mut indexed = false;
+    for (main, _) in claims.mains() {
+        indexed = true;
+        // An index entry whose block entity is gone or holds no readable record
+        // costs that colony, not the save.
+        let Some(entity) = host.block_entity(level, main) else {
+            continue;
+        };
+        let Some(data) = entity.data(&*host) else {
+            continue;
+        };
+        let Some(colony) = crate::wiring::record_in(&data) else {
+            continue;
+        };
+        // A duplicate or invalid id in the index is the same tolerance.
+        let _ = store.insert(colony);
+    }
+    if indexed {
+        return Ok(store);
+    }
+
     let Some(entity) = host.block_entity(level, at) else {
         return Ok(Manager::new());
     };
-    let Some(data) = entity.data(host) else {
+    let Some(data) = entity.data(&*host) else {
         return Ok(Manager::new());
     };
     let Some(Tag::Compound(store)) = data.get(&KEY_STORE.into()) else {
@@ -284,7 +316,7 @@ mod tests {
     use crate::founding::Colonies;
     use crate::harness::{block_key, Call, FakeHost};
     use crate::wire_founding::Store;
-    use mod_api::prelude::ServicesServerHost;
+    use mod_api::prelude::{ModStateHost, ServicesServerHost};
     use mod_api::__private::parts_installation;
     use mod_api::{BlockFace, BlockStateRecord, ItemStack};
 
@@ -362,13 +394,13 @@ mod tests {
         let mut host = FakeHost::new();
         host.level.put_block(AT, TOWN_HALL_BLOCK, None);
         let level = host.level.level();
-        let store = store_at(&host, level, AT, OVERWORLD).expect("nothing to refuse");
+        let store = store_at(&mut host, level, AT, OVERWORLD).expect("nothing to refuse");
         assert!(store.is_empty(), "a fresh town hall holds no colony");
 
         // And one that holds a compound without the key reads the same way.
         host.level.put_data(AT, crate::hut::initial_data());
         let level = host.level.level();
-        let store = store_at(&host, level, AT, OVERWORLD).expect("nothing to refuse");
+        let store = store_at(&mut host, level, AT, OVERWORLD).expect("nothing to refuse");
         assert!(store.is_empty(), "the hut's own data is not a colony store");
     }
 
@@ -402,7 +434,7 @@ mod tests {
         );
         let level = host.level.level();
         assert_eq!(
-            store_at(&host, level, AT, OVERWORLD),
+            store_at(&mut host, level, AT, OVERWORLD),
             Err(manager::LoadRefusal::ColoniesNotList),
             "a save the port does not understand is refused, not overwritten"
         );
@@ -427,7 +459,7 @@ mod tests {
         );
 
         let level = host.level.level();
-        let store = store_at(&host, level, AT, OVERWORLD).expect("the port's own compound");
+        let store = store_at(&mut host, level, AT, OVERWORLD).expect("the port's own compound");
         assert_eq!(store.len(), 1);
         assert_eq!(store.record(3).expect("registered").name, "Bridgewater");
         assert_eq!(
@@ -478,7 +510,7 @@ mod tests {
             )]),
         );
         let level = host.level.level();
-        let store = store_at(&host, level, AT, "minecraft:the_nether")
+        let store = store_at(&mut host, level, AT, "minecraft:the_nether")
             .expect("the colonies are readable everywhere");
         assert_eq!(store.len(), 1);
         assert_eq!(
@@ -496,5 +528,142 @@ mod tests {
         let registry = Registry::new();
         assert_eq!(registry.owned_by(OWNER), None);
         assert_eq!(Manager::new().owned_by(OWNER), None);
+    }
+
+    /// The world spawn these foundings measure from. `FakeHost` has none (the
+    /// `impl_backend_areas!` skip list answers `None`), and the hook reads it from
+    /// the level, so the helper passes the same one `Facts` would otherwise be
+    /// given by a real host.
+    const SPAWN: [i32; 3] = [0, 70, 0];
+
+    /// One town hall placed at `at`, decided and applied against the level's own
+    /// index: the path `on_block_placed` runs once the host has answered the
+    /// player's name and the world spawn, neither of which `FakeHost` implements
+    /// (`MANQUANT.md` §7). Everything below the two reads is the hook's own.
+    fn found_at(host: &mut FakeHost, at: [i32; 3]) -> Placement {
+        host.level.put_block(at, TOWN_HALL_BLOCK, None);
+        if !host.level.has_data(at) {
+            host.level.put_data(at, crate::hut::initial_data());
+        }
+        let level = host.level.level();
+        let mut store = store_at(host, level, at, OVERWORLD).expect("nothing to refuse");
+        let placement = {
+            let ground = LevelGround {
+                host,
+                level,
+                town_hall: block_key(TOWN_HALL_BLOCK),
+            };
+            let facts = Facts {
+                at,
+                dimension: OVERWORLD,
+                spawn: Some(SPAWN),
+                founder: Some(Founder::new(OWNER, "Simon")),
+                town_hall: true,
+                ground: &ground,
+                colonies: &store,
+                rules: Rules::DEFAULT,
+            };
+            place(&facts)
+        };
+        // A refusal's only world write is the block break, and `FakeHost` plays in
+        // a phase where `level_remove_block` is unavailable. Nothing else would be
+        // written (a refused decision carries no record), so the founded case is
+        // the one this helper has to replay.
+        if placement.founded.is_some() {
+            let player = host.players().acting_player().expect("the player joined");
+            let mut writes = HostWrites { host, level, player };
+            let _ = apply(&mut store, &mut writes, &placement);
+        }
+        placement
+    }
+
+    #[test]
+    fn a_second_town_hall_a_hundred_blocks_away_is_refused_too_close() {
+        // The first founding writes the level index (`wiring::write_colony`); the
+        // second reads it through `store_at`, where before this ticket it read the
+        // fresh town hall's own empty compound.
+        let mut host = FakeHost::new();
+        player(&mut host);
+        let first = found_at(&mut host, AT);
+        assert!(
+            matches!(first.line, Line::Founded { .. }),
+            "the first founding must stand, or the second proves nothing: {:?}",
+            first.line
+        );
+
+        let second = [AT[0] + 100, AT[1], AT[2]];
+        // The second town hall holds no store of its own: only the index can
+        // answer, and it does.
+        let level = host.level.level();
+        let store = store_at(&mut host, level, second, OVERWORLD)
+            .expect("nothing to refuse");
+        assert_eq!(store.len(), 1, "the index named the colony just founded");
+
+        let refusal = found_at(&mut host, second);
+        assert_eq!(
+            refusal.line,
+            Line::Refused(Refusal::Founding(
+                crate::founding::Refusal::TooCloseToColony {
+                    id: 1,
+                    distance: 100,
+                    required: 128,
+                }
+            )),
+            "Java's distance rule, on the index the hook now reads"
+        );
+        assert!(
+            host.level
+                .data_at(second)
+                .and_then(crate::wiring::record_in)
+                .is_none(),
+            "a refused founding writes no record at the second position"
+        );
+    }
+
+    #[test]
+    fn a_second_town_hall_of_the_same_player_is_refused_already_owns() {
+        let mut host = FakeHost::new();
+        player(&mut host);
+        let first = found_at(&mut host, AT);
+        assert!(matches!(first.line, Line::Founded { .. }), "{:?}", first.line);
+
+        // Far past the 128-block range and the claimed box, so the distance rule
+        // passes and the owner is the one that answers.
+        let second = [AT[0] + 10_000, AT[1], AT[2] + 9_900];
+        let refusal = found_at(&mut host, second);
+        assert_eq!(
+            refusal.line,
+            Line::Refused(Refusal::Founding(
+                crate::founding::Refusal::AlreadyOwns { id: 1 }
+            ))
+        );
+        assert!(
+            host.level
+                .data_at(second)
+                .and_then(crate::wiring::record_in)
+                .is_none(),
+            "and no record is written there either"
+        );
+    }
+
+    #[test]
+    fn a_fresh_host_without_an_index_founds_from_the_town_hall_as_before() {
+        // The fallback: no level index yet, so `store_at` reads the compound on the
+        // block entity — a fresh town hall, which founds exactly as it did before.
+        let mut host = FakeHost::new();
+        player(&mut host);
+        let placement = found_at(&mut host, AT);
+        match placement.line {
+            Line::Founded { id, ref name } => {
+                assert_eq!(id, 1);
+                assert_eq!(name, "Simon's Colony");
+            }
+            ref other => panic!("a fresh town hall must still found: {other:?}"),
+        }
+        assert_eq!(
+            crate::wiring::colony_claims::read(host.attachments()).colony_at(AT),
+            Some((AT, 1)),
+            "and the founding enters the index the next hook will read"
+        );
     }
 }
