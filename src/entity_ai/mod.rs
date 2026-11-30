@@ -98,6 +98,89 @@ pub use goals::{
     TRAINING_TABLE, VISITOR_TABLE,
 };
 
+use crate::jobs::Job;
+
+/// The trade of a guard, keyed by its job — the key [`guard::machine_for`] takes.
+///
+/// Java writes no such enum: a guard's trade **is** its job class
+/// (`JobKnight.java:33`, `JobRanger.java:16`, `JobMarksman.java:12`,
+/// `JobHuscarl.java:9`), and the guard AI asks that class exactly one question —
+/// `getModuleForJob().getJobEntry() == ModJobs.knight.get()`
+/// (`AbstractEntityAIGuard.java:771`), the extra 20 blocks of leash [`Trade::knight`]
+/// answers. [`crate::manager_02::guard_type`] has the registry row of each trade
+/// (`GUARDS`, `:103` and following); this is the same four jobs from the AI's side.
+///
+/// The name is `Trade` because that is what the sibling modules call the key
+/// (`ai_work_04::Trade`, `ai_work_11::Trade`); [`GuardTrade`] is the same type under
+/// the name this module's callers use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+// exhaustive: the four guard jobs whose machine entity_ai carries — the druid's
+// three overrides are not ported and the cavalry has its own machine (cavalry.rs:288)
+pub enum Trade {
+    /// `JobKnight` (`JobKnight.java:33`): sword and shield, the barracks' melee guard.
+    Knight,
+    /// `JobRanger` (`JobRanger.java:16`): the bow (`getEquipmentType`, `:44`).
+    Ranger,
+    /// `JobMarksman` (`JobMarksman.java:12`), a `JobRanger` with a crossbow (`:25`).
+    Marksman,
+    /// `JobHuscarl` (`JobHuscarl.java:9`), a `JobKnight` with an axe
+    /// (`EntityAIMelee.java:35`) and **no** leash bonus.
+    Huscarl,
+}
+
+/// [`Trade`] under the name the guard tickets use.
+pub use Trade as GuardTrade;
+
+impl Trade {
+    /// The four, in the order the `minecolonies:guardtypes` registry registers them
+    /// (`ModGuardTypesInitializer.java:25`, `:36`, `:47`, `:58`).
+    pub const ALL: [GuardTrade; 4] = [
+        GuardTrade::Knight,
+        GuardTrade::Ranger,
+        GuardTrade::Marksman,
+        GuardTrade::Huscarl,
+    ];
+
+    /// The job this trade is — `crate::jobs::Job`, whose guard rows carry the same
+    /// trade (`src/jobs/kinds/militaire.rs`).
+    pub fn job(self) -> Job {
+        match self {
+            Trade::Knight => Job::Knight,
+            Trade::Ranger => Job::Ranger,
+            Trade::Marksman => Job::Marksman,
+            Trade::Huscarl => Job::Huscarl,
+        }
+    }
+
+    /// The Java class this trade's job is, and the line that declares it.
+    pub fn java(self) -> &'static str {
+        match self {
+            Trade::Knight => "JobKnight.java:33",
+            Trade::Ranger => "JobRanger.java:16",
+            Trade::Marksman => "JobMarksman.java:12",
+            Trade::Huscarl => "JobHuscarl.java:9",
+        }
+    }
+
+    /// The `knight` flag of `AbstractEntityAIGuard.java:771`: `true` for the knight
+    /// **only**, and read by [`guard::persecution_distance`] and
+    /// [`guard::can_help`] as their `knight: bool` parameter.
+    ///
+    /// **The test is on the job entry, not on the class.** `JobHuscarl extends
+    /// JobKnight` (`JobHuscarl.java:9`) yet `:771` compares
+    /// `getModuleForJob().getJobEntry()` to `ModJobs.knight`, and a huscarl's entry is
+    /// `ModJobs.huscarl`; its leash is 10, not 30. `src/jobs/kinds/militaire.rs:19`
+    /// records the same reading ("plus 20 for a knight and a knight only") and `:380`
+    /// gives the huscarl the bare `MAX_GUARD_DERIVATION`. `JobMarksman extends
+    /// JobRanger` (`JobMarksman.java:12`) is a ranger for the same reason.
+    pub fn knight(self) -> bool {
+        match self {
+            Trade::Knight => true,
+            Trade::Ranger | Trade::Marksman | Trade::Huscarl => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

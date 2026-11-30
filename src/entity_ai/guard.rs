@@ -31,11 +31,12 @@
 //! effect on and never leave `GUARD_REGEN`.
 
 use crate::ai::facts::Pos;
-use crate::ai::state::{Action, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE};
+use crate::ai::state::{Action, Fired, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE};
 use super::facts::{manhattan, GuardFacts, GuardTask, Tuned};
 use super::goals::{
     CombatState, GuardGoal, Rule, GUARD_ABORT_GROUP, GUARD_ABORT_TABLE, GUARD_TABLE,
 };
+use super::Trade;
 
 /// `ACTIONS_UNTIL_DUMPING` (`:63`): five kills per building level before a dump.
 pub const ACTIONS_UNTIL_DUMPING: Tuned = Tuned::new(5, "workers/guard/AbstractEntityAIGuard.java:63");
@@ -164,6 +165,9 @@ pub struct Scene {
     /// `buildingGuards.setTempNextPatrolPoint(buildingGuards.getPosition())`
     /// (`:491`): the guard sends its next patrol to its own hut on the way in.
     pub temp_patrol_point: Option<Pos>,
+    /// The guard's trade, when the caller knows it — what [`machine_for`] was built
+    /// for. `None` in [`machine`]'s scene, which names no trade.
+    pub trade: Option<Trade>,
 }
 
 impl Scene {
@@ -183,6 +187,22 @@ impl Scene {
             },
             ..Scene::default()
         }
+    }
+
+    /// This scene with `trade` recorded — the scene [`machine_for`] is built for.
+    ///
+    /// The trade is not a fact of the hut nor a draw of the world: it is fixed by the
+    /// job for the guard's whole life, which is why it lives here rather than in
+    /// [`GuardFacts`].
+    pub fn for_trade(mut self, trade: Trade) -> Scene {
+        self.trade = Some(trade);
+        self
+    }
+
+    /// The `knight` flag of this scene's trade (`AbstractEntityAIGuard.java:771`),
+    /// `false` when the caller named none — [`machine`]'s own table.
+    pub fn knight(&self) -> bool {
+        self.trade.is_some_and(Trade::knight)
     }
 }
 
@@ -539,6 +559,60 @@ pub fn help_scene(scene: &mut Scene, pos: Pos, attack_range: f64, knight: bool) 
 /// `getActionsDoneUntilDumping` (`:450-454`): five per building level.
 pub fn actions_until_dumping(building_level: i32) -> i32 {
     ACTIONS_UNTIL_DUMPING.v() as i32 * building_level
+}
+
+/// The guard's AI for `trade`: [`machine`]'s table and the trade that keys it.
+///
+/// **The table itself does not change from one trade to the next**, and that is
+/// measured, not assumed. `AbstractEntityAIGuard` registers the same targets for
+/// every guard it runs; the only job test of the class — `:771` — sits in
+/// `getPersecutionDistance`, read by `canHelp` (`:647`) and
+/// `isWithinPersecutionDistance` (`:728`), which the *combat* layer calls, never a
+/// transition. So this is not a second copy of the table.
+///
+/// What the trade changes is the scene: [`GuardAi::tick`] stamps [`Scene::trade`]
+/// before the machine runs, so the flag of `:771` reaches
+/// [`persecution_distance`] and [`can_help`] even when the caller built its own
+/// scene. The flag is not a transition of its own, which is why it travels on the
+/// scene rather than in the table.
+pub struct GuardAi {
+    trade: Trade,
+    machine: Machine<GuardGoal, Scene>,
+}
+
+impl GuardAi {
+    /// The trade this AI is.
+    pub fn trade(&self) -> Trade {
+        self.trade
+    }
+
+    /// The table itself, for a caller that reads it without ticking.
+    pub fn machine(&self) -> &Machine<GuardGoal, Scene> {
+        &self.machine
+    }
+
+    /// A scene naming this AI's trade, with the facts left to the caller.
+    pub fn scene(&self) -> Scene {
+        Scene::default().for_trade(self.trade)
+    }
+
+    /// One tick, with the trade stamped on the scene first (`:771`).
+    pub fn tick(&mut self, scene: &mut Scene) -> Option<Fired<GuardGoal>> {
+        scene.trade = Some(self.trade);
+        self.machine.tick(scene)
+    }
+}
+
+/// The guard's AI for `trade`: [`machine`]'s table plus the trade that reaches it.
+///
+/// The table is [`machine`]'s, not a copy. The trade is carried by [`GuardAi`] and
+/// written to the scene on each [`GuardAi::tick`], so a caller that builds its own
+/// scene cannot lose the reach flag of `getPersecutionDistance` (`:771`).
+pub fn machine_for(trade: Trade) -> GuardAi {
+    GuardAi {
+        trade,
+        machine: machine(),
+    }
 }
 
 /// The guard's machine: [`GUARD_TABLE`], then the two abort rules inserted in front
