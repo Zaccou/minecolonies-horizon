@@ -1602,3 +1602,22 @@ fn a_decision_that_goes_nowhere_is_distinguishable_from_one_that_hands_back() {
     assert_eq!(after.next, Some(HerdState::Base(WorkerState::Preparing)));
     assert_eq!(after.refusal, Some(TradeRefusal::NoLead));
 }
+
+#[test]
+fn each_trade_names_its_job_in_job_all() {
+    let jobs: Vec<crate::jobs::Job> = HerdTrade::ALL.iter().map(|trade| trade.job()).collect();
+    assert_eq!(
+        jobs,
+        vec![
+            crate::jobs::Job::RabbitHerder,
+            crate::jobs::Job::Shepherd,
+            crate::jobs::Job::Stablemaster,
+        ]
+    );
+    for job in jobs {
+        assert!(
+            crate::jobs::Job::ALL.contains(&job),
+            "{job:?} n'est pas dans Job::ALL"
+        );
+    }
+}

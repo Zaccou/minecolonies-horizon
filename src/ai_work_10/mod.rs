@@ -122,6 +122,16 @@ impl HerdTrade {
         }
     }
 
+    /// Le métier que cette tranche est, dans `crate::jobs` — le pont pour un appelant
+    /// qui a déjà un `Job` (`jobs/job.rs`).
+    pub fn job(self) -> crate::jobs::Job {
+        match self {
+            HerdTrade::RabbitHerder => crate::jobs::Job::RabbitHerder,
+            HerdTrade::Shepherd => crate::jobs::Job::Shepherd,
+            HerdTrade::Stablemaster => crate::jobs::Job::Stablemaster,
+        }
+    }
+
     /// La ligne qui enregistre les cibles propres au métier, quand il en a.
     ///
     /// Le lapinier n'en a aucune : son constructeur (`:32-35`) ne fait que relayer
