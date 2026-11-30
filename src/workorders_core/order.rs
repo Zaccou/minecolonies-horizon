@@ -39,6 +39,7 @@
 use mod_api::{Compound, Tag};
 
 use crate::ai::Stage;
+use crate::building::Kind;
 use crate::colony::ordre::{self, OrderState, WorkOrder, WorkType};
 use crate::workorders_view::labels::{display_name, Text};
 use crate::workorders_view::{
@@ -117,6 +118,96 @@ impl Payload {
             Payload::Miner { .. } => OrderClass::Miner,
             Payload::PlantationField => OrderClass::PlantationField,
         }
+    }
+}
+
+/// The payload an order created for `building` at `at` carries.
+///
+/// Java's `WorkManager.addWorkOrder` is handed the order's **class**; this port's
+/// [`crate::manager_08::work::add`] is handed the hut's registry path and nothing
+/// else, so the class is read off that path. A hut block's id is
+/// `minecolonies:blockhut<name>` (`api/blocks/AbstractColonyBlock.java:288-291`)
+/// while [`Kind::path`] spells it `minecolonies:<name>`; both are accepted.
+///
+/// A miner's hut names a [`Payload::Miner`] whose hut is `at`: in this port an
+/// order always stands for a building at its own location
+/// ([`crate::manager_08::work::valid`]). Java's shaft order carries the shaft as
+/// its location and the hut beside it (`WorkOrderMiner.java:50-61`), a pair this
+/// signature cannot express.
+///
+/// Anything else — an unknown kind, or the empty string the decoration and field
+/// factories pass — is a hut order. That is Java's default too: a placed hut is
+/// built through `WorkOrderBuilding` whatever its kind.
+pub fn payload_for_building(building: &str, at: [i32; 3]) -> Payload {
+    let name = building.strip_prefix("minecolonies:").unwrap_or(building);
+    let kind = Kind::from_name(name)
+        .or_else(|| name.strip_prefix("blockhut").and_then(Kind::from_name));
+    match kind {
+        Some(Kind::Miner) => Payload::Miner { hut: at },
+        _ => Payload::Building(Names::default()),
+    }
+}
+
+/// Writes the class under `type` and the keys that class owns
+/// (`AbstractWorkOrder.write` `:710-742` plus the class's own `write`).
+pub fn write_payload(data: &mut Compound, payload: &Payload) {
+    data.insert(
+        KEY_MAPPING.into(),
+        Tag::String(payload.class().mapping_name().into()),
+    );
+    match payload {
+        Payload::Building(names) => {
+            data.insert(
+                KEY_CUSTOM_NAME.into(),
+                Tag::String(names.custom.as_str().into()),
+            );
+            data.insert(
+                KEY_CUSTOM_PARENT_NAME.into(),
+                Tag::String(names.parent_custom.as_str().into()),
+            );
+            data.insert(
+                KEY_PARENT_TRANSLATION.into(),
+                Tag::String(names.parent_key.as_str().into()),
+            );
+        }
+        Payload::Miner { hut } => {
+            data.insert(KEY_MINER_HUT.into(), tags::position(*hut));
+        }
+        Payload::Decoration | Payload::PlantationField => {}
+    }
+}
+
+/// The payload a class carries, or `None` for a miner whose hut is not there —
+/// `WorkOrderMiner.isValid` drops such an order (`:111-114`).
+pub fn read_payload(data: &Compound, class: OrderClass) -> Option<Payload> {
+    match class {
+        // `getString` answers `""` for a key that is not there, so a hut order
+        // saved before custom names existed reads with its translation key as its
+        // name — which is what `getDisplayName` falls back to
+        // (`WorkOrderBuilding.java:140`).
+        OrderClass::Building => Some(Payload::Building(Names {
+            custom: tags::text(data, KEY_CUSTOM_NAME).unwrap_or_default(),
+            parent_custom: tags::text(data, KEY_CUSTOM_PARENT_NAME).unwrap_or_default(),
+            parent_key: tags::text(data, KEY_PARENT_TRANSLATION).unwrap_or_default(),
+        })),
+        OrderClass::Decoration => Some(Payload::Decoration),
+        OrderClass::PlantationField => Some(Payload::PlantationField),
+        OrderClass::Miner => Some(Payload::Miner {
+            hut: tags::position_in(data, KEY_MINER_HUT)?,
+        }),
+    }
+}
+
+/// The payload a saved record carries: the class under `type` when it names one,
+/// else the one its `building` names.
+///
+/// The fallback is the record this port wrote before it kept the class — an order
+/// placed by [`crate::manager_08::work::add`], whose `building` is the only thing
+/// that ever named its class.
+pub fn saved_payload(data: &Compound, building: &str, at: [i32; 3]) -> Option<Payload> {
+    match tags::text(data, KEY_MAPPING) {
+        Some(name) => OrderClass::from_saved_name(&name).and_then(|class| read_payload(data, class)),
+        None => Some(payload_for_building(building, at)),
     }
 }
 
@@ -205,15 +296,14 @@ impl Order {
                 ..Names::default()
             },
         };
+        let payload = Payload::Building(names);
+        let mut base = WorkOrder::new(0, request.kind.name(), request.draft.at, work, target);
+        // The colony record and the builder's record are the same Java object: the
+        // payload lives on both, and here is where they are made to agree.
+        base.payload = payload.clone();
         Ok(Order {
-            base: WorkOrder::new(
-                0,
-                request.kind.name(),
-                request.draft.at,
-                work,
-                target,
-            ),
-            payload: Payload::Building(names),
+            base,
+            payload,
             pack: request.draft.pack.to_owned(),
             path,
             translation_key: building_key(request.kind),
@@ -268,6 +358,28 @@ impl Order {
         order
     }
 
+    /// An order whose colony half is known and whose schematic half is not.
+    ///
+    /// [`crate::manager_08::work::add`] is handed a hut kind and a position, not a
+    /// blueprint, so the record it places carries no pack, path, translation key,
+    /// rotation or mirror. This is the bridge that lets that record be saved and
+    /// read back as an [`Order`] without inventing any of them: they stay empty,
+    /// and `current_level` is 0 because a fresh order is a build from nothing.
+    pub fn from_base(base: WorkOrder) -> Order {
+        Order {
+            payload: base.payload.clone(),
+            base,
+            pack: String::new(),
+            path: String::new(),
+            translation_key: String::new(),
+            rotation: 0,
+            mirrored: false,
+            current_level: 0,
+            stage: None,
+            bounds: None,
+        }
+    }
+
     /// The three factories that take a [`Draft`] and nothing else, in one place.
     fn placed(
         payload: Payload,
@@ -276,12 +388,14 @@ impl Order {
         draft: Draft<'_>,
         translation_key: &str,
     ) -> Order {
+        // Java carries no "building kind" on these orders at all — it finds the
+        // hut by position (`WorkManager.java:319`). The port's `WorkOrder` has
+        // the field for a hut order, so a decoration, a field and a mine leave
+        // it empty rather than borrow the nearest hut's name.
+        let mut base = WorkOrder::new(0, "", draft.at, work, target);
+        base.payload = payload.clone();
         Order {
-            // Java carries no "building kind" on these orders at all — it finds the
-            // hut by position (`WorkManager.java:319`). The port's `WorkOrder` has
-            // the field for a hut order, so a decoration, a field and a mine leave
-            // it empty rather than borrow the nearest hut's name.
-            base: WorkOrder::new(0, "", draft.at, work, target),
+            base,
             payload,
             pack: draft.pack.to_owned(),
             path: draft.path.to_owned(),
@@ -309,10 +423,6 @@ impl Order {
     /// `workorders_view/view.rs:305-311`).
     pub fn to_compound(&self) -> Option<Compound> {
         let mut data = self.base.to_compound()?;
-        data.insert(
-            KEY_MAPPING.into(),
-            Tag::String(self.class().mapping_name().into()),
-        );
         data.insert(KEY_PACK.into(), Tag::String(self.pack.as_str().into()));
         data.insert(KEY_PATH.into(), Tag::String(self.path.as_str().into()));
         data.insert(
@@ -338,26 +448,10 @@ impl Order {
                 ]),
             );
         }
-        match &self.payload {
-            Payload::Building(names) => {
-                data.insert(
-                    KEY_CUSTOM_NAME.into(),
-                    Tag::String(names.custom.as_str().into()),
-                );
-                data.insert(
-                    KEY_CUSTOM_PARENT_NAME.into(),
-                    Tag::String(names.parent_custom.as_str().into()),
-                );
-                data.insert(
-                    KEY_PARENT_TRANSLATION.into(),
-                    Tag::String(names.parent_key.as_str().into()),
-                );
-            }
-            Payload::Miner { hut } => {
-                data.insert(KEY_MINER_HUT.into(), tags::position(*hut));
-            }
-            Payload::Decoration | Payload::PlantationField => {}
-        }
+        // The class and the keys it owns. The base record already wrote them from
+        // the same payload; this keeps the builder's record authoritative if the
+        // two were ever changed apart.
+        write_payload(&mut data, &self.payload);
         Some(data)
     }
 
@@ -417,27 +511,13 @@ impl Order {
             }
         };
 
-        let payload = match class {
-            // `getString` answers `""` for a key that is not there, so a hut order
-            // saved before custom names existed reads with its translation key as
-            // its name — which is what `getDisplayName` falls back to
-            // (`WorkOrderBuilding.java:140`).
-            OrderClass::Building => Payload::Building(Names {
-                custom: tags::text(data, KEY_CUSTOM_NAME).unwrap_or_default(),
-                parent_custom: tags::text(data, KEY_CUSTOM_PARENT_NAME).unwrap_or_default(),
-                parent_key: tags::text(data, KEY_PARENT_TRANSLATION).unwrap_or_default(),
-            }),
-            OrderClass::Decoration => Payload::Decoration,
-            OrderClass::PlantationField => Payload::PlantationField,
-            // `minerBuilding = BlockPosUtil.read(compound, TAG_POS)` (`:126`), which
-            // is the origin for a key that is not there. A mine with no hut builds
-            // nothing and `isValid` drops it (`:111-114`), so the port names the
-            // missing key instead of carrying the origin.
-            OrderClass::Miner => Payload::Miner {
-                hut: tags::position_in(data, KEY_MINER_HUT)
-                    .ok_or(ReadRefusal::MissingMinerHut)?,
-            },
-        };
+        // `minerBuilding = BlockPosUtil.read(compound, TAG_POS)` (`:126`), which
+        // is the origin for a key that is not there. A mine with no hut builds
+        // nothing and `isValid` drops it (`:111-114`), so `read_payload` answers
+        // `None` and the order is not read.
+        let payload = read_payload(data, class).ok_or(ReadRefusal::MissingMinerHut)?;
+        // One Java object, two records: the colony's copy carries the payload too.
+        base.payload = payload.clone();
 
         Ok(Order {
             base,

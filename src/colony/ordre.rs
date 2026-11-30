@@ -20,6 +20,9 @@ use std::cmp::Ordering;
 
 use mod_api::{Compound, Tag};
 
+use crate::workorders_core::order::{payload_for_building, saved_payload, write_payload};
+use crate::workorders_core::Payload;
+
 use super::nbt;
 
 /// The saved keys, with `AbstractWorkOrder`'s names (`:49-67`, written at
@@ -127,6 +130,11 @@ pub struct WorkOrder {
     /// `:657-660`).
     pub priority: i32,
     pub state: OrderState,
+    /// What the order's class carries beyond the base fields: a hut's three names,
+    /// a mine's hut, or nothing (`workorders_core::Payload`). Deduced from
+    /// [`WorkOrder::building`] when the order is placed, and saved under Java's
+    /// own `type` key.
+    pub payload: Payload,
 }
 
 impl WorkOrder {
@@ -146,6 +154,7 @@ impl WorkOrder {
             target_level,
             priority: 0,
             state: OrderState::Open,
+            payload: payload_for_building(building, at),
         }
     }
 
@@ -223,7 +232,7 @@ impl WorkOrder {
             return None;
         }
         let claim = self.claimed_by().unwrap_or([0, 0, 0]);
-        let data = Compound::from([
+        let mut data = Compound::from([
             (KEY_ID.into(), Tag::Int(self.id)),
             (KEY_PRIORITY.into(), Tag::Int(self.priority)),
             (KEY_TYPE.into(), Tag::Int(self.work.ordinal())),
@@ -235,6 +244,9 @@ impl WorkOrder {
             (KEY_LOCATION.into(), nbt::position(self.at)),
             (KEY_CLAIMED_BY.into(), nbt::position(claim)),
         ]);
+        // The class under `type` and the keys it owns (`AbstractWorkOrder.write`
+        // `:713-728` plus the class's own `write`).
+        write_payload(&mut data, &self.payload);
         Some(data)
     }
 
@@ -262,14 +274,20 @@ impl WorkOrder {
             Some(by) if by != [0, 0, 0] => OrderState::Claimed { by },
             _ => OrderState::Open,
         };
+        let building = nbt::text(data, KEY_BUILDING).unwrap_or_default();
+        let at = nbt::position_in(data, KEY_LOCATION)?;
+        // The class under `type`, or — for a record written before this port kept
+        // it — the one the building kind names. A miner with no hut is not read.
+        let payload = saved_payload(data, &building, at)?;
         Some(WorkOrder {
             id: nbt::int(data, KEY_ID).unwrap_or(0),
-            building: nbt::text(data, KEY_BUILDING).unwrap_or_default(),
-            at: nbt::position_in(data, KEY_LOCATION)?,
+            building,
+            at,
             work,
             target_level: nbt::int(data, KEY_TARGET_LEVEL)?,
             priority: nbt::int(data, KEY_PRIORITY).unwrap_or(0),
             state,
+            payload,
         })
     }
 }
