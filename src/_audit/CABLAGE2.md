@@ -64,12 +64,16 @@ exact cherché dans le SDK et le `fichier:ligne` lu, plus le n° de `DEMANDES_AP
 | 17 | `pathfinding_api` | `pub trait Navigator` — `src/pathfinding_api/navigator.rs:67` (méthode `admit` `:188`) | `src/lib.rs:184:pub mod pathfinding_api;` | `hors-perimetre` | contrat de mod (7 interfaces) ; aucun consommateur runtime : `grep -rnF 'pathfinding_api::' src` hors dossier → **0**. Le moteur voisin (`navigation`) est consommé (`src/path_results/summary.rs:35`) mais ne passe pas par ce contrat. Correctif de l'entrée #21. |
 | 18 | `quests_api` | `pub fn repondre(…) -> Result<Reponse, Refus>` — `src/quests_api/reponse.rs:168` | `src/lib.rs:190:pub mod quests_api;` | `cablable` | site : `src/quests/instance.rs:348` — `Instance::advance(next, today, player, template, holdings)` est l'étape que `repondre` doit précéder (résolution de la réponse, livraison, puis avance). test : `dialogue_answer_closes_the_quest` |
 | 19 | `recipe_utils` | `pub fn chain_needs_player(tree: &dyn Tree, token: Token) -> bool` — `src/recipe_utils/chain.rs:100` | `src/lib.rs:195:pub mod recipe_utils;` | `hors-perimetre` | aucune chaîne de requêtes à interroger : `src/manager_07/requestmanager.rs:616-617` — « The port has no resolver and no children ». `Tree` n'a aucun implémenteur de production (`grep -rnF 'impl Tree for' src` → 1, `chain.rs:162`, dans les tests du module). |
-| 20 | `requestable_api` | `pub enum Kind` — `src/requestable_api/mod.rs:115` (pont `family` `:165`) | `src/lib.rs:168:pub mod requestable_api;` | `cablable` | site : `src/rs_management/resolver.rs:72` — `fn request_type(&self) -> Type` ; c'est le type déclaré d'un résolveur, que `Kind::family()` doit produire. test : `every_requestable_kind_maps_to_a_request_type` |
+| 20 | `requestable_api` | `pub enum Kind` — `src/requestable_api/mod.rs:115` (pont `family` `:165`) | `src/lib.rs:168:pub mod requestable_api;` | `hors-perimetre` (re-mesuré le 30/11/2026) | contrat sans consommateur : `impl Resolver for` → **1**, dans les tests (`src/rs_management/resolver.rs:279`) ; `family()` est le côté demandé, pas le type déclaré (`src/requestable_api/mod.rs:147-149`). |
 | 21 | `requestsystem_location` | `pub enum Location` — `src/requestsystem_location/address.rs:136` | `src/lib.rs:182:pub mod requestsystem_location;` | `cablable` | site : `src/rs_management/requester.rs:85` — `pub struct Location { pub at, pub dimension }` local, à remplacer par le `Location` partagé. test : `requester_address_uses_requestsystem_location` |
 | 22 | `workorders_core` | `pub struct Order` — `src/workorders_core/order.rs:146` | `src/lib.rs:170:pub mod workorders_core;` | `cablable` | site : `src/manager_08/work.rs:424` — `add(colony, building, at, work, target_level, site, journal)` fabrique un `colony::ordre::WorkOrder` sans la moitié `payload` que `Order` porte (`order.rs:146-152`). test : `the_work_manager_adds_an_order_with_its_payload` |
 
-**Comptes** (OBSERVE, recalculés depuis le tableau) : `cablable` **11**, `api-manquante` **5**
-(#8, #9, #12, #18, #26), `hors-perimetre` **6**. Total **22**.
+**Comptes** (OBSERVE, recalculés depuis le tableau) : `cablable` **10**, `api-manquante` **5**
+(#8, #9, #12, #18, #26), `hors-perimetre` **7**. Total **22**.
+
+**Note (re-mesure du 30/11/2026).** Cabler `requestable_api` manque deux choses : un objet qui porte son
+`Kind` — `Request` n'en a aucun (`src/requests/request.rs:130-140`) — et un appelant de `Resolver` en
+production — `chain.pick` n'a qu'un appelant, dans un test, `src/requests_factory/progress.rs:555`.
 
 ## 4. Les preuves, ligne par ligne
 
@@ -83,7 +87,6 @@ exact cherché dans le SDK et le `fichier:ligne` lu, plus le n° de `DEMANDES_AP
 - **7 `buildings_api`** — `sed -n '274,278p' src/manager_07/building_requester/requester.rs` : `pub fn display_name(&mut self, colony: Option<&Colony>) -> &str { match self.building(colony) { Ok(building) => building.kind.as_str(), Err(_) => UNKNOWN_NAME, } }`. Le test `the_display_name_is_the_hut_or_the_unknown_literal` existe à `:531`.
 - **12 `interaction_registry`** — `sed -n '273,281p' src/network/citizens.rs` : `/// … le joueur a cliqué la réponse `response_id` …` puis `pub struct InteractionResponse { colony_id, dimension, citizen_id, key, response_id }`. Aucun `interaction_registry::` hors dossier (`grep -rnF` → 0).
 - **18 `quests_api`** — `sed -n '348,357p' src/quests/instance.rs` : `pub fn advance(&mut self, next: i32, today: i32, player: Option<[i32; 4]>, template: &Template, holdings: &dyn Holdings) -> Result<Advance, Refusal>`. `repondre` (`reponse.rs:168`) résout la réponse **avant** cet `advance` ; aucun appel de `Instance::advance` hors `src/quests/` (les 3 occurrences sont des commentaires de `quests_api`).
-- **20 `requestable_api`** — `sed -n '72,75p' src/rs_management/resolver.rs` : `fn request_type(&self) -> Type;` (« The requestable type this resolver can resolve »). `Kind::family` est `src/requestable_api/mod.rs:165`.
 - **21 `requestsystem_location`** — `sed -n '85,89p' src/rs_management/requester.rs` : `pub struct Location { pub at: [i32; 3], pub dimension: String }`, doublon exact de `address.rs:136-149`.
 - **22 `workorders_core`** — `sed -n '424,434p' src/manager_08/work.rs` : `pub fn add(colony: &mut Colony, building: &str, at: [i32; 3], work: WorkType, target_level: i32, site: &Site<'_>, journal: &mut impl Sink) -> Result<i32, AddRefusal>`. Le module ajoute `payload` (`order.rs:146-152`) que ce `add` ne reçoit pas.
 
@@ -114,6 +117,7 @@ find . -name '*.rs' -print0 | xargs -0 grep -nF 'mod_screen_open_with'      # 0
 - **14 `manager_views`** : `sed -n '307,314p' src/wiring.rs` → `pub fn summary(…)` puis `commands::reply::render(&fleet, Some(colony), &command)`. `manager_views::ask` n'est appelé nulle part (`grep -rnF 'manager_views::ask' src` hors dossier → 0).
 - **17 `pathfinding_api`** : `grep -n 'pub fn ' src/pathfinding_api/navigator.rs` → 4 lignes, aucune n'est `plan`. `find src -name '*.rs' | xargs grep -nF 'pathfinding_api::' | grep -v '^src/pathfinding_api/'` → **0 ligne**. Le moteur voisin, lui, a un consommateur : `src/path_results/summary.rs:35` importe `navigation::{Calculated, Follower}`.
 - **19 `recipe_utils`** : `sed -n '616,617p' src/manager_07/requestmanager.rs` → « The port has no resolver and no children ». `impl Tree` n'existe qu'en `chain.rs:162` (test).
+- **20 `requestable_api`** : `grep -rn 'impl Resolver for' src` → **1**, `src/rs_management/resolver.rs:279` (`Stub`, « Not a resolver of the mod », `:246`), dans `mod tests` (`:234`) ; `grep -rn 'request_type' src` → `:72` (déclaration de trait), `:280` (le `Stub`), plus `src/requests_factory/kinds.rs:427` (nom de test). Seule référence hors du dossier : `src/lib.rs:168`. `Kind::family` dit elle-même n'être pas le type déclaré (`src/requestable_api/mod.rs:147-149`) ; le test `the_family_of_a_kind_is_the_supertype_table_of_chain` (`:588`) fixe `Type::Deliverable.accepts(famille)`.
 
 ## 5. Ce qui n'a pas pu être mesuré
 
@@ -128,8 +132,8 @@ find . -name '*.rs' -print0 | xargs -0 grep -nF 'mod_screen_open_with'      # 0
 - **`blueprint_iterators`** : le site est réel (`structure_step`) mais le producteur de
   l'itérateur n'existe pas — l'appel est à écrire. C'est le seul `cablable` dont le site
   n'appelle encore rien du module.
-- **`recipe_utils`, `manager_views`, `pathfinding_api`, `goal_selector`** sont classés
-  `hors-perimetre` faute de consommateur runtime dans cet arbre, pas parce que le module
+- **`recipe_utils`, `manager_views`, `pathfinding_api`, `goal_selector`, `requestable_api`** sont
+  classés `hors-perimetre` faute de consommateur runtime dans cet arbre, pas parce que le module
   serait hors du port : la justification est donnée ligne par ligne en §4.3.
 
 ## 6. La liste brute de la commande (22 lignes)
