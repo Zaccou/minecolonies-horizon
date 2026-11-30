@@ -495,7 +495,10 @@ pub struct Unported {
 /// [`crate::ai_work_12::ServiceState`] names their work states; they keep their
 /// machine in `service` and report its base state. The lumberjack and the miner run
 /// on `crate::ai_gather`, whose `GatherState` names the tree and shaft states; they
-/// keep their machine in `gather` and report its base state.
+/// keep their machine in `gather` and report its base state. The rabbit herder, the
+/// shepherd and the stablemaster run on `crate::ai_work_10`, whose
+/// [`crate::ai_work_10::HerdState`] names their pen states; they keep their machine
+/// in `herd` and report its base state.
 pub struct JobAi {
     job: Job,
     profile: JobProfile,
@@ -563,6 +566,14 @@ pub struct JobAi {
     /// no counterpart, so after one of those this field keeps the base state the
     /// machine was in before it ([`crate::ai_work_12::ServiceState::worker`]).
     service_base: WorkerState,
+    /// The trade's own machine, for the three jobs `ai_work_10` ports.
+    herd: Option<(crate::ai_work_10::HerdTrade, crate::ai_work_10::HerdAi)>,
+    /// The last state of the herd machine that [`WorkerState`] can name. The pen
+    /// states — the rabbit herder's breeding, butchering and feeding, and
+    /// `SHEPHERD_SHEAR` — have no counterpart, so after one of those this field keeps
+    /// the base state the machine was in before it
+    /// ([`crate::ai_work_10::HerdState::base`]).
+    herd_base: WorkerState,
 }
 
 /// The facts plus the AI's memory: what a transition reads and writes.
@@ -687,12 +698,14 @@ impl JobAi {
             work03_base: WorkerState::Init,
             service: None,
             service_base: WorkerState::Init,
+            herd: None,
+            herd_base: WorkerState::Init,
         }
     }
 
     /// The full AI for `job`: the base table plus the trade's own targets.
     ///
-    /// `Err(Unported)` for the 28 jobs whose AI this slice does not carry — see
+    /// `Err(Unported)` for the 25 jobs whose AI this slice does not carry — see
     /// `RAPPORT.md` §3 for the list and the cost.
     pub fn for_job(job: Job) -> Result<JobAi, Unported> {
         let mut ai = JobAi::base(job);
@@ -730,6 +743,9 @@ impl JobAi {
             Job::Enchanter => ai.start_service(crate::ai_work_12::ServiceTrade::Enchanter),
             Job::Healer => ai.start_service(crate::ai_work_12::ServiceTrade::Healer),
             Job::Undertaker => ai.start_service(crate::ai_work_12::ServiceTrade::Undertaker),
+            Job::RabbitHerder => ai.start_herd(crate::ai_work_10::HerdTrade::RabbitHerder),
+            Job::Shepherd => ai.start_herd(crate::ai_work_10::HerdTrade::Shepherd),
+            Job::Stablemaster => ai.start_herd(crate::ai_work_10::HerdTrade::Stablemaster),
             other => return Err(Unported { job: other }),
         }
         Ok(ai)
@@ -742,19 +758,20 @@ impl JobAi {
     /// `Err(Unported)` means the same as for [`JobAi::for_job`]. `reset()` still
     /// goes back to `INIT`: only the current state is resumed, not the entry one.
     ///
-    /// **Twenty-five trades ignore `state`.** The lumberjack and the miner keep
+    /// **Twenty-eight trades ignore `state`.** The lumberjack and the miner keep
     /// their state in `crate::ai_gather`'s machine, the farmer, fisherman, florist,
     /// swineherder, cook, deliveryman, planter, chicken herder and cowboy in
     /// `crate::ai_work_08` / `crate::ai_work_11` / `crate::ai_work_09`'s own machine,
     /// the alchemist, baker and blacksmith in `crate::ai_work_01`'s, the chef,
     /// dyer and crusher in `crate::ai_work_02`'s, the researcher and teacher in
     /// `crate::ai_work_06`'s, the fletcher, glassblower and mechanic in
-    /// `crate::ai_work_03`'s, and the enchanter, healer and undertaker in
-    /// `crate::ai_work_12`'s; the saved
+    /// `crate::ai_work_03`'s, the enchanter, healer and undertaker in
+    /// `crate::ai_work_12`'s, and the rabbit herder, shepherd and stablemaster in
+    /// `crate::ai_work_10`'s; the saved
     /// citizen state does not carry those machines' states. They are built exactly as
     /// [`JobAi::for_job`] builds them and start again at their module's entry state
-    /// (`IDLE`). Resuming them is a later ticket's job, not a silently different
-    /// behaviour here.
+    /// (`IDLE`, or `DECIDE` for the three herd trades). Resuming them is a later
+    /// ticket's job, not a silently different behaviour here.
     pub fn at(job: Job, state: WorkerState) -> Result<JobAi, Unported> {
         let mut ai = JobAi::for_job(job)?;
         ai.machine.set_state(state);
@@ -883,6 +900,18 @@ impl JobAi {
         self.service = Some((trade, ai));
     }
 
+    /// Build the herd machine of `trade` — the rabbit herder, the shepherd and the
+    /// stablemaster, whose tables live in `crate::ai_work_10` and not in
+    /// [`JobAi::machine`].
+    fn start_herd(&mut self, trade: crate::ai_work_10::HerdTrade) {
+        let ai = crate::ai_work_10::HerdAi::new(trade);
+        // `HerdAi::new` starts in `Base(Decide)` (`AbstractEntityAIHerder.java:143`),
+        // which `WorkerState` names; the reported state still starts at `INIT`, like
+        // the saved citizen state, until the first tick reports the machine's base.
+        self.herd_base = WorkerState::Init;
+        self.herd = Some((trade, ai));
+    }
+
     /// The overrides this trade applies ([`JobProfile`]).
     pub fn profile(&self) -> JobProfile {
         self.profile
@@ -905,7 +934,12 @@ impl JobAi {
     /// answer the same way: `STUDY` and `TEACH` have no [`WorkerState`], see
     /// [`JobAi::edu_state`]. The three service trades answer the same way: their
     /// work states have no [`WorkerState`], see [`crate::ai_work_12::ServiceState`].
+    /// The three herd trades answer the same way: their pen states have no
+    /// [`WorkerState`], see [`crate::ai_work_10::HerdState`].
     pub fn state(&self) -> WorkerState {
+        if self.herd.is_some() {
+            return self.herd_base;
+        }
         match (
             self.agri.as_ref(),
             self.gather.as_ref(),
@@ -990,6 +1024,13 @@ impl JobAi {
         self.edu.as_ref().map(|(_, ai)| ai.state())
     }
 
+    /// The rabbit herder's, the shepherd's and the stablemaster's own state —
+    /// `crate::ai_work_10`'s [`crate::ai_work_10::HerdState`], which names the pen
+    /// states. `None` for the other twenty-five jobs ([`JobAi::state`]).
+    pub fn herd_state(&self) -> Option<crate::ai_work_10::HerdState> {
+        self.herd.as_ref().map(|(_, ai)| ai.state())
+    }
+
     /// `AbstractAISkeleton.resetAI` (`:145-152`): back to `INIT`, and Java also
     /// clears the render metadata (an effect, not a decision).
     ///
@@ -1069,6 +1110,14 @@ impl JobAi {
             .as_ref()
             .and_then(|(_, service)| service.state().worker())
             .unwrap_or(self.service_base);
+        if let Some((_, herd)) = self.herd.as_mut() {
+            herd.reset();
+        }
+        self.herd_base = self
+            .herd
+            .as_ref()
+            .and_then(|(_, herd)| herd.state().base())
+            .unwrap_or(self.herd_base);
     }
 
     /// One AI tick (`AbstractAISkeleton.tick`, `:63-66` → `TickRateStateMachine.tick`).
@@ -1136,7 +1185,25 @@ impl JobAi {
     /// miner get the module's default scene (`GatherAi::scene`) on the facts the
     /// caller passed and one tick; [`Outcome`] reports the base state and carries
     /// neither the trade's transition nor its refusal.
+    ///
+    /// **An `crate::ai_work_10` trade ticks the same way.** The rabbit herder, the
+    /// shepherd and the stablemaster get the module's default scene
+    /// (`HerdAi::scene`) on the facts the caller passed and one tick; [`Outcome`]
+    /// reports the base state and carries neither the trade's transition nor its
+    /// refusal.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
+        if let Some((_, ai)) = self.herd.as_mut() {
+            let mut herd_scene = ai.scene(scene.facts.clone());
+            let outcome = ai.tick(&mut herd_scene);
+            if let Some(base) = outcome.state.base() {
+                self.herd_base = base;
+            }
+            return Outcome {
+                state: self.herd_base,
+                fired: None,
+                refusal: None,
+            };
+        }
         if let Some((trade, agri)) = self.agri.as_mut() {
             let mut agri_scene = trade.scene(scene.facts.clone());
             let outcome = agri.tick(&mut agri_scene, crate::ai_work_08::GoalAnswers::default());
@@ -3183,8 +3250,8 @@ mod tests {
                 "{job:?} part d'un état de métier"
             );
         }
-        let unported = JobAi::for_job(Job::Shepherd).expect_err("le berger n'a pas de table");
-        assert_eq!(unported.job, Job::Shepherd);
+        let unported = JobAi::for_job(Job::Sawmill).expect_err("le scieur n'a pas de table");
+        assert_eq!(unported.job, Job::Sawmill);
     }
 
     /// **Un tick sur la scène par défaut fait avancer la machine.** Le scénario est
@@ -3366,5 +3433,73 @@ mod tests {
             "le fermier a reçu la machine de récolte"
         );
         assert_eq!(ai.job(), Job::Farmer);
+    }
+
+    // ------------------------------------------------ les trois métiers de ai_work_10
+
+    /// **Un métier d'élevage a maintenant sa machine.** `for_job` rendait
+    /// `Err(Unported)` pour le lapinier, le berger et le palefrenier ; il leur donne
+    /// la table de `crate::ai_work_10`, dont l'entrée est `DECIDE`. `herd_base` part
+    /// de `INIT`, donc le premier tick rapporte un autre état que l'entrée du
+    /// rapporteur.
+    ///
+    /// Ce que la scène par défaut fait ensuite dépend du métier, et c'est le module
+    /// qui le dit : le lapinier et le berger restent en `DECIDE`, parce que la
+    /// surcharge refuse `BaseDecisionMissing` tant que la table du parent n'a pas
+    /// déposé de réponse (`ai_work_09::herder`, `MANQUANT.md` §6) ; le palefrenier,
+    /// dont le compte à rebours d'entraînement par défaut n'est pas écoulé, part en
+    /// `HERDER_READY_FOR_COMBAT`, un état de métier que `WorkerState` ne nomme pas,
+    /// donc le rapporteur reste `INIT`.
+    fn a_herd_trade_ticks(
+        job: Job,
+        after: crate::ai_work_10::HerdState,
+        reported: WorkerState,
+    ) {
+        let mut ai = JobAi::for_job(job).expect("porté par ai_work_10");
+        assert_eq!(ai.job(), job);
+        assert!(
+            ai.herd_state().is_some(),
+            "{job:?} ne tique pas la machine de ai_work_10"
+        );
+        assert_eq!(ai.state(), WorkerState::Init, "{job:?} part de INIT");
+        let mut scene = ai.scene(WorldFacts::new());
+        let outcome = ai.tick(&mut scene);
+        assert_eq!(
+            ai.herd_state(),
+            Some(after),
+            "{job:?} n'a pas tické sa machine"
+        );
+        assert_eq!(ai.state(), outcome.state);
+        assert_eq!(
+            outcome.state, reported,
+            "{job:?} ne rapporte pas l'état de base attendu"
+        );
+    }
+
+    #[test]
+    fn a_rabbit_herder_ticks_its_herd_machine() {
+        a_herd_trade_ticks(
+            Job::RabbitHerder,
+            crate::ai_work_10::HerdState::Base(WorkerState::Decide),
+            WorkerState::Decide,
+        );
+    }
+
+    #[test]
+    fn a_shepherd_ticks_its_herd_machine() {
+        a_herd_trade_ticks(
+            Job::Shepherd,
+            crate::ai_work_10::HerdState::Base(WorkerState::Decide),
+            WorkerState::Decide,
+        );
+    }
+
+    #[test]
+    fn a_stablemaster_ticks_its_herd_machine() {
+        a_herd_trade_ticks(
+            Job::Stablemaster,
+            crate::ai_work_10::HerdState::HerderReadyForCombat,
+            WorkerState::Init,
+        );
     }
 }
