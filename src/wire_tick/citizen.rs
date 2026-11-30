@@ -75,7 +75,7 @@ use mod_api::{
 };
 
 use crate::ai::state::ENTITY_AI_TICKRATE;
-use crate::ai::{JobAi, Unported, WorkerState, WorldFacts};
+use crate::ai::{JobAi, Outcome, Unported, WorkerState, WorldFacts};
 use crate::citizens::{Branch, CitizenState, Decision, IllegalTransition, Situation};
 use crate::jobs::nbt::key_of;
 use crate::jobs::Job;
@@ -206,7 +206,9 @@ impl CitizenStep {
 pub enum JobAiStep {
     /// Aucun métier : rien à construire.
     NoTrade,
-    /// La table du métier a tiqué ; [`Saved::worker`] porte l'état atteint.
+    /// La table du métier a tiqué ; [`Saved::worker`] porte l'état atteint. La
+    /// règle tirée et le refus éventuel ne sont pas dans cette variante :
+    /// `Saved::advance_reporting` les rend à qui mesure une passe.
     Ticked(WorkerState),
     /// `JobAi::for_job` n'a pas de table (`JobAi.java:585`) : le métier est
     /// marqué ici, une fois.
@@ -339,6 +341,11 @@ pub const KEY_LAST_STATE: &str = "lastState";
 pub const KEY_DECIDE: &str = "decide";
 pub const KEY_START_WORKING: &str = "startWorking";
 pub const KEY_JOB: &str = "job";
+/// L'état de l'IA du métier ([`Saved::worker`]), par son nom de Java
+/// (`START_WORKING`, …). Ce n'est pas une clé de `CitizenAI` : Java garde cette
+/// machine dans l'IA (`CitizenAI.java:54`) et ne la sauvegarde pas ; le port la
+/// doit au compound pour qu'un rechargement de chunk ne rejoue pas `INIT`.
+pub const KEY_WORKER: &str = "worker";
 /// Le métier, sous une clé neuve : `job` est déjà le **compteur** de cadence de
 /// l'IA du métier ([`KEY_JOB`]), donc le métier prend le nom du tag de Java —
 /// `type` dans `AbstractJob` (`jobs/nbt.rs:50`), `jobType` ici parce que ce
@@ -363,8 +370,10 @@ pub struct Saved {
     /// le tient dans le `Job` du citoyen (`CitizenAI.java:92-104` lit
     /// `citizen.getJob()`), le port n'a pas ce record sur l'entité.
     pub job: Option<Job>,
-    /// L'état auquel le dernier [`JobAi::tick`] a laissé la table du métier.
-    /// `INIT` est l'état d'entrée de toute table (`ai/worker.rs:572`).
+    /// L'état auquel le dernier [`JobAi::tick`] a laissé la table du métier,
+    /// persisté sous [`KEY_WORKER`] : un rechargement de chunk le relit au lieu de
+    /// repartir de `INIT`. `INIT` est l'état d'entrée de toute table
+    /// (`ai/worker.rs:572`).
     pub worker: WorkerState,
     /// Le métier dont [`JobAi::for_job`] a refusé la table : marqué au premier
     /// passage, jamais reconstruit ensuite.
@@ -416,6 +425,18 @@ impl Saved {
         situation: &Situation,
         job: Option<Job>,
     ) -> Result<Option<CitizenStep>, IllegalTransition> {
+        self.advance_reporting(situation, job)
+            .map(|(step, _)| step)
+    }
+
+    /// [`Saved::advance`], plus l'[`Outcome`] de l'IA du métier quand cette visite
+    /// était son tour ([`CitizenStep::JobAi`]) — le même appel unique, pour un
+    /// appelant qui a besoin de la règle tirée et pas seulement de l'état laissé.
+    fn advance_reporting(
+        &mut self,
+        situation: &Situation,
+        job: Option<Job>,
+    ) -> Result<(Option<CitizenStep>, Option<Outcome>), IllegalTransition> {
         let mut citizen = Citizen {
             state: self.state,
             last: self.last,
@@ -423,23 +444,33 @@ impl Saved {
         let step = tick(&mut self.cadence, &mut citizen, situation, job)?;
         self.state = citizen.state;
         self.last = citizen.last;
-        if step == Some(CitizenStep::JobAi) {
-            self.job_ai(job);
-        }
-        Ok(step)
+        let ai = if step == Some(CitizenStep::JobAi) {
+            self.job_ai_reporting(job).1
+        } else {
+            None
+        };
+        Ok((step, ai))
     }
 
-    /// Une passe de l'IA du métier (`CitizenAI.java:92-104`) : `JobAi::for_job`
-    /// puis `JobAi::tick` sur la scène des défauts.
+    /// Une passe de l'IA du métier (`CitizenAI.java:92-104`) : `JobAi::at` puis
+    /// `JobAi::tick` sur la scène des défauts.
     ///
-    /// **Rien de l'IA ne survit entre deux passages.** Une table est
-    /// reconstruite à chaque fois et tique **une** fois ; seule sa décision
-    /// ([`Saved::worker`]) est retenue. C'est le coût que `ai/RAPPORT.md` §2
-    /// nomme : la mémoire et les compteurs d'une `JobAi` ne sont pas persistés,
-    /// donc chaque passage repart de l'état d'entrée de la table — `INIT` pour le
-    /// composteur et le constructeur, `IDLE` pour les trois métiers de
-    /// `crate::ai_work_08` — et l'état n'avance pas au-delà de ce qu'un tick à
-    /// partir de là décide.
+    /// **L'état survit, la mémoire non.** Une table est reconstruite à chaque
+    /// passage, mais [`JobAi::at`] la reprend à `state` = [`Saved::worker`], l'état
+    /// où le passage précédent l'avait laissée : elle continue au lieu de rejouer
+    /// ses règles d'entrée. Ce qui ne survit pas, c'est `Scene::memory` (`delay`,
+    /// `walk_to`, `need`, …), qui repart vide, et les compteurs de transition
+    /// (`Transition::ticks_to_update`, `ai/state.rs:390`) : la table étant neuve,
+    /// un `tick_rate` de 20 repart de son compte plein, donc une transition due
+    /// est rejouée au passage suivant au lieu d'attendre le reste de son délai.
+    /// C'est le coût que `ai/RAPPORT.md` §2 nomme, et le ticket suivant.
+    ///
+    /// **Neuf métiers repartent encore de zéro.** Le fermier, le pêcheur, le
+    /// fleuriste, l'éleveur de porcs, le cuisinier et le livreur portent leur état
+    /// dans la machine de `crate::ai_work_08` / `crate::ai_work_11`, l'alchimiste, le
+    /// boulanger et le forgeron dans celle de `crate::ai_work_01` ; `Saved` ne
+    /// retient pas ces états-là, donc [`JobAi::at`] les laisse repartir à leur
+    /// `IDLE` de module (limite nommée dans la doc de `at`).
     ///
     /// **La scène est celle des défauts.** Un hook n'a que `ServerHost` : ni
     /// l'heure, ni la pluie, ni la position (`situation`, plus bas), donc
@@ -453,27 +484,34 @@ impl Saved {
     /// tâche dans la file, leur `hasWorkToDo` est faux et le premier tick les laisse
     /// en `IDLE`, comme Java.
     ///
-    /// **Un métier sans table coûte un marquage, pas un tick.** `for_job` rend
+    /// **Un métier sans table coûte un marquage, pas un tick.** `at` rend
     /// `Err(Unported)` : le métier va dans
     /// [`Saved::unported`], et le passage suivant rend
     /// [`JobAiStep::AlreadyUnported`] sans reconstruire la table.
     pub fn job_ai(&mut self, job: Option<Job>) -> JobAiStep {
+        self.job_ai_reporting(job).0
+    }
+
+    /// [`Saved::job_ai`], plus l'[`Outcome`] quand la table a tiqué : c'est ce que
+    /// `Saved::advance_reporting` rend pour nommer la règle tirée. La variante
+    /// publique [`JobAiStep::Ticked`] ne garde que l'état.
+    fn job_ai_reporting(&mut self, job: Option<Job>) -> (JobAiStep, Option<Outcome>) {
         let Some(job) = job else {
-            return JobAiStep::NoTrade;
+            return (JobAiStep::NoTrade, None);
         };
         if self.unported == Some(job) {
-            return JobAiStep::AlreadyUnported(job);
+            return (JobAiStep::AlreadyUnported(job), None);
         }
-        match JobAi::for_job(job) {
+        match JobAi::at(job, self.worker) {
             Err(Unported { job }) => {
                 self.unported = Some(job);
-                JobAiStep::Unported(job)
+                (JobAiStep::Unported(job), None)
             }
             Ok(mut ai) => {
                 let mut scene = ai.scene(WorldFacts::default());
                 let outcome = ai.tick(&mut scene);
                 self.worker = outcome.state;
-                JobAiStep::Ticked(outcome.state)
+                (JobAiStep::Ticked(outcome.state), Some(outcome))
             }
         }
     }
@@ -499,7 +537,8 @@ pub static CITIZEN: AttachmentType<Saved> = AttachmentType {
 };
 
 /// La forme sauvegardée : les deux états par leur nom de Java, les trois
-/// compteurs entiers, et le métier sous [`KEY_JOB_TYPE`] quand il y en a un.
+/// compteurs entiers, l'état de l'IA du métier sous [`KEY_WORKER`], et le métier
+/// sous [`KEY_JOB_TYPE`] quand il y en a un.
 ///
 /// Un citoyen sans métier n'écrit pas la clé : un compound sans elle se relit
 /// sans métier ([`from_compound`]), ce qui est le citoyen d'avant ce ticket.
@@ -519,6 +558,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
             Tag::Int(saved.cadence.start_working),
         ),
         (KEY_JOB.into(), Tag::Int(saved.cadence.job)),
+        (
+            KEY_WORKER.into(),
+            Tag::String(saved.worker.java_name().into()),
+        ),
     ]);
     if let Some(job) = saved.job {
         data.insert(
@@ -538,9 +581,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// `jobs/job.rs:169`) : une clé d'un autre namespace, ou que ce port ne connaît
 /// pas, rend `None` — un citoyen sans métier, pas une panique.
 ///
-/// `worker` et `unported` ne sont pas dans le compound : l'IA du métier est
-/// reconstruite à chaque `CitizenStep::JobAi` ([`Saved::job_ai`]), donc son état
-/// repart de `INIT` et son refus est re-marqué une fois après un chargement.
+/// `unported` n'est pas dans le compound : l'IA du métier est reconstruite à
+/// chaque `CitizenStep::JobAi` ([`Saved::job_ai`]), donc son refus est re-marqué
+/// une fois après un chargement. `worker`, lui, s'y relit : sans [`KEY_WORKER`]
+/// (ou avec un nom inconnu) la machine repart à `INIT`.
 pub fn from_compound(data: &Compound) -> Saved {
     let job = match data.get(&KEY_JOB_TYPE.into()) {
         Some(Tag::String(key)) => Job::from_saved_key(&key.to_string_lossy()),
@@ -555,7 +599,7 @@ pub fn from_compound(data: &Compound) -> Saved {
             job: int(data, KEY_JOB).unwrap_or(0),
         },
         job,
-        worker: WorkerState::Init,
+        worker: worker_of(data, KEY_WORKER).unwrap_or(WorkerState::Init),
         unported: None,
     }
 }
@@ -567,6 +611,17 @@ fn state_of(data: &Compound, key: &str) -> Option<CitizenState> {
     };
     let name = name.to_string_lossy();
     CitizenState::ALL
+        .into_iter()
+        .find(|state| state.java_name() == name)
+}
+
+/// Un état de machine par son nom de Java (`AIWorkerState`'s names).
+fn worker_of(data: &Compound, key: &str) -> Option<WorkerState> {
+    let Some(Tag::String(name)) = data.get(&key.into()) else {
+        return None;
+    };
+    let name = name.to_string_lossy();
+    WorkerState::ALL
         .into_iter()
         .find(|state| state.java_name() == name)
 }
@@ -938,6 +993,31 @@ mod tests {
         }
     }
 
+    /// **L'état de l'IA du métier traverse un compound.** `to_compound` l'écrit
+    /// sous [`KEY_WORKER`], `from_compound` le relit : sans cette clé, un
+    /// rechargement de chunk rejouerait `INIT` et la reprise ne vaudrait que dans
+    /// une session.
+    #[test]
+    fn l_etat_de_l_ia_du_metier_survit_a_une_relecture_du_compound() {
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.worker = WorkerState::StartWorking;
+        let data = to_compound(&saved);
+        assert_eq!(
+            data.get(&KEY_WORKER.into()),
+            Some(&Tag::String("START_WORKING".into())),
+            "le nom de Java, comme les deux états du citoyen"
+        );
+        assert_eq!(
+            from_compound(&data).worker,
+            WorkerState::StartWorking,
+            "le rechargement reprend au lieu de rejouer INIT"
+        );
+
+        // Un citoyen d'avant la clé : la machine repart à son entrée.
+        let old = Compound::from([(KEY_STATE.into(), Tag::String("IDLE".into()))]);
+        assert_eq!(from_compound(&old).worker, WorkerState::Init);
+    }
+
     /// **Le chemin branché jusqu'à l'IA du métier.** Un citoyen `WORKING` et
     /// `Builder` : aux passages de [`JOB_TICKRATE`], `JobAi::tick` fait sortir
     /// `Saved::worker` de son état d'entrée — et pas avant le premier passage.
@@ -975,6 +1055,59 @@ mod tests {
             WorkerState::Idle,
             "`initSafetyChecks` sort de INIT quand l'ouvrier est embauché (ai/worker.rs:1012-1024)"
         );
+    }
+
+    /// **La reprise, mesurée sur deux passages réels.** Le premier passage de l'IA
+    /// du constructeur part d'`INIT` et s'arrête en `IDLE` ; le second reprend à cet
+    /// `IDLE` sauvegardé et va jusqu'à `START_WORKING`. Sans [`JobAi::at`], il
+    /// rejouerait `initSafetyChecks` et resterait en `IDLE`.
+    #[test]
+    fn le_second_passage_de_l_ia_reprend_a_l_etat_sauve() {
+        let situation = worker();
+        let mut saved = Saved::with_job(Job::Builder);
+        let job = saved.job;
+
+        saved.advance(&situation, job).expect("Idle -> Work est légal");
+        saved.advance(&situation, job).expect("Work -> Working est légal");
+        assert_eq!(saved.state, CitizenState::Working);
+
+        let first = next_ai_pass(&mut saved, &situation).expect("premier passage");
+        assert_eq!(
+            first.fired.map(|fired| (fired.from, fired.to)),
+            Some((WorkerState::Init, WorkerState::Idle)),
+            "le premier passage part bien d'INIT"
+        );
+        assert_eq!(first.state, WorkerState::Idle);
+        assert_eq!(saved.worker, WorkerState::Idle, "l'état est sauvegardé");
+
+        let second = next_ai_pass(&mut saved, &situation).expect("second passage");
+        let fired = second.fired.expect("le second passage tique une transition");
+        assert_ne!(
+            (fired.from, fired.to),
+            (WorkerState::Init, WorkerState::StartWorking),
+            "la table n'est pas repartie d'INIT"
+        );
+        assert_eq!(
+            (fired.from, fired.to),
+            (WorkerState::Idle, WorkerState::StartWorking),
+            "elle reprend à l'IDLE sauvegardé (ai/builder.rs:381-387)"
+        );
+        assert_ne!(second.state, first.state, "le second passage avance d'un état");
+        assert_eq!(second.state, WorkerState::StartWorking);
+        assert_eq!(saved.worker, WorkerState::StartWorking);
+    }
+
+    /// Fait avancer `saved` jusqu'au prochain passage réel de l'IA du métier et rend
+    /// son [`Outcome`] — la cadence visitée est celle de [`Saved::advance`].
+    fn next_ai_pass(saved: &mut Saved, situation: &Situation) -> Option<Outcome> {
+        let job = saved.job;
+        for _ in 0..JOB_TICKRATE {
+            let (step, ai) = saved.advance_reporting(situation, job).expect("légal");
+            if step == Some(CitizenStep::JobAi) {
+                return Some(ai.expect("un passage de l'IA du métier tique"));
+            }
+        }
+        None
     }
 
     /// **Un métier sans table.** `Job::Beekeeper` n'a pas d'IA dans ce port : le
