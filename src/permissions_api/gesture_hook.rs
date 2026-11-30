@@ -19,6 +19,7 @@ use mod_api::{
     ServerHost, Tag, WorldEpoch,
 };
 
+use crate::colony::Building as Record;
 use crate::colony::Colony;
 use crate::colony::permissions::{Action, Rank};
 use crate::harness::{EPOCH, FakeHost, block_key};
@@ -26,7 +27,7 @@ use crate::manager::Manager;
 use crate::wire_founding::{KEY_STORE, OVERWORLD, TOWN_HALL_BLOCK};
 use crate::wiring::colony_claims;
 
-use super::gestures::{self, Gesture, decide};
+use super::gestures::{self, Broken, Gesture, decide};
 use super::policy::{Allowance, Decision, Denial};
 
 /// Le propriétaire de la colonie montée par [`GestureHost::found`].
@@ -35,6 +36,9 @@ const OWNER: u128 = 1;
 const OFFICER: u128 = 2;
 /// Ni membre ni opérateur : `Neutral`.
 const STRANGER: u128 = 3;
+/// Un membre : ni `BREAK_HUTS` ni `BREAK_BLOCKS` (`Permissions.java:192-205`), les
+/// deux bits que l'officier a — c'est là que le refus nomme l'action demandée.
+const FRIEND: u128 = 4;
 const ID: i32 = 3;
 /// La mairie, et le claim de quatre chunks qu'elle pose.
 const MAIN: [i32; 3] = [100, 64, 100];
@@ -42,6 +46,9 @@ const MAIN: [i32; 3] = [100, 64, 100];
 const INSIDE: [i32; 3] = [101, 64, 100];
 /// Un bloc de personne.
 const OUTSIDE: [i32; 3] = [500, 64, 500];
+/// La hutte du [`BUILDER`], et son nom : `kind_of_block` la reconnaît.
+const BUILDER: [i32; 3] = INSIDE;
+const BUILDER_HUT: &str = "minecolonies:blockhutbuilder";
 
 /// `FakeHost` plus les quatre réponses qu'un joueur demande : son niveau, son
 /// créatif, son niveau d'opération et l'UUID de son entité.
@@ -75,12 +82,21 @@ impl GestureHost {
         self.host.players().acting_player()
     }
 
-    /// Une colonie dont `OWNER` est propriétaire, `OFFICER` officier, à [`MAIN`],
-    /// dont la mairie garde le manager et l'index l'entrée.
+    /// Une colonie dont `OWNER` est propriétaire, `OFFICER` officier, `FRIEND`
+    /// membre, à [`MAIN`], dont la mairie garde le manager et l'index l'entrée.
+    /// Deux bâtiments y sont enregistrés : l'hôtel de ville à [`MAIN`] et une hutte
+    /// de constructeur à [`BUILDER`], ce que Java lit par `getBuilding` (`:224`).
     fn found(&mut self) {
         let mut manager = Manager::new();
         let mut colony = Colony::new(ID, "Bridgewater", OVERWORLD, MAIN, OWNER);
         colony.members.set(OFFICER, Rank::Officer);
+        colony.members.set(FRIEND, Rank::Friend);
+        colony
+            .buildings
+            .push(Record::new("minecolonies:townhall", MAIN, 1));
+        colony
+            .buildings
+            .push(Record::new("minecolonies:builder", BUILDER, 1));
         manager.insert(colony).expect("a free id");
         manager
             .claim_ground(OVERWORLD, MAIN, 4, ID)
@@ -202,7 +218,12 @@ mod_api::impl_backend_mut_areas!(GestureHost, except(entities));
 
 /// Le hook `break_block` à `pos`, l'expérience restant au jeu.
 fn break_at(host: &mut GestureHost, pos: [i32; 3]) -> Flow {
-    let state = host.state_of("minecraft:stone");
+    break_block_at(host, pos, "minecraft:stone")
+}
+
+/// Le même hook, cassant le bloc nommé : la branche se lit sur l'id du bloc.
+fn break_block_at(host: &mut GestureHost, pos: [i32; 3], block: &'static str) -> Flow {
+    let state = host.state_of(block);
     let mut experience = None;
     let mut event = BreakBlockEvent {
         pos,
@@ -236,7 +257,7 @@ fn an_officer_breaks_and_places_inside_the_colony() {
     host.found();
     let officer = host.player(OFFICER).expect("the acting officer");
     assert_eq!(
-        decide(&mut host, officer, INSIDE, Gesture::Break),
+        decide(&mut host, officer, INSIDE, Gesture::Break(Broken::Block)),
         Some(Decision::Allow(Allowance::Rank))
     );
     assert_eq!(
@@ -257,7 +278,7 @@ fn a_stranger_inside_the_colony_keeps_the_block() {
     assert_eq!(place_at(&mut host, INSIDE, "minecraft:stone"), Flow::Cancel);
     let stranger = host.player(STRANGER).expect("the acting stranger");
     assert_eq!(
-        decide(&mut host, stranger, INSIDE, Gesture::Break),
+        decide(&mut host, stranger, INSIDE, Gesture::Break(Broken::Block)),
         Some(Decision::Deny(Denial::Lacks {
             rank: Rank::Neutral,
             action: Action::BreakBlocks,
@@ -275,7 +296,7 @@ fn outside_every_colony_nothing_is_refused() {
     assert_eq!(place_at(&mut host, OUTSIDE, "minecraft:stone"), Flow::Continue);
     let stranger = host.player(STRANGER).expect("the acting stranger");
     assert_eq!(
-        decide(&mut host, stranger, OUTSIDE, Gesture::Break),
+        decide(&mut host, stranger, OUTSIDE, Gesture::Break(Broken::Block)),
         None,
         "no colony owns the position"
     );
@@ -290,7 +311,7 @@ fn a_creative_operator_is_read_through_op_allows() {
     host.found();
     let stranger = host.player(STRANGER).expect("the acting stranger");
     assert_eq!(
-        decide(&mut host, stranger, INSIDE, Gesture::Break),
+        decide(&mut host, stranger, INSIDE, Gesture::Break(Broken::Block)),
         Some(Decision::Allow(Allowance::Operator))
     );
     assert_eq!(break_at(&mut host, INSIDE), Flow::Continue);
@@ -331,4 +352,163 @@ fn a_hut_asks_place_huts_and_a_mob_is_never_refused() {
         cancelled: false,
     };
     assert_eq!(gestures::place(&mut host, &mut event), Flow::Continue);
+}
+
+#[test]
+fn an_officer_breaks_a_hut_with_break_huts() {
+    // `:242-248` : la hutte demande `BREAK_HUTS`, que l'officier a
+    // (`Permissions.java:180-181`) ; `getBuilding` la trouve (`:224`), donc la
+    // branche n'est pas celle de `:225-228`.
+    let mut host = GestureHost::new(OFFICER, false, 0);
+    host.found();
+    assert_eq!(
+        break_block_at(&mut host, BUILDER, BUILDER_HUT),
+        Flow::Continue
+    );
+    let officer = host.player(OFFICER).expect("the acting officer");
+    assert_eq!(
+        decide(
+            &mut host,
+            officer,
+            BUILDER,
+            Gesture::Break(Broken::Hut { town_hall: false })
+        ),
+        Some(Decision::Allow(Allowance::Rank))
+    );
+}
+
+#[test]
+fn a_member_without_break_huts_is_refused_on_a_hut() {
+    // Un membre sans `BREAK_HUTS` : `FRIEND` n'a ni ce bit ni `BREAK_BLOCKS`
+    // (`Permissions.java:192-205`), donc le **verdict** est le même qu'avant le
+    // câblage — c'est le refus qui change de nom, et c'est ce que ce test mesure :
+    // avant, la hutte répondait `BreakBlocks`.
+    //
+    // Aucun rang du dépôt ne porte `BREAK_BLOCKS` sans `BREAK_HUTS` (`own_bits`,
+    // `permissions.rs:112-131` sont les deux bits de l'officier), donc le cas
+    // « membre à qui il manque le seul bit de hutte » ne se fabrique qu'avec
+    // `alterPermission` (`Permissions.java:303-312`), que le port n'a pas
+    // (`permissions.rs:96-103`). La règle, elle, est testée dans `policy.rs:934`.
+    let mut host = GestureHost::new(FRIEND, false, 0);
+    host.found();
+    assert_eq!(
+        break_block_at(&mut host, BUILDER, BUILDER_HUT),
+        Flow::Cancel,
+        "the hut asks BREAK_HUTS, which a friend does not have"
+    );
+    let friend = host.player(FRIEND).expect("the acting friend");
+    assert_eq!(
+        decide(
+            &mut host,
+            friend,
+            BUILDER,
+            Gesture::Break(Broken::Hut { town_hall: false })
+        ),
+        Some(Decision::Deny(Denial::Lacks {
+            rank: Rank::Friend,
+            action: Action::BreakHuts,
+        }))
+    );
+}
+
+#[test]
+fn the_town_hall_is_refused_even_to_its_owner() {
+    // `:236-240` : l'hôtel de ville est refusé **avant** la permission, donc le
+    // propriétaire — qui a `BREAK_HUTS` — ne le casse pas non plus. Le port passe
+    // `valid_break: false` (`MANQUANT.md` §9).
+    let mut host = GestureHost::new(OWNER, false, 0);
+    host.found();
+    assert_eq!(
+        break_block_at(&mut host, MAIN, TOWN_HALL_BLOCK),
+        Flow::Cancel
+    );
+    let owner = host.player(OWNER).expect("the acting owner");
+    assert_eq!(
+        decide(
+            &mut host,
+            owner,
+            MAIN,
+            Gesture::Break(Broken::Hut { town_hall: true })
+        ),
+        Some(Decision::Deny(Denial::TownHallNotBreakable))
+    );
+}
+
+#[test]
+fn a_block_that_is_not_a_hut_still_asks_break_blocks() {
+    // `:265-267` : la branche ordinaire ne change pas. Le **même** ami, à la même
+    // position, est refusé pour `BREAK_BLOCKS` — et non `BREAK_HUTS` : c'est le
+    // contraste avec `a_member_without_break_huts_is_refused_on_a_hut`.
+    let mut friend = GestureHost::new(FRIEND, false, 0);
+    friend.found();
+    assert_eq!(break_at(&mut friend, INSIDE), Flow::Cancel);
+    let player = friend.player(FRIEND).expect("the acting friend");
+    assert_eq!(
+        decide(&mut friend, player, INSIDE, Gesture::Break(Broken::Block)),
+        Some(Decision::Deny(Denial::Lacks {
+            rank: Rank::Friend,
+            action: Action::BreakBlocks,
+        }))
+    );
+
+    // L'officier, lui, casse le bloc ordinaire.
+    let mut officer = GestureHost::new(OFFICER, false, 0);
+    officer.found();
+    assert_eq!(break_at(&mut officer, INSIDE), Flow::Continue);
+}
+
+#[test]
+fn the_decoration_controller_asks_break_huts_through_the_hook() {
+    // `:257-264` : le contrôleur de décoration n'est pas une hutte et demande
+    // pourtant `BREAK_HUTS`. Le refus le nomme, là où le même joueur sur un bloc
+    // ordinaire entend `BREAK_BLOCKS` — c'est ce qui prouve que la branche est lue.
+    const CONTROLLER: &str = "minecolonies:decorationcontroller";
+    let mut host = GestureHost::new(FRIEND, false, 0);
+    host.found();
+    assert_eq!(break_block_at(&mut host, INSIDE, CONTROLLER), Flow::Cancel);
+    let friend = host.player(FRIEND).expect("the acting friend");
+    assert_eq!(
+        decide(
+            &mut host,
+            friend,
+            INSIDE,
+            Gesture::Break(Broken::Decoration)
+        ),
+        Some(Decision::Deny(Denial::Lacks {
+            rank: Rank::Friend,
+            action: Action::BreakHuts,
+        }))
+    );
+
+    let mut officer = GestureHost::new(OFFICER, false, 0);
+    officer.found();
+    assert_eq!(
+        break_block_at(&mut officer, INSIDE, CONTROLLER),
+        Flow::Continue,
+        "an officer has BREAK_HUTS"
+    );
+}
+
+#[test]
+fn a_hut_block_without_a_building_record_is_not_refused() {
+    // `:224-228` : `getBuilding` rend null et Java sort sans annuler. Une position
+    // du claim sans bâtiment enregistré n'est donc pas jugée, même pour un inconnu.
+    let mut host = GestureHost::new(STRANGER, false, 0);
+    host.found();
+    assert_eq!(
+        break_block_at(&mut host, INSIDE, BUILDER_HUT),
+        Flow::Cancel,
+        "the builder hut is recorded at INSIDE"
+    );
+    let stranger = host.player(STRANGER).expect("the acting stranger");
+    assert_eq!(
+        decide(
+            &mut host,
+            stranger,
+            [102, 64, 100],
+            Gesture::Break(Broken::Hut { town_hall: false })
+        ),
+        Some(Decision::Allow(Allowance::NoBuilding)),
+        "no building under that position"
+    );
 }

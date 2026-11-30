@@ -163,19 +163,25 @@ Chacun des quinze événements que `ColonyPermissionEventHandler` écoute a son 
 
 **Câblés.** `explosion_detonate` depuis T-0038 (`explosions.rs`), et depuis T-0068
 `break_block` et `entity_place` (`gestures.rs`) : un joueur sans `BREAK_BLOCKS` ne casse
-plus un bloc d'une colonie, un joueur sans `PLACE_BLOCKS` (ou `PLACE_HUTS` pour une hutte)
-n'en pose plus. La décision est celle de [`policy::Rules`]; le hook ne décide rien.
+plus un bloc d'une colonie — et sans `BREAK_HUTS`, ni une hutte ni un contrôleur de
+décoration (T-0072) —, un joueur sans `PLACE_BLOCKS` (ou `PLACE_HUTS` pour une hutte) n'en
+pose plus. La décision est celle de [`policy::Rules`]; le hook ne décide rien.
 
-**Ce que le câblage de T-0068 ne fait pas, et ce que ça coûte.**
+**Ce que le câblage ne fait pas, et ce que ça coûte.**
 
 - `Config::default()` : le fichier de configuration reste le trou du §11 ; la protection
   est donc `true` et `pvp_mode` `false`, quel que soit le réglage du serveur.
 - L'abandon vaut `false` : le record ne porte pas de nom de propriétaire (§2), donc
   `fully_abandoned` ne se calcule pas.
-- La hutte **cassée** passe par `BREAK_BLOCKS` : Java distingue `BREAK_HUTS`
-  (`:244`, `break_hut`) pour un `AbstractBlockHut`. L'événement `break_block` ne porte
-  ni le bâtiment ni `valid_break`, donc le ticket demande `break_block`, et c'est ce qui
-  est branché.
+- La hutte **cassée** passe par `BREAK_HUTS` (`:242-248`, `break_hut`) depuis T-0072, et le
+  contrôleur de décoration (`BlockDecorationController`, `:257-264`) par
+  `break_decoration`, qui demande le même bit. Les trois faits de `break_hut` se lisent sur
+  l'événement et le record : `exists` est `Colony::building_at` (Java `getBuilding`,
+  `:224`), `town_hall` compare l'id du bloc à `TOWN_HALL_BLOCK` (`:236`), et `valid_break`
+  vaut **`false`** — le compteur de minage n'est pas porté (§9). **Plus strict que Java** :
+  hors pvp, `getValidBreak` répond `true` (`BlockHutTownHall.java:125-128`), donc l'hôtel de
+  ville y est cassable par qui a `BREAK_HUTS` ; ce câblage le refuse à tous, propriétaire
+  compris.
 - Une colonie dont le compound de mairie est illisible est sautée par
   `explosions::colonies_of` : sa position ne lui appartient pas pour cette passe, et le
   geste passe.
