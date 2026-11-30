@@ -519,6 +519,12 @@ pub struct JobAi {
     /// field keeps the base state the machine was in before it
     /// ([`crate::ai_work_09::WorkState::worker`]).
     production_base: WorkerState,
+    /// The trade's own machine, for the three jobs `ai_work_02` ports.
+    craft: Option<(crate::ai_work_02::Trade, crate::ai_work_02::WorkAi)>,
+    /// The last state of the smelter machine that [`WorkerState`] can name. The four
+    /// furnace states and `CRUSH` have no counterpart, so after one of those this
+    /// field keeps the base state the machine was in before it ([`craft_base`]).
+    craft_base: WorkerState,
 }
 
 /// The facts plus the AI's memory: what a transition reads and writes.
@@ -633,6 +639,8 @@ impl JobAi {
             work_base: WorkerState::Init,
             production: None,
             production_base: WorkerState::Init,
+            craft: None,
+            craft_base: WorkerState::Init,
         }
     }
 
@@ -663,6 +671,9 @@ impl JobAi {
             Job::Planter => ai.start_production(crate::ai_work_09::WorkTrade::Planter),
             Job::ChickenHerder => ai.start_production(crate::ai_work_09::WorkTrade::ChickenHerder),
             Job::Cowboy => ai.start_production(crate::ai_work_09::WorkTrade::Cowboy),
+            Job::Chef => ai.start_craft(crate::ai_work_02::Trade::Chef),
+            Job::Dyer => ai.start_craft(crate::ai_work_02::Trade::Dyer),
+            Job::Crusher => ai.start_craft(crate::ai_work_02::Trade::Crusher),
             other => return Err(Unported { job: other }),
         }
         Ok(ai)
@@ -675,10 +686,11 @@ impl JobAi {
     /// `Err(Unported)` means the same as for [`JobAi::for_job`]. `reset()` still
     /// goes back to `INIT`: only the current state is resumed, not the entry one.
     ///
-    /// **Twelve trades ignore `state`.** The farmer, fisherman, florist, swineherder,
+    /// **Fifteen trades ignore `state`.** The farmer, fisherman, florist, swineherder,
     /// cook, deliveryman, planter, chicken herder and cowboy keep their state in
     /// `crate::ai_work_08` / `crate::ai_work_11` / `crate::ai_work_09`'s own machine,
-    /// and the alchemist, baker and blacksmith in `crate::ai_work_01`'s; the saved
+    /// the alchemist, baker and blacksmith in `crate::ai_work_01`'s, and the chef,
+    /// dyer and crusher in `crate::ai_work_02`'s; the saved
     /// citizen state does not carry those machines' states. They are built exactly as
     /// [`JobAi::for_job`] builds them and start again at their module's entry state
     /// (`IDLE`). Resuming them is a later ticket's job, not a silently different
@@ -747,6 +759,18 @@ impl JobAi {
         self.production = Some((trade, ai));
     }
 
+    /// Build the smelter machine of `trade` — the chef, the dyer and the crusher,
+    /// whose tables live in `crate::ai_work_02` and not in [`JobAi::machine`].
+    fn start_craft(&mut self, trade: crate::ai_work_02::Trade) {
+        let ai = crate::ai_work_02::WorkAi::new(trade);
+        // The three machines start in `IDLE` (`WorkAi::new`): the reported state is
+        // exact until the first tick, and the trade's own state after it.
+        if let Some(base) = craft_base(ai.state()) {
+            self.craft_base = base;
+        }
+        self.craft = Some((trade, ai));
+    }
+
     /// The overrides this trade applies ([`JobProfile`]).
     pub fn profile(&self) -> JobProfile {
         self.profile
@@ -763,19 +787,23 @@ impl JobAi {
     ///
     /// For an agricultural trade this is the last base state its machine occupied:
     /// the machine's own state may be `FARMER_HOE`, which [`WorkerState`] does not
-    /// name. [`JobAi::agri_state`] gives the trade's own answer.
+    /// name. [`JobAi::agri_state`] gives the trade's own answer. The smelter trades
+    /// answer the same way: the furnace states and `CRUSH` are not `WorkerState`s, so
+    /// [`JobAi::craft_state`] gives the trade's own answer.
     pub fn state(&self) -> WorkerState {
         match (
             self.agri.as_ref(),
             self.trade.as_ref(),
             self.work.as_ref(),
             self.production.as_ref(),
+            self.craft.as_ref(),
         ) {
-            (Some(_), _, _, _) => self.agri_base,
-            (None, Some(_), _, _) => self.trade_base,
-            (None, None, Some(_), _) => self.work_base,
-            (None, None, None, Some(_)) => self.production_base,
-            (None, None, None, None) => self.machine.state(),
+            (Some(_), _, _, _, _) => self.agri_base,
+            (None, Some(_), _, _, _) => self.trade_base,
+            (None, None, Some(_), _, _) => self.work_base,
+            (None, None, None, Some(_), _) => self.production_base,
+            (None, None, None, None, Some(_)) => self.craft_base,
+            (None, None, None, None, None) => self.machine.state(),
         }
     }
 
@@ -812,6 +840,15 @@ impl JobAi {
     /// `None` for the other eleven jobs: their state is [`JobAi::state`].
     pub fn production_state(&self) -> Option<crate::ai_work_09::WorkState> {
         self.production.as_ref().map(|(_, ai)| ai.state())
+    }
+
+    /// The trade's own state for the chef, the dyer and the crusher —
+    /// `crate::ai_work_02`'s [`crate::ai_work_02::WorkState`], which names the four
+    /// furnace states and `CRUSH`.
+    ///
+    /// `None` for the other fifteen jobs: their state is [`JobAi::state`].
+    pub fn craft_state(&self) -> Option<crate::ai_work_02::WorkState> {
+        self.craft.as_ref().map(|(_, ai)| ai.state())
     }
 
     /// `AbstractAISkeleton.resetAI` (`:145-152`): back to `INIT`, and Java also
@@ -853,6 +890,14 @@ impl JobAi {
             .as_ref()
             .and_then(|(_, production)| production.state().worker())
             .unwrap_or(self.production_base);
+        if let Some((_, craft)) = self.craft.as_mut() {
+            craft.reset();
+        }
+        self.craft_base = self
+            .craft
+            .as_ref()
+            .and_then(|(_, craft)| craft_base(craft.state()))
+            .unwrap_or(self.craft_base);
     }
 
     /// One AI tick (`AbstractAISkeleton.tick`, `:63-66` → `TickRateStateMachine.tick`).
@@ -895,6 +940,12 @@ impl JobAi {
     /// tick with no world answers; [`Outcome`] reports the base state
     /// ([`JobAi::state`]) and carries neither the trade's transition nor its refusal —
     /// a caller that needs those asks [`JobAi::tick_production`] with a scene it owns.
+    ///
+    /// **An `crate::ai_work_02` trade ticks the same way.** The chef, the dyer and the
+    /// crusher get the module's default scene on the trade's own facts
+    /// (`Scene::new(trade.job_facts())`) and one tick; [`Outcome`] reports the base
+    /// state ([`JobAi::state`]) and carries neither the trade's transition nor its
+    /// refusal.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
         if let Some((trade, agri)) = self.agri.as_mut() {
             let mut agri_scene = trade.scene(scene.facts.clone());
@@ -940,6 +991,18 @@ impl JobAi {
             }
             return Outcome {
                 state: self.production_base,
+                fired: None,
+                refusal: None,
+            };
+        }
+        if let Some((trade, ai)) = self.craft.as_mut() {
+            let mut craft_scene = crate::ai_work_02::Scene::new(trade.job_facts());
+            let outcome = ai.tick(&mut craft_scene);
+            if let Some(base) = craft_base(outcome.state) {
+                self.craft_base = base;
+            }
+            return Outcome {
+                state: self.craft_base,
                 fired: None,
                 refusal: None,
             };
@@ -1082,6 +1145,25 @@ impl JobAi {
     /// The machine, mutably.
     pub fn machine_mut(&mut self) -> &mut Machine<WorkerState, Scene> {
         &mut self.machine
+    }
+}
+
+/// The [`WorkerState`] that names this smelter state, when one does — the join with
+/// the fourteen-target base table, as [`work_base`] is for `crate::ai_work_01`.
+///
+/// The four furnace states and `CRUSH` have no `WorkerState` counterpart, so after one
+/// of them [`JobAi::state`] keeps the base state the machine was in before it.
+fn craft_base(state: crate::ai_work_02::WorkState) -> Option<WorkerState> {
+    match state.craft()? {
+        crate::ai_build::crafter::CraftState::Idle => Some(WorkerState::Idle),
+        crate::ai_build::crafter::CraftState::StartWorking => Some(WorkerState::StartWorking),
+        crate::ai_build::crafter::CraftState::InventoryFull => Some(WorkerState::InventoryFull),
+        crate::ai_build::crafter::CraftState::GatheringRequiredMaterials => {
+            Some(WorkerState::GatheringRequiredMaterials)
+        }
+        crate::ai_build::crafter::CraftState::QueryItems
+        | crate::ai_build::crafter::CraftState::GetRecipe
+        | crate::ai_build::crafter::CraftState::Craft => None,
     }
 }
 
@@ -2777,5 +2859,49 @@ mod tests {
     #[test]
     fn a_cowboy_ticks_past_its_entry_state() {
         a_production_tick_advances(Job::Cowboy);
+    }
+
+    // ------------------------------------------------ les trois métiers de ai_work_02
+
+    /// **Les trois métiers de `ai_work_02` cessent d'être refusés.** `for_job` rendait
+    /// `Err(Unported)` pour le cuisinier, le teinturier et le concasseur ; il leur
+    /// donne maintenant la machine du module, et la table du concasseur porte les
+    /// états que `state::states_of` lui prête.
+    #[test]
+    fn chef_dyer_crusher_are_portable() {
+        for job in [Job::Chef, Job::Dyer, Job::Crusher] {
+            let ai = match JobAi::for_job(job) {
+                Ok(ai) => ai,
+                Err(unported) => {
+                    panic!("{:?} est porté par ai_work_02 : {unported:?}", unported.job)
+                }
+            };
+            assert_eq!(ai.job(), job);
+            assert!(
+                ai.craft_state().is_some(),
+                "{job:?} tique la machine de ai_work_02"
+            );
+        }
+
+        let crusher = JobAi::for_job(Job::Crusher).expect("le concasseur est porté");
+        let machine = crusher
+            .craft
+            .as_ref()
+            .expect("le concasseur a une machine")
+            .1
+            .machine();
+        let mut carried: Vec<crate::ai_work_02::WorkState> = machine
+            .transitions()
+            .iter()
+            .filter_map(|transition| transition.state)
+            .collect();
+        carried.sort();
+        carried.dedup();
+        for state in crate::ai_work_02::state::states_of(crate::ai_work_02::Trade::Crusher) {
+            assert!(
+                carried.contains(&state),
+                "la table du concasseur ne porte pas {state:?}"
+            );
+        }
     }
 }

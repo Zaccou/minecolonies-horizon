@@ -465,13 +465,15 @@ impl Saved {
     /// est rejouée au passage suivant au lieu d'attendre le reste de son délai.
     /// C'est le coût que `ai/RAPPORT.md` §2 nomme, et le ticket suivant.
     ///
-    /// **Douze métiers repartent encore de zéro.** Le fermier, le pêcheur, le
+    /// **Quinze métiers repartent encore de zéro.** Le fermier, le pêcheur, le
     /// fleuriste, l'éleveur de porcs, le cuisinier et le livreur portent leur état
     /// dans la machine de `crate::ai_work_08` / `crate::ai_work_11`, le planteur,
     /// l'éleveur de poulets et le cow-boy dans celle de `crate::ai_work_09`,
-    /// l'alchimiste, le boulanger et le forgeron dans celle de `crate::ai_work_01` ;
-    /// `Saved` ne retient pas ces états-là, donc [`JobAi::at`] les laisse repartir à
-    /// leur `IDLE` de module (limite nommée dans la doc de `at`).
+    /// l'alchimiste, le boulanger et le forgeron dans celle de `crate::ai_work_01`,
+    /// et le cuisinier, le teinturier et le concasseur dans celle de
+    /// `crate::ai_work_02` ; `Saved` ne retient pas ces états-là, donc [`JobAi::at`]
+    /// les laisse repartir à leur `IDLE` de module (limite nommée dans la doc de
+    /// `at`).
     ///
     /// **La scène est celle des défauts.** Un hook n'a que `ServerHost` : ni
     /// l'heure, ni la pluie, ni la position (`situation`, plus bas), donc
@@ -483,7 +485,8 @@ impl Saved {
     /// [`Saved::worker`] retient le dernier état de base traversé. L'alchimiste, le
     /// boulanger et le forgeron suivent leur propre scène (`JobAi::tick_work`) : sans
     /// tâche dans la file, leur `hasWorkToDo` est faux et le premier tick les laisse
-    /// en `IDLE`, comme Java.
+    /// en `IDLE`, comme Java. Le cuisinier, le teinturier et le concasseur suivent
+    /// celle de `crate::ai_work_02` (`JobAi::tick`), qui part aussi de `IDLE`.
     ///
     /// **Un métier sans table coûte un marquage, pas un tick.** `at` rend
     /// `Err(Unported)` : le métier va dans
@@ -1240,5 +1243,39 @@ mod tests {
     #[test]
     fn un_forgeron_tique_son_ia() {
         un_metier_d_atelier_tique(Job::Blacksmith);
+    }
+
+    /// **Les trois métiers de `ai_work_02` tiquent au lieu d'être marqués.** Même
+    /// point d'appel que Java (`CitizenAI.java:92-104`) : `Saved::job_ai` construit
+    /// `JobAi::for_job`, qui rend maintenant `Ok` (`crate::ai_work_02`), tique une
+    /// passe sur la scène du module et écrit [`Saved::worker`].
+    fn un_metier_de_smelter_tique(job: Job) {
+        let mut saved = Saved::with_job(job);
+        let step = saved.job_ai(saved.job);
+        assert!(
+            matches!(step, JobAiStep::Ticked(_)),
+            "{job:?} doit tiquer, pas être marqué : {step:?}"
+        );
+        assert_eq!(saved.unported, None, "{job:?} a une table");
+        assert_ne!(
+            saved.worker,
+            WorkerState::Init,
+            "la table du métier a tiqué et son état est remis dans Saved"
+        );
+    }
+
+    #[test]
+    fn un_chef_tique_son_ia() {
+        un_metier_de_smelter_tique(Job::Chef);
+    }
+
+    #[test]
+    fn un_teinturier_tique_son_ia() {
+        un_metier_de_smelter_tique(Job::Dyer);
+    }
+
+    #[test]
+    fn un_concasseur_tique_son_ia() {
+        un_metier_de_smelter_tique(Job::Crusher);
     }
 }
