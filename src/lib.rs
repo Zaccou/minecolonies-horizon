@@ -1040,3 +1040,4 @@ mod server_hook_tests {
         );
     }
 }
+pub mod ai_study;
