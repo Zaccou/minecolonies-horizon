@@ -208,11 +208,14 @@ impl StackLimit {
 /// One registry entry: its id, its kind, its limit, and the vanilla item a
 /// content declaration copies.
 ///
-/// `template` is `Some` **only where Java's own superclass forces it** — a
-/// `SwordItem` is a sword, a `TridentItem` a trident, a `BowItem` a bow, an
-/// `ArrowItem` an arrow. Everywhere else it is `None`, because the template is
-/// what the *model* is a model of, and picking one would be an asset decision
-/// dressed as a rule (`RAPPORT.md` §4).
+/// `template` is `Some` where Java's own superclass forces it — a `SwordItem` is
+/// a sword, a `TridentItem` a trident, a `BowItem` a bow, an `ArrowItem` an
+/// arrow — **and** for the nine items of `T-0097` (five scrolls, four scepters)
+/// whose class forces none but which must still exist in the pack: they copy
+/// `minecraft:paper`, the stand-in the other document-like content files already
+/// use. Everywhere else it is `None`, because the template is what the *model*
+/// is a model of, and picking one would be an asset decision dressed as a rule
+/// (`RAPPORT.md` §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemEntry {
     /// The registry path, without its namespace: `supplychestdeployer`.
@@ -342,6 +345,15 @@ const fn held(
     ItemEntry { id, category, stack, template: Some(template), rarity: Rarity::Common, source }
 }
 
+/// Build a row whose Java superclass forces no template, but whose item still
+/// needs one in the pack: it copies `minecraft:paper`, the stand-in the other
+/// document-like content files already use (`banner_rally_guards.json`,
+/// `assistanthammer_gold.json`). This is a content decision, not a Java
+/// property — see `T-0097` and [`ItemEntry::declaration`].
+const fn paper(id: &'static str, category: Category, stack: StackLimit, source: &'static str) -> ItemEntry {
+    ItemEntry { id, category, stack, template: Some("minecraft:paper"), rarity: Rarity::Common, source }
+}
+
 /// Build an `UNCOMMON` row — the two Java raises (`ItemBuildGoggles.java:36`,
 /// `ItemScanAnalyzer.java:62`).
 const fn uncommon(id: &'static str, category: Category, stack: StackLimit, source: &'static str) -> ItemEntry {
@@ -361,16 +373,16 @@ const fn uncommon(id: &'static str, category: Category, stack: StackLimit, sourc
 pub const ITEMS: &[ItemEntry] = &[
     // -- the five scrolls, `stacksTo(16)` (`ModItemsInitializer.java:97-109`) --
     // `ItemScrollColonyTP`, 146 lines of teleport and a 1-in-10 failure.
-    item("scroll_tp", Category::Scroll, StackLimit::Fixed(16), "ModItemsInitializer.java:97"),
-    item("scroll_area_tp", Category::Scroll, StackLimit::Fixed(16), "ModItemsInitializer.java:100"),
-    item("scroll_buff", Category::Scroll, StackLimit::Fixed(16), "ModItemsInitializer.java:103"),
-    item(
+    paper("scroll_tp", Category::Scroll, StackLimit::Fixed(16), "ModItemsInitializer.java:97"),
+    paper("scroll_area_tp", Category::Scroll, StackLimit::Fixed(16), "ModItemsInitializer.java:100"),
+    paper("scroll_buff", Category::Scroll, StackLimit::Fixed(16), "ModItemsInitializer.java:103"),
+    paper(
         "scroll_guard_help",
         Category::Scroll,
         StackLimit::Fixed(16),
         "ModItemsInitializer.java:106",
     ),
-    item(
+    paper(
         "scroll_highlight",
         Category::Scroll,
         StackLimit::Fixed(16),
@@ -382,13 +394,13 @@ pub const ITEMS: &[ItemEntry] = &[
     item("supplychestdeployer", Category::Deployer, StackLimit::Fixed(1), "ModItemsInitializer.java:246"),
     // `.rarity(Rarity.UNCOMMON)` and `durability(0)`: a scanner that never wears out.
     uncommon("scan_analyzer", Category::Tool, StackLimit::Damageable, "ModItemsInitializer.java:247"),
-    item(
+    paper(
         "scepterpermission",
         Category::Tool,
         StackLimit::Fixed(1),
         "ModItemsInitializer.java:248",
     ),
-    item("scepterguard", Category::Tool, StackLimit::Fixed(1), "ModItemsInitializer.java:249"),
+    paper("scepterguard", Category::Tool, StackLimit::Fixed(1), "ModItemsInitializer.java:249"),
     // The three hammers: 200/400/1000 durability and reach 1/2/3 (`:66-68`).
     item("assistanthammer_gold", Category::Tool, StackLimit::Damageable, "ModItemsInitializer.java:250"),
     item("assistanthammer_iron", Category::Tool, StackLimit::Damageable, "ModItemsInitializer.java:251"),
@@ -433,7 +445,7 @@ pub const ITEMS: &[ItemEntry] = &[
     ),
     // The two area scepters say `stacksTo(1)` and no durability
     // (`ItemScepterLumberjack.java:51`, `ItemScepterBeekeeper.java:52`).
-    item("scepterlumberjack", Category::Tool, StackLimit::Fixed(1), "ModItemsInitializer.java:261"),
+    paper("scepterlumberjack", Category::Tool, StackLimit::Fixed(1), "ModItemsInitializer.java:261"),
     // `extends BowItem`, `durability(384)` (`ItemPharaoScepter.java:36`).
     held(
         "pharaoscepter",
@@ -450,7 +462,7 @@ pub const ITEMS: &[ItemEntry] = &[
         "minecraft:arrow",
         "ModItemsInitializer.java:263",
     ),
-    item("scepterbeekeeper", Category::Tool, StackLimit::Fixed(1), "ModItemsInitializer.java:264"),
+    paper("scepterbeekeeper", Category::Tool, StackLimit::Fixed(1), "ModItemsInitializer.java:264"),
     // `stacksTo(STACKSIZE)` (`ItemMistletoe.java:17`).
     item("mistletoe", Category::Material, StackLimit::Fixed(64), "ModItemsInitializer.java:265"),
     // `extends TridentItem`, `durability(250)` (`ItemSpear.java:32`).
@@ -802,10 +814,11 @@ impl ItemEntry {
 
     /// The content declaration this row asks for.
     ///
-    /// `Err(NoTemplate)` for the rows whose template is an asset decision: a
+    /// `Err(NoTemplate)` for the rows whose template is still an asset decision: a
     /// declaration **requires** one (`content::Item.template` is a `String`), and
     /// inventing `minecraft:paper` for the clipboard would make a guess look like
-    /// a rule.
+    /// a rule. The nine `T-0097` rows are the deliberate exception: their pack
+    /// file exists, so [`paper`] gives them the same stand-in.
     ///
     /// Four fields are set from the table — the namespaced id, the template,
     /// `max_stack_size` from [`StackLimit::Fixed`] and `rarity` — plus
@@ -1005,11 +1018,40 @@ mod tests {
         assert_eq!(sword.template, "minecraft:diamond_sword");
         assert_eq!(sword.rarity, Some(mod_api::Rarity::Common));
 
-        // The one row that states both a template **and** a limit: none does —
-        // every templated item is damageable, so `max_stack_size` stays `None` and
-        // the engine's own one-per-slot rule applies.
-        let scroll = get("scroll_tp").unwrap().declaration();
-        assert_eq!(scroll, Err(Refusal::NoTemplate { id: "scroll_tp" }));
+        // The nine `T-0097` rows state both a template and a limit: they copy the
+        // paper stand-in, so `max_stack_size` carries the number Java wrote.
+        let scroll = get("scroll_tp").unwrap().declaration().unwrap();
+        assert_eq!(scroll.template, "minecraft:paper");
+        assert_eq!(scroll.max_stack_size, Some(16));
+    }
+
+    #[test]
+    fn the_five_scrolls_and_four_scepters_have_a_declaration() {
+        let scrolls = [
+            "scroll_tp",
+            "scroll_area_tp",
+            "scroll_buff",
+            "scroll_guard_help",
+            "scroll_highlight",
+        ];
+        for id in scrolls {
+            let declaration = get(id).unwrap().declaration().unwrap();
+            assert_eq!(declaration.id, format!("minecolonies:{id}"));
+            assert_eq!(declaration.template, "minecraft:paper");
+            assert_eq!(declaration.max_stack_size, Some(16), "{id}");
+        }
+        let scepters = [
+            "scepterpermission",
+            "scepterguard",
+            "scepterlumberjack",
+            "scepterbeekeeper",
+        ];
+        for id in scepters {
+            let declaration = get(id).unwrap().declaration().unwrap();
+            assert_eq!(declaration.id, format!("minecolonies:{id}"));
+            assert_eq!(declaration.template, "minecraft:paper");
+            assert_eq!(declaration.max_stack_size, Some(1), "{id}");
+        }
     }
 
     #[test]
@@ -1019,13 +1061,29 @@ mod tests {
             Err(Refusal::NoTemplate { id: "clipboard" })
         );
         assert_eq!(Refusal::NoTemplate { id: "clipboard" }.name(), "no_template");
-        // Five rows carry a template, each because a superclass names the vanilla
-        // item: two swords, a trident, a bow, an arrow.
+        // Fourteen rows carry a template: the five `T-0097` scrolls and four
+        // scepters over paper, and the five a superclass names — two swords, a
+        // trident, a bow, an arrow.
         let templated: Vec<&str> =
             ITEMS.iter().filter(|entry| entry.template.is_some()).map(|entry| entry.id).collect();
         assert_eq!(
             templated,
-            vec!["chiefsword", "iron_scimitar", "pharaoscepter", "firearrow", "spear"]
+            vec![
+                "scroll_tp",
+                "scroll_area_tp",
+                "scroll_buff",
+                "scroll_guard_help",
+                "scroll_highlight",
+                "scepterpermission",
+                "scepterguard",
+                "chiefsword",
+                "iron_scimitar",
+                "scepterlumberjack",
+                "pharaoscepter",
+                "firearrow",
+                "scepterbeekeeper",
+                "spear",
+            ]
         );
     }
 
