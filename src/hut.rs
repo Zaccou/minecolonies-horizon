@@ -27,15 +27,19 @@ use crate::jobs::Job;
 /// and would name a block that does not exist. The same name is what
 /// `Host::block_key` takes.
 pub const BLOCK_ID: &str = "minecolonies:blockhutbuilder";
-/// The blocks whose block entity this type carries: the eleven working huts whose
-/// job already ticks, and the town hall. **Full registry names.** A bare name in
+/// The blocks whose block entity this type carries: every hut whose job
+/// `JobAi::for_job` already ticks, and the town hall. **Full registry names.** A bare name in
 /// [`mod_api::BlockEntityTypeBuilder::blocks`] is qualified with the **mod id**
 /// (`ported_minecolonies`), not with the declared namespace
 /// (`crates/horizon-mod-vocab/src/block/block_entity_type.rs:135-139`), and would
 /// name a block that does not exist; [`crate::blocks::kind_of`] reads either
 /// spelling, which is why [`job_of_block`] and [`blueprint_of`] take the bare one
 /// in tests.
-pub const BLOCK_IDS: [&str; 12] = [
+///
+/// The first twelve entries keep their historical order: `src/hire.rs:357`
+/// reads `BLOCK_IDS[11]` to reach the town hall, and that file is outside this
+/// ticket. The huts whose job ticks since then follow, alphabetically.
+pub const BLOCK_IDS: [&str; 33] = [
     "minecolonies:blockhutalchemist",
     "minecolonies:blockhutbaker",
     "minecolonies:blockhutblacksmith",
@@ -48,6 +52,27 @@ pub const BLOCK_IDS: [&str; 12] = [
     "minecolonies:blockhutflorist",
     "minecolonies:blockhutswineherder",
     "minecolonies:blockhuttownhall",
+    "minecolonies:blockhutbeekeeper",
+    "minecolonies:blockhutchickenherder",
+    "minecolonies:blockhutcowboy",
+    "minecolonies:blockhutcrusher",
+    "minecolonies:blockhutdyer",
+    "minecolonies:blockhutenchanter",
+    "minecolonies:blockhutfletcher",
+    "minecolonies:blockhutglassblower",
+    "minecolonies:blockhutgraveyard",
+    "minecolonies:blockhuthospital",
+    "minecolonies:blockhutkitchen",
+    "minecolonies:blockhutlumberjack",
+    "minecolonies:blockhutmechanic",
+    "minecolonies:blockhutminer",
+    "minecolonies:blockhutnetherworker",
+    "minecolonies:blockhutplantation",
+    "minecolonies:blockhutrabbithutch",
+    "minecolonies:blockhutschool",
+    "minecolonies:blockhutshepherd",
+    "minecolonies:blockhutuniversity",
+    "minecolonies:blockhutwarehouse",
 ];
 /// The block entity type, by full registry name: the namespace this package
 /// declares in `horizon-mod.toml`.
@@ -424,8 +449,8 @@ mod tests {
             assert!(declared.ticks, "{block} carries the hut block entity");
         }
 
-        // Une hutte du contenu qui n'est pas des onze : son bloc existe, mais ce
-        // n'est pas ce type de block entity.
+        // Une hutte du contenu dont le metier n'est pas encore cablé : son bloc
+        // existe, mais ce n'est pas ce type de block entity.
         let mut archery = BlockEntityTicksEvent {
             block: "minecolonies:blockhutarchery",
             ticks: false,
@@ -441,9 +466,9 @@ mod tests {
         assert!(already.ticks, "an earlier answer is never cleared");
     }
 
-    /// The eleven working huts, each with the job its first worker module takes.
+    /// The original working huts, each with the job its first worker module takes.
     #[test]
-    fn the_eleven_huts_name_their_job() {
+    fn the_working_huts_name_their_job() {
         let pairs = [
             ("blockhutalchemist", Job::Alchemist),
             ("blockhutbaker", Job::Baker),
@@ -469,18 +494,54 @@ mod tests {
 
     #[test]
     fn the_town_hall_carries_the_type_but_hires_nobody() {
-        assert_eq!(BLOCK_IDS.len(), 12, "the eleven huts and the town hall");
-        assert_eq!(
-            BLOCK_IDS[11],
-            crate::wire_founding::TOWN_HALL_BLOCK,
-            "the last name is the town hall's block"
+        let town_hall = crate::wire_founding::TOWN_HALL_BLOCK;
+        assert!(
+            BLOCK_IDS.contains(&town_hall),
+            "the town hall carries the type"
         );
-        assert_eq!(job_of_block(BLOCK_IDS[11]), None, "the town hall is no job");
+        assert_eq!(job_of_block(town_hall), None, "the town hall is no job");
         assert_eq!(
             blueprint_of("blockhutnotathing"),
             None,
             "a name that is no block names no blueprint"
         );
+    }
+
+    /// The invariant that keeps the list honest: a hut whose job `for_job`
+    /// accepts must be declared, and every declared hut but the town hall must
+    /// still hire a job `for_job` accepts. A block no table resolves is not
+    /// required — the list grows only when a job starts to tick.
+    #[test]
+    fn every_hut_whose_job_ticks_declares_its_block_entity() {
+        use crate::ai::worker::JobAi;
+        use crate::blocks::NAMESPACE;
+
+        for block in crate::blocks::huts::BLOCKS {
+            let name = format!("{NAMESPACE}:{}", block.name);
+            let Some(job) = job_of_block(block.name) else {
+                continue;
+            };
+            if JobAi::for_job(job).is_ok() {
+                assert!(
+                    BLOCK_IDS.contains(&name.as_str()),
+                    "{name} hires {job:?}, whose AI ticks, so its block entity must tick"
+                );
+            }
+        }
+
+        let town_hall = crate::wire_founding::TOWN_HALL_BLOCK;
+        for &name in BLOCK_IDS.iter().filter(|name| **name != town_hall) {
+            let block = crate::blocks::huts::BLOCKS
+                .iter()
+                .find(|block| format!("{NAMESPACE}:{}", block.name) == name)
+                .unwrap_or_else(|| panic!("{name} is not a colony block"));
+            let job = job_of_block(block.name)
+                .unwrap_or_else(|| panic!("{name} hires no job, so it must not tick"));
+            assert!(
+                JobAi::for_job(job).is_ok(),
+                "{name} hires {job:?}, whose AI does not tick"
+            );
+        }
     }
 
     #[test]
