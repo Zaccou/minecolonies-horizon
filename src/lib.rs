@@ -385,7 +385,7 @@ impl Hooks for Mod {
         }
         let kind = registrar
             .block_entity_type(hut::TYPE_ID)
-            .blocks(&[hut::BLOCK_ID, wire_founding::TOWN_HALL_BLOCK])
+            .blocks(&hut::BLOCK_IDS)
             .build();
         registrar
             .block_entity_part(&kind, hut::Hut)

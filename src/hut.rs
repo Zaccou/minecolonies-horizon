@@ -18,12 +18,37 @@ use mod_api::{
     ModContainer, Tag,
 };
 
+use crate::building::behaviour::{module, modules_of};
+use crate::jobs::Job;
+
 /// The block, by full registry name. **Never bare**: a bare name in
 /// `.blocks(&[...])` is qualified with the **mod id** (`ported_minecolonies`),
 /// not with a declared namespace (`crates/horizon-mod-vocab/src/parts/owned_namespaces.rs:14-19`),
 /// and would name a block that does not exist. The same name is what
 /// `Host::block_key` takes.
 pub const BLOCK_ID: &str = "minecolonies:blockhutbuilder";
+/// The blocks whose block entity this type carries: the eleven working huts whose
+/// job already ticks, and the town hall. **Full registry names.** A bare name in
+/// [`mod_api::BlockEntityTypeBuilder::blocks`] is qualified with the **mod id**
+/// (`ported_minecolonies`), not with the declared namespace
+/// (`crates/horizon-mod-vocab/src/block/block_entity_type.rs:135-139`), and would
+/// name a block that does not exist; [`crate::blocks::kind_of`] reads either
+/// spelling, which is why [`job_of_block`] and [`blueprint_of`] take the bare one
+/// in tests.
+pub const BLOCK_IDS: [&str; 12] = [
+    "minecolonies:blockhutalchemist",
+    "minecolonies:blockhutbaker",
+    "minecolonies:blockhutblacksmith",
+    "minecolonies:blockhutbuilder",
+    "minecolonies:blockhutcomposter",
+    "minecolonies:blockhutcook",
+    "minecolonies:blockhutdeliveryman",
+    "minecolonies:blockhutfarmer",
+    "minecolonies:blockhutfisherman",
+    "minecolonies:blockhutflorist",
+    "minecolonies:blockhutswineherder",
+    "minecolonies:blockhuttownhall",
+];
 /// The block entity type, by full registry name: the namespace this package
 /// declares in `horizon-mod.toml`.
 pub const TYPE_ID: &str = "minecolonies:hut";
@@ -84,7 +109,7 @@ impl BlockEntityPart for Hut {
     /// (`facing: north` to `facing: east`) keeps the entity and its data
     /// (`docs/modding/src/how-to/world/machine-menu-data.md:18-20`).
     fn block_entity(&self, _: LevelSide<'_>, event: &mut BlockEntityEvent<'_>) -> Option<Compound> {
-        (event.block == BLOCK_ID).then(initial_data)
+        blueprint_of(event.block).map(initial_data_for)
     }
 
     /// **The declaration that makes this block entity tick** (`EntityBlock.getTicker`):
@@ -100,21 +125,48 @@ impl BlockEntityPart for Hut {
     /// so the answer is the block's, not the state's. `true` is set and never
     /// cleared: an earlier mod's or a mixin's answer is not ours to undo.
     fn block_entity_ticks(&self, _: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
-        if event.block == BLOCK_ID {
+        if BLOCK_IDS.contains(&event.block) {
             event.ticks = true;
         }
     }
 }
 
-/// What a hut is when it is placed, before anything wrote to it.
+/// What a hut is when it is placed, before anything wrote to it: the builder's
+/// defaults, kept for the callers that only know [`BLOCK_ID`].
 pub fn initial_data() -> Compound {
+    initial_data_for(BLUEPRINT_DEFAULT)
+}
+
+/// The compound a hut of `blueprint` starts with: the same five keys, with the
+/// blueprint naming the hut's own building kind (`farmer`, `cook`, …).
+pub fn initial_data_for(blueprint: &str) -> Compound {
     Compound::from([
         (KEY_STYLE.into(), Tag::String(STYLE_DEFAULT.into())),
         (KEY_MIRROR.into(), Tag::String(MIRROR_DEFAULT.into())),
-        (KEY_BLUEPRINT.into(), Tag::String(BLUEPRINT_DEFAULT.into())),
+        (KEY_BLUEPRINT.into(), Tag::String(blueprint.into())),
         (KEY_LEVEL.into(), Tag::Int(LEVEL_MIN)),
         (KEY_HIRED.into(), Tag::Int(0)),
     ])
+}
+
+/// The job a hut block hires, read from the building kind the block stands for
+/// ([`crate::blocks::kind_of`]) and the first worker module of that kind
+/// ([`crate::building::behaviour::modules_of`]). `None` for a block that is no
+/// hut, and for the town hall, whose only module is not a worker's.
+pub fn job_of_block(block: &str) -> Option<Job> {
+    let kind = crate::blocks::kind_of(block).ok()?;
+    modules_of(kind)
+        .iter()
+        .find_map(|key| module(key).and_then(|module| module.job()))
+}
+
+/// The blueprint a hut block uses by default: the building kind's registry name
+/// ([`crate::building::Kind::name`]), which is what `BLUEPRINT_DEFAULT` is for the
+/// builder. `None` for a block that is no hut.
+pub fn blueprint_of(block: &str) -> Option<&'static str> {
+    crate::blocks::kind_of(block)
+        .ok()
+        .map(crate::building::Kind::name)
 }
 
 /// The container `Registrar::block_container` declares: nine slots, every face
@@ -360,12 +412,92 @@ mod tests {
         Hut.block_entity_ticks(&host, &mut other);
         assert!(!other.ticks, "another block's block entity is not ours to tick");
 
+        for block in [
+            "minecolonies:blockhutfarmer",
+            "minecolonies:blockhuttownhall",
+        ] {
+            let mut declared = BlockEntityTicksEvent {
+                block,
+                ticks: false,
+            };
+            Hut.block_entity_ticks(&host, &mut declared);
+            assert!(declared.ticks, "{block} carries the hut block entity");
+        }
+
+        // Une hutte du contenu qui n'est pas des onze : son bloc existe, mais ce
+        // n'est pas ce type de block entity.
+        let mut archery = BlockEntityTicksEvent {
+            block: "minecolonies:blockhutarchery",
+            ticks: false,
+        };
+        Hut.block_entity_ticks(&host, &mut archery);
+        assert!(!archery.ticks, "a hut outside the eleven is not declared");
+
         let mut already = BlockEntityTicksEvent {
             block: BLOCK_ID,
             ticks: true,
         };
         Hut.block_entity_ticks(&host, &mut already);
         assert!(already.ticks, "an earlier answer is never cleared");
+    }
+
+    /// The eleven working huts, each with the job its first worker module takes.
+    #[test]
+    fn the_eleven_huts_name_their_job() {
+        let pairs = [
+            ("blockhutalchemist", Job::Alchemist),
+            ("blockhutbaker", Job::Baker),
+            ("blockhutblacksmith", Job::Blacksmith),
+            ("blockhutbuilder", Job::Builder),
+            ("blockhutcomposter", Job::Composter),
+            ("blockhutcook", Job::Cook),
+            ("blockhutdeliveryman", Job::Deliveryman),
+            ("blockhutfarmer", Job::Farmer),
+            ("blockhutfisherman", Job::Fisherman),
+            ("blockhutflorist", Job::Florist),
+            ("blockhutswineherder", Job::SwineHerder),
+        ];
+        for (block, job) in pairs {
+            assert_eq!(job_of_block(block), Some(job), "{block} hires {job:?}");
+            assert_eq!(
+                job_of_block(&format!("minecolonies:{block}")),
+                Some(job),
+                "the full registry name reads the same"
+            );
+        }
+    }
+
+    #[test]
+    fn the_town_hall_carries_the_type_but_hires_nobody() {
+        assert_eq!(BLOCK_IDS.len(), 12, "the eleven huts and the town hall");
+        assert_eq!(
+            BLOCK_IDS[11],
+            crate::wire_founding::TOWN_HALL_BLOCK,
+            "the last name is the town hall's block"
+        );
+        assert_eq!(job_of_block(BLOCK_IDS[11]), None, "the town hall is no job");
+        assert_eq!(
+            blueprint_of("blockhutnotathing"),
+            None,
+            "a name that is no block names no blueprint"
+        );
+    }
+
+    #[test]
+    fn a_hut_starts_with_its_own_blueprint() {
+        assert_eq!(blueprint_of("blockhutfarmer"), Some("farmer"));
+        let data = initial_data_for("farmer");
+        assert_eq!(data.len(), 5, "the same five keys as `initial_data`");
+        assert_eq!(
+            state_of(&data).blueprint,
+            "farmer",
+            "the blueprint key names the hut's kind"
+        );
+        assert_eq!(
+            state_of(&initial_data()),
+            state_of(&initial_data_for(BLUEPRINT_DEFAULT)),
+            "the builder's defaults did not move"
+        );
     }
 }
 
