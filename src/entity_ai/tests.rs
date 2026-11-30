@@ -21,6 +21,7 @@ use crate::entity_ai::goals::{
 };
 use crate::entity_ai::guard::machine as guard_machine;
 use crate::entity_ai::guard::table as guard_table;
+use crate::entity_ai::guard::{machine_for, persecution_distance, Scene as GuardScene};
 use crate::entity_ai::idle::{child_table, wander_table};
 use crate::entity_ai::mourn::{step as mourn_step, table as mourn_table};
 use crate::entity_ai::sick::{
@@ -32,6 +33,8 @@ use crate::entity_ai::sleep::{step as sleep_step, table as sleep_table};
 // nom distinct pour qu'aucun des deux imports ne se masque.
 use crate::entity_ai::training::{archer_machine, combat_machine as combat_training_machine};
 use crate::entity_ai::visitor::{machine as visitor_machine, table as visitor_table};
+use crate::entity_ai::Trade;
+use crate::jobs::Job;
 
 /// The three modules whose machine is the worker's own, and therefore has states
 /// Java declares in `AIWorkerState`.
@@ -539,4 +542,77 @@ fn no_table_mentions_a_state_that_does_not_belong_to_its_machine() {
             | TrainingGoal::KnightAttackProtect => {}
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The guard's trade — the key `JobAi::for_job` cannot name yet (`mod.rs`, `Trade`)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_four_guard_trades_answer_their_job_and_their_java_class() {
+    // The four classes, read in `core/colony/jobs/guard/`: `JobKnight` declares
+    // itself at `:33`, `JobRanger` at `:16`, `JobMarksman` at `:12` and `JobHuscarl`
+    // at `:9` — the last two by extending a parent, which is why their line is not a
+    // second copy of the first.
+    assert_eq!(Trade::Knight.job(), Job::Knight);
+    assert_eq!(Trade::Knight.java(), "JobKnight.java:33");
+    assert_eq!(Trade::Ranger.job(), Job::Ranger);
+    assert_eq!(Trade::Ranger.java(), "JobRanger.java:16");
+    assert_eq!(Trade::Marksman.job(), Job::Marksman);
+    assert_eq!(Trade::Marksman.java(), "JobMarksman.java:12");
+    assert_eq!(Trade::Huscarl.job(), Job::Huscarl);
+    assert_eq!(Trade::Huscarl.java(), "JobHuscarl.java:9");
+}
+
+#[test]
+fn all_four_guard_trades_are_there_and_no_two_name_the_same_job() {
+    assert_eq!(Trade::ALL.len(), 4);
+    let jobs: Vec<Job> = Trade::ALL.iter().map(|trade| trade.job()).collect();
+    assert_eq!(jobs, [Job::Knight, Job::Ranger, Job::Marksman, Job::Huscarl]);
+    // `ModGuardTypesInitializer.java:25-67` registers these four, then the druid and
+    // the cavalry; each trade here is a registered guard type and nothing else.
+    for trade in Trade::ALL {
+        assert!(
+            crate::manager_02::guard_type::GUARDS
+                .iter()
+                .any(|guard| guard.job == trade.job()),
+            "{trade:?} is not a guard type"
+        );
+    }
+}
+
+#[test]
+fn machine_for_carries_the_trades_reach_flag_and_only_the_knight_doubles_the_leash() {
+    // `AbstractEntityAIGuard.java:771`:
+    // `MAX_GUARD_DERIVATION + (getJobEntry() == ModJobs.knight.get() ? 20 : 0)`.
+    for trade in Trade::ALL {
+        let machine = machine_for(trade);
+        // The trade changes no transition — measured, not assumed: the only job test
+        // of `AbstractEntityAIGuard` lives in `getPersecutionDistance`, which no rule
+        // of the table calls. A machine that grew a rule per trade would fail here.
+        assert_eq!(
+            machine.transitions().len(),
+            guard_machine().transitions().len(),
+            "{trade:?} must not register a table of its own"
+        );
+        let scene = GuardScene::with_hut(Pos::new(0, 64, 0)).for_trade(trade);
+        assert_eq!(scene.trade, Some(trade));
+        assert_eq!(scene.knight(), trade.knight(), "{trade:?}");
+        let expected = if trade.knight() { 30 } else { 10 };
+        assert_eq!(
+            persecution_distance(&scene, scene.knight()),
+            expected,
+            "{trade:?} at its post: 10 blocks, plus 20 for the knight and only it"
+        );
+    }
+    assert_eq!(
+        Trade::ALL.iter().filter(|trade| trade.knight()).count(),
+        1,
+        "`src/jobs/kinds/militaire.rs:19`: plus 20 for a knight and a knight only"
+    );
+    assert!(Trade::Knight.knight());
+    assert!(
+        !Trade::Huscarl.knight(),
+        "`JobHuscarl extends JobKnight` (`JobHuscarl.java:9`) but :771 compares the job entry"
+    );
 }

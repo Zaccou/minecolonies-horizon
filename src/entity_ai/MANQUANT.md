@@ -274,3 +274,33 @@ elles ne sont donc pas portées, et ce n'est pas une lacune du SDK :
 - `entity/ai/targeting/` : absent ; le ciblage est `combat/TargetAI.java`.
 
 Détail et preuve dans `RAPPORT.md` §1.
+
+---
+
+## 11. Les quatre métiers de garde — les surcharges que la clé `Trade` ne porte pas
+
+`Trade` (`mod.rs`) rend à chaque garde son `Job`, sa classe Java (`java()`) et le
+drapeau de portée `knight()` (`AbstractEntityAIGuard.java:771`). Le reste des surcharges
+de `JobKnight`, `JobRanger`, `JobMarksman` et `JobHuscarl` n'entre pas dans cette clé :
+il est mesuré ici, et rien n'est câblé en silence.
+
+| Surcharge | Ligne | Où elle est déjà portée | Verdict |
+| --- | --- | --- | --- |
+| `JobKnight.generateGuardAI` → `EntityAIMelee` | `JobKnight.java:51-54` | `guard.rs` est **une** machine ; le partage mêlée/tir vit dans `combat.rs` (`melee_*` / `range_*`) et dans la table du métier (`src/jobs/kinds/militaire.rs`) | **non portée comme méthode** : la clé nomme le métier, elle ne choisit pas la classe d'IA. C'est le ticket du slot `guard` de `JobAi` (`src/ai/worker.rs`), hors de celui-ci |
+| `JobKnight.onLevelUp` → `Stamina + KNIGHT_HP_BONUS` | `JobKnight.java:57-71` | `KNIGHT_HP_BONUS = 15` (`src/jobs/kinds/militaire.rs:160-162`) et `util::attributes::add_health_modifier` (`:131`) existent séparément | **non câblée** : `updateLevel` n'appelle pas `job.onLevelUp()` — `src/citizen_handlers/MANQUANT.md` §1 |
+| `JobKnight.ignoresDamage` → le bouclier annule les dégâts d'explosion sous `SHIELD_USAGE` | `JobKnight.java:80-101` | `grep -rn 'SHIELD_USAGE\|ignores_damage' src/` → **0** | **non portée** : ni la recherche, ni le test du bouclier en inventaire, ni l'annulation |
+| `JobKnight.onColonyFlagChanged` → le motif du drapeau sur le bouclier | `JobKnight.java:104-115` | `colony_banner` est un item (`src/items/materials.rs:314`) | **non portée** : écrire `TAG_BANNER_PATTERNS` dans le NBT du bouclier n'existe nulle part |
+| `JobRanger.generateGuardAI` → `EntityAIRange` | `JobRanger.java:29-32` | — | **non portée comme méthode**, même raison que `EntityAIMelee` |
+| `JobRanger.getEquipmentType` → arc | `JobRanger.java:44-48` | `Job::tools` (`src/jobs/job.rs:120`, `[Bow]`) | **portée comme donnée** ; ce que `RangeCombatAI.getWeaponType` en fait (`:140-145`, vérifier l'arme en main) n'est pas porté |
+| `JobMarksman.getEquipmentType` → arbalète | `JobMarksman.java:25-28` | `Job::tools` (`src/jobs/job.rs:112`, `[Crossbow]`) | idem l'arc |
+| `JobHuscarl` : **aucune surcharge** | `JobHuscarl.java:9-20` | `Job::tools` → `[Axe]` (`src/jobs/job.rs:109`), `EntityAIMelee.java:33-40` | **rien à porter** ; sa seule différence est la portée de 10, et `Trade::Huscarl.knight()` rend `false` |
+| `getModel` (les quatre) | `JobKnight.java:74`, `JobRanger.java:35` | `citizen_handlers/job.rs:84-95` | **portée** |
+| `getSaturationFactor` → 1.2 (parent) | `AbstractJobGuard.java:85-89` | `SATURATION_HEAVY = 1.2` (`src/jobs/kinds/mod.rs:264`) porté par les quatre lignes de `militaire.rs` | **portée** |
+
+Les parents ne manquent que là : `isGuard()` est `JobKind::is_guard`
+(`src/entity_ai/facts.rs:123`), `allowsAvoidance()` est
+`citizen_handlers/job.rs:133`, et `isAsleep()` (`AbstractJobGuard.java:63-66`) est
+l'état `GuardGoal::GuardSleep` — pas un prédicat de métier. `initEntityValues`
+(`:69-83`) ajoute deux modificateurs de vie : `bonus_health` les calcule
+(`src/buildings_core/guards.rs:108`) mais l'écriture sur le citoyen reste à
+l'appelant, comme le dit `src/buildings_core/MANQUANT.md` §`onUpgradeComplete`.

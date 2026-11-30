@@ -36,6 +36,7 @@ use super::facts::{manhattan, GuardFacts, GuardTask, Tuned};
 use super::goals::{
     CombatState, GuardGoal, Rule, GUARD_ABORT_GROUP, GUARD_ABORT_TABLE, GUARD_TABLE,
 };
+use super::Trade;
 
 /// `ACTIONS_UNTIL_DUMPING` (`:63`): five kills per building level before a dump.
 pub const ACTIONS_UNTIL_DUMPING: Tuned = Tuned::new(5, "workers/guard/AbstractEntityAIGuard.java:63");
@@ -164,6 +165,9 @@ pub struct Scene {
     /// `buildingGuards.setTempNextPatrolPoint(buildingGuards.getPosition())`
     /// (`:491`): the guard sends its next patrol to its own hut on the way in.
     pub temp_patrol_point: Option<Pos>,
+    /// The guard's trade, when the caller knows it — what [`machine_for`] was built
+    /// for. `None` in [`machine`]'s scene, which names no trade.
+    pub trade: Option<Trade>,
 }
 
 impl Scene {
@@ -183,6 +187,22 @@ impl Scene {
             },
             ..Scene::default()
         }
+    }
+
+    /// This scene with `trade` recorded — the scene [`machine_for`] is built for.
+    ///
+    /// The trade is not a fact of the hut nor a draw of the world: it is fixed by the
+    /// job for the guard's whole life, which is why it lives here rather than in
+    /// [`GuardFacts`].
+    pub fn for_trade(mut self, trade: Trade) -> Scene {
+        self.trade = Some(trade);
+        self
+    }
+
+    /// The `knight` flag of this scene's trade (`AbstractEntityAIGuard.java:771`),
+    /// `false` when the caller named none — [`machine`]'s own table.
+    pub fn knight(&self) -> bool {
+        self.trade.is_some_and(Trade::knight)
     }
 }
 
@@ -539,6 +559,25 @@ pub fn help_scene(scene: &mut Scene, pos: Pos, attack_range: f64, knight: bool) 
 /// `getActionsDoneUntilDumping` (`:450-454`): five per building level.
 pub fn actions_until_dumping(building_level: i32) -> i32 {
     ACTIONS_UNTIL_DUMPING.v() as i32 * building_level
+}
+
+/// The guard's machine for `trade`: [`machine`]'s table, with the trade's reach flag.
+///
+/// **The table itself does not change from one trade to the next**, and that is
+/// measured, not assumed. `AbstractEntityAIGuard` registers the same targets for
+/// every guard it runs; the only job test of the class — `:771` — sits in
+/// `getPersecutionDistance`, read by `canHelp` (`:647`) and
+/// `isWithinPersecutionDistance` (`:728`), which the *combat* layer calls, never a
+/// transition. So this is not a second copy of the table: the flag travels on the
+/// scene ([`Scene::for_trade`] / [`Scene::knight`]), where [`persecution_distance`]
+/// and [`can_help`] already take it as `knight: bool`.
+///
+/// The `match` is exhaustive on purpose: a fifth guard trade has to say which table
+/// it runs instead of inheriting one silently.
+pub fn machine_for(trade: Trade) -> Machine<GuardGoal, Scene> {
+    match trade {
+        Trade::Knight | Trade::Ranger | Trade::Marksman | Trade::Huscarl => machine(),
+    }
 }
 
 /// The guard's machine: [`GUARD_TABLE`], then the two abort rules inserted in front
