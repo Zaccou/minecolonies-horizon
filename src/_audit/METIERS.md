@@ -40,8 +40,17 @@ ces trois-là demande donc : un champ, un `start_*` (modèle `start_work`, `:688
 branche `Ok` tique déjà n'importe quel `JobAi` ; elle ne connaît pas les modules.
 
 Les états : **en vol** = module écrit, ticket ouvert ailleurs ; **pret** = module + machine
-+ tests, seule la branche `for_job` manque ; **partiel** = module présent mais le métier
-n'est dans aucun `Trade` (donc le rattachement reste à écrire) ; **absent** = aucun module.
++ tests, le câblage est mécanique (aucune règle de métier à écrire) ; **partiel** = module
+présent mais il manque la machine ou la clé `Trade`, donc le câblage demande d'abord du
+code ; **absent** = aucun module.
+
+Le ticket dit « seule la branche `for_job` manque » : c'est vrai des neuf branches
+portées qui remplissent l'un des trois emplacements (`Farmer` à `Blacksmith`,
+`:639-647`) ; `Composter` et `Builder` (`:631-638`) enregistrent dans la machine de base
+`ai.machine` et n'ont donc pas eu besoin d'un champ. Pour tout autre module, `JobAi`
+(`:485`) n'a aucun champ où poser la machine : « pret » veut donc dire « champ +
+`start_*` + passe `tick` + branche », quatre lignes **mécaniques**, jamais une règle —
+c'est le trio de dépendance que le ticket nomme lui-même (étape 4).
 
 ## 2. Le tableau — 39 lignes, une par métier non porté
 
@@ -59,9 +68,9 @@ nomment le lot à ouvrir (3 métiers par module, comme T-0069/T-0071), ils ne so
 | `Job::Fletcher` (`fletcher`) | pret | `ai_work_03` | `src/ai_work_03/facts.rs:261` (`Trade::Fletcher`) ; machine `src/ai_work_03/mod.rs:251` ; 73 `#[test]` dans `src/ai_work_03/` | 4ᵉ emplacement + `start_work03` + passe `tick` + branche `for_job` | T-0080 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_03` |
 | `Job::Glassblower` (`glassblower`) | pret | `ai_work_03` | `src/ai_work_03/facts.rs:263` ; tests `src/ai_work_03/tests.rs:159` | idem ; il est le seul des trois à atteindre les 4 états de four | T-0080 | idem |
 | `Job::Mechanic` (`mechanic`) | pret | `ai_work_03` | `src/ai_work_03/facts.rs:265` ; `src/ai_work_03/tests.rs:290` | idem | T-0080 | idem |
-| `Job::StoneSmeltery` (`stonesmeltery`) | pret | `ai_work_05` | `src/ai_work_05/mod.rs:127` ; pas de machine propre : `src/ai_work_05/crafting_shop.rs:312` : « `crate::ai_build::crafter` est la seule implémentation » ; 61 tests | 4ᵉ emplacement + `start_*` + `tick` + branche `for_job` | T-0081 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_05` |
-| `Job::StoneMason` (`stonemason`) | pret | `ai_work_05` | `src/ai_work_05/mod.rs:129` ; même délégation `crafting_shop.rs:312` | idem | T-0081 | idem |
-| `Job::Pupil` (`pupil`) | pret | `ai_work_05` | `src/ai_work_05/mod.rs:131` ; machine `src/ai_work_05/pupil.rs:673` ; tests `tests.rs:84` | idem | T-0081 | idem |
+| `Job::StoneMason` (`stonemason`) | pret | `ai_work_05` | `src/ai_work_05/mod.rs:129` ; machine `src/ai_work_05/crafting_shop.rs:800` (`machine()` rend `Some(bench_machine())`) ; 61 tests | 4ᵉ emplacement + `start_craft05` + `tick` + branche `for_job` | T-0081 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_05` |
+| `Job::Pupil` (`pupil`) | pret | `ai_work_05` | `src/ai_work_05/mod.rs:131` ; machine `src/ai_work_05/pupil.rs:626` (`ai() -> Machine<PupilState, PupilScene>`) ; tests `tests.rs:84` | idem | T-0081 | idem |
+| `Job::StoneSmeltery` (`stonesmeltery`) | partiel | `ai_work_05` | `src/ai_work_05/mod.rs:127` — le métier **est** dans le `Trade` ; **pas de machine** : `src/ai_work_05/crafting_shop.rs:798-801`, `machine()` rend `Some` pour `Stonemason` et **`None` pour `StoneSmeltery`** ; `src/ai_work_05/MANQUANT.md:109` : « `Trade::StoneSmeltery` n'a pas de machine complète ici » ; 61 tests | la table de four (les sept cibles d'`AbstractEntityAIRequestSmelter`, portées en fonctions dans `ai_work_02/smelter.rs:73` et `ai_work_03/smelter.rs:588`) doit d'abord être composée dans une machine à états propre au métier ; ensuite 4ᵉ emplacement + `start_*` + `tick` + branche `for_job` | T-0081 | `ai/worker.rs` + `ai_work_05` + `wire_tick/citizen.rs` |
 | `Job::Researcher` (`researcher`) | pret | `ai_work_06` | `src/ai_work_06/mod.rs:142` (`EducationTrade::Researcher`) ; machine `mod.rs:483` ; 58 tests | 4ᵉ emplacement + `start_edu` + `tick` + branche `for_job` | T-0082 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_06` |
 | `Job::Teacher` (`teacher`) | pret | `ai_work_06` | `src/ai_work_06/mod.rs:144` ; tests `tests.rs:208` | idem | T-0082 | idem |
 | `Job::NetherWorker` (`netherworker`) | pret | `ai_work_07` | `src/ai_work_07/mod.rs:108` (`WorkTrade::Nether`) ; `job()` `mod.rs:146` ; machine `mod.rs:415` ; 75 tests | 4ᵉ emplacement + `start_work07` + `tick` + branche `for_job` | T-0083 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_07` |
@@ -96,29 +105,37 @@ nomment le lot à ouvrir (3 métiers par module, comme T-0069/T-0071), ils ne so
 | --- | ---: | --- |
 | portés (`for_job`) | 11 | absents du tableau, §1 |
 | en vol | 6 | Chef, Dyer, Crusher, Planter, ChickenHerder, Cowboy |
-| pret | 18 | Fletcher, Glassblower, Mechanic, StoneSmeltery, StoneMason, Pupil, Researcher, Teacher, NetherWorker, Beekeeper, RabbitHerder, Shepherd, Stablemaster, Enchanter, Healer, Undertaker, Lumberjack, Miner |
-| partiel | 11 | Sawmill, Sifter, Smelter, Knight, Ranger, Marksman, Huscarl, Druid, Cavalry, ArcherTraining, CombatTraining |
+| pret | 17 | Fletcher, Glassblower, Mechanic, StoneMason, Pupil, Researcher, Teacher, NetherWorker, Beekeeper, RabbitHerder, Shepherd, Stablemaster, Enchanter, Healer, Undertaker, Lumberjack, Miner |
+| partiel | 12 | Sawmill, Sifter, Smelter, StoneSmeltery, Knight, Ranger, Marksman, Huscarl, Druid, Cavalry, ArcherTraining, CombatTraining |
 | absent | 4 | ConcreteMixer, Quarrier, Student, Placeholder |
-| **lignes du tableau** | **39** | 6 + 18 + 11 + 4 |
+| **lignes du tableau** | **39** | 6 + 17 + 12 + 4 |
 
 Les deux identités que la porte peut rejouer :
 
 - `39 lignes + 11 branches portées = 50` variantes de `Job` ;
 - `33 à câbler + 6 en vol + 11 portés = 50` — le « en vol » n'est pas du travail à rouvrir.
 
-## 4. Les sept lots « pret » sont mécaniques, dans cet ordre
+## 4. Les six lots « pret » sont mécaniques, dans cet ordre
 
-Le même geste pour `ai_work_03`, `05`, `06`, `07`, `10`, `12` et `ai_gather` : un champ
+Le même geste pour `ai_work_03`, `06`, `07`, `10`, `12` et `ai_gather` : un champ
 dans `JobAi` (`:485`), un `start_*` copié sur `start_work` (`:688`), une passe dans
 `tick` (`:817`), une branche `for_job` (`:628`). Rien dans `wire_tick/citizen.rs` : sa
 branche `Ok` (`:467`) tique déjà le `JobAi` qu'on lui rend. C'est pour cela que ces
-18 lignes sont « pret » et non « partiel ».
+17 lignes sont « pret » et non « partiel ».
 
-## 5. Ce qui n'a pas pu être mesuré
+`ai_work_05` est scindé pour la même raison : `StoneMason` et `Pupil` ont leur machine
+(`crafting_shop.rs:800`, `pupil.rs:626`) et restent « pret » ; `StoneSmeltery` ne l'a
+pas (`machine()` → `None`, `crafting_shop.rs:801`) et passe « partiel ».
+
+## 5. Ce qui n'a pas pu être mesuré, et les réserves lues
 
 - **Aucune compilation, aucun test lancé** : le ticket l'interdit et `src/_audit` n'est pas
   déclaré dans `src/lib.rs`. Les `grep -c '#[test]'` comptent des attributs, pas des tests
   qui passent.
+- **`Stablemaster`** : la surcharge `EntityAIWorkStablemaster.tick()` (`:120-136`) n'est
+  pas portée (`src/ai_work_10/MANQUANT.md:191`). Elle ne bloque pas le câblage (aucun état
+  rendu), mais sans elle la laisse d'une monture survit à une sortie de
+  `HERDER_GATHER_MOUNTS` : c'est une réserve du métier, pas du câblage.
 - **T-0069 / T-0071 en vol** : je n'ai pas lu leur diff, seulement constaté à `c33a06c1f71b`
   que `src/ai/worker.rs` ne contient aucune des six branches (`grep` → 0 sur les six noms).
 - **T-0066 (reprise d'état)** n'est pas mesuré : il ne change pas la liste des métiers.
