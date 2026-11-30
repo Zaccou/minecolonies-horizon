@@ -36,10 +36,11 @@ pub const POS: &str = "pos";
 pub const FACING: &str = "facing";
 pub const FACING_DEFAULT: &str = "north";
 
-/// Le métier que la hutte embauche. `hut::BLOCK_ID` est la seule hutte du port,
-/// `minecolonies:blockhutbuilder` (`src/hut.rs:26`), et son métier est
-/// `Job::Builder` — celui dont `ai::worker::JobAi::for_job` porte la table
-/// (`src/ai/worker.rs:588-591`).
+/// Le métier que la hutte du constructeur embauche, `minecolonies:blockhutbuilder`
+/// (`src/hut.rs:26`) : `Job::Builder`, celui dont `ai::worker::JobAi::for_job`
+/// porte la table (`src/ai/worker.rs:588-591`). Toute autre hutte tient son métier
+/// de son bloc, par `hut::job_of_block` ; cette constante reste le témoin du
+/// constructeur dans les tests.
 pub const HIRED_JOB: Job = Job::Builder;
 
 /// Why a hire did nothing. Each variant is a `lang` key, never an English
@@ -136,10 +137,25 @@ fn hire(host: &mut dyn ServerHost, pos: [i32; 3]) -> Result<i32, Refusal> {
         .acting_player()
         .ok_or(Refusal::NoPlayer)?;
     let level = player.level(&*host).ok_or(Refusal::NotAHut)?;
-    let hut_block = host.block_key(hut::BLOCK_ID).ok_or(Refusal::NotAHut)?;
-    if level.block(&*host, pos) != Some(hut_block) {
-        return Err(Refusal::NotAHut);
-    }
+    // Le bloc est cherché parmi les huttes déclarées. La hutte du constructeur
+    // est demandée la première : c'est la seule qu'un monde d'avant cette
+    // tranche peut contenir, et ce chemin garde sa forme — la clé du bloc, puis
+    // la lecture du niveau, un `block_key` et un `level_block`.
+    let builder = host.block_key(hut::BLOCK_ID);
+    let stood = level.block(&*host, pos);
+    let hut_block = if stood.is_some() && stood == builder {
+        hut::BLOCK_ID
+    } else {
+        hut::BLOCK_IDS
+            .iter()
+            .copied()
+            .filter(|name| *name != hut::BLOCK_ID)
+            .find(|name| host.block_key(name).is_some_and(|key| stood == Some(key)))
+            .ok_or(Refusal::NotAHut)?
+    };
+    // La mairie porte le type de block entity sans porter de métier : elle est
+    // dans `BLOCK_IDS` pour son block entity, pas comme hutte de métier.
+    let job = hut::job_of_block(hut_block).ok_or(Refusal::NotAHut)?;
     let entity = host.block_entity(level, pos).ok_or(Refusal::NoHutData)?;
     let data = entity.data(&*host).ok_or(Refusal::NoHutData)?;
     let state = hut::state_of(&data);
@@ -177,7 +193,7 @@ fn hire(host: &mut dyn ServerHost, pos: [i32; 3]) -> Result<i32, Refusal> {
         .set(
             host.attachments(),
             Holder::Entity(spawned.id()),
-            Saved::with_job(HIRED_JOB),
+            Saved::with_job(job),
         )
         .map_err(|_| Refusal::WriteFailed)?;
     let hired = match colony {
@@ -302,6 +318,40 @@ mod tests {
             "the hut's job is written before the colony record (`src/hire.rs`)"
         );
         assert_eq!(saved.job, Some(Job::Builder), "blockhutbuilder -> Job::Builder");
+    }
+
+    /// The job is the block's, not a constant: the same command on a farmer's hut
+    /// writes `Job::Farmer`, because the block names `farmer` and its first worker
+    /// module takes that job.
+    #[test]
+    fn a_farmer_hut_hires_a_farmer() {
+        use mod_api::prelude::ModStateHost;
+
+        let mut world = Scenario::place(HUT, "north").with_player(OWNER);
+        world
+            .host
+            .level
+            .put_block(HUT, "minecolonies:blockhutfarmer", Some("north"));
+        assert_eq!(world.hire(), Flow::Cancel);
+        assert_eq!(said(&world).as_deref(), Some(STATUS_KEY));
+        let saved = CITIZEN
+            .get_existing(world.host.attachments(), Holder::Entity(1))
+            .expect("the store answers")
+            .expect("the hired citizen carries its machine");
+        assert_eq!(saved.job, Some(Job::Farmer), "blockhutfarmer -> Job::Farmer");
+    }
+
+    /// The town hall is in `hut::BLOCK_IDS` for its block entity, not as a job.
+    #[test]
+    fn a_town_hall_hire_is_not_a_hut() {
+        let mut world = Scenario::place(HUT, "north").with_player(OWNER);
+        world
+            .host
+            .level
+            .put_block(HUT, hut::BLOCK_IDS[11], Some("north"));
+        assert_eq!(world.hire(), Flow::Cancel);
+        assert_eq!(said(&world).as_deref(), Some(Refusal::NotAHut.key()));
+        assert!(!world.host.tags().contains(&"spawn_mob"));
     }
 
     #[test]
