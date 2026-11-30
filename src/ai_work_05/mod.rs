@@ -37,11 +37,13 @@
 //! | --- | --- | --- | ---: | ---: |
 //! | écolier | `EntityAIWorkPupil` | la sienne, entière ([`pupil`]) | 8 | 5 + 3 |
 //! | tailleur de pierre | `EntityAIWorkStonemason` | son delta seul ([`crafting_shop`]) | 0 | 0 |
-//! | pierre taillée | `EntityAIWorkStoneSmeltery` | son delta seul ([`crafting_shop`]) | 0 | 0 |
+//! | pierre taillée | `EntityAIWorkStoneSmeltery` | son delta seul ([`crafting_shop`]) + la machine de four ([`stone_smeltery`]) | 0 | 7 |
 //!
 //! **L'écolier est le seul des trois qui ait un but à lui**, et c'est pour ça que
 //! `pupil.rs` est quatre fois plus long que `crafting_shop.rs` : la mesure du fichier
-//! Java est la mesure du port.
+//! Java est la mesure du port. La pierre taillée n'ajoute aucune cible à la sienne —
+//! ses sept cibles sont celles de `AbstractEntityAIRequestSmelter.java:71-82`, que
+//! [`stone_smeltery`] enregistre sans les recopier.
 //!
 //! ## Ce que ce module ne fait jamais
 //!
@@ -76,6 +78,7 @@ pub mod crafting_shop;
 pub mod facts;
 pub mod pupil;
 pub mod state;
+pub mod stone_smeltery;
 
 #[cfg(test)]
 mod tests;
@@ -99,6 +102,7 @@ pub use pupil::{
     STUDY_TO_RECESS_RATIO, WANDER_RADIUS,
 };
 pub use state::{Decision, PupilRefusal, PupilState};
+pub use stone_smeltery::smeltery_machine;
 
 /// `TranslationConstants.PUPIL_NO_CARPET` (`api/util/constant/TranslationConstants.java:
 /// 344`) : le seul message que ce métier adresse au joueur, brandi comme interaction
