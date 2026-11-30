@@ -486,7 +486,8 @@ pub struct Unported {
 /// [`crate::ai_work_09::WorkState`] names the plantation states and the herder's
 /// breeding and butchering; they keep their machine in `production`, and
 /// [`JobAi::tick_production`] carries the full
-/// [`crate::ai_work_09::WorkOutcome`].
+/// [`crate::ai_work_09::WorkOutcome`]. The researcher and the teacher run on
+/// `crate::ai_work_06`; they keep their machine in `edu` and report its base state.
 pub struct JobAi {
     job: Job,
     profile: JobProfile,
@@ -525,6 +526,11 @@ pub struct JobAi {
     /// furnace states and `CRUSH` have no counterpart, so after one of those this
     /// field keeps the base state the machine was in before it ([`craft_base`]).
     craft_base: WorkerState,
+    /// The trade's own machine, for the two jobs `ai_work_06` ports.
+    edu: Option<(crate::ai_work_06::EducationTrade, crate::ai_work_06::EduAi)>,
+    /// The last base state the education machine stood in: `STUDY` and `TEACH`
+    /// have no [`WorkerState`] counterpart ([`crate::ai_work_06::EduState::worker`]).
+    edu_base: WorkerState,
 }
 
 /// The facts plus the AI's memory: what a transition reads and writes.
@@ -641,6 +647,8 @@ impl JobAi {
             production_base: WorkerState::Init,
             craft: None,
             craft_base: WorkerState::Init,
+            edu: None,
+            edu_base: WorkerState::Init,
         }
     }
 
@@ -674,6 +682,8 @@ impl JobAi {
             Job::Chef => ai.start_craft(crate::ai_work_02::Trade::Chef),
             Job::Dyer => ai.start_craft(crate::ai_work_02::Trade::Dyer),
             Job::Crusher => ai.start_craft(crate::ai_work_02::Trade::Crusher),
+            Job::Researcher => ai.start_education(crate::ai_work_06::EducationTrade::Researcher),
+            Job::Teacher => ai.start_education(crate::ai_work_06::EducationTrade::Teacher),
             other => return Err(Unported { job: other }),
         }
         Ok(ai)
@@ -686,11 +696,12 @@ impl JobAi {
     /// `Err(Unported)` means the same as for [`JobAi::for_job`]. `reset()` still
     /// goes back to `INIT`: only the current state is resumed, not the entry one.
     ///
-    /// **Fifteen trades ignore `state`.** The farmer, fisherman, florist, swineherder,
+    /// **Seventeen trades ignore `state`.** The farmer, fisherman, florist, swineherder,
     /// cook, deliveryman, planter, chicken herder and cowboy keep their state in
     /// `crate::ai_work_08` / `crate::ai_work_11` / `crate::ai_work_09`'s own machine,
-    /// the alchemist, baker and blacksmith in `crate::ai_work_01`'s, and the chef,
-    /// dyer and crusher in `crate::ai_work_02`'s; the saved
+    /// the alchemist, baker and blacksmith in `crate::ai_work_01`'s, the chef,
+    /// dyer and crusher in `crate::ai_work_02`'s, and the researcher and teacher in
+    /// `crate::ai_work_06`'s; the saved
     /// citizen state does not carry those machines' states. They are built exactly as
     /// [`JobAi::for_job`] builds them and start again at their module's entry state
     /// (`IDLE`). Resuming them is a later ticket's job, not a silently different
@@ -771,6 +782,18 @@ impl JobAi {
         self.craft = Some((trade, ai));
     }
 
+    /// Build the education machine of `trade` — the researcher and the teacher,
+    /// whose tables live in `crate::ai_work_06` and not in [`JobAi::machine`].
+    fn start_education(&mut self, trade: crate::ai_work_06::EducationTrade) {
+        let ai = crate::ai_work_06::EduAi::new(trade);
+        // Both machines start in `IDLE` (`EduAi::new`): the reported state is exact
+        // until the first tick, and the trade's own state after it.
+        if let Some(base) = ai.state().worker() {
+            self.edu_base = base;
+        }
+        self.edu = Some((trade, ai));
+    }
+
     /// The overrides this trade applies ([`JobProfile`]).
     pub fn profile(&self) -> JobProfile {
         self.profile
@@ -789,7 +812,9 @@ impl JobAi {
     /// the machine's own state may be `FARMER_HOE`, which [`WorkerState`] does not
     /// name. [`JobAi::agri_state`] gives the trade's own answer. The smelter trades
     /// answer the same way: the furnace states and `CRUSH` are not `WorkerState`s, so
-    /// [`JobAi::craft_state`] gives the trade's own answer.
+    /// [`JobAi::craft_state`] gives the trade's own answer. The education trades
+    /// answer the same way: `STUDY` and `TEACH` have no [`WorkerState`], see
+    /// [`JobAi::edu_state`].
     pub fn state(&self) -> WorkerState {
         match (
             self.agri.as_ref(),
@@ -797,13 +822,15 @@ impl JobAi {
             self.work.as_ref(),
             self.production.as_ref(),
             self.craft.as_ref(),
+            self.edu.as_ref(),
         ) {
-            (Some(_), _, _, _, _) => self.agri_base,
-            (None, Some(_), _, _, _) => self.trade_base,
-            (None, None, Some(_), _, _) => self.work_base,
-            (None, None, None, Some(_), _) => self.production_base,
-            (None, None, None, None, Some(_)) => self.craft_base,
-            (None, None, None, None, None) => self.machine.state(),
+            (Some(_), _, _, _, _, _) => self.agri_base,
+            (None, Some(_), _, _, _, _) => self.trade_base,
+            (None, None, Some(_), _, _, _) => self.work_base,
+            (None, None, None, Some(_), _, _) => self.production_base,
+            (None, None, None, None, Some(_), _) => self.craft_base,
+            (None, None, None, None, None, Some(_)) => self.edu_base,
+            (None, None, None, None, None, None) => self.machine.state(),
         }
     }
 
@@ -849,6 +876,13 @@ impl JobAi {
     /// `None` for the other fifteen jobs: their state is [`JobAi::state`].
     pub fn craft_state(&self) -> Option<crate::ai_work_02::WorkState> {
         self.craft.as_ref().map(|(_, ai)| ai.state())
+    }
+
+    /// The researcher's and the teacher's own state — `crate::ai_work_06`'s
+    /// [`crate::ai_work_06::EduState`], which names `STUDY` and `TEACH`. `None` for
+    /// the other seventeen jobs ([`JobAi::state`]).
+    pub fn edu_state(&self) -> Option<crate::ai_work_06::EduState> {
+        self.edu.as_ref().map(|(_, ai)| ai.state())
     }
 
     /// `AbstractAISkeleton.resetAI` (`:145-152`): back to `INIT`, and Java also
@@ -898,6 +932,14 @@ impl JobAi {
             .as_ref()
             .and_then(|(_, craft)| craft_base(craft.state()))
             .unwrap_or(self.craft_base);
+        if let Some((_, edu)) = self.edu.as_mut() {
+            edu.reset();
+        }
+        self.edu_base = self
+            .edu
+            .as_ref()
+            .and_then(|(_, edu)| edu.state().worker())
+            .unwrap_or(self.edu_base);
     }
 
     /// One AI tick (`AbstractAISkeleton.tick`, `:63-66` → `TickRateStateMachine.tick`).
@@ -946,6 +988,10 @@ impl JobAi {
     /// (`Scene::new(trade.job_facts())`) and one tick; [`Outcome`] reports the base
     /// state ([`JobAi::state`]) and carries neither the trade's transition nor its
     /// refusal.
+    ///
+    /// **An `crate::ai_work_06` trade ticks the same way.** The researcher and the
+    /// teacher get the module's default scene (`EduAi::scene`) and one tick;
+    /// [`Outcome`] reports the base state and carries neither transition nor refusal.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
         if let Some((trade, agri)) = self.agri.as_mut() {
             let mut agri_scene = trade.scene(scene.facts.clone());
@@ -979,6 +1025,18 @@ impl JobAi {
             }
             return Outcome {
                 state: self.work_base,
+                fired: None,
+                refusal: None,
+            };
+        }
+        if let Some((_, ai)) = self.edu.as_mut() {
+            let mut edu_scene = ai.scene(scene.facts.clone());
+            let outcome = ai.tick(&mut edu_scene);
+            if let Some(base) = outcome.state.worker() {
+                self.edu_base = base;
+            }
+            return Outcome {
+                state: self.edu_base,
                 fired: None,
                 refusal: None,
             };
@@ -2902,6 +2960,59 @@ mod tests {
                 carried.contains(&state),
                 "la table du concasseur ne porte pas {state:?}"
             );
+        }
+    }
+
+    // ------------------------------------------------ les deux métiers de ai_work_06
+
+    /// **Le chercheur et le professeur cessent d'être refusés.** `for_job` rendait
+    /// `Err(Unported)` pour eux ; il leur donne la machine du module, qui part de
+    /// `IDLE` et non de `Init`. Un métier sans table reste refusé.
+    #[test]
+    fn researcher_and_teacher_are_portable() {
+        for job in [Job::Researcher, Job::Teacher] {
+            let ai = match JobAi::for_job(job) {
+                Ok(ai) => ai,
+                Err(unported) => panic!("{job:?} est porté : {unported:?}"),
+            };
+            assert_eq!(ai.job(), job);
+            assert!(ai.edu_state().is_some(), "{job:?} tique ai_work_06");
+            assert_ne!(
+                ai.state(),
+                WorkerState::Init,
+                "{job:?} part d'un état de métier"
+            );
+        }
+        let unported = JobAi::for_job(Job::Shepherd).expect_err("le berger n'a pas de table");
+        assert_eq!(unported.job, Job::Shepherd);
+    }
+
+    /// **Un tick sur la scène par défaut fait avancer la machine.** Le scénario est
+    /// celui de `Saved::job_ai` : les faits par défaut, aucune réponse du monde.
+    /// L'entrée du module est `IDLE` (`EduAi::new`) ; le tick doit l'en faire sortir,
+    /// et `reset()` doit l'y remettre.
+    #[test]
+    fn the_education_trades_tick_past_their_entry_state() {
+        for job in [Job::Researcher, Job::Teacher] {
+            let mut ai = JobAi::for_job(job).expect("porté par ai_work_06");
+            let entry = ai.edu_state().expect("un métier de ai_work_06");
+            assert_eq!(entry.worker(), Some(WorkerState::Idle), "l'entrée");
+            let mut scene = ai.scene(WorldFacts::new());
+            let outcome = ai.tick(&mut scene);
+            assert_ne!(outcome.state, WorkerState::Init, "{job:?} est resté à Init");
+            assert_ne!(
+                outcome.state,
+                WorkerState::Idle,
+                "{job:?} est resté dans IDLE"
+            );
+            assert_eq!(ai.state(), outcome.state);
+            ai.reset();
+            assert_eq!(
+                ai.edu_state(),
+                Some(entry),
+                "{job:?} ne revient pas à son entrée"
+            );
+            assert_eq!(ai.state(), WorkerState::Idle);
         }
     }
 }
