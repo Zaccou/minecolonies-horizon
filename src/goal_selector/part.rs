@@ -9,9 +9,11 @@
 //! **Une ligne de [`CITIZEN`] = un but.** Aucune ligne n'invente de but : le
 //! [`TableGoal`] ne porte que le [`GoalKind`] de la ligne, dont les drapeaux et le
 //! nom Java sont déjà la déclaration du port. Son comportement n'est pas encore
-//! adapté à `mod_api::Goal` (`MANQUANT.md` §3), donc `can_use` répond `false` :
-//! le but est enregistré, mais il ne prend aucun drapeau et ne vole la place
-//! d'aucun but vanilla tant que son adaptation n'existe pas.
+//! adapté à `mod_api::Goal` : `MANQUANT.md` §3 nomme, pour chacune des cinq
+//! lignes, le comportement porté qui devrait tourner, ses faits, et l'identifiant
+//! du SDK qui manque pour les lire — il en manque au moins un par ligne, donc
+//! `can_use` répond `false` : le but est enregistré, mais il ne prend aucun
+//! drapeau et ne vole la place d'aucun but vanilla.
 
 use mod_api::{EntityPart, Goal, GoalContext, GoalFlags, GoalRegistrar};
 
@@ -44,10 +46,17 @@ impl Goal for TableGoal {
         self.kind.java_class()
     }
 
-    /// Le comportement du but n'est pas encore porté dans `mod_api::Goal`
-    /// (`MANQUANT.md` §3). Répondre `true` ferait démarrer un but sans effet qui
-    /// réclamerait ses drapeaux et bloquerait les buts vanilla de la même
-    /// entité ; `false` garde la table visible sans mentir sur ce qu'elle fait.
+    /// Le comportement du but n'est pas encore porté dans `mod_api::Goal` :
+    /// `MANQUANT.md` §3 porte la mesure, but par but — le comportement
+    /// (`entity_ai::avoid::{look,toggle,float}_*`), ses faits, et l'identifiant
+    /// du SDK qui les donne ou qui manque. Chacune des cinq lignes attend au
+    /// moins un identifiant absent (`Mob.getFluidJumpThreshold`,
+    /// `Entity.hadHorizontalCollision` et le `getPath()` de la navigation,
+    /// `ColonyConstants.rand`, `AbstractJobGuard.isAsleep`,
+    /// `LivingEntity.getVisibilityPercent`). Répondre `true` ferait démarrer un
+    /// but sans effet qui réclamerait ses drapeaux et bloquerait les buts
+    /// vanilla de la même entité ; `false` garde la table visible sans mentir
+    /// sur ce qu'elle fait.
     fn can_use(&mut self, _cx: &mut GoalContext<'_>) -> bool {
         false
     }
