@@ -459,8 +459,29 @@ fn start_working(scene: &mut Scene, _from: QuarrierState) -> Option<QuarrierStat
         scene.refusal = Some(Refusal::NotAtQuarry);
         return Some(QuarrierState::Base(WorkerState::StartWorking));
     }
-    // :121-123 — le parent répond `IDLE`, la carrière enchaîne sur le blueprint.
+    // :120-126 — la réponse du parent (`AbstractEntityAIStructure.java:207-213`) est
+    // rendue telle quelle : `START_BUILDING` dès qu'un blueprint et un work order sont
+    // chargés, sinon `IDLE`, que la carrière mappe vers `LOAD_STRUCTURE`.
+    if scene.facts.has_structure_to_build {
+        return Some(QuarrierState::Base(WorkerState::StartBuilding));
+    }
     Some(QuarrierState::Base(WorkerState::LoadStructure))
+}
+
+/// `startBuilding` (`AbstractEntityAIStructure.java:292-299`), atteint par la reprise
+/// après un vidage d'inventaire (`EntityAIQuarrier.java:120-126`) : le placeur garde
+/// son blueprint, donc on reprend `BUILDING_STEP` sur la couche et l'étape sauvegardées
+/// au lieu de repasser par `loadRequirements`.
+fn start_building(scene: &mut Scene, _from: QuarrierState) -> Option<QuarrierState> {
+    // :294-297 — plus de structure chargée : le parent redemande le blueprint.
+    if !scene.facts.has_structure_to_build {
+        return Some(QuarrierState::Base(WorkerState::LoadStructure));
+    }
+    // :299 — `BUILDING_STEP` ; `structureStep` relit `getProgressPos()`
+    // (`EntityAIQuarrier.java:258-273`), donc la couche n'est pas remise au sommet.
+    Some(stage_state(
+        scene.facts.progress_stage.unwrap_or(Stage::BuildSolid),
+    ))
 }
 
 /// `loadRequirements` (`:129-158`) puis la demande de matériaux
@@ -505,9 +526,9 @@ fn load_requirements(scene: &mut Scene, _from: QuarrierState) -> Option<Quarrier
     }
     // `AbstractEntityAIStructureWithWorkOrder.java:163-165` : dès que le work order
     // est demandé, le parent appelle `afterStructureLoading()`. La carrière surcharge
-    // cette méthode (`EntityAIQuarrier.java:614-619`) et rend `BUILDING_STEP` ; la
-    // version du parent (`AbstractEntityAIStructure.java:306-309`) rendrait
-    // `START_BUILDING`, mais n'est jamais atteinte ici.
+    // cette méthode (`EntityAIQuarrier.java:614-619`) et rend `BUILDING_STEP`, donc
+    // cette entrée ne passe pas par `START_BUILDING` ; celui-ci n'arrive que par la
+    // reprise de `startWorkingAtOwnBuilding` (`start_building`).
     if scene
         .facts
         .work_order
@@ -705,6 +726,15 @@ pub fn register(machine: &mut Machine<QuarrierState, Scene>) {
         "EntityAIQuarrier.java:95-127",
         TICKS_SECOND,
         Action::Run(start_working),
+    ));
+    // `new AITarget(START_BUILDING, this::startBuilding, 1)` (`:178`) : la reprise
+    // après un vidage rend `BUILDING_STEP`, sans repasser par `LOAD_STRUCTURE`.
+    machine.add(Transition::target(
+        QuarrierState::Base(WorkerState::StartBuilding),
+        "startBuilding",
+        "AbstractEntityAIStructure.java:292-299",
+        1,
+        Action::Run(start_building),
     ));
     // `new AITarget(LOAD_STRUCTURE, this::loadRequirements, 5)` (`:174`).
     machine.add(Transition::target(

@@ -59,14 +59,26 @@ distance (`within_work_range`, `:668`, `:678`) et le champ `work_from`
 (`QuarrierMemory::work_from`, `:658`) ; c'est l'appelant qui marche et qui met le
 champ à jour.
 
-## 7. `START_BUILDING` est sauté par la surcharge de la carrière
+## 7. `START_BUILDING` n'est atteint que par la reprise
 
-Le parent appelle `afterStructureLoading()` quand le work order est demandé
-(`AbstractEntityAIStructureWithWorkOrder.java:163-165`). Sa version rend
-`START_BUILDING` (`AbstractEntityAIStructure.java:306-309`, cible `:178`), mais la
-carrière surcharge la méthode et rend `BUILDING_STEP` (`EntityAIQuarrier.java:614-619`).
-Le port suit la surcharge : `load_requirements` va de `LOAD_STRUCTURE` à
-`QuarrierState::BuildSolid`, et `Base(WorkerState::StartBuilding)` n'a donc aucune
-transition — l'enregistrer aurait inventé un état que Java n'atteint jamais. La
-cible `START_BUILDING` du parent reste chez `src/ai_build`, où elle est portée.
+Deux chemins mènent à la construction, et un seul passe par `START_BUILDING`.
+
+- **Chargement initial.** Quand le work order est demandé, le parent appelle
+  `afterStructureLoading()` (`AbstractEntityAIStructureWithWorkOrder.java:163-165`).
+  Sa version rend `START_BUILDING` (`AbstractEntityAIStructure.java:306-309`, cible
+  `:178`), mais la carrière surcharge la méthode et rend `BUILDING_STEP`
+  (`EntityAIQuarrier.java:614-619`). Le port suit la surcharge : `load_requirements`
+  va de `LOAD_STRUCTURE` à `QuarrierState::BuildSolid`.
+- **Reprise.** `startWorkingAtOwnBuilding` rend la réponse du parent
+  (`AbstractEntityAIStructure.java:207-213`) et ne mappe que `IDLE` vers
+  `LOAD_STRUCTURE` (`EntityAIQuarrier.java:120-126`). Or le parent rend
+  `START_BUILDING` dès qu'un blueprint et un work order sont chargés
+  (`isThereAStructureToBuild`, `:1055-1062`) — ce qui est le cas après un vidage
+  d'inventaire (`:348`, `afterDump`). `startBuilding` rend alors `BUILDING_STEP`
+  (`:292-299`) et la carrière reprend la couche et l'étape sauvegardées
+  (`EntityAIQuarrier.java:258-273`), sans remettre la couche au sommet.
+
+Le port porte donc la réponse du parent comme fait
+([`QuarrierFacts::has_structure_to_build`](super::QuarrierFacts)) et la transition
+`Base(WorkerState::StartBuilding)` → `start_building` → l'étape de couche sauvegardée.
 

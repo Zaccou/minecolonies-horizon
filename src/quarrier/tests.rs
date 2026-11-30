@@ -121,6 +121,43 @@ fn start_working_hands_over_to_load_structure() {
 }
 
 #[test]
+fn start_working_resumes_building_when_the_structure_is_loaded() {
+    // `EntityAIQuarrier.java:120-126` : le parent rend `START_BUILDING`, la carrière le
+    // renvoie tel quel au lieu de forcer `LOAD_STRUCTURE`.
+    let mut facts = facts();
+    facts.has_structure_to_build = true;
+    let (mut ai, mut scene) = at(QuarrierState::Base(WorkerState::StartWorking), facts);
+    let outcome = ai.tick(&mut scene);
+    assert_eq!(
+        outcome.goal(),
+        QuarrierState::Base(WorkerState::StartBuilding)
+    );
+    assert_eq!(
+        outcome.fired.expect("a rule").rule,
+        "startWorkingAtOwnBuilding"
+    );
+}
+
+#[test]
+fn start_building_resumes_the_saved_layer_and_stage() {
+    // `AbstractEntityAIStructure.java:292-299` : le blueprint est chargé, la reprise
+    // rend `BUILDING_STEP` ; `EntityAIQuarrier.java:258-273` garde la progression.
+    let mut facts = facts();
+    facts.has_structure_to_build = true;
+    facts.progress_pos = Some(Pos::new(0, 2, 0));
+    facts.progress_stage = Some(Stage::Clear);
+    facts.step_finished = false;
+    let (mut ai, mut scene) = at(QuarrierState::Base(WorkerState::StartBuilding), facts);
+    let outcome = ai.tick(&mut scene);
+    assert_eq!(outcome.goal(), QuarrierState::Clear);
+    assert!(!outcome.acted().contains(&Act::ResetNeededResources));
+    assert_eq!(scene.memory.layer, None);
+    let outcome = ai.tick(&mut scene);
+    assert_eq!(outcome.goal(), QuarrierState::Clear);
+    assert_eq!(scene.memory.layer, Some(2));
+}
+
+#[test]
 fn start_working_waits_at_the_quarry() {
     // `:115-119` : `walkToBuilding(quarry)` a échoué.
     let mut facts = facts();

@@ -124,6 +124,11 @@ pub struct QuarrierFacts {
     pub quarry: Option<QuarryFacts>,
     /// `walkToBuilding(quarry)` a réussi (`:115-119`) : le citoyen est à la carrière.
     pub at_quarry: bool,
+    /// `isThereAStructureToBuild()` (`AbstractEntityAIStructure.java:209`, `:1055-1062`) :
+    /// le placeur porte un blueprint et le work order existe. C'est la réponse du parent
+    /// que `startWorkingAtOwnBuilding` rend telle quelle (`:120-126`), d'où `START_BUILDING`
+    /// après un vidage d'inventaire.
+    pub has_structure_to_build: bool,
     /// La position de la hutte de mineur — `building.getPosition()` (`:142`), que le
     /// work order réclame.
     pub miner_hut: Pos,

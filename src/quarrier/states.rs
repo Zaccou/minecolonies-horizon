@@ -32,7 +32,7 @@ use crate::ai::state::WorkerState;
 // exhaustif : les états de base traversés, les trois étapes de couche et la fin
 pub enum QuarrierState {
     /// Un état de `crate::ai::state::WorkerState` — `IDLE`, `START_WORKING`,
-    /// `LOAD_STRUCTURE`, `MINE_BLOCK`.
+    /// `START_BUILDING`, `LOAD_STRUCTURE`, `MINE_BLOCK`.
     Base(WorkerState),
     /// `BUILD_SOLID` de la couche : poser les blocs pleins du plan
     /// (`EntityAIQuarrier.java:230`, `:397-403`).
@@ -50,9 +50,10 @@ pub enum QuarrierState {
 
 impl QuarrierState {
     /// Les états que la carrière peut prendre, dans l'ordre où un tick les rencontre.
-    pub const ALL: [QuarrierState; 8] = [
+    pub const ALL: [QuarrierState; 9] = [
         QuarrierState::Base(WorkerState::Idle),
         QuarrierState::Base(WorkerState::StartWorking),
+        QuarrierState::Base(WorkerState::StartBuilding),
         QuarrierState::Base(WorkerState::LoadStructure),
         QuarrierState::BuildSolid,
         QuarrierState::Decorate,
