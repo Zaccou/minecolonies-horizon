@@ -596,6 +596,16 @@ impl GuardAi {
         Scene::default().for_trade(self.trade)
     }
 
+    /// The goal the machine is in (`AbstractAISkeleton.getState`, `:120-126`).
+    pub fn state(&self) -> GuardGoal {
+        self.machine.state()
+    }
+
+    /// `AbstractAISkeleton.resetAI` (`:145-152`): back to the entry goal, `IDLE`.
+    pub fn reset(&mut self) {
+        self.machine.reset();
+    }
+
     /// One tick, with the trade stamped on the scene first (`:771`).
     pub fn tick(&mut self, scene: &mut Scene) -> Option<Fired<GuardGoal>> {
         scene.trade = Some(self.trade);
