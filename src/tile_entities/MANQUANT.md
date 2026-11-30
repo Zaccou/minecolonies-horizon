@@ -10,25 +10,26 @@ L'inventaire des types disponibles est `.horizon/sdk/api/crates/` ; les numéros
 **Le routage du tick, qui manquait ici, est fait.** Le slot `src/loops/hut_tick.rs` ne compte plus :
 il remet à chaque block entity du port son type enregistré, sa position et son compound sauvé, et
 `src/tile_entities/tick.rs` choisit la règle (`rule_for`), la fait tourner, et réécrit le compound.
-Les trois surfaces qui manquent encore à ce routage — le hasard du niveau, l'état de bloc à
-resynchroniser, et la carte des claims — sont dans **`src/loops/MANQUANT.md`**, pas ici : elles
-manquent à la boucle, pas aux classes de ce module.
+Les deux surfaces qui manquent encore à ce routage — le hasard du niveau et la carte des claims —
+sont dans **`src/loops/MANQUANT.md`**, pas ici : elles manquent à la boucle, pas aux classes de ce
+module. L'état de bloc à resynchroniser, lui, ne manque plus (voir §1).
 
 ---
 
-## 1. Le hasard du niveau, et l'état de bloc à resynchroniser
+## 1. Le hasard du niveau
 
-**Manque :** Java tire le pas de son tick de travail dans `world.random` (`TileEntityBarrel.java:69`)
-et remet le bloc sur un autre état en fin de fermentation (`updateBlock`, `:106`, `:288-291`).
+**Manque :** Java tire le pas de son tick de travail dans `world.random` (`TileEntityBarrel.java:69`).
 
 **Où :** `src/tile_entities/tick.rs`, `barrel_tick` : le pas est un paramètre (`DEFAULT_DRAW`, la
-moyenne de Java), et l'issue ne porte que la **position** à resynchroniser
-(`Outcome::Wrote { resync_at }`), jamais la propriété à poser.
+moyenne de Java) et `game_time` vient du niveau, mais le hasard du pas n'arrive pas jusqu'à la
+règle.
 
 **Ce que le code fait à la place :** même durée (deux jours de jeu), cadence régulière au lieu
-d'irrégulière ; la récolte du tonneau est juste et son apparence a un tick de retard.
+d'irrégulière. L'état de bloc, lui, est livré : la règle rend
+`Outcome::Wrote { resync: Option<Resync> }` (`src/tile_entities/tick.rs:72,90,127`) et le slot
+résout `Resync { at, property, value }` contre le registre (`src/loops/hut_tick.rs:156-166`).
 
-**Ce qu'il faudrait :** les deux signatures sont écrites dans `src/loops/MANQUANT.md` (§1 et §3).
+**Ce qu'il faudrait :** la signature du hasard est écrite dans `src/loops/MANQUANT.md` §1.
 
 ## 2. La carte des claims, pour qu'une hutte s'adopte une colonie
 
