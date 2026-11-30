@@ -110,6 +110,7 @@ pub mod sawmill;
 pub mod sifter;
 pub mod smelter;
 pub mod states;
+pub mod trade_ai;
 
 #[cfg(test)]
 mod tests;
@@ -131,6 +132,7 @@ pub use smelter::{
     smelt_request_count, start_working,
 };
 pub use states::{Refusal, SiftState, SmeltState};
+pub use trade_ai::TradeAi;
 
 /// The three trades whose tables live in this module.
 ///
