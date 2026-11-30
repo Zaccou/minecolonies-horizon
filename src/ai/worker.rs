@@ -1110,7 +1110,7 @@ impl JobAi {
 
     /// The nether miner's and the beekeeper's own state —
     /// `crate::ai_work_07`'s [`crate::ai_work_07::WorkState`], which names the
-    /// portal and harvest states. `None` for the other thirty jobs
+    /// portal and harvest states. `None` for the other thirty-four jobs
     /// ([`JobAi::state`]).
     pub fn work07_state(&self) -> Option<crate::ai_work_07::WorkState> {
         self.work07.as_ref().map(|(_, ai)| ai.state())
@@ -1310,10 +1310,10 @@ impl JobAi {
     /// neither the trade's transition nor its refusal.
     ///
     /// **A guard ticks the same way.** The knight, the ranger, the marksman and the
-    /// huscarl get `GuardAi::scene()` — the guard's own facts, which `WorldFacts`
-    /// does not carry, exactly as the herd trades start from `PenFacts::default()` —
-    /// and one tick; [`Outcome`] reports the last goal [`WorkerState`] names and
-    /// carries neither the guard's transition nor its refusal.
+    /// huscarl get `GuardAi::scene_from(scene.facts)` — the citizen's position, its
+    /// hut and its tool, which `WorldFacts` carries, with `GuardFacts`' defaults for
+    /// the rest — and one tick; [`Outcome`] reports the last goal [`WorkerState`]
+    /// names and carries neither the guard's transition nor its refusal.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
         if let Some((_, ai)) = self.herd.as_mut() {
             let mut herd_scene = ai.scene(scene.facts.clone());
@@ -1448,7 +1448,7 @@ impl JobAi {
             };
         }
         if let Some((_, ai)) = self.guard.as_mut() {
-            let mut guard_scene = ai.scene();
+            let mut guard_scene = ai.scene_from(&scene.facts);
             ai.tick(&mut guard_scene);
             if let crate::entity_ai::GuardGoal::Worker(base) = ai.state() {
                 self.guard_base = base;
@@ -3761,6 +3761,22 @@ mod tests {
     #[test]
     fn a_huscarl_ticks_its_guard_machine() {
         a_guard_trade_ticks(Job::Huscarl);
+    }
+
+    /// **Le garde lit les faits de `WorldFacts`, pas les valeurs par défaut de
+    /// `GuardAi::scene()`.** Un garde sans outil (`building.citizen_has_tool`) finit
+    /// en `PREPARING` ; la scène par défaut, elle, part avec `has_tool = true`.
+    #[test]
+    fn a_guard_reads_its_tool_from_the_world_facts() {
+        let mut ai = JobAi::for_job(Job::Knight).expect("porté par entity_ai::guard");
+        let mut world = WorldFacts::new();
+        world.building.citizen_has_tool = false;
+        let mut scene = ai.scene(world);
+        assert!(
+            ticks_until(&mut ai, &mut scene, WorkerState::Preparing, 10),
+            "le garde ignore `building.citizen_has_tool` : il reste {:?}",
+            ai.state()
+        );
     }
 
     #[test]
