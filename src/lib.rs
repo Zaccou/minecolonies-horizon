@@ -426,7 +426,11 @@ impl Hooks for Mod {
             .play_bidirectional(
                 declaration.id,
                 Arc::new(channel::Handler::new(Arc::new(channel::Discard))),
-                None,
+                // Le cote client a son propre gestionnaire : sans lui, le moteur refuse le
+                // premier message en `Play` et deconnecte (« has no client payload handler
+                // for minecolonies:net-channel »). Le recepteur reste `Discard` : aucun
+                // ecran n'est branche, c'est le point d'entree que T-0073 laisse ouvert.
+                Some(Arc::new(channel::Handler::new(Arc::new(channel::Discard)))),
             );
     }
 

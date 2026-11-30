@@ -254,6 +254,27 @@ pub fn colony_of(
     (colony.id == id).then_some((colony, main))
 }
 
+/// Drop the citizens whose entity is no longer in the level.
+///
+/// The port's citizen is a vanilla `wandering_trader` wearing the mod's type
+/// (`src/citizen.rs:1`): a zombie kills it like any other mob. The SDK does
+/// announce deaths (`hook:living_death`), but a citizen carries no colony link
+/// to find its record from, so the record is pruned where it is counted — the
+/// colony's list is the count (`src/hire.rs`). A citizen with no entity is
+/// kept: nothing proves it dead.
+pub fn prune_dead(host: &dyn Host, level: LevelRef, colony: &mut Colony) {
+    let Some(all) = level.all_entities(host) else {
+        return;
+    };
+    let alive: Vec<u32> = all.into_iter().map(|entity| entity.id()).collect();
+    colony
+        .citizens
+        .retain(|citizen| match citizen.entity {
+            Some(id) => alive.contains(&id),
+            None => true,
+        });
+}
+
 /// The id the next citizen of `colony` takes: the highest saved id plus one,
 /// recomputed on read and never stored, exactly as the work-order counter is
 /// (`WorkManager.java:274`, `:305-311`).
@@ -634,6 +655,10 @@ impl World {
             None => None,
         };
         colonies.sort_by_key(|colony| colony.id);
+        // Un citoyen mort ne compte plus dans la liste que `/colony info` lit.
+        for colony in colonies.iter_mut() {
+            prune_dead(reads, level, colony);
+        }
 
         let mut fleet = Fleet::new(colonies);
         if let Some(id) = here {
