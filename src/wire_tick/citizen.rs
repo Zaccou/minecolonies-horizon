@@ -465,13 +465,14 @@ impl Saved {
     /// est rejouée au passage suivant au lieu d'attendre le reste de son délai.
     /// C'est le coût que `ai/RAPPORT.md` §2 nomme, et le ticket suivant.
     ///
-    /// **Quinze métiers repartent encore de zéro.** Le fermier, le pêcheur, le
+    /// **Dix-sept métiers repartent encore de zéro.** Le fermier, le pêcheur, le
     /// fleuriste, l'éleveur de porcs, le cuisinier et le livreur portent leur état
     /// dans la machine de `crate::ai_work_08` / `crate::ai_work_11`, le planteur,
     /// l'éleveur de poulets et le cow-boy dans celle de `crate::ai_work_09`,
     /// l'alchimiste, le boulanger et le forgeron dans celle de `crate::ai_work_01`,
-    /// et le cuisinier, le teinturier et le concasseur dans celle de
-    /// `crate::ai_work_02` ; `Saved` ne retient pas ces états-là, donc [`JobAi::at`]
+    /// le cuisinier, le teinturier et le concasseur dans celle de
+    /// `crate::ai_work_02`, et le chercheur et le professeur dans celle de
+    /// `crate::ai_work_06` ; `Saved` ne retient pas ces états-là, donc [`JobAi::at`]
     /// les laisse repartir à leur `IDLE` de module (limite nommée dans la doc de
     /// `at`).
     ///
