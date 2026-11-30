@@ -13,9 +13,9 @@ unique dans `src/` (`grep -rn "fn <nom>" src/` rend 1) et son module de test est
 
 | geste | site `fichier:ligne` | test (nom + filtre) | verdict |
 |---|---|---|---|
-| 1. `/colony info` sans colonie | `src/commands/mod.rs:468` — `Some(reference) => match fleet.resolve(reference, actor)`, refus `Refusal::UnknownColony` (`src/commands/rules.rs:484`) | `commands::tests::info_reads_the_rank_before_the_config_and_the_colony_before_both` (`src/commands/mod.rs:922`) ; filtre `commands::tests::info_reads` ; forme sans argument : `commands::syntax::tests::a_missing_argument_names_the_argument_and_quotes_its_usage` (`src/commands/syntax.rs:432`) | couvert |
-| 2. `/give @s minecolonies:blockhuttownhall` | `src/lib.rs:403` — `let town_hall_item = registrar.item_key(wire_founding::TOWN_HALL_BLOCK);`, sur le bloc de `data/minecolonies/horizon/block/blockhuttownhall.json:1` (l'item de bloc est implicite, `src/wire_founding/mod.rs:93-96`) | aucun : `grep -rn "fn .*item_key" src/` ne rend rien ; `src/lib.rs:885` teste la porte de fondation, pas `/give` | branché sans test |
-| 3. poser le bloc au sol | `src/wire_founding/place.rs:141` — `pub fn place(facts: &Facts<'_>) -> Placement` ; ligne `Line::Founded` (`:341-343`), texte `FOUNDED` (`src/wire_founding/messages.rs:119`) | `wire_founding::place::tests::a_town_hall_on_free_ground_founds_the_colony_and_writes_three_things` (`src/wire_founding/place.rs:326`) + `wire_founding::messages::tests::a_silent_placement_says_nothing_and_a_founded_one_names_the_colony` (`src/wire_founding/messages.rs:309`) ; filtre `wire_founding::place::tests::a_town_hall` | couvert |
+| 1. `/colony info` sans colonie | `src/commands/mod.rs:468` — `Some(reference) => match fleet.resolve(reference, actor)`, refus `Refusal::UnknownColony` (`src/commands/rules.rs:484`) | `commands::rules::tests::the_fleet_resolves_the_five_references_and_names_what_it_cannot` (`src/commands/rules.rs:784`, assert `:799`) ; filtre `commands::rules::tests::the_fleet_resolves` ; forme sans argument : `commands::syntax::tests::a_missing_argument_names_the_argument_and_quotes_its_usage` (`src/commands/syntax.rs:432`) | couvert |
+| 2. `/give @s minecolonies:blockhuttownhall` | `src/lib.rs:403` — `let town_hall_item = registrar.item_key(wire_founding::TOWN_HALL_BLOCK);`, sur le bloc de `data/minecolonies/horizon/block/blockhuttownhall.json:1` (l'item de bloc est implicite, `src/wire_founding/mod.rs:93-96`) | aucun : `grep -rn "fn .*item_key" src/` ne rend aucune définition (3 occurrences, aucune n'en est une) ; `src/lib.rs:885` teste la porte de fondation, pas `/give` | branché sans test |
+| 3. poser le bloc au sol | `src/wire_founding/place.rs:141` — `pub fn place(facts: &Facts<'_>) -> Placement` ; ligne `Line::Founded` (`:72`), texte `FOUNDED` (`src/wire_founding/messages.rs:119`) | `wire_founding::place::tests::a_town_hall_on_free_ground_founds_the_colony_and_writes_three_things` (`src/wire_founding/place.rs:326`) + `wire_founding::messages::tests::a_silent_placement_says_nothing_and_a_founded_one_names_the_colony` (`src/wire_founding/messages.rs:309`) ; filtre `wire_founding::place::tests::a_town_hall` | couvert |
 | 4. `/colony info` | `src/commands/reply.rs:267` — `fn info(fleet: &Fleet, colony: &Colony) -> Vec<Text>`, appelé par `render` (`:229`) depuis `src/wiring.rs:313` | `commands::tests::an_owner_reads_the_summary_of_the_colony_he_stands_in` (`src/commands/mod.rs:629`) + `commands::reply::tests::info_prints_javas_four_lines_then_one_line_per_member` (`src/commands/reply.rs:614`) ; filtre `commands::tests::an_owner_reads` | couvert |
 | 5. `/colony list` | `src/commands/reply.rs:298` — `fn list(fleet: &Fleet, page: i32) -> Vec<Text>`, appelé par `render` (`:221`) | `commands::reply::tests::list_shows_nine_colonies_a_page_and_clamps_a_page_that_does_not_exist` (`src/commands/reply.rs:640`) ; filtre `commands::reply::tests::list_shows` | couvert |
 | 6. `/mcproto hire <pos>` | `src/hire.rs:133` — `fn hire(host: &mut dyn ServerHost, pos: [i32; 3]) -> Result<i32, Refusal>` (métier écrit avant le record de colonie, `:186-200`) | `hire::tests::a_hire_through_a_linked_hut_appends_the_citizen_to_the_colony` (`src/hire.rs:264`) ; filtre `hire::tests::a_hire_through` | couvert |
@@ -39,7 +39,7 @@ unique dans `src/` (`grep -rn "fn <nom>" src/` rend 1) et son module de test est
 | branché sans test | 1 | 0 | 1 | 2 |
 | absent | 0 | 0 | 0 | 1 |
 
-Les onze lignes de tableau se recomptent à la main : §1 en a six, §2 en a cinq. La colonne
+Les douze lignes de tableau se recomptent à la main : §1 en a sept, §2 en a cinq. La colonne
 `grep -c` ajoute la ligne de ce tableau qui porte le mot : 11 + 1, 1 + 1, 0 + 1.
 
 ## §4 — Ce qui doit exister avant de demander le run
@@ -48,7 +48,7 @@ Les onze lignes de tableau se recomptent à la main : §1 en a six, §2 en a cin
    41 966 234 o, sha256 `f1af089aa163c38f95cc789b269c81153a9718c56e3a5ea4ae79e24c31633250`, et
    contient **1 001 `.rs`** sur 12 815 fichiers ; l'arbre en porte **1 008** et `src/` a reçu
    **98 commits** depuis le 25/11 (mesuré à `2a35406`, hors cet audit). Le binaire ne prouve donc pas la base `2a35406` : à refaire par
-   `cargo horizon-mod build` (`BUILD.md:15`), puis re-sha.
+   `cargo horizon-mod build` (`BUILD.md:17`), puis re-sha.
 2. **Le geste 2** : aucun test ne prouve que `registrar.item_key(TOWN_HALL_BLOCK)` donne l'item de
    `/give` ; à couvrir par un test d'enregistrement ou par l'étape 2 du run.
 3. **Le refus A** : `ALREADY_PLACED` n'est émis que par `founding::placement` (enregistrement d'un
