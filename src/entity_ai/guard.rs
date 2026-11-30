@@ -31,7 +31,7 @@
 //! effect on and never leave `GUARD_REGEN`.
 
 use crate::ai::facts::Pos;
-use crate::ai::state::{Action, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE};
+use crate::ai::state::{Action, Fired, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE};
 use super::facts::{manhattan, GuardFacts, GuardTask, Tuned};
 use super::goals::{
     CombatState, GuardGoal, Rule, GUARD_ABORT_GROUP, GUARD_ABORT_TABLE, GUARD_TABLE,
@@ -561,22 +561,57 @@ pub fn actions_until_dumping(building_level: i32) -> i32 {
     ACTIONS_UNTIL_DUMPING.v() as i32 * building_level
 }
 
-/// The guard's machine for `trade`: [`machine`]'s table, with the trade's reach flag.
+/// The guard's AI for `trade`: [`machine`]'s table and the trade that keys it.
 ///
 /// **The table itself does not change from one trade to the next**, and that is
 /// measured, not assumed. `AbstractEntityAIGuard` registers the same targets for
 /// every guard it runs; the only job test of the class — `:771` — sits in
 /// `getPersecutionDistance`, read by `canHelp` (`:647`) and
 /// `isWithinPersecutionDistance` (`:728`), which the *combat* layer calls, never a
-/// transition. So this is not a second copy of the table: the flag travels on the
-/// scene ([`Scene::for_trade`] / [`Scene::knight`]), where [`persecution_distance`]
-/// and [`can_help`] already take it as `knight: bool`.
+/// transition. So this is not a second copy of the table.
 ///
-/// The `match` is exhaustive on purpose: a fifth guard trade has to say which table
-/// it runs instead of inheriting one silently.
-pub fn machine_for(trade: Trade) -> Machine<GuardGoal, Scene> {
-    match trade {
-        Trade::Knight | Trade::Ranger | Trade::Marksman | Trade::Huscarl => machine(),
+/// What the trade changes is the scene: [`GuardAi::tick`] stamps [`Scene::trade`]
+/// before the machine runs, so the flag of `:771` reaches
+/// [`persecution_distance`] and [`can_help`] even when the caller built its own
+/// scene. The flag is not a transition of its own, which is why it travels on the
+/// scene rather than in the table.
+pub struct GuardAi {
+    trade: Trade,
+    machine: Machine<GuardGoal, Scene>,
+}
+
+impl GuardAi {
+    /// The trade this AI is.
+    pub fn trade(&self) -> Trade {
+        self.trade
+    }
+
+    /// The table itself, for a caller that reads it without ticking.
+    pub fn machine(&self) -> &Machine<GuardGoal, Scene> {
+        &self.machine
+    }
+
+    /// A scene naming this AI's trade, with the facts left to the caller.
+    pub fn scene(&self) -> Scene {
+        Scene::default().for_trade(self.trade)
+    }
+
+    /// One tick, with the trade stamped on the scene first (`:771`).
+    pub fn tick(&mut self, scene: &mut Scene) -> Option<Fired<GuardGoal>> {
+        scene.trade = Some(self.trade);
+        self.machine.tick(scene)
+    }
+}
+
+/// The guard's AI for `trade`: [`machine`]'s table plus the trade that reaches it.
+///
+/// The table is [`machine`]'s, not a copy. The trade is carried by [`GuardAi`] and
+/// written to the scene on each [`GuardAi::tick`], so a caller that builds its own
+/// scene cannot lose the reach flag of `getPersecutionDistance` (`:771`).
+pub fn machine_for(trade: Trade) -> GuardAi {
+    GuardAi {
+        trade,
+        machine: machine(),
     }
 }
 

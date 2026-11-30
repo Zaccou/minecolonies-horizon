@@ -548,20 +548,70 @@ fn no_table_mentions_a_state_that_does_not_belong_to_its_machine() {
 // The guard's trade — the key `JobAi::for_job` cannot name yet (`mod.rs`, `Trade`)
 // ---------------------------------------------------------------------------
 
+/// The reach `machine_for(trade)` gives a guard at its post once it has ticked.
+///
+/// The scene is built here **without** `for_trade`: the trade must come from the
+/// [`machine_for`] result, not from the test.
+fn post_reach_from_machine_for(trade: Trade) -> i32 {
+    let mut ai = machine_for(trade);
+    assert_eq!(ai.trade(), trade);
+    // The trade changes no transition — measured, not assumed: the only job test
+    // of `AbstractEntityAIGuard` lives in `getPersecutionDistance`, which no rule
+    // of the table calls. A machine that grew a rule per trade would fail here.
+    assert_eq!(
+        ai.machine().transitions().len(),
+        guard_machine().transitions().len(),
+        "{trade:?} must not register a table of its own"
+    );
+    let mut scene = GuardScene::with_hut(Pos::new(0, 64, 0));
+    assert_eq!(scene.trade, None, "the test names no trade");
+    ai.tick(&mut scene);
+    assert_eq!(scene.trade, Some(trade));
+    assert_eq!(scene.knight(), trade.knight(), "{trade:?}");
+    persecution_distance(&scene, scene.knight())
+}
+
 #[test]
-fn the_four_guard_trades_answer_their_job_and_their_java_class() {
-    // The four classes, read in `core/colony/jobs/guard/`: `JobKnight` declares
-    // itself at `:33`, `JobRanger` at `:16`, `JobMarksman` at `:12` and `JobHuscarl`
-    // at `:9` — the last two by extending a parent, which is why their line is not a
-    // second copy of the first.
+fn a_knight_names_job_knight_and_reaches_thirty_blocks() {
+    // `JobKnight` declares itself at `core/colony/jobs/guard/JobKnight.java:33`.
     assert_eq!(Trade::Knight.job(), Job::Knight);
     assert_eq!(Trade::Knight.java(), "JobKnight.java:33");
+    assert!(Trade::Knight.knight());
+    // `AbstractEntityAIGuard.java:771`: 10 + 20 for a knight.
+    assert_eq!(post_reach_from_machine_for(Trade::Knight), 30);
+}
+
+#[test]
+fn a_ranger_names_job_ranger_and_reaches_ten_blocks() {
+    // `JobRanger` declares itself at `core/colony/jobs/guard/JobRanger.java:16`.
     assert_eq!(Trade::Ranger.job(), Job::Ranger);
     assert_eq!(Trade::Ranger.java(), "JobRanger.java:16");
+    assert!(!Trade::Ranger.knight());
+    // `:771` compares the job entry to `ModJobs.knight`, so a ranger gets no bonus.
+    assert_eq!(post_reach_from_machine_for(Trade::Ranger), 10);
+}
+
+#[test]
+fn a_marksman_names_job_marksman_and_reaches_ten_blocks() {
+    // `JobMarksman` declares itself at `core/colony/jobs/guard/JobMarksman.java:12`.
     assert_eq!(Trade::Marksman.job(), Job::Marksman);
     assert_eq!(Trade::Marksman.java(), "JobMarksman.java:12");
+    assert!(!Trade::Marksman.knight());
+    // `JobMarksman extends JobRanger` (`JobMarksman.java:12`), and `:771` reads the
+    // job entry, which is `ModJobs.marksman`, not the class.
+    assert_eq!(post_reach_from_machine_for(Trade::Marksman), 10);
+}
+
+#[test]
+fn a_huscarl_names_job_huscarl_and_reaches_ten_blocks() {
+    // `JobHuscarl` declares itself at `core/colony/jobs/guard/JobHuscarl.java:9`.
     assert_eq!(Trade::Huscarl.job(), Job::Huscarl);
     assert_eq!(Trade::Huscarl.java(), "JobHuscarl.java:9");
+    assert!(
+        !Trade::Huscarl.knight(),
+        "`JobHuscarl extends JobKnight` (`JobHuscarl.java:9`) but :771 compares the job entry"
+    );
+    assert_eq!(post_reach_from_machine_for(Trade::Huscarl), 10);
 }
 
 #[test]
@@ -579,40 +629,9 @@ fn all_four_guard_trades_are_there_and_no_two_name_the_same_job() {
             "{trade:?} is not a guard type"
         );
     }
-}
-
-#[test]
-fn machine_for_carries_the_trades_reach_flag_and_only_the_knight_doubles_the_leash() {
-    // `AbstractEntityAIGuard.java:771`:
-    // `MAX_GUARD_DERIVATION + (getJobEntry() == ModJobs.knight.get() ? 20 : 0)`.
-    for trade in Trade::ALL {
-        let machine = machine_for(trade);
-        // The trade changes no transition — measured, not assumed: the only job test
-        // of `AbstractEntityAIGuard` lives in `getPersecutionDistance`, which no rule
-        // of the table calls. A machine that grew a rule per trade would fail here.
-        assert_eq!(
-            machine.transitions().len(),
-            guard_machine().transitions().len(),
-            "{trade:?} must not register a table of its own"
-        );
-        let scene = GuardScene::with_hut(Pos::new(0, 64, 0)).for_trade(trade);
-        assert_eq!(scene.trade, Some(trade));
-        assert_eq!(scene.knight(), trade.knight(), "{trade:?}");
-        let expected = if trade.knight() { 30 } else { 10 };
-        assert_eq!(
-            persecution_distance(&scene, scene.knight()),
-            expected,
-            "{trade:?} at its post: 10 blocks, plus 20 for the knight and only it"
-        );
-    }
     assert_eq!(
         Trade::ALL.iter().filter(|trade| trade.knight()).count(),
         1,
         "`src/jobs/kinds/militaire.rs:19`: plus 20 for a knight and a knight only"
-    );
-    assert!(Trade::Knight.knight());
-    assert!(
-        !Trade::Huscarl.knight(),
-        "`JobHuscarl extends JobKnight` (`JobHuscarl.java:9`) but :771 compares the job entry"
     );
 }
