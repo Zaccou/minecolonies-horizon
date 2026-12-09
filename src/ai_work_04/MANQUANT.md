@@ -10,31 +10,38 @@ Les déclarations citées vers le SDK sont dans
 
 ---
 
-## 1. Le demi-fait qui manque : `JobFacts` n'a pas de variante pour ces trois métiers
+## 1. Le raccord est fait ; la mémoire de la scène ne traverse pas la porte
 
 **Voulu.** Une seule machine à états par métier, comme Java : la table de base
 (`AbstractEntityAIBasic.java:204-259`, quatorze cibles) **plus** la table du métier
 (`AbstractEntityAIUsesFurnace.java:76-82` + `EntityAIWorkSmelter.java:69` pour le fondeur), les deux
 sur le même `Scene`, avec les mêmes faits.
 
-**Ce qui existe.** `crate::ai::facts::JobFacts` a trois variantes —
-`Composter`, `Builder`, `Unported` (`src/ai/facts.rs`) — et `WorldFacts` est le seul type de faits que
-`crate::ai::worker::{Scene, Machine}` acceptent. `crate::ai::worker::JobAi::for_job` répond
-`Err(Unported { job })` pour `Job::Sawmill`, `Job::Sifter` et `Job::Smelter`.
+**Ce qui existe maintenant.** `crate::ai::facts::JobFacts` porte les trois métiers —
+`Sawmill(CraftFacts)`, `Sifter(SiftFacts)`, `Smelter(SmelterFacts)` (`src/ai/facts.rs`), relus par
+`WorldFacts::{sawmill, sifter, smelter}`. `crate::ai_work_04::TradeAi::tick(&JobFacts)` lit la
+variante de son métier (les défauts du module seulement si la variante est absente ou d'un autre
+métier), et `crate::ai::worker::JobAi::for_job(Job::Sawmill | Sifter | Smelter)` rend `Ok` avec la
+machine du métier dans `work04` : un hôte embauché dans l'un des trois tique sa table sur les faits
+qu'il a observés, projetés **une fois** dans `WorldFacts.job`. Les tests de `trade_ai.rs` et de
+`worker.rs` le prouvent métier par métier, faits non par défaut contre défauts.
 
-**Fait à la place.** Le demi-métier vit dans son propre type de scène :
-`ai_work_04::facts::Scene<F>` = `{ facts: F, memory: crate::ai::worker::Memory, refusal }`, avec
-`F = SiftFacts` ou `SmelterFacts`. La mémoire de l'IA est **réutilisée** (`Memory`, pas recopiée), donc
-`delay`, `walk_to` et `ticks_to_complain` sont les mêmes champs que ceux de la table de base.
+**Ce qui reste — la scène du métier n'est toujours pas celle de la base.** Le demi-métier vit dans
+son propre type de scène : `ai_work_04::facts::Scene<F>` = `{ facts: F, memory:
+crate::ai::worker::Memory, refusal }`, avec `F = SiftFacts` ou `SmelterFacts` (le scieur tique ses
+`CraftFacts` sans enveloppe). La mémoire de l'IA est **le même type** que celle de la table de base
+(`Memory`, pas recopiée), donc `delay`, `walk_to` et `ticks_to_complain` sont les mêmes champs.
 `SiftState::base()` et `SmeltState::base()` donnent la correspondance des quatre états que les deux
 tables partagent (`IDLE`, `START_WORKING`, `INVENTORY_FULL`, `GATHERING_REQUIRED_MATERIALS`).
 
-**Ce que ça coûte.** Un hôte doit piloter **deux** machines et projeter ses faits deux fois : les
-`WorldFacts` de la base et les faits du métier. Le correctif propre est une quatrième variante de
-`JobFacts` (`Sifter(SiftFacts)`, `Smelter(SmelterFacts)`) et un `JobAi::for_job` qui enregistre aussi
-la table du métier — donc une modification de `src/ai/facts.rs` et `src/ai/worker.rs`, hors du dossier
-de cet agent. Les types sont écrits pour que ce raccord soit mécanique : rien dans `facts.rs` ne dépend
-de `crate::ai::worker::Scene`, et les deux machines sont des `Machine<_, Scene<_>>` ordinaires.
+**Ce que ça coûte encore.** `TradeAi::tick` reconstruit une `Scene` à mémoire neuve à chaque appel
+— `JobAi::tick` ne lui transmet que le `JobFacts`, pas la `Memory` du `Scene` de base — donc
+`delay`, `walk_to` et les mutations de faits d'un tick (par exemple `idle_pos` du tamiseur,
+`EntityAIWorkSifter.java:182`) ne survivent pas au tick suivant **par cette porte**. Un hôte qui a
+besoin de cette mémoire tique la machine directement via les accesseurs
+`sawmill()`/`sifter()`/`smelter()` avec une scène qu'il possède, comme avant le raccord. C'est le
+même prix que paient les autres portes de `JobAi` (`ai_work_08`, `ai_work_10`…) : la passe de tick
+de `JobAi` rapporte l'état de base, elle ne partage pas la scène.
 
 ---
 
@@ -118,7 +125,7 @@ même frontière que `crate::ai::facts::Placement` pour le placeur de blueprint.
 
 ---
 
-## 6. La clé `Trade` existe, la couture `JobAi` reste ouverte
+## 6. La clé `Trade` existe, la couture `JobAi` est fermée
 
 **Voulu.** Une clé qui rende `Job::Sawmill`, `Job::Sifter` et `Job::Smelter` atteignables
 depuis ce module, pour cesser d'avoir trois tables sans porte d'entrée.
@@ -127,10 +134,15 @@ depuis ce module, pour cesser d'avoir trois tables sans porte d'entrée.
 `Job` (`:job`), la classe Java et sa ligne (`:java`), ce que la classe ajoute au parent
 (`:adds`) et le nombre de règles de sa machine (`:machine_transitions`, un `match` sur les
 trois fonctions `sawmill::machine`, `sifter::ai`, `smelter::ai`). Trois tests le prouvent.
+Et la couture est fermée : `crate::ai::worker::JobAi::for_job` rend `Ok` pour les trois
+métiers (emplacement `work04`, état de base, `start_work04`), `JobAi::tick` tique la table
+du métier sur la variante `JobFacts` du `WorldFacts` présenté, et `reset()` y revient —
+voir le §1. Un métier non porté garde son refus (`Err(Unported)`), prouvé par les tests de
+`worker.rs` (Druid, ConcreteMixer).
 
-**Ce que ça ne ferme pas.** Une clé n'est pas un raccord : `crate::ai::worker::JobAi::for_job`
-répond toujours `Err(Unported { job })` pour ces trois métiers, et `crate::ai::facts::JobFacts`
-n'a toujours pas de variante de faits pour eux. Un hôte doit encore piloter deux machines et
-projeter ses faits deux fois — c'est exactement le §1, inchangé. Le `match` de
-`Trade::machine_transitions` ne contient volontairement aucun type unifié : les trois machines
-restent trois `Machine<_, _>` de types distincts.
+**Ce que ça ne ferme pas.** Le `match` de `Trade::machine_transitions` ne contient
+volontairement aucun type unifié : les trois machines restent trois `Machine<_, _>` de
+types distincts, et `TradeAi` garde ses trois emplacements typés sans `Box<dyn …>` ni trait
+commun — c'est le choix du module (§1), pas un raccord manquant. La reprise d'un état
+sauvegardé (`JobAi::at`) repart à l'entrée de la machine (`IDLE`), comme pour les autres
+métiers à machine propre : l'état du citoyen ne porte pas l'état de ces trois tables.
