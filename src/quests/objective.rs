@@ -59,6 +59,7 @@ use mod_api::{Compound, Identifier, Tag};
 
 use crate::inventory::ItemName;
 
+use super::details;
 use super::json::{self, Refusal};
 
 /// The seven objective type ids (`QuestRegistries.java:160-166`).
@@ -888,19 +889,6 @@ fn delivery_trees(next: i32) -> (Dialogue, Dialogue) {
         ],
     };
     (waiting, ready)
-}
-
-/// The `details` block, and the path of every read inside it.
-fn details<'a>(
-    map: &'a Map<String, Value>,
-    at: &str,
-) -> Result<(&'a Map<String, Value>, String), Refusal> {
-    let details_at = json::field(at, "details");
-    let value = map.get("details").ok_or_else(|| Refusal::MissingKey {
-        at: at.to_owned(),
-        key: "details",
-    })?;
-    Ok((json::object(value, &details_at)?, details_at))
 }
 
 /// `details.has(NEXT_OBJ_KEY) ? … : -1` (`BreakBlockObjectiveTemplate.java:82`).

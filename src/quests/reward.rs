@@ -58,6 +58,7 @@ use crate::citizens::happiness::Modifier;
 use crate::inventory::ItemName;
 use crate::jobs::Skill;
 
+use super::details;
 use super::json::{self, Refusal};
 use super::objective::Target;
 
@@ -416,21 +417,6 @@ impl WorkerIdle {
         Compound::new()
     }
 }
-
-/// The `details` block a reward's numbers live in, and the path of every read
-/// inside it.
-fn details<'a>(
-    map: &'a Map<String, Value>,
-    at: &str,
-) -> Result<(&'a Map<String, Value>, String), Refusal> {
-    let details_at = json::field(at, "details");
-    let value = map.get("details").ok_or_else(|| Refusal::MissingKey {
-        at: at.to_owned(),
-        key: "details",
-    })?;
-    Ok((json::object(value, &details_at)?, details_at))
-}
-
 
 #[cfg(test)]
 mod tests {
