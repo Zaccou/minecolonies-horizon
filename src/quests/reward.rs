@@ -51,7 +51,7 @@
 //! file in the pack has a `side-effects` key. [`WorkerIdle`] therefore ports the
 //! four rules that exist, and `MANQUANT.md` records that no file can declare one.
 
-use mod_api::serde_json::{Map, Value};
+use mod_api::serde_json::Value;
 use mod_api::{Compound, Identifier};
 
 use crate::citizens::happiness::Modifier;
