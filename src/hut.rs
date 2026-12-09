@@ -183,7 +183,7 @@ pub fn initial_data_for(blueprint: &str) -> Compound {
 /// `BuildingModules.java:566`) before `stablemaster_work`
 /// (`BuildingModules.java:194`), because `BuildingStable` "supports cavalry
 /// military units and the Stablemaster job"
-/// (`BuildingStable.java:22-24` in the Java sources). Empty for a block that
+/// (`BuildingStable.java:33-36` in the Java sources). Empty for a block that
 /// is no hut, and for the town hall, whose modules are not workers'.
 pub fn jobs_of_block(block: &str) -> Vec<Job> {
     let Ok(kind) = crate::blocks::kind_of(block) else {
@@ -521,7 +521,7 @@ mod tests {
         }
         // Both of the stable's worker modules, in Java's attachment order:
         // reading only the first one stops at cavalry and loses the
-        // stablemaster, whose AI ticks (`BuildingStable.java:22-24`).
+        // stablemaster, whose AI ticks (`BuildingStable.java:33-36`).
         assert_eq!(
             jobs_of_block("blockhutstable"),
             vec![Job::Cavalry, Job::Stablemaster],
