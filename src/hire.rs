@@ -161,9 +161,15 @@ fn hire(host: &mut dyn ServerHost, pos: [i32; 3]) -> Result<i32, Refusal> {
     let state = hut::state_of(&data);
     // The colony, when the hut names one. Read **before** the spawn, so a room
     // that is already full is a refusal and not a citizen to take back.
-    let colony = wiring::colony_of(&*host, level, &state);
+    let mut colony = wiring::colony_of(&*host, level, &state);
     if state.colony.is_some() && colony.is_none() {
         return Err(Refusal::NoColonyRecord);
+    }
+    // Un citoyen mort ne retient pas sa place : la liste est comptee apres la
+    // prune, sinon une hutte pleine le reste pour toujours (mesure en jeu le
+    // 30/11 : un zombie tue le citoyen, `no_room` a l'embauche suivante).
+    if let Some((colony, _)) = colony.as_mut() {
+        wiring::prune_dead(&*host, level, colony);
     }
     let housed = match &colony {
         Some((colony, _)) => colony.citizens.len() as i32,

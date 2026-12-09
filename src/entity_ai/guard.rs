@@ -30,7 +30,7 @@
 //! while that holds, so the guard can stand at its hut for a long time with the
 //! effect on and never leave `GUARD_REGEN`.
 
-use crate::ai::facts::Pos;
+use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::{Action, Fired, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE};
 use super::facts::{manhattan, GuardFacts, GuardTask, Tuned};
 use super::goals::{
@@ -185,6 +185,33 @@ impl Scene {
                 guard_pos: at,
                 ..GuardFacts::default()
             },
+            ..Scene::default()
+        }
+    }
+
+    /// The guard's scene for `trade` built from `world` — the facts
+    /// [`WorldFacts`] already carries, and [`GuardFacts`]' defaults for the rest.
+    ///
+    /// `worker.at` is `worker.blockPosition()`; `building.position` is the hut, which
+    /// is also Java's default guard post (`guardPos = this.getID()`,
+    /// `AbstractBuildingGuards.java:117`) and the seed of `lastGuardActionPos`
+    /// (`AbstractEntityAIGuard.java:184`); `building.citizen_has_tool` is `hasTool()`.
+    /// Everything else in [`GuardFacts`] is not in `WorldFacts` — see the report's
+    /// list of missing facts.
+    pub fn from_world(world: &WorldFacts, trade: Trade) -> Scene {
+        Scene {
+            memory: Memory {
+                last_action_pos: world.building.position,
+                ..Memory::default()
+            },
+            facts: GuardFacts {
+                at: world.worker.at,
+                building_at: world.building.position,
+                guard_pos: world.building.position,
+                has_tool: world.building.citizen_has_tool,
+                ..GuardFacts::default()
+            },
+            trade: Some(trade),
             ..Scene::default()
         }
     }
@@ -596,6 +623,22 @@ impl GuardAi {
         Scene::default().for_trade(self.trade)
     }
 
+    /// A scene naming this AI's trade, built from `world` — the three facts
+    /// [`WorldFacts`] carries, [`Scene::from_world`].
+    pub fn scene_from(&self, world: &WorldFacts) -> Scene {
+        Scene::from_world(world, self.trade)
+    }
+
+    /// The goal the machine is in (`AbstractAISkeleton.getState`, `:120-126`).
+    pub fn state(&self) -> GuardGoal {
+        self.machine.state()
+    }
+
+    /// `AbstractAISkeleton.resetAI` (`:145-152`): back to the entry goal, `IDLE`.
+    pub fn reset(&mut self) {
+        self.machine.reset();
+    }
+
     /// One tick, with the trade stamped on the scene first (`:771`).
     pub fn tick(&mut self, scene: &mut Scene) -> Option<Fired<GuardGoal>> {
         scene.trade = Some(self.trade);
@@ -799,6 +842,23 @@ mod tests {
         scene.facts.health = 20.0;
         scene.facts.max_health = 20.0;
         scene
+    }
+
+    #[test]
+    fn a_scene_built_from_world_facts_carries_its_post_and_its_tool() {
+        let mut world = WorldFacts::new();
+        world.worker.at = Pos::new(10, 65, -4);
+        world.building.position = Pos::new(20, 70, 8);
+        world.building.citizen_has_tool = false;
+
+        let scene = Scene::from_world(&world, Trade::Knight);
+
+        assert_eq!(scene.trade, Some(Trade::Knight));
+        assert_eq!(scene.facts.at, Pos::new(10, 65, -4));
+        assert_eq!(scene.facts.building_at, Pos::new(20, 70, 8));
+        assert_eq!(scene.facts.guard_pos, Pos::new(20, 70, 8));
+        assert_eq!(scene.memory.last_action_pos, Pos::new(20, 70, 8));
+        assert!(!scene.facts.has_tool);
     }
 
     #[test]

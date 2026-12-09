@@ -498,7 +498,13 @@ pub struct Unported {
 /// keep their machine in `gather` and report its base state. The rabbit herder, the
 /// shepherd and the stablemaster run on `crate::ai_work_10`, whose
 /// [`crate::ai_work_10::HerdState`] names their pen states; they keep their machine
-/// in `herd` and report its base state.
+/// in `herd` and report its base state. The nether miner and the beekeeper run on
+/// `crate::ai_work_07`, whose [`crate::ai_work_07::WorkState`] names the portal and
+/// harvest states; they keep their machine in `work07` and report its base state.
+/// The knight, the ranger, the marksman and the huscarl run on
+/// [`crate::entity_ai::guard`], whose [`crate::entity_ai::GuardGoal`] names the
+/// guard's own states; they keep their machine in `guard` and report the last goal
+/// [`WorkerState`] can name.
 pub struct JobAi {
     job: Job,
     profile: JobProfile,
@@ -574,6 +580,20 @@ pub struct JobAi {
     /// the base state the machine was in before it
     /// ([`crate::ai_work_10::HerdState::base`]).
     herd_base: WorkerState,
+    /// The trade's own machine, for the two jobs `ai_work_07` ports.
+    work07: Option<(crate::ai_work_07::WorkTrade, crate::ai_work_07::WorkAi)>,
+    /// The last state of the work07 machine that [`WorkerState`] can name. The
+    /// nether miner's five portal states and the beekeeper's harvest have no
+    /// counterpart, so after one of those this field keeps the base state the
+    /// machine was in before it ([`crate::ai_work_07::WorkState::worker`]).
+    work07_base: WorkerState,
+    /// The trade's own machine, for the four guard jobs `entity_ai::guard` carries.
+    guard: Option<(crate::entity_ai::Trade, crate::entity_ai::guard::GuardAi)>,
+    /// The last state of the guard machine that [`WorkerState`] can name.
+    /// `GuardGoal::Worker(state)` gives it directly; the eight other goals
+    /// (`NoTarget`, `Attacking`, `GuardSleep`…) have no counterpart, so after one of
+    /// those this field keeps the base state the machine was in before it.
+    guard_base: WorkerState,
 }
 
 /// The facts plus the AI's memory: what a transition reads and writes.
@@ -700,12 +720,16 @@ impl JobAi {
             service_base: WorkerState::Init,
             herd: None,
             herd_base: WorkerState::Init,
+            work07: None,
+            work07_base: WorkerState::Init,
+            guard: None,
+            guard_base: WorkerState::Init,
         }
     }
 
     /// The full AI for `job`: the base table plus the trade's own targets.
     ///
-    /// `Err(Unported)` for the 25 jobs whose AI this slice does not carry — see
+    /// `Err(Unported)` for the 14 jobs whose AI this slice does not carry — see
     /// `RAPPORT.md` §3 for the list and the cost.
     pub fn for_job(job: Job) -> Result<JobAi, Unported> {
         let mut ai = JobAi::base(job);
@@ -746,6 +770,12 @@ impl JobAi {
             Job::RabbitHerder => ai.start_herd(crate::ai_work_10::HerdTrade::RabbitHerder),
             Job::Shepherd => ai.start_herd(crate::ai_work_10::HerdTrade::Shepherd),
             Job::Stablemaster => ai.start_herd(crate::ai_work_10::HerdTrade::Stablemaster),
+            Job::NetherWorker => ai.start_work07(crate::ai_work_07::WorkTrade::Nether),
+            Job::Beekeeper => ai.start_work07(crate::ai_work_07::WorkTrade::Beekeeper),
+            Job::Knight => ai.start_guard(crate::entity_ai::Trade::Knight),
+            Job::Ranger => ai.start_guard(crate::entity_ai::Trade::Ranger),
+            Job::Marksman => ai.start_guard(crate::entity_ai::Trade::Marksman),
+            Job::Huscarl => ai.start_guard(crate::entity_ai::Trade::Huscarl),
             other => return Err(Unported { job: other }),
         }
         Ok(ai)
@@ -758,7 +788,7 @@ impl JobAi {
     /// `Err(Unported)` means the same as for [`JobAi::for_job`]. `reset()` still
     /// goes back to `INIT`: only the current state is resumed, not the entry one.
     ///
-    /// **Twenty-eight trades ignore `state`.** The lumberjack and the miner keep
+    /// **Thirty-four trades ignore `state`.** The lumberjack and the miner keep
     /// their state in `crate::ai_gather`'s machine, the farmer, fisherman, florist,
     /// swineherder, cook, deliveryman, planter, chicken herder and cowboy in
     /// `crate::ai_work_08` / `crate::ai_work_11` / `crate::ai_work_09`'s own machine,
@@ -766,8 +796,10 @@ impl JobAi {
     /// dyer and crusher in `crate::ai_work_02`'s, the researcher and teacher in
     /// `crate::ai_work_06`'s, the fletcher, glassblower and mechanic in
     /// `crate::ai_work_03`'s, the enchanter, healer and undertaker in
-    /// `crate::ai_work_12`'s, and the rabbit herder, shepherd and stablemaster in
-    /// `crate::ai_work_10`'s; the saved
+    /// `crate::ai_work_12`'s, the rabbit herder, shepherd and stablemaster in
+    /// `crate::ai_work_10`'s, the nether miner and beekeeper in
+    /// `crate::ai_work_07`'s, and the knight, ranger, marksman and huscarl in
+    /// `crate::entity_ai::guard`'s; the saved
     /// citizen state does not carry those machines' states. They are built exactly as
     /// [`JobAi::for_job`] builds them and start again at their module's entry state
     /// (`IDLE`, or `DECIDE` for the three herd trades). Resuming them is a later
@@ -912,6 +944,40 @@ impl JobAi {
         self.herd = Some((trade, ai));
     }
 
+    /// Build the guard machine of `trade` — the knight, the ranger, the marksman
+    /// and the huscarl, whose table lives in [`crate::entity_ai::guard`] and not in
+    /// [`JobAi::machine`].
+    ///
+    /// `machine_for` starts in `Worker(IDLE)` (`guard::machine`), which
+    /// `WorkerState` names; the reported state still starts at `INIT`, like the
+    /// saved citizen state, until the first tick reports the machine's goal.
+    fn start_guard(&mut self, trade: crate::entity_ai::Trade) {
+        self.guard_base = WorkerState::Init;
+        self.guard = Some((trade, crate::entity_ai::guard::machine_for(trade)));
+    }
+
+    /// Build the work machine of `trade` — the nether miner and the beekeeper,
+    /// whose tables live in `crate::ai_work_07` and not in [`JobAi::machine`].
+    fn start_work07(&mut self, trade: crate::ai_work_07::WorkTrade) {
+        // `WorkAi::new` answers `None` for the composter, whose table is
+        // `crate::ai::composter`'s over [`WorkerState`]; that trade does not come
+        // through this door (`Job::Composter` is wired on its own module).
+        let Some(ai) = crate::ai_work_07::WorkAi::new(trade) else {
+            return;
+        };
+        // The profile follows the trade: `EntityAIWorkNether` dumps after one action
+        // and picks up into `START_WORKING` (`EntityAIWorkNether.java:158-162`), the
+        // beekeeper at its own threshold (`:118-122`).
+        self.profile = trade.profile();
+        // Both machines start in `Base(Idle)` (`WorkAi::half`), which `WorkerState`
+        // names: the reported state is exact until the first tick, and the trade's
+        // own state after it.
+        if let Some(base) = ai.state().worker() {
+            self.work07_base = base;
+        }
+        self.work07 = Some((trade, ai));
+    }
+
     /// The overrides this trade applies ([`JobProfile`]).
     pub fn profile(&self) -> JobProfile {
         self.profile
@@ -936,7 +1002,18 @@ impl JobAi {
     /// work states have no [`WorkerState`], see [`crate::ai_work_12::ServiceState`].
     /// The three herd trades answer the same way: their pen states have no
     /// [`WorkerState`], see [`crate::ai_work_10::HerdState`].
+    /// The nether miner and the beekeeper answer the same way: their portal and
+    /// harvest states have no [`WorkerState`], see
+    /// [`crate::ai_work_07::WorkState`].
+    /// The four guards answer the same way: `NO_TARGET`, `ATTACKING` and the five
+    /// `GUARD_*` goals have no [`WorkerState`], see [`JobAi::guard_state`].
     pub fn state(&self) -> WorkerState {
+        if self.guard.is_some() {
+            return self.guard_base;
+        }
+        if self.work07.is_some() {
+            return self.work07_base;
+        }
         if self.herd.is_some() {
             return self.herd_base;
         }
@@ -1031,6 +1108,22 @@ impl JobAi {
         self.herd.as_ref().map(|(_, ai)| ai.state())
     }
 
+    /// The nether miner's and the beekeeper's own state —
+    /// `crate::ai_work_07`'s [`crate::ai_work_07::WorkState`], which names the
+    /// portal and harvest states. `None` for the other thirty-four jobs
+    /// ([`JobAi::state`]).
+    pub fn work07_state(&self) -> Option<crate::ai_work_07::WorkState> {
+        self.work07.as_ref().map(|(_, ai)| ai.state())
+    }
+
+    /// The knight's, the ranger's, the marksman's and the huscarl's own state —
+    /// [`crate::entity_ai::GuardGoal`], which names `NO_TARGET`, `ATTACKING` and
+    /// the five `GUARD_*` goals. `None` for the other thirty-two jobs
+    /// ([`JobAi::state`]).
+    pub fn guard_state(&self) -> Option<crate::entity_ai::GuardGoal> {
+        self.guard.as_ref().map(|(_, ai)| ai.state())
+    }
+
     /// `AbstractAISkeleton.resetAI` (`:145-152`): back to `INIT`, and Java also
     /// clears the render metadata (an effect, not a decision).
     ///
@@ -1118,6 +1211,25 @@ impl JobAi {
             .as_ref()
             .and_then(|(_, herd)| herd.state().base())
             .unwrap_or(self.herd_base);
+        if let Some((_, work07)) = self.work07.as_mut() {
+            work07.reset();
+        }
+        self.work07_base = self
+            .work07
+            .as_ref()
+            .and_then(|(_, work07)| work07.state().worker())
+            .unwrap_or(self.work07_base);
+        if let Some((_, guard)) = self.guard.as_mut() {
+            guard.reset();
+        }
+        self.guard_base = self
+            .guard
+            .as_ref()
+            .and_then(|(_, guard)| match guard.state() {
+                crate::entity_ai::GuardGoal::Worker(state) => Some(state),
+                _ => None,
+            })
+            .unwrap_or(self.guard_base);
     }
 
     /// One AI tick (`AbstractAISkeleton.tick`, `:63-66` → `TickRateStateMachine.tick`).
@@ -1191,6 +1303,17 @@ impl JobAi {
     /// (`HerdAi::scene`) on the facts the caller passed and one tick; [`Outcome`]
     /// reports the base state and carries neither the trade's transition nor its
     /// refusal.
+    ///
+    /// **An `crate::ai_work_07` trade ticks the same way.** The nether miner and the
+    /// beekeeper get the module's default scene (`WorkAi::scene`) on the facts the
+    /// caller passed and one tick; [`Outcome`] reports the base state and carries
+    /// neither the trade's transition nor its refusal.
+    ///
+    /// **A guard ticks the same way.** The knight, the ranger, the marksman and the
+    /// huscarl get `GuardAi::scene_from(scene.facts)` — the citizen's position, its
+    /// hut and its tool, which `WorldFacts` carries, with `GuardFacts`' defaults for
+    /// the rest — and one tick; [`Outcome`] reports the last goal [`WorkerState`]
+    /// names and carries neither the guard's transition nor its refusal.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
         if let Some((_, ai)) = self.herd.as_mut() {
             let mut herd_scene = ai.scene(scene.facts.clone());
@@ -1308,6 +1431,30 @@ impl JobAi {
             }
             return Outcome {
                 state: self.service_base,
+                fired: None,
+                refusal: None,
+            };
+        }
+        if let Some((_, ai)) = self.work07.as_mut() {
+            let mut work07_scene = ai.scene(scene.facts.clone());
+            let outcome = ai.tick(&mut work07_scene);
+            if let Some(base) = outcome.state.worker() {
+                self.work07_base = base;
+            }
+            return Outcome {
+                state: self.work07_base,
+                fired: None,
+                refusal: None,
+            };
+        }
+        if let Some((_, ai)) = self.guard.as_mut() {
+            let mut guard_scene = ai.scene_from(&scene.facts);
+            ai.tick(&mut guard_scene);
+            if let crate::entity_ai::GuardGoal::Worker(base) = ai.state() {
+                self.guard_base = base;
+            }
+            return Outcome {
+                state: self.guard_base,
                 fired: None,
                 refusal: None,
             };
@@ -2896,16 +3043,14 @@ mod tests {
 
     #[test]
     fn a_trade_that_is_not_ported_says_so_instead_of_guessing() {
-        // Most jobs have no trade table; fourteen do (the composter, the builder, the
-        // three agricultural trades `ai_work_08` carries, the three `ai_work_11`
-        // carries, and the three `ai_work_01` carries).
+        // Most jobs have no trade table; thirty-six do.
         assert!(JobAi::for_job(Job::Composter).is_ok());
         assert!(JobAi::for_job(Job::Builder).is_ok());
-        let refused = JobAi::for_job(Job::Beekeeper).expect_err("beekeeper is not ported");
-        assert_eq!(refused.job, Job::Beekeeper);
+        let refused = JobAi::for_job(Job::Sawmill).expect_err("sawmill is not ported");
+        assert_eq!(refused.job, Job::Sawmill);
         assert_eq!(Refusal::TradeNotPorted.key(), "ai.refusal.trade_not_ported");
         // The base half still exists for every job.
-        assert_eq!(JobAi::base(Job::Beekeeper).machine().transitions().len(), 14);
+        assert_eq!(JobAi::base(Job::Sawmill).machine().transitions().len(), 14);
         // And the profile follows the trade, not the caller's choice.
         assert_eq!(
             JobAi::for_job(Job::Builder).expect("ported").profile(),
@@ -3501,5 +3646,142 @@ mod tests {
             crate::ai_work_10::HerdState::HerderReadyForCombat,
             WorkerState::Init,
         );
+    }
+
+    // ------------------------------------------------ les deux métiers de ai_work_07
+
+    /// **Le mineur du Nether et l'apiculteur ont maintenant leur machine.**
+    /// `for_job` rendait `Err(Unported)` pour eux ; il leur donne la table de
+    /// `crate::ai_work_07`, dont l'entrée est `START_WORKING`. `work07_base` part de
+    /// `IDLE` (l'état d'entrée de `WorkAi::half`), donc le premier tick — qui voit
+    /// toujours la cible une fois (`state.rs`) — la quitte et le rapporteur suit.
+    fn a_work07_trade_ticks(job: Job, trade: crate::ai_work_07::WorkTrade) {
+        use crate::ai_work_07::WorkState;
+        let mut ai = JobAi::for_job(job).expect("porté par ai_work_07");
+        assert_eq!(ai.job(), job);
+        assert_eq!(
+            ai.profile(),
+            trade.profile(),
+            "{job:?} ne prend pas le profil du métier"
+        );
+        assert_eq!(
+            ai.work07_state(),
+            Some(WorkState::Base(WorkerState::Idle)),
+            "{job:?} ne tique pas la machine de ai_work_07"
+        );
+        assert_eq!(ai.state(), WorkerState::Idle, "{job:?} part de IDLE");
+        let mut scene = ai.scene(WorldFacts::new());
+        let outcome = ai.tick(&mut scene);
+        assert_eq!(
+            ai.state(),
+            outcome.state,
+            "{job:?} ne rapporte pas son tick"
+        );
+        assert_eq!(
+            outcome.state,
+            WorkerState::StartWorking,
+            "{job:?} est resté à IDLE"
+        );
+        assert_eq!(
+            ai.work07_state(),
+            Some(WorkState::Base(WorkerState::StartWorking))
+        );
+        ai.reset();
+        assert_eq!(
+            ai.state(),
+            WorkerState::Idle,
+            "{job:?} ne revient pas à IDLE"
+        );
+        assert_eq!(ai.work07_state(), Some(WorkState::Base(WorkerState::Idle)));
+    }
+
+    #[test]
+    fn a_nether_miner_ticks_its_work07_machine() {
+        a_work07_trade_ticks(Job::NetherWorker, crate::ai_work_07::WorkTrade::Nether);
+    }
+
+    #[test]
+    fn a_beekeeper_ticks_its_work07_machine() {
+        a_work07_trade_ticks(Job::Beekeeper, crate::ai_work_07::WorkTrade::Beekeeper);
+    }
+
+    // ------------------------------------------------ les quatre métiers de garde
+
+    /// **Le chevalier, le ranger, le marksman et le huscarl ont maintenant leur
+    /// machine.** `for_job` rendait `Err(Unported)` ; il donne la table de
+    /// `crate::entity_ai::guard`, dont l'entrée est `Worker(IDLE)`. `guard_base` part
+    /// de `INIT` (l'état sauvegardé), donc le premier tick quitte l'entrée et le
+    /// rapporteur suit le but que `WorkerState` nomme.
+    fn a_guard_trade_ticks(job: Job) {
+        use crate::entity_ai::GuardGoal;
+        let mut ai = JobAi::for_job(job).expect("porté par entity_ai::guard");
+        assert_eq!(ai.job(), job);
+        assert_eq!(
+            ai.guard_state(),
+            Some(GuardGoal::Worker(WorkerState::Idle)),
+            "{job:?} ne tique pas la machine de entity_ai::guard"
+        );
+        assert_eq!(ai.state(), WorkerState::Init, "{job:?} part de INIT");
+        let mut scene = ai.scene(WorldFacts::new());
+        let outcome = ai.tick(&mut scene);
+        assert_eq!(ai.state(), outcome.state, "{job:?} ne rapporte pas son tick");
+        assert_eq!(
+            outcome.state,
+            WorkerState::StartWorking,
+            "{job:?} est resté à INIT"
+        );
+        assert_eq!(
+            ai.guard_state(),
+            Some(GuardGoal::Worker(WorkerState::StartWorking))
+        );
+        ai.reset();
+        assert_eq!(
+            ai.state(),
+            WorkerState::Idle,
+            "{job:?} ne revient pas à IDLE"
+        );
+        assert_eq!(ai.guard_state(), Some(GuardGoal::Worker(WorkerState::Idle)));
+    }
+
+    #[test]
+    fn a_knight_ticks_its_guard_machine() {
+        a_guard_trade_ticks(Job::Knight);
+    }
+
+    #[test]
+    fn a_ranger_ticks_its_guard_machine() {
+        a_guard_trade_ticks(Job::Ranger);
+    }
+
+    #[test]
+    fn a_marksman_ticks_its_guard_machine() {
+        a_guard_trade_ticks(Job::Marksman);
+    }
+
+    #[test]
+    fn a_huscarl_ticks_its_guard_machine() {
+        a_guard_trade_ticks(Job::Huscarl);
+    }
+
+    /// **Le garde lit les faits de `WorldFacts`, pas les valeurs par défaut de
+    /// `GuardAi::scene()`.** Un garde sans outil (`building.citizen_has_tool`) finit
+    /// en `PREPARING` ; la scène par défaut, elle, part avec `has_tool = true`.
+    #[test]
+    fn a_guard_reads_its_tool_from_the_world_facts() {
+        let mut ai = JobAi::for_job(Job::Knight).expect("porté par entity_ai::guard");
+        let mut world = WorldFacts::new();
+        world.building.citizen_has_tool = false;
+        let mut scene = ai.scene(world);
+        assert!(
+            ticks_until(&mut ai, &mut scene, WorkerState::Preparing, 10),
+            "le garde ignore `building.citizen_has_tool` : il reste {:?}",
+            ai.state()
+        );
+    }
+
+    #[test]
+    fn the_druid_is_still_refused() {
+        let refused = JobAi::for_job(Job::Druid).expect_err("druid is not ported");
+        assert_eq!(refused.job, Job::Druid);
     }
 }

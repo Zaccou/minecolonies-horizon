@@ -794,7 +794,9 @@ pub fn bench_machine() -> Machine<CraftState, CraftFacts> {
 /// `AbstractEntityAIRequestSmelter.java:71-82`, qui vivent sur d'autres états et
 /// d'autres faits et ne peuvent pas entrer dans un `Machine<CraftState, CraftFacts>`.
 /// Ce que ce module porte de cette moitié-là est [`PRE_GUARDS`] et [`ERRAND_ORDER`] ;
-/// l'autre moitié est `bench_machine()`.
+/// la machine qui la soude à la table d'atelier est
+/// [`super::stone_smeltery::smeltery_machine`], et [`bench_machine`] reste la moitié
+/// du tailleur de pierre.
 pub fn machine(trade: Trade) -> Option<Machine<CraftState, CraftFacts>> {
     match trade {
         Trade::Stonemason => Some(bench_machine()),
