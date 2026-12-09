@@ -27,8 +27,9 @@
 //! [`Refusal::Name`], never a silent `Neutral`. An action travels as
 //! `action.name()` (`:175`) — the `Action` enum is `api`'s, twenty-seven values,
 //! and the port's [`Action`] has the same twenty-seven bits with different
-//! spellings, so [`action_name`] / [`action_from_name`] are the one translation
-//! table between them and a test holds it to [`Action::bit`].
+//! spellings, so [`action_name`] / [`action_from_name`] re-export the one
+//! translation table, which lives in [`crate::permissions_api`] (the API) and
+//! is held to [`Action::bit`] by a test below.
 //!
 //! **None of the nine is gated here.** They do not extend
 //! `AbstractColonyServerMessage`; each one checks `EDIT_PERMISSIONS` or
@@ -79,83 +80,15 @@ fn dimension_last(data: &mut Compound, dimension: &Dimension) {
     data.insert(KEY_DIMENSION.into(), text(dimension.as_str()));
 }
 
-/// Java's `Action` names, with the port's variant and the bit it occupies
-/// (`api/colony/permissions/Action.java:9-43`). Twenty-seven rows; `bit` is
-/// checked against [`Action::bit`] by a test, so the table cannot drift from the
-/// enum it translates.
-const JAVA_ACTIONS: [(&str, Action); 27] = [
-    ("ACCESS_HUTS", Action::AccessHuts),
-    ("PLACE_HUTS", Action::PlaceHuts),
-    ("BREAK_HUTS", Action::BreakHuts),
-    ("EDIT_PERMISSIONS", Action::EditPermissions),
-    ("MANAGE_HUTS", Action::ManageHuts),
-    ("RECEIVE_MESSAGES", Action::ReceiveMessages),
-    ("USE_SCAN_TOOL", Action::UseScanTool),
-    ("PLACE_BLOCKS", Action::PlaceBlocks),
-    ("BREAK_BLOCKS", Action::BreakBlocks),
-    ("TOSS_ITEM", Action::TossItem),
-    ("PICKUP_ITEM", Action::PickupItem),
-    ("FILL_BUCKET", Action::FillBucket),
-    ("OPEN_CONTAINER", Action::OpenContainer),
-    ("RIGHTCLICK_BLOCK", Action::RightClickBlock),
-    ("RIGHTCLICK_ENTITY", Action::RightClickEntity),
-    ("THROW_POTION", Action::ThrowPotion),
-    ("SHOOT_ARROW", Action::ShootArrow),
-    ("ATTACK_CITIZEN", Action::AttackCitizen),
-    ("ATTACK_ENTITY", Action::AttackEntity),
-    ("TELEPORT_TO_COLONY", Action::TeleportToColony),
-    ("EXPLODE", Action::Explode),
-    ("RALLY_GUARDS", Action::RallyGuards),
-    ("HURT_CITIZEN", Action::HurtCitizen),
-    ("HURT_VISITOR", Action::HurtVisitor),
-    ("MAP_BORDER", Action::MapBorder),
-    ("MAP_DEATHS", Action::MapDeaths),
-    ("ACCESS_TOGGLEABLES", Action::AccessToggleables),
-];
-
-/// The name Java writes for an action: `action.name()` (`:175`).
-///
-/// **An exhaustive match, not a lookup.** A lookup into the table above would need a
-/// fallback for the day `colony::permissions::Action` grows a variant — and a fallback
-/// here is a wrong name on the wire. The match makes that day a compile error, and the
-/// test below holds the two directions to each other.
-pub fn action_name(action: Action) -> &'static str {
-    match action {
-        Action::AccessHuts => "ACCESS_HUTS",
-        Action::PlaceHuts => "PLACE_HUTS",
-        Action::BreakHuts => "BREAK_HUTS",
-        Action::EditPermissions => "EDIT_PERMISSIONS",
-        Action::ManageHuts => "MANAGE_HUTS",
-        Action::ReceiveMessages => "RECEIVE_MESSAGES",
-        Action::UseScanTool => "USE_SCAN_TOOL",
-        Action::PlaceBlocks => "PLACE_BLOCKS",
-        Action::BreakBlocks => "BREAK_BLOCKS",
-        Action::TossItem => "TOSS_ITEM",
-        Action::PickupItem => "PICKUP_ITEM",
-        Action::FillBucket => "FILL_BUCKET",
-        Action::OpenContainer => "OPEN_CONTAINER",
-        Action::RightClickBlock => "RIGHTCLICK_BLOCK",
-        Action::RightClickEntity => "RIGHTCLICK_ENTITY",
-        Action::ThrowPotion => "THROW_POTION",
-        Action::ShootArrow => "SHOOT_ARROW",
-        Action::AttackCitizen => "ATTACK_CITIZEN",
-        Action::AttackEntity => "ATTACK_ENTITY",
-        Action::TeleportToColony => "TELEPORT_TO_COLONY",
-        Action::Explode => "EXPLODE",
-        Action::RallyGuards => "RALLY_GUARDS",
-        Action::HurtCitizen => "HURT_CITIZEN",
-        Action::HurtVisitor => "HURT_VISITOR",
-        Action::MapBorder => "MAP_BORDER",
-        Action::MapDeaths => "MAP_DEATHS",
-        Action::AccessToggleables => "ACCESS_TOGGLEABLES",
-    }
-}
-
-/// The action a Java name means. `None` for a name this port does not know, which
-/// the reader turns into [`Refusal::Name`].
-pub fn action_from_name(name: &str) -> Option<Action> {
-    JAVA_ACTIONS.iter().find(|(known, _)| *known == name).map(|(_, action)| *action)
-}
+/// The one Java-name translation table is [`crate::permissions_api`]'s
+/// (`api/colony/permissions/Action.java:9-43`): this module re-exports it
+/// instead of keeping a second copy, so the wire name a [`Permission`] carries
+/// (`action.name()`, `PermissionsMessage.java:175`) and the name a saved
+/// permission map carries are rendered by the same exhaustive match there,
+/// which makes a new `Action` variant a compile error there. A name this port
+/// does not know reads back as `None`, which the reader turns into
+/// [`Refusal::Name`]; the test below holds the re-export to [`Action::bit`].
+pub use crate::permissions_api::{action_from_name, action_name};
 
 /// `PermissionsMessage.View` (`:42-106`): the pane, serialized elsewhere.
 ///
@@ -578,16 +511,21 @@ mod tests {
 
     #[test]
     fn every_java_action_name_maps_to_the_bit_the_port_declares() {
-        assert_eq!(JAVA_ACTIONS.len(), 27);
-        for (index, (name, action)) in JAVA_ACTIONS.iter().enumerate() {
-            assert_eq!(action_from_name(name), Some(*action), "{name} does not read back");
-            assert_eq!(action_name(*action), *name);
-            for (other, _) in &JAVA_ACTIONS[index + 1..] {
-                assert_ne!(name, other, "two rows share the Java name {name}");
-            }
+        // The table itself lives in `permissions_api`; here the network
+        // re-export is held to it and to the bits Java assigns.
+        assert_eq!(crate::permissions_api::ACTIONS.len(), 27);
+        for action in crate::permissions_api::ACTIONS {
+            let name = action_name(action);
+            assert_eq!(action_from_name(name), Some(action), "{name} does not read back");
         }
+        let mut names: Vec<&str> =
+            crate::permissions_api::ACTIONS.iter().map(|action| action_name(*action)).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 27, "two actions share a Java name");
         // The bits Java assigns, spot-checked where the port's spelling differs
         // from the Java name.
+        assert_eq!(action_name(Action::RightClickBlock), "RIGHTCLICK_BLOCK");
         assert_eq!(action_from_name("RIGHTCLICK_BLOCK"), Some(Action::RightClickBlock));
         assert_eq!(Action::RightClickBlock.bit(), 14);
         assert_eq!(Action::UseScanTool.bit(), 7);
