@@ -906,12 +906,20 @@ impl BuilderFacts {
 /// [`JobFacts::Composter`]: the difference between "this worker has no barrels
 /// today" and "this port cannot say what this worker does" must not be lost.
 #[derive(Clone, Debug, PartialEq, Eq)]
-// exhaustive: the two jobs this slice gives a table to, plus "not ported"
+// exhaustive: the five jobs this slice gives a table to, plus "not ported"
 pub enum JobFacts {
     /// A composter's hut and barrels.
     Composter(ComposterFacts),
     /// A builder's work order and structure.
     Builder(BuilderFacts),
+    /// A sawmill's (carpenter's) crafting facts — the `AbstractEntityAICrafting`
+    /// table its machine ticks on directly (`EntityAIWorkSawmill.java`).
+    Sawmill(crate::ai_build::crafter::CraftFacts),
+    /// A sifter's hut quota, meshes and recipe (`EntityAIWorkSifter.java`).
+    Sifter(crate::ai_work_04::SiftFacts),
+    /// A smelter's furnaces, counts and ore module
+    /// (`AbstractEntityAIUsesFurnace.java` + `EntityAIWorkSmelter.java`).
+    Smelter(crate::ai_work_04::SmelterFacts),
     /// This job's AI is not ported; the base table still runs, and this is how a
     /// caller knows not to expect a trade-specific goal.
     Unported,
@@ -961,6 +969,30 @@ impl WorldFacts {
     pub fn builder(&self) -> Option<&BuilderFacts> {
         match &self.job {
             JobFacts::Builder(facts) => Some(facts),
+            _ => None,
+        }
+    }
+
+    /// The sawmill's facts, if this is a sawmill.
+    pub fn sawmill(&self) -> Option<&crate::ai_build::crafter::CraftFacts> {
+        match &self.job {
+            JobFacts::Sawmill(facts) => Some(facts),
+            _ => None,
+        }
+    }
+
+    /// The sifter's facts, if this is a sifter.
+    pub fn sifter(&self) -> Option<&crate::ai_work_04::SiftFacts> {
+        match &self.job {
+            JobFacts::Sifter(facts) => Some(facts),
+            _ => None,
+        }
+    }
+
+    /// The smelter's facts, if this is a smelter.
+    pub fn smelter(&self) -> Option<&crate::ai_work_04::SmelterFacts> {
+        match &self.job {
+            JobFacts::Smelter(facts) => Some(facts),
             _ => None,
         }
     }
@@ -1089,6 +1121,39 @@ mod tests {
         assert_eq!(facts.job, JobFacts::Unported);
         assert!(facts.composter().is_none());
         assert!(facts.builder().is_none());
+    }
+
+    #[test]
+    fn the_three_crafting_trades_carry_their_facts_through_world_facts() {
+        let sawmill = WorldFacts {
+            job: JobFacts::Sawmill(crate::ai_build::crafter::CraftFacts {
+                task_queue: 1,
+                ..crate::ai_build::crafter::CraftFacts::default()
+            }),
+            ..WorldFacts::new()
+        };
+        assert_eq!(sawmill.sawmill().map(|facts| facts.task_queue), Some(1));
+        assert!(sawmill.sifter().is_none());
+        assert!(sawmill.smelter().is_none());
+
+        let sifter = WorldFacts {
+            job: JobFacts::Sifter(crate::ai_work_04::SiftFacts {
+                daily_quantity: 64,
+                ..crate::ai_work_04::SiftFacts::default()
+            }),
+            ..WorldFacts::new()
+        };
+        assert_eq!(sifter.sifter().map(|facts| facts.daily_quantity), Some(64));
+        assert!(sifter.sawmill().is_none());
+        assert!(sifter.smelter().is_none());
+
+        let smelter = WorldFacts {
+            job: JobFacts::Smelter(crate::ai_work_04::SmelterFacts::new()),
+            ..WorldFacts::new()
+        };
+        assert!(smelter.smelter().is_some());
+        assert!(smelter.sawmill().is_none());
+        assert!(smelter.sifter().is_none());
     }
 
     /// A palette entry with no properties — enough for a blueprint built by hand.

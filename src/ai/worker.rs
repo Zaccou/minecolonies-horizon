@@ -504,7 +504,10 @@ pub struct Unported {
 /// The knight, the ranger, the marksman and the huscarl run on
 /// [`crate::entity_ai::guard`], whose [`crate::entity_ai::GuardGoal`] names the
 /// guard's own states; they keep their machine in `guard` and report the last goal
-/// [`WorkerState`] can name.
+/// [`WorkerState`] can name. The sawmill, the sifter and the smelter run on
+/// `crate::ai_work_04`, whose three machines carry three different fact types; they
+/// keep their door in `work04`, ticked on the `JobFacts` variant their
+/// `WorldFacts` carries, and report its base state.
 pub struct JobAi {
     job: Job,
     profile: JobProfile,
@@ -594,6 +597,13 @@ pub struct JobAi {
     /// (`NoTarget`, `Attacking`, `GuardSleep`…) have no counterpart, so after one of
     /// those this field keeps the base state the machine was in before it.
     guard_base: WorkerState,
+    /// The trade's own machine, for the three jobs `ai_work_04` ports.
+    work04: Option<(crate::ai_work_04::Trade, crate::ai_work_04::TradeAi)>,
+    /// The last state of the ai_work_04 machine that [`WorkerState`] can name.
+    /// `SIFT`, `BREAK_ORES`, the four furnace states and the three craft steps
+    /// (`QUERY_ITEMS`, `GET_RECIPE`, `CRAFT`) have no counterpart, so after one of
+    /// those this field keeps the base state the machine was in before it.
+    work04_base: WorkerState,
 }
 
 /// The facts plus the AI's memory: what a transition reads and writes.
@@ -724,12 +734,14 @@ impl JobAi {
             work07_base: WorkerState::Init,
             guard: None,
             guard_base: WorkerState::Init,
+            work04: None,
+            work04_base: WorkerState::Init,
         }
     }
 
     /// The full AI for `job`: the base table plus the trade's own targets.
     ///
-    /// `Err(Unported)` for the 14 jobs whose AI this slice does not carry — see
+    /// `Err(Unported)` for the 11 jobs whose AI this slice does not carry — see
     /// `RAPPORT.md` §3 for the list and the cost.
     pub fn for_job(job: Job) -> Result<JobAi, Unported> {
         let mut ai = JobAi::base(job);
@@ -776,6 +788,9 @@ impl JobAi {
             Job::Ranger => ai.start_guard(crate::entity_ai::Trade::Ranger),
             Job::Marksman => ai.start_guard(crate::entity_ai::Trade::Marksman),
             Job::Huscarl => ai.start_guard(crate::entity_ai::Trade::Huscarl),
+            Job::Sawmill => ai.start_work04(crate::ai_work_04::Trade::Sawmill),
+            Job::Sifter => ai.start_work04(crate::ai_work_04::Trade::Sifter),
+            Job::Smelter => ai.start_work04(crate::ai_work_04::Trade::Smelter),
             other => return Err(Unported { job: other }),
         }
         Ok(ai)
@@ -788,7 +803,7 @@ impl JobAi {
     /// `Err(Unported)` means the same as for [`JobAi::for_job`]. `reset()` still
     /// goes back to `INIT`: only the current state is resumed, not the entry one.
     ///
-    /// **Thirty-four trades ignore `state`.** The lumberjack and the miner keep
+    /// **Thirty-seven trades ignore `state`.** The lumberjack and the miner keep
     /// their state in `crate::ai_gather`'s machine, the farmer, fisherman, florist,
     /// swineherder, cook, deliveryman, planter, chicken herder and cowboy in
     /// `crate::ai_work_08` / `crate::ai_work_11` / `crate::ai_work_09`'s own machine,
@@ -798,8 +813,9 @@ impl JobAi {
     /// `crate::ai_work_03`'s, the enchanter, healer and undertaker in
     /// `crate::ai_work_12`'s, the rabbit herder, shepherd and stablemaster in
     /// `crate::ai_work_10`'s, the nether miner and beekeeper in
-    /// `crate::ai_work_07`'s, and the knight, ranger, marksman and huscarl in
-    /// `crate::entity_ai::guard`'s; the saved
+    /// `crate::ai_work_07`'s, the knight, ranger, marksman and huscarl in
+    /// `crate::entity_ai::guard`'s, and the sawmill, sifter and smelter in
+    /// `crate::ai_work_04`'s; the saved
     /// citizen state does not carry those machines' states. They are built exactly as
     /// [`JobAi::for_job`] builds them and start again at their module's entry state
     /// (`IDLE`, or `DECIDE` for the three herd trades). Resuming them is a later
@@ -956,6 +972,19 @@ impl JobAi {
         self.guard = Some((trade, crate::entity_ai::guard::machine_for(trade)));
     }
 
+    /// Build the crafting machine of `trade` — the sawmill, the sifter and the
+    /// smelter, whose tables live in `crate::ai_work_04` and not in
+    /// [`JobAi::machine`].
+    fn start_work04(&mut self, trade: crate::ai_work_04::Trade) {
+        let ai = crate::ai_work_04::TradeAi::new(trade);
+        // The three machines start in `IDLE` (`TradeAi::new`): the reported state is
+        // exact until the first tick, and the trade's own state after it.
+        if let Some(base) = ai.state() {
+            self.work04_base = base;
+        }
+        self.work04 = Some((trade, ai));
+    }
+
     /// Build the work machine of `trade` — the nether miner and the beekeeper,
     /// whose tables live in `crate::ai_work_07` and not in [`JobAi::machine`].
     fn start_work07(&mut self, trade: crate::ai_work_07::WorkTrade) {
@@ -1006,8 +1035,14 @@ impl JobAi {
     /// harvest states have no [`WorkerState`], see
     /// [`crate::ai_work_07::WorkState`].
     /// The four guards answer the same way: `NO_TARGET`, `ATTACKING` and the five
-    /// `GUARD_*` goals have no [`WorkerState`], see [`JobAi::guard_state`].
+    /// `GUARD_*` goals have no [`WorkerState`], see [`JobAi::guard_state`]. The
+    /// sawmill, the sifter and the smelter answer the same way: `SIFT`,
+    /// `BREAK_ORES`, the furnace states and the craft steps have no
+    /// [`WorkerState`], so their last base state is kept here.
     pub fn state(&self) -> WorkerState {
+        if self.work04.is_some() {
+            return self.work04_base;
+        }
         if self.guard.is_some() {
             return self.guard_base;
         }
@@ -1230,6 +1265,14 @@ impl JobAi {
                 _ => None,
             })
             .unwrap_or(self.guard_base);
+        if let Some((_, work04)) = self.work04.as_mut() {
+            work04.reset();
+        }
+        self.work04_base = self
+            .work04
+            .as_ref()
+            .and_then(|(_, work04)| work04.state())
+            .unwrap_or(self.work04_base);
     }
 
     /// One AI tick (`AbstractAISkeleton.tick`, `:63-66` → `TickRateStateMachine.tick`).
@@ -1314,6 +1357,13 @@ impl JobAi {
     /// hut and its tool, which `WorldFacts` carries, with `GuardFacts`' defaults for
     /// the rest — and one tick; [`Outcome`] reports the last goal [`WorkerState`]
     /// names and carries neither the guard's transition nor its refusal.
+    ///
+    /// **An `crate::ai_work_04` trade ticks on its own facts.** The sawmill, the
+    /// sifter and the smelter get the `JobFacts` variant the caller's `WorldFacts`
+    /// carries (`scene.facts.job`) and one tick; [`Outcome`] reports the base state
+    /// and carries neither transition nor refusal. A scene whose `job` is
+    /// `Unported` — or another trade's variant — ticks the module's defaults,
+    /// exactly what the door answered before the wiring.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
         if let Some((_, ai)) = self.herd.as_mut() {
             let mut herd_scene = ai.scene(scene.facts.clone());
@@ -1443,6 +1493,16 @@ impl JobAi {
             }
             return Outcome {
                 state: self.work07_base,
+                fired: None,
+                refusal: None,
+            };
+        }
+        if let Some((_, ai)) = self.work04.as_mut() {
+            if let Some(base) = ai.tick(&scene.facts.job) {
+                self.work04_base = base;
+            }
+            return Outcome {
+                state: self.work04_base,
                 fired: None,
                 refusal: None,
             };
@@ -3043,11 +3103,12 @@ mod tests {
 
     #[test]
     fn a_trade_that_is_not_ported_says_so_instead_of_guessing() {
-        // Most jobs have no trade table; thirty-six do.
+        // Most jobs have no trade table; thirty-nine do.
         assert!(JobAi::for_job(Job::Composter).is_ok());
         assert!(JobAi::for_job(Job::Builder).is_ok());
-        let refused = JobAi::for_job(Job::Sawmill).expect_err("sawmill is not ported");
-        assert_eq!(refused.job, Job::Sawmill);
+        let refused =
+            JobAi::for_job(Job::ConcreteMixer).expect_err("concrete mixer is not ported");
+        assert_eq!(refused.job, Job::ConcreteMixer);
         assert_eq!(Refusal::TradeNotPorted.key(), "ai.refusal.trade_not_ported");
         // The base half still exists for every job.
         assert_eq!(JobAi::base(Job::Sawmill).machine().transitions().len(), 14);
@@ -3395,8 +3456,9 @@ mod tests {
                 "{job:?} part d'un état de métier"
             );
         }
-        let unported = JobAi::for_job(Job::Sawmill).expect_err("le scieur n'a pas de table");
-        assert_eq!(unported.job, Job::Sawmill);
+        let unported =
+            JobAi::for_job(Job::ConcreteMixer).expect_err("le bétonnier n'a pas de table");
+        assert_eq!(unported.job, Job::ConcreteMixer);
     }
 
     /// **Un tick sur la scène par défaut fait avancer la machine.** Le scénario est
@@ -3777,6 +3839,96 @@ mod tests {
             "le garde ignore `building.citizen_has_tool` : il reste {:?}",
             ai.state()
         );
+    }
+
+    // ------------------------------------------------ les trois métiers de ai_work_04
+
+    /// **Le scieur, le tamiseur et le fondeur cessent d'être refusés.** `for_job`
+    /// rendait `Err(Unported)` pour les trois ; il leur donne la porte de
+    /// `crate::ai_work_04`, dont les trois machines partent de `IDLE`.
+    #[test]
+    fn sawmill_sifter_smelter_are_portable() {
+        for job in [Job::Sawmill, Job::Sifter, Job::Smelter] {
+            let ai = JobAi::for_job(job).expect("porté par ai_work_04");
+            assert_eq!(ai.job(), job);
+            assert!(ai.work04.is_some(), "{job:?} ne tique pas ai_work_04");
+            assert_eq!(ai.state(), WorkerState::Idle, "{job:?} part de IDLE");
+        }
+    }
+
+    /// **Le scieur tique les faits craft que son `WorldFacts` porte.** File vide
+    /// (défaut) : il reste en `IDLE` (`:165`) ; une tâche en file et en cours :
+    /// `START_WORKING` (`AbstractEntityAICrafting.java:164`).
+    #[test]
+    fn a_sawmill_ticks_on_the_craft_facts_its_job_carries() {
+        let mut idle = JobAi::for_job(Job::Sawmill).expect("porté par ai_work_04");
+        let mut scene = idle.scene(WorldFacts::new());
+        assert_eq!(idle.tick(&mut scene).state, WorkerState::Idle);
+
+        let mut queued = JobAi::for_job(Job::Sawmill).expect("porté par ai_work_04");
+        let facts = WorldFacts {
+            job: JobFacts::Sawmill(crate::ai_build::crafter::CraftFacts {
+                task_queue: 1,
+                current_task: true,
+                ..crate::ai_build::crafter::CraftFacts::default()
+            }),
+            ..WorldFacts::new()
+        };
+        let mut scene = queued.scene(facts);
+        assert_eq!(queued.tick(&mut scene).state, WorkerState::StartWorking);
+        assert_eq!(queued.state(), WorkerState::StartWorking);
+    }
+
+    /// **Le tamiseur tique le quota que son `WorldFacts` porte.** Quota par défaut
+    /// non dépensé : `START_WORKING` ; quota dépensé (`64/64`) : `hasWorkToDo`
+    /// répond faux (`EntityAIWorkSifter.java:97-100`) et il reste en `IDLE`.
+    #[test]
+    fn a_sifter_ticks_on_the_quota_its_job_carries() {
+        let mut fresh = JobAi::for_job(Job::Sifter).expect("porté par ai_work_04");
+        let mut scene = fresh.scene(WorldFacts::new());
+        assert_eq!(fresh.tick(&mut scene).state, WorkerState::StartWorking);
+
+        let mut spent = JobAi::for_job(Job::Sifter).expect("porté par ai_work_04");
+        let facts = WorldFacts {
+            job: JobFacts::Sifter(crate::ai_work_04::SiftFacts {
+                daily_quantity: 64,
+                ..crate::ai_work_04::SiftFacts::default()
+            }),
+            ..WorldFacts::new()
+        };
+        let mut scene = spent.scene(facts);
+        assert_eq!(spent.tick(&mut scene).state, WorkerState::Idle);
+        assert_eq!(spent.state(), WorkerState::Idle);
+    }
+
+    /// **Le fondeur tique les faits que son `WorldFacts` porte.** Le premier tick
+    /// est inconditionnel (`IDLE → START_WORKING`, `:77`) ; au second, les défauts
+    /// cueillent le minerai à fondre (`:249-253`) là où des poches pleines
+    /// (`!hasSpace`, `:162-165`) partent vider l'inventaire.
+    #[test]
+    fn a_smelter_ticks_on_the_facts_its_job_carries() {
+        let mut default = JobAi::for_job(Job::Smelter).expect("porté par ai_work_04");
+        let mut scene = default.scene(WorldFacts::new());
+        assert_eq!(default.tick(&mut scene).state, WorkerState::StartWorking);
+        assert_eq!(
+            default.tick(&mut scene).state,
+            WorkerState::GatheringRequiredMaterials
+        );
+
+        let mut full = JobAi::for_job(Job::Smelter).expect("porté par ai_work_04");
+        let facts = WorldFacts {
+            job: JobFacts::Smelter(crate::ai_work_04::SmelterFacts {
+                has_space: false,
+                ..crate::ai_work_04::SmelterFacts::new()
+            }),
+            ..WorldFacts::new()
+        };
+        let mut scene = full.scene(facts);
+        assert_eq!(full.tick(&mut scene).state, WorkerState::StartWorking);
+        assert_eq!(full.tick(&mut scene).state, WorkerState::InventoryFull);
+        assert_eq!(full.state(), WorkerState::InventoryFull);
+        full.reset();
+        assert_eq!(full.state(), WorkerState::Idle);
     }
 
     #[test]

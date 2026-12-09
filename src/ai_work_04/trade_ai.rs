@@ -17,18 +17,22 @@
 //! no `Box<dyn …>`, no common trait, so each machine keeps the concrete types its
 //! transitions were written against.
 //!
-//! ## What a tick can and cannot do yet
+//! ## What a tick reads, and what it still cannot carry
 //!
-//! [`TradeAi::tick`] builds the trade's scene from the observations at their default
-//! — [`Scene::new`] with [`SiftFacts::default`] / [`SmelterFacts::new`], and
-//! [`CraftFacts::default`] for the carpenter, whose machine ticks on those facts
-//! directly — ticks the machine once and answers the state of the base table that
-//! [`SiftState::base`] / [`SmeltState::base`] name. The caller that knows the real
-//! facts does not exist yet: `crate::ai::facts::JobFacts` has no variant for these
-//! three trades and that file is not this ticket's to change. **This door does not
-//! wire the trade into `JobAi`**; it only makes the machine reachable, tickable and
-//! nameable. `MANQUANT.md` §1 of this module carries the shape the wiring needs.
+//! [`TradeAi::tick`] takes the [`JobFacts`] of the scene: the variant of its own
+//! trade (`Sawmill`, `Sifter`, `Smelter`) is the scene it ticks on —
+//! [`Scene::new`] with those facts for the sifter and the smelter, and the facts
+//! themselves for the carpenter, whose machine takes them without a [`Scene`]
+//! wrapper — and answers the state of the base table that [`SiftState::base`] /
+//! [`SmeltState::base`] name. A missing or mismatched variant (`Unported`, another
+//! trade's facts) falls back to the defaults the door ticked on before the wiring:
+//! [`SiftFacts::default`] / [`SmelterFacts::new`] / [`CraftFacts::default`]. The
+//! scene (and with it the machine's `Memory`) is built fresh on every tick, so a
+//! caller that owns the scene keeps that memory itself — `MANQUANT.md` §1 carries
+//! what that costs. `crate::ai::worker::JobAi::for_job` builds this door for the
+//! three jobs and ticks it on `WorldFacts::job`.
 
+use crate::ai::facts::JobFacts;
 use crate::ai::{Machine, WorkerState};
 use crate::ai_build::crafter::{CraftFacts, CraftState};
 
@@ -95,37 +99,87 @@ impl TradeAi {
         self.smelter.as_mut()
     }
 
-    /// One AI tick of the trade, answered as a base state a [`crate::ai::JobAi`] can
-    /// name.
+    /// The base state the machine now stands in, when the base table names it — the
+    /// answer [`TradeAi::tick`] gives after one tick, before any tick has run.
     ///
-    /// The scene is built for this tick — `Scene::new(SiftFacts::default())` for the
-    /// sifter, `Scene::new(SmelterFacts::new())` for the smelter (`facts.rs:64`,
-    /// `:439`), and `CraftFacts::default()` for the carpenter, whose machine takes the
-    /// facts without a [`Scene`] wrapper. No observation is invented: the defaults are
-    /// what a trade sees before the caller supplies anything, and supplying them is the
-    /// next ticket's job.
+    /// `None` for a machine of a trade [`TradeAi::new`] did not build, and for the
+    /// trade states with no base counterpart (`sawmill_state` / `sifter_state` /
+    /// `smelt_state` below).
+    pub fn state(&self) -> Option<WorkerState> {
+        match self.trade {
+            Trade::Sawmill => self
+                .sawmill
+                .as_ref()
+                .and_then(|machine| sawmill_state(machine.state())),
+            Trade::Sifter => self
+                .sifter
+                .as_ref()
+                .and_then(|machine| sifter_state(machine.state())),
+            Trade::Smelter => self
+                .smelter
+                .as_ref()
+                .and_then(|machine| smelt_state(machine.state())),
+        }
+    }
+
+    /// Back to the machine's entry state (`AbstractAISkeleton.resetAI`).
+    pub fn reset(&mut self) {
+        if let Some(machine) = self.sawmill.as_mut() {
+            machine.reset();
+        }
+        if let Some(machine) = self.sifter.as_mut() {
+            machine.reset();
+        }
+        if let Some(machine) = self.smelter.as_mut() {
+            machine.reset();
+        }
+    }
+
+    /// One AI tick of the trade on `facts`, answered as a base state a
+    /// [`crate::ai::JobAi`] can name.
+    ///
+    /// Only the variant of this trade is read: `JobFacts::Sawmill` for the carpenter,
+    /// `::Sifter` for the sifter, `::Smelter` for the smelter. The scene is built for
+    /// this tick — `Scene::new` on those facts for the sifter and the smelter, the
+    /// facts themselves for the carpenter, whose machine takes them without a
+    /// [`Scene`] wrapper. `Unported` (or another trade's variant) answers the
+    /// defaults the door ticked on before the wiring — `CraftFacts::default()`,
+    /// `SiftFacts::default()`, `SmelterFacts::new()` — so a base `WorldFacts` keeps
+    /// the pre-wiring behaviour instead of inventing observations. No observation is
+    /// invented either way: every field of the variant is one the caller observed.
     ///
     /// `None` means the machine now stands in a state the base table cannot name — the
     /// sifter's `SIFT` (`AIWorkerState.java:546`), the smelter's `BREAK_ORES`
     /// (`:335`) and its four furnace states — so the caller keeps the last base state
     /// it had. `Some` is that base state, from the conversion functions below.
-    pub fn tick(&mut self) -> Option<WorkerState> {
+    pub fn tick(&mut self, facts: &JobFacts) -> Option<WorkerState> {
         match self.trade {
             Trade::Sawmill => {
                 let machine = self.sawmill.as_mut()?;
-                let mut facts = CraftFacts::default();
-                let _ = machine.tick(&mut facts);
+                let mut craft = match facts {
+                    JobFacts::Sawmill(craft) => craft.clone(),
+                    _ => CraftFacts::default(),
+                };
+                let _ = machine.tick(&mut craft);
                 sawmill_state(machine.state())
             }
             Trade::Sifter => {
                 let machine = self.sifter.as_mut()?;
-                let mut scene = Scene::new(SiftFacts::default());
+                let sift = match facts {
+                    JobFacts::Sifter(sift) => sift.clone(),
+                    _ => SiftFacts::default(),
+                };
+                let mut scene = Scene::new(sift);
                 let _ = machine.tick(&mut scene);
                 sifter_state(machine.state())
             }
             Trade::Smelter => {
                 let machine = self.smelter.as_mut()?;
-                let mut scene = Scene::new(SmelterFacts::new());
+                let smelt = match facts {
+                    JobFacts::Smelter(smelt) => smelt.clone(),
+                    _ => SmelterFacts::new(),
+                };
+                let mut scene = Scene::new(smelt);
                 let _ = machine.tick(&mut scene);
                 smelt_state(machine.state())
             }
@@ -232,7 +286,10 @@ mod tests {
         assert!(ai.sifter().is_none());
         // `AbstractEntityAIUsesFurnace.java:77`: `IDLE` goes to `START_WORKING`
         // unconditionally, so one tick with the default observations is enough.
-        assert_eq!(ai.tick(), Some(WorkerState::StartWorking));
+        assert_eq!(
+            ai.tick(&JobFacts::Unported),
+            Some(WorkerState::StartWorking)
+        );
     }
 
     #[test]
@@ -264,17 +321,91 @@ mod tests {
 
     #[test]
     fn a_tick_on_the_default_scene_names_the_base_state_the_machine_now_stands_in() {
-        // No observations reach the door yet. The carpenter's queue is empty, so
-        // `IDLE`'s `idle` target runs (`:165`) and the state does not move.
-        assert_eq!(TradeAi::new(Trade::Sawmill).tick(), Some(WorkerState::Idle));
+        // `Unported` is the pre-wiring scene: the defaults. The carpenter's queue is
+        // empty, so `IDLE`'s `idle` target runs (`:165`) and the state does not move.
+        assert_eq!(
+            TradeAi::new(Trade::Sawmill).tick(&JobFacts::Unported),
+            Some(WorkerState::Idle)
+        );
         // The sifter's `hasWorkToDo` also carries the daily quota
         // (`EntityAIWorkSifter.java:97-100`), and the default quota is unspent, so one
         // tick walks to `START_WORKING` — a state the base table names.
         let mut sifter = TradeAi::new(Trade::Sifter);
-        assert_eq!(sifter.tick(), Some(WorkerState::StartWorking));
+        assert_eq!(
+            sifter.tick(&JobFacts::Unported),
+            Some(WorkerState::StartWorking)
+        );
         // The next tick runs `decide` on `SIFT` (`:91-94`): a trade state with no base
         // counterpart (`AIWorkerState.java:546`), so the door answers `None`.
-        assert_eq!(sifter.tick(), None);
+        assert_eq!(sifter.tick(&JobFacts::Unported), None);
+    }
+
+    /// **Non-default facts change the tick, trade by trade.** Each pair below ticks a
+    /// fresh door once (twice for the smelter, whose `IDLE` goes to `START_WORKING`
+    /// unconditionally, `:77`) on the defaults and on one observed fact, and the two
+    /// answers differ — the door reads its variant instead of the defaults.
+    #[test]
+    fn non_default_facts_move_each_trade_differently_than_the_defaults() {
+        // Sawmill: one queued task is work (`AbstractEntityAICrafting.java:164`).
+        let mut default = TradeAi::new(Trade::Sawmill);
+        assert_eq!(default.tick(&JobFacts::Unported), Some(WorkerState::Idle));
+        let mut queued = TradeAi::new(Trade::Sawmill);
+        let queued_facts = CraftFacts {
+            task_queue: 1,
+            current_task: true,
+            ..CraftFacts::default()
+        };
+        assert_eq!(
+            queued.tick(&JobFacts::Sawmill(queued_facts)),
+            Some(WorkerState::StartWorking)
+        );
+
+        // Sifter: a spent quota is no work (`EntityAIWorkSifter.java:97-100`), where
+        // the default (unspent) quota walks to `START_WORKING`.
+        let mut default = TradeAi::new(Trade::Sifter);
+        assert_eq!(
+            default.tick(&JobFacts::Unported),
+            Some(WorkerState::StartWorking)
+        );
+        let mut spent = TradeAi::new(Trade::Sifter);
+        let spent_facts = SiftFacts {
+            daily_quantity: 64,
+            ..SiftFacts::default()
+        };
+        assert_eq!(
+            spent.tick(&JobFacts::Sifter(spent_facts)),
+            Some(WorkerState::Idle)
+        );
+
+        // Smelter: pockets full (`!hasSpace`, `EntityAIWorkSmelter.java:162-165`)
+        // dumps from `START_WORKING` where the default gathers smeltable (`:249-253`).
+        let mut default = TradeAi::new(Trade::Smelter);
+        default.tick(&JobFacts::Unported);
+        assert_eq!(
+            default.tick(&JobFacts::Unported),
+            Some(WorkerState::GatheringRequiredMaterials)
+        );
+        let mut full = TradeAi::new(Trade::Smelter);
+        full.tick(&JobFacts::Unported);
+        let full_facts = SmelterFacts {
+            has_space: false,
+            ..SmelterFacts::new()
+        };
+        assert_eq!(
+            full.tick(&JobFacts::Smelter(full_facts)),
+            Some(WorkerState::InventoryFull)
+        );
+    }
+
+    #[test]
+    fn state_names_the_entry_state_and_reset_returns_to_it() {
+        for trade in Trade::ALL {
+            let mut ai = TradeAi::new(trade);
+            assert_eq!(ai.state(), Some(WorkerState::Idle), "{trade:?} entry");
+            ai.tick(&JobFacts::Unported);
+            ai.reset();
+            assert_eq!(ai.state(), Some(WorkerState::Idle), "{trade:?} after reset");
+        }
     }
 
     #[test]
