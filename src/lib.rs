@@ -204,11 +204,12 @@ mod tests;
 use std::sync::{Arc, Mutex};
 
 use mod_api::{
-    AddServerReloadListenersEvent, AttributeTooltip, BreakBlockEvent, ContainerLootFilledEvent,
-    EntityJoinLevelEvent, EntityPlaceEvent, EntityTickListenedEvent, EntityTickPreEvent,
-    ExplosionDetonateEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, LevelHost,
-    LootConditionEvent, RegisterCommandsEvent, RegistrationContext, Registrar,
-    RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost,
+    AddServerReloadListenersEvent, AttributeTooltip, BlockEntityEvent, BlockEntityOnLoadEvent,
+    BlockEntityPart, BlockEntityRef, BlockEntityTicksEvent, BlockPart, BreakBlockEvent, Compound,
+    ContainerLootFilledEvent, EntityJoinLevelEvent, EntityPlaceEvent, EntityTickListenedEvent,
+    EntityTickPreEvent, ExplosionDetonateEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide,
+    LevelHost, LevelSide, LootConditionEvent, RegisterCommandsEvent, RegistrationContext,
+    Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost, Tag,
 };
 
 use crate::compat_mods::{Installation, ThirdParty};
@@ -388,7 +389,7 @@ impl Hooks for Mod {
             .blocks(&hut::BLOCK_IDS)
             .build();
         registrar
-            .block_entity_part(&kind, hut::Hut)
+            .block_entity_part(&kind, HutBlockEntity)
             .expect("a mod's own block entity type takes its Part");
         // `EntityCitizen.initTasks` (`core/entity/citizen/EntityCitizen.java:350-355`)
         // remplit le sélecteur du citoyen. Le type `minecolonies:citizen` vient du
@@ -634,6 +635,81 @@ impl Hooks for Mod {
             .evaluate(&parameters, &research_unlocks::colonies::Absent)
             .value();
     }
+}
+
+/// Le Part du block entity `minecolonies:hut`, enregistré par
+/// [`Hooks::register`] à la place de [`hut::Hut`] : il lui délègue le compound
+/// initial et la déclaration de tick, et il ajoute la relecture de la colonie
+/// au chargement.
+///
+/// **Pourquoi ici et pas dans `src/hut.rs`.** Le hook
+/// `block_entity_on_load` est scopé Part : le dispatch généré du SDK pinné
+/// n'appelle que les Parts déclarés pour le type reçu
+/// (`dispatch_block_entity_on_load` filtre par type puis
+/// `part.block_entity_on_load(...)`,
+/// `.horizon/sdk/api/crates/horizon-mod-vocab/generated/mod_api_generated.rs:14554-14557`),
+/// et sa signature vit sur `BlockEntityPart`
+/// (`mod_api_generated.rs:9483`), pas sur `Hooks`. Le filtrage par
+/// [`hut::TYPE_ID`] est donc celui du dispatch : ce Part n'est jamais appelé
+/// pour un autre type. `src/hut.rs` reste intact, chaque méthode déléguée y
+/// garde sa règle et ses tests.
+pub struct HutBlockEntity;
+
+#[mod_api::horizon_part]
+impl BlockPart for HutBlockEntity {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for HutBlockEntity {
+    /// Le compound initial d'une hutte, celui de [`hut::Hut`].
+    fn block_entity(
+        &self,
+        side: LevelSide<'_>,
+        event: &mut BlockEntityEvent<'_>,
+    ) -> Option<Compound> {
+        <hut::Hut as BlockEntityPart>::block_entity(&hut::Hut, side, event)
+    }
+
+    /// La déclaration de tick d'une hutte, celle de [`hut::Hut`].
+    fn block_entity_ticks(&self, host: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        <hut::Hut as BlockEntityPart>::block_entity_ticks(&hut::Hut, host, event)
+    }
+
+    /// Une hutte vient d'être attachée à son niveau, données déjà appliquées
+    /// (`IBlockEntityExtension.onLoad`) : la colonie rangée à la mairie se
+    /// relit. Le résultat n'a pas encore de consommateur ; ce hook est
+    /// l'appelant en jeu de [`restored_on_load`], et rien de plus.
+    fn block_entity_on_load(&self, host: HostSide<'_>, event: &mut BlockEntityOnLoadEvent) {
+        let _ = restored_on_load(host, event.entity);
+    }
+}
+
+/// La colonie que le block entity `entity` porte, relue au chargement, ou
+/// `None` quand il n'y en a pas.
+///
+/// Côté serveur seulement : la copie cliente d'un chunk n'a pas d'autorité à
+/// relire. La position est lue **sur le compound**, dans l'ancre de
+/// l'enveloppe [`wire_persistence::envelope::KEY_ANCHOR`] sous
+/// [`wire_persistence::KEY_SAVE`] — le compound lu par `data()` est celui de
+/// `saveWithoutMetadata`, sans position des métadonnées. Une mairie sans
+/// enveloppe (jamais sauvée, ou posée avant ce module) rend `None` sans
+/// rien afficher : ce n'est pas un refus, c'est l'état normal d'une mairie
+/// neuve. Tout autre refus de [`wire_persistence::restore`] rend `None` de
+/// même — le hook ne crie pas, il constate.
+fn restored_on_load(
+    host: HostSide<'_>,
+    entity: BlockEntityRef,
+) -> Option<wire_persistence::Restored> {
+    let HostSide::Server(host) = host else {
+        return None;
+    };
+    let reads: &dyn Host = &*host;
+    let data = entity.data(reads)?;
+    let Some(Tag::Compound(envelope)) = data.get(&wire_persistence::KEY_SAVE.into()) else {
+        return None;
+    };
+    let at = hut::position_in(envelope, wire_persistence::envelope::KEY_ANCHOR)?;
+    let level = entity.level(reads)?;
+    wire_persistence::restore(reads, level, at).ok()
 }
 
 #[cfg(test)]
@@ -1044,6 +1120,223 @@ mod server_hook_tests {
         );
     }
 }
+
+/// Le hook de chargement de la mairie, exercé sans partie.
+///
+/// Le chemin complet est là : une colonie écrite par
+/// [`wire_persistence::save`] dans le compound de la mairie, la poignée de ce
+/// block entity présentée au hook [`HutBlockEntity::block_entity_on_load`],
+/// et la même relecture que le hook appelle rend la colonie sauvée, avec son
+/// id et son nom. Une mairie sans enveloppe ne panique pas et n'affiche rien.
+///
+/// `FakeHost` ne sait pas répondre `level`/`position` sur une poignée — ses
+/// défauts de backend sont la panique du SDK — donc [`LoadHost`] les ajoute
+/// par délégation, et rien d'autre : tout le reste du chemin (le compound,
+/// la fusion de la sauvegarde) est celui de `FakeHost`.
+#[cfg(test)]
+mod load_hook_tests {
+    use super::*;
+
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
+    use mod_api::__private::parts_installation;
+    use mod_api::prelude::*;
+    use mod_api::{
+        Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityError, BlockEntityTypeKey,
+        LevelRef,
+    };
+
+    use crate::harness::FakeHost;
+
+    const HALL: [i32; 3] = [10, 64, -20];
+    const ID: i32 = 7;
+    const NAME: &str = "Bridgewater";
+
+    /// `FakeHost`, plus les lectures de backend que le hook fait sur la
+    /// poignée (`level`, `position`, `kind`).
+    struct LoadHost {
+        inner: FakeHost,
+        handles: RefCell<Vec<([i32; 3], BlockEntityRef)>>,
+    }
+
+    impl LoadHost {
+        fn new(inner: FakeHost) -> Self {
+            Self {
+                inner,
+                handles: RefCell::default(),
+            }
+        }
+
+        fn at(&self, entity: BlockEntityRef) -> Option<[i32; 3]> {
+            self.handles
+                .borrow()
+                .iter()
+                .find(|(_, minted)| *minted == entity)
+                .map(|(pos, _)| *pos)
+        }
+
+        fn level(&self) -> LevelRef {
+            self.inner.level.level()
+        }
+    }
+
+    impl BlockEntitiesHost for LoadHost {
+        fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
+            let entity = <FakeHost as BlockEntitiesHost>::block_entity(&self.inner, level, pos)?;
+            let mut known = self.handles.borrow_mut();
+            if !known.iter().any(|(_, minted)| *minted == entity) {
+                known.push((pos, entity));
+            }
+            Some(entity)
+        }
+    }
+
+    impl BlockEntitiesBackend for LoadHost {
+        fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
+            <FakeHost as BlockEntitiesBackend>::block_entity_data(&self.inner, entity)
+        }
+
+        fn block_entity_kind(&self, entity: BlockEntityRef) -> Option<BlockEntityTypeKey> {
+            self.at(entity)
+                .map(|_| parts_installation::block_entity_type_key(1))
+        }
+
+        fn block_entity_position(&self, entity: BlockEntityRef) -> Option<[i32; 3]> {
+            self.at(entity)
+        }
+
+        fn block_entity_level(&self, entity: BlockEntityRef) -> Option<LevelRef> {
+            self.at(entity).map(|_| self.level())
+        }
+    }
+
+    impl BlockEntitiesBackendMut for LoadHost {
+        fn block_entity_merge_data(
+            &mut self,
+            entity: BlockEntityRef,
+            data: Compound,
+        ) -> Result<bool, BlockEntityError> {
+            <FakeHost as BlockEntitiesBackendMut>::block_entity_merge_data(
+                &mut self.inner,
+                entity,
+                data,
+            )
+        }
+    }
+
+    impl Host for LoadHost {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(<BackendRef<'_> as BackendRefOf<'_>>::of(self))
+        }
+    }
+
+    impl ServerHost for LoadHost {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(<BackendMutRef<'_> as BackendMutRefOf<'_>>::of(self))
+        }
+    }
+
+    impl Backend for LoadHost {}
+    impl BackendMut for LoadHost {}
+
+    mod_api::impl_host_areas!(LoadHost, except(block_entities));
+    mod_api::impl_server_host_areas!(LoadHost, except(block_entities));
+    mod_api::impl_backend_areas!(LoadHost, except(block_entities));
+    mod_api::impl_backend_mut_areas!(LoadHost, except(block_entities));
+
+    fn colony() -> crate::colony::Colony {
+        let mut colony = crate::colony::Colony::new(ID, NAME, "minecraft:overworld", HALL, 42);
+        colony.buildings.push(crate::colony::Building::new(
+            &crate::building::Kind::TownHall.path(),
+            HALL,
+            1,
+        ));
+        colony
+    }
+
+    fn town_hall() -> crate::building::Building {
+        let mut hall = crate::building::Building::new(crate::building::Kind::TownHall, HALL);
+        hall.complete(1).expect("une mairie se construit au niveau 1");
+        hall
+    }
+
+    /// Une mairie dont l'enregistrement vivant nomme la colonie, et où
+    /// `wire_persistence::save` a rangé sa sauvegarde.
+    fn saved_host() -> LoadHost {
+        let mut inner = FakeHost::new();
+        inner.level.put_block(HALL, crate::hut::BLOCK_ID, Some("north"));
+        let mut data = crate::hut::initial_data();
+        data.extend(Compound::from([(
+            crate::wiring::KEY_RECORD.into(),
+            Tag::Compound(colony().to_compound()),
+        )]));
+        inner.level.put_data(HALL, data);
+        let mut host = LoadHost::new(inner);
+        let level = host.level();
+        let outcome = crate::wire_persistence::save(
+            &mut host,
+            level,
+            HALL,
+            &colony(),
+            &[town_hall()],
+            &BTreeMap::new(),
+            &crate::research::Progress::default(),
+        );
+        assert_eq!(
+            outcome.expect("la sauvegarde s'écrit"),
+            crate::wire_persistence::Outcome::Wrote
+        );
+        host
+    }
+
+    fn loaded_event(host: &LoadHost) -> (BlockEntityRef, BlockEntityOnLoadEvent) {
+        let entity = host
+            .block_entity(host.level(), HALL)
+            .expect("la mairie chargée a un block entity");
+        let event = BlockEntityOnLoadEvent {
+            id: parts_installation::block_entity_type_key(1),
+            entity,
+        };
+        (entity, event)
+    }
+
+    #[test]
+    fn une_mairie_sauvee_se_rel_it_au_chargement() {
+        let mut host = saved_host();
+        let (entity, mut event) = loaded_event(&host);
+        // Le hook lui-même : la preuve est qu'il ne panique pas et que le
+        // chemin qu'il appelle rend la colonie sauvée, id et nom compris.
+        HutBlockEntity.block_entity_on_load(HostSide::Server(&mut host), &mut event);
+        let restored = restored_on_load(HostSide::Server(&mut host), entity)
+            .expect("la colonie rangée à la mairie se relit au chargement");
+        assert_eq!(restored.colony.id, ID);
+        assert_eq!(restored.colony.name, NAME);
+    }
+
+    #[test]
+    fn une_mairie_sans_enveloppe_ne_fait_ni_panique_ni_refus_affiche() {
+        let mut inner = FakeHost::new();
+        inner.level.put_block(HALL, crate::hut::BLOCK_ID, Some("north"));
+        inner.level.put_data(HALL, crate::hut::initial_data());
+        let mut host = LoadHost::new(inner);
+        let (entity, mut event) = loaded_event(&host);
+        HutBlockEntity.block_entity_on_load(HostSide::Server(&mut host), &mut event);
+        assert!(
+            restored_on_load(HostSide::Server(&mut host), entity).is_none(),
+            "sans enveloppe, rien à relire"
+        );
+        assert!(
+            host.inner
+                .calls()
+                .iter()
+                .all(|call| !matches!(call, crate::harness::Call::Feedback(_))),
+            "aucun refus n'est affiché pour une mairie jamais sauvée"
+        );
+    }
+}
+
 pub mod ai_work_13;
 pub mod ai_study;
 pub mod quarrier;
