@@ -100,3 +100,27 @@ la même chose par la forme — `colony_modules::interaction::Registry::of` refu
 doublon d'entrée — et ne prétend pas citer une ligne qui n'existe pas ici. Le
 contraste mesurable, lui, est dans l'arbre : le registre des validateurs remplace en
 silence (`validators::DUPLICATES`).
+
+## M-8. Le clic résolu à l'entrée, mais ni alimenté ni parlé (T-0100)
+
+Depuis T-0100, `crate::channel::handler` résout un `InteractionResponse` reçu : elle
+décode, prend le joueur du contexte, cherche la colonie par l'index de claims et le
+record du bâtiment principal (les deux lectures de `crate::wiring`), appelle
+`Served::respond` via son `HostResolver`, et remet l'`Answer` ou le `Refusal` nommé au
+récepteur (`answered`/`refused`). Ce qui manque pour que ce soit visible en jeu :
+
+1. **Les livres sont vides.** Aucun tick n'installe de `Book` dans le `HostResolver`
+   (`install` existe, aucun appelant hors tests) : un clic sur un citoyen présent
+   résout `NoOption`, jamais un `Answer` inventé. Il faudrait que le propriétaire du
+   citoyen (`CitizenData.tick`, `:1713-1724`) alimente la table comme il alimente le
+   livre de `crate::misc_api::book`.
+2. **Le récepteur enregistré se tait.** `Discard` (`src/lib.rs`, hors du périmètre de
+   T-0100) garde les méthodes par défaut vides : l'issue d'un clic ne parle ni au
+   joueur (`HUT_BLOCK_MISSING_COLONY`, le message de refus de permission) ni aux
+   effets `onServerResponseTriggered` (M-4 ci-dessus). Un récepteur qui répond est le
+   prochain câblage, dans `lib.rs`.
+3. **L'index lu est celui du niveau en place.** `colony_claims::read` lit l'attachement
+   `Holder::Level` du `ServerHost` du contexte — la même lecture que `wiring::run`.
+   Un clic nommant une colonie d'une autre dimension que celle du joueur qui clique
+   peut donc lire l'index d'à côté et répondre `NoColony` à tort ; `respond` revérifie
+   id et dimension, donc jamais la mauvaise colonie ne répond.
