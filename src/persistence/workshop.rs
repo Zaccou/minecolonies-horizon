@@ -195,25 +195,11 @@ pub fn at_of(record: &Compound) -> Option<[i32; 3]> {
 mod tests {
     use super::*;
     use crate::building::Module;
+    use crate::persistence::fixtures::buildings;
 
     const HALL: [i32; 3] = [10, 64, -20];
     const SITE: [i32; 3] = [16, 64, -20];
     const FARM: [i32; 3] = [4, 64, -20];
-
-    fn buildings() -> Vec<building::Building> {
-        let mut hall = building::Building::new(Kind::TownHall, HALL);
-        hall.complete(3).expect("a town hall is built");
-        let mut site = building::Building::new(Kind::Builder, SITE);
-        site.complete(2).expect("the builder is built");
-        site.set_parent(Some(HALL)).expect("the builder belongs to the hall");
-        site.attach_module(Module::new("work", 2).expect("a named module"))
-            .expect("two of two");
-        site.hire(1).expect("a built hut hires");
-        let mut farm = building::Building::new(Kind::Farmer, FARM);
-        farm.complete(1).expect("the farm is built");
-        farm.hire(2).expect("a built hut hires");
-        vec![hall, site, farm]
-    }
 
     fn citizens() -> Vec<Citizen> {
         (1..=5).map(|id| Citizen::new(id, "Ada")).collect()
