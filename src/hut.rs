@@ -27,15 +27,19 @@ use crate::jobs::Job;
 /// and would name a block that does not exist. The same name is what
 /// `Host::block_key` takes.
 pub const BLOCK_ID: &str = "minecolonies:blockhutbuilder";
-/// The blocks whose block entity this type carries: the eleven working huts whose
-/// job already ticks, and the town hall. **Full registry names.** A bare name in
+/// The blocks whose block entity this type carries: every hut with a worker
+/// module whose job `JobAi::for_job` already ticks, and the town hall. **Full registry names.** A bare name in
 /// [`mod_api::BlockEntityTypeBuilder::blocks`] is qualified with the **mod id**
 /// (`ported_minecolonies`), not with the declared namespace
 /// (`crates/horizon-mod-vocab/src/block/block_entity_type.rs:135-139`), and would
 /// name a block that does not exist; [`crate::blocks::kind_of`] reads either
 /// spelling, which is why [`job_of_block`] and [`blueprint_of`] take the bare one
 /// in tests.
-pub const BLOCK_IDS: [&str; 12] = [
+///
+/// The first twelve entries keep their historical order: `src/hire.rs:357`
+/// reads `BLOCK_IDS[11]` to reach the town hall, and that file is outside this
+/// ticket. The huts whose job ticks since then follow, alphabetically.
+pub const BLOCK_IDS: [&str; 34] = [
     "minecolonies:blockhutalchemist",
     "minecolonies:blockhutbaker",
     "minecolonies:blockhutblacksmith",
@@ -48,6 +52,28 @@ pub const BLOCK_IDS: [&str; 12] = [
     "minecolonies:blockhutflorist",
     "minecolonies:blockhutswineherder",
     "minecolonies:blockhuttownhall",
+    "minecolonies:blockhutbeekeeper",
+    "minecolonies:blockhutchickenherder",
+    "minecolonies:blockhutcowboy",
+    "minecolonies:blockhutcrusher",
+    "minecolonies:blockhutdyer",
+    "minecolonies:blockhutenchanter",
+    "minecolonies:blockhutfletcher",
+    "minecolonies:blockhutglassblower",
+    "minecolonies:blockhutgraveyard",
+    "minecolonies:blockhuthospital",
+    "minecolonies:blockhutkitchen",
+    "minecolonies:blockhutlumberjack",
+    "minecolonies:blockhutmechanic",
+    "minecolonies:blockhutminer",
+    "minecolonies:blockhutnetherworker",
+    "minecolonies:blockhutplantation",
+    "minecolonies:blockhutrabbithutch",
+    "minecolonies:blockhutschool",
+    "minecolonies:blockhutshepherd",
+    "minecolonies:blockhutstable",
+    "minecolonies:blockhutuniversity",
+    "minecolonies:blockhutwarehouse",
 ];
 /// The block entity type, by full registry name: the namespace this package
 /// declares in `horizon-mod.toml`.
@@ -149,15 +175,37 @@ pub fn initial_data_for(blueprint: &str) -> Compound {
     ])
 }
 
-/// The job a hut block hires, read from the building kind the block stands for
-/// ([`crate::blocks::kind_of`]) and the first worker module of that kind
-/// ([`crate::building::behaviour::modules_of`]). `None` for a block that is no
-/// hut, and for the town hall, whose only module is not a worker's.
-pub fn job_of_block(block: &str) -> Option<Job> {
-    let kind = crate::blocks::kind_of(block).ok()?;
+/// Every job a hut block can hire, in module order, read from the building
+/// kind the block stands for ([`crate::blocks::kind_of`]) and every worker
+/// module of that kind ([`crate::building::behaviour::modules_of`]). A hut
+/// can carry several: the stable carries `cavalry_stable_work`
+/// (`src/building/behaviour/modules.rs:380`, Java
+/// `BuildingModules.java:566`) before `stablemaster_work`
+/// (`BuildingModules.java:194`), because `BuildingStable` "supports cavalry
+/// military units and the Stablemaster job"
+/// (`BuildingStable.java:33-36` in the Java sources). Empty for a block that
+/// is no hut, and for the town hall, whose modules are not workers'.
+pub fn jobs_of_block(block: &str) -> Vec<Job> {
+    let Ok(kind) = crate::blocks::kind_of(block) else {
+        return Vec::new();
+    };
     modules_of(kind)
         .iter()
-        .find_map(|key| module(key).and_then(|module| module.job()))
+        .filter_map(|key| module(key).and_then(|module| module.job()))
+        .collect()
+}
+
+/// The job this port hires from a hut block: the first of its [`jobs_of_block`]
+/// whose AI `JobAi::for_job` already ticks, else its first worker job. The
+/// first-ticking rule is what reaches the stablemaster: the stable's first
+/// module is cavalry, whose AI is refused, and its second is the
+/// stablemaster, whose AI ticks. `None` when the block hires nobody.
+pub fn job_of_block(block: &str) -> Option<Job> {
+    let jobs = jobs_of_block(block);
+    jobs.iter()
+        .copied()
+        .find(|job| crate::ai::worker::JobAi::for_job(*job).is_ok())
+        .or_else(|| jobs.first().copied())
 }
 
 /// The blueprint a hut block uses by default: the building kind's registry name
@@ -424,14 +472,17 @@ mod tests {
             assert!(declared.ticks, "{block} carries the hut block entity");
         }
 
-        // Une hutte du contenu qui n'est pas des onze : son bloc existe, mais ce
-        // n'est pas ce type de block entity.
+        // Une hutte du contenu dont le metier n'est pas encore cablé : son bloc
+        // existe, mais ce n'est pas ce type de block entity.
         let mut archery = BlockEntityTicksEvent {
             block: "minecolonies:blockhutarchery",
             ticks: false,
         };
         Hut.block_entity_ticks(&host, &mut archery);
-        assert!(!archery.ticks, "a hut outside the eleven is not declared");
+        assert!(
+            !archery.ticks,
+            "a hut whose job's AI does not tick is not declared"
+        );
 
         let mut already = BlockEntityTicksEvent {
             block: BLOCK_ID,
@@ -441,9 +492,11 @@ mod tests {
         assert!(already.ticks, "an earlier answer is never cleared");
     }
 
-    /// The eleven working huts, each with the job its first worker module takes.
+    /// The original working huts, each with the job this port hires from it,
+    /// plus the stable, whose first worker module is cavalry (refused) and
+    /// whose second is the stablemaster (ticking).
     #[test]
-    fn the_eleven_huts_name_their_job() {
+    fn the_working_huts_name_their_job() {
         let pairs = [
             ("blockhutalchemist", Job::Alchemist),
             ("blockhutbaker", Job::Baker),
@@ -456,6 +509,7 @@ mod tests {
             ("blockhutfisherman", Job::Fisherman),
             ("blockhutflorist", Job::Florist),
             ("blockhutswineherder", Job::SwineHerder),
+            ("blockhutstable", Job::Stablemaster),
         ];
         for (block, job) in pairs {
             assert_eq!(job_of_block(block), Some(job), "{block} hires {job:?}");
@@ -465,22 +519,72 @@ mod tests {
                 "the full registry name reads the same"
             );
         }
+        // Both of the stable's worker modules, in Java's attachment order:
+        // reading only the first one stops at cavalry and loses the
+        // stablemaster, whose AI ticks (`BuildingStable.java:33-36`).
+        assert_eq!(
+            jobs_of_block("blockhutstable"),
+            vec![Job::Cavalry, Job::Stablemaster],
+            "the stable hires cavalry first, then its stablemaster"
+        );
     }
 
     #[test]
     fn the_town_hall_carries_the_type_but_hires_nobody() {
-        assert_eq!(BLOCK_IDS.len(), 12, "the eleven huts and the town hall");
-        assert_eq!(
-            BLOCK_IDS[11],
-            crate::wire_founding::TOWN_HALL_BLOCK,
-            "the last name is the town hall's block"
+        let town_hall = crate::wire_founding::TOWN_HALL_BLOCK;
+        assert!(
+            BLOCK_IDS.contains(&town_hall),
+            "the town hall carries the type"
         );
-        assert_eq!(job_of_block(BLOCK_IDS[11]), None, "the town hall is no job");
+        assert_eq!(job_of_block(town_hall), None, "the town hall is no job");
         assert_eq!(
             blueprint_of("blockhutnotathing"),
             None,
             "a name that is no block names no blueprint"
         );
+    }
+
+    /// The invariant that keeps the list honest: a hut with any worker job
+    /// `for_job` accepts must be declared, and every declared hut but the
+    /// town hall must still hire such a job. Every module counts, not only
+    /// the first: the stable's first job is cavalry, refused, and its
+    /// second is the stablemaster, accepted. A block no table resolves is
+    /// not required — the list grows only when a job starts to tick.
+    #[test]
+    fn every_hut_whose_job_ticks_declares_its_block_entity() {
+        use crate::ai::worker::JobAi;
+        use crate::blocks::NAMESPACE;
+
+        fn ticking_jobs(block: &str) -> Vec<Job> {
+            jobs_of_block(block)
+                .into_iter()
+                .filter(|job| JobAi::for_job(*job).is_ok())
+                .collect()
+        }
+
+        for block in crate::blocks::huts::BLOCKS {
+            let name = format!("{NAMESPACE}:{}", block.name);
+            let ticking = ticking_jobs(block.name);
+            if !ticking.is_empty() {
+                assert!(
+                    BLOCK_IDS.contains(&name.as_str()),
+                    "{name} hires {ticking:?}, whose AI ticks, so its block entity must tick"
+                );
+            }
+        }
+
+        let town_hall = crate::wire_founding::TOWN_HALL_BLOCK;
+        for &name in BLOCK_IDS.iter().filter(|name| **name != town_hall) {
+            let block = crate::blocks::huts::BLOCKS
+                .iter()
+                .find(|block| format!("{NAMESPACE}:{}", block.name) == name)
+                .unwrap_or_else(|| panic!("{name} is not a colony block"));
+            let ticking = ticking_jobs(block.name);
+            assert!(
+                !ticking.is_empty(),
+                "{name} hires no job whose AI ticks, so it must not tick"
+            );
+        }
     }
 
     #[test]
