@@ -16,6 +16,7 @@
 //! | `amelioration` | what the next level changes, keeps, and recomputes |
 //! | `casse` | what comes back, what is destroyed, what is left to clean |
 //! | `modules` | the 157 module keys, and which of the 54 kinds carries which |
+//! | `item_list` | what the five item lists contain, and how they are saved |
 //!
 //! **`src/building/` already says what a hut *is*** — its kind, its cost, what it
 //! demands to be placed, how far it has got. This module is the layer above: the
@@ -43,6 +44,7 @@
 
 pub mod amelioration;
 pub mod casse;
+pub mod item_list;
 pub mod modules;
 pub mod pose;
 
