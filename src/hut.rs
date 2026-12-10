@@ -39,7 +39,7 @@ pub const BLOCK_ID: &str = "minecolonies:blockhutbuilder";
 /// The first twelve entries keep their historical order: `src/hire.rs:357`
 /// reads `BLOCK_IDS[11]` to reach the town hall, and that file is outside this
 /// ticket. The huts whose job ticks since then follow, alphabetically.
-pub const BLOCK_IDS: [&str; 42] = [
+pub const BLOCK_IDS: [&str; 44] = [
     "minecolonies:blockhutalchemist",
     "minecolonies:blockhutbaker",
     "minecolonies:blockhutblacksmith",
@@ -80,6 +80,8 @@ pub const BLOCK_IDS: [&str; 42] = [
     "minecolonies:blockhutsifter",
     "minecolonies:blockhutsmeltery",
     "minecolonies:blockhutstable",
+    "minecolonies:blockhutstonemason",
+    "minecolonies:blockhutstonesmeltery",
     "minecolonies:blockhutuniversity",
     "minecolonies:blockhutwarehouse",
 ];
