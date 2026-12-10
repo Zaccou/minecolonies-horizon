@@ -51,8 +51,10 @@
 //! sa grille est la plus grande. Le port garde la demande telle quelle
 //! ([`Window::taught`]) et le dit plutot que de la corriger.
 
-use crate::crafting::Teaching;
+use super::category::{self, Category, ModuleView};
 use crate::compatibility::Documented;
+use crate::crafting::Teaching;
+use std::collections::BTreeMap;
 
 /// La taille du carre de depot, `new Rect2i(..., 17, 17)`
 /// (`AbstractTeachingGuiHandler.java:84`).
@@ -283,6 +285,26 @@ pub fn for_recipe_type(recipe_type: &str) -> Option<Window> {
         .find(|window| window.recipe_type() == recipe_type)
 }
 
+/// La zone cliquable « voir les recettes », seulement si une categorie s'ouvre.
+///
+/// `getGuiClickableAreas` (`CraftingGuiHandler.java:37-48`, meme forme
+/// `FurnaceCraftingGuiHandler.java:36-47`, `BrewingCraftingGuiHandler.java:37-48`) :
+/// la zone n'est ajoutee que si `getRecipeCategory(...)` rend une categorie
+/// (`AbstractTeachingGuiHandler.java:50-69`, ici [`category::resolve`]) ; sinon
+/// la liste rendue est vide. [`Window::button`] seul rend le rectangle sans
+/// cette condition — c'est cette fonction qui porte le `if`.
+pub fn clickable_area(
+    window: Window,
+    index: &BTreeMap<&'static str, usize>,
+    categories: &[Category],
+    modules: &[ModuleView<'_>],
+) -> Option<Area> {
+    // `if (category != null)` (`CraftingGuiHandler.java:43`) : le test porte sur
+    // la categorie resolue, pas sur le rectangle, qui est toujours le meme.
+    category::resolve(index, categories, window, modules)?;
+    Some(window.button())
+}
+
 /// Les cases qui acceptent un depot, dans l'ordre du menu.
 ///
 /// `getTargetsTyped` (`AbstractTeachingGuiHandler.java:71-105`) : rien du tout
@@ -474,6 +496,50 @@ mod tests {
         assert_eq!(BUTTON_CRAFTING.source, "CraftingGuiHandler.java:45");
         assert_eq!(BUTTON_FURNACE.source, "FurnaceCraftingGuiHandler.java:44");
         assert_eq!(BUTTON_BREWING.source, "BrewingCraftingGuiHandler.java:45");
+    }
+
+    #[test]
+    fn the_clickable_area_exists_only_when_a_category_resolves() {
+        let categories = [crate::jei_transfer::category::Category {
+            job: "minecolonies:baker",
+        }];
+        let index =
+            crate::jei_transfer::category::index_categories(&categories).expect("one category");
+        let craft: &[Teaching] = &[Teaching::SmallCrafting];
+        let modules = [ModuleView {
+            job: Some("minecolonies:baker"),
+            taught: craft,
+        }];
+        // Categorie resolue -> la zone (`CraftingGuiHandler.java:42-46`).
+        assert_eq!(
+            clickable_area(Window::Crafting, &index, &categories, &modules),
+            Some(Window::Crafting.button())
+        );
+        // Aucun module n'enseigne le type du four : pas de zone pour lui.
+        assert_eq!(
+            clickable_area(Window::Furnace, &index, &categories, &modules),
+            None
+        );
+        // Le piege de l'etabli : `largecrafting` seul ne suffit pas
+        // (`CraftingGuiHandler.java:53` demande `SMALL_CRAFTING`).
+        let large: &[Teaching] = &[Teaching::LargeCrafting];
+        let large_modules = [ModuleView {
+            job: Some("minecolonies:baker"),
+            taught: large,
+        }];
+        assert_eq!(
+            clickable_area(Window::Crafting, &index, &categories, &large_modules),
+            None
+        );
+        // Un module qui enseigne, mais dont le metier n'a pas de categorie publiee.
+        let orphan = [ModuleView {
+            job: Some("minecolonies:chef"),
+            taught: craft,
+        }];
+        assert_eq!(
+            clickable_area(Window::Crafting, &index, &categories, &orphan),
+            None
+        );
     }
 
     #[test]
