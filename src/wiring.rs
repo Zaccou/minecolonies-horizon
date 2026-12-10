@@ -51,7 +51,7 @@
 //!   [`record_in`] reads an id of `0` as "no colony", which is what
 //!   `Colony::from_compound` gives an empty compound; the block entity stays.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::colony::permissions::uuid;
 use crate::colony::Colony;
@@ -266,7 +266,7 @@ pub fn prune_dead(host: &dyn Host, level: LevelRef, colony: &mut Colony) {
     let Some(all) = level.all_entities(host) else {
         return;
     };
-    let alive: Vec<u32> = all.into_iter().map(|entity| entity.id()).collect();
+    let alive: BTreeSet<u32> = all.into_iter().map(|entity| entity.id()).collect();
     colony
         .citizens
         .retain(|citizen| match citizen.entity {
