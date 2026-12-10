@@ -94,6 +94,67 @@ impl TradeAi {
         self.pupil.as_mut()
     }
 
+    /// L'état de la machine du tailleur de pierre, quand c'est son IA —
+    /// `CraftState::Idle` à l'entrée, sans tick : lire ne fait pas avancer
+    /// la machine.
+    pub fn stonemason_state(&self) -> Option<CraftState> {
+        self.stonemason.as_ref().map(|machine| machine.state())
+    }
+
+    /// L'état de la machine de la pierre taillée, quand c'est son IA —
+    /// `WorkState::Base(CraftState::Idle)` à l'entrée, sans tick.
+    pub fn stone_smeltery_state(&self) -> Option<WorkState> {
+        self.stone_smeltery.as_ref().map(|machine| machine.state())
+    }
+
+    /// L'état de la machine de l'écolier, quand c'est son IA —
+    /// `PupilState::Base(WorkerState::Idle)` à l'entrée, sans tick.
+    pub fn pupil_state(&self) -> Option<PupilState> {
+        self.pupil.as_ref().map(|machine| machine.state())
+    }
+
+    /// L'état de base dans lequel la machine se tient maintenant, sans tick :
+    /// la même conversion que [`TradeAi::tick`], rendue avant qu'aucun tick
+    /// ait tourné.
+    ///
+    /// `None` quand la machine se tient dans un état que la table de base ne
+    /// nomme pas — les mêmes états pour lesquels `tick()` rend `None` : la
+    /// conversion est celle de `tick()`, factorisée par les accesseurs
+    /// par métier et les fonctions `craft_state` / `work_state` /
+    /// `pupil_state` ci-dessous, jamais recopiée.
+    pub fn state(&self) -> Option<WorkerState> {
+        match self.trade {
+            Trade::Stonemason => self.stonemason_state().and_then(craft_state),
+            Trade::StoneSmeltery => self.stone_smeltery_state().and_then(work_state),
+            Trade::Pupil => self.pupil_state().and_then(pupil_state),
+        }
+    }
+
+    /// `AbstractAISkeleton.resetAI` (`:134-138`) : la machine du métier
+    /// revient à son état d'entrée, comme `QuarrierAi::reset`
+    /// (`src/quarrier/mod.rs:392`) et `PupilAi::reset`
+    /// (`src/ai_work_05/pupil.rs:700`) — par [`Machine::reset`], qui remet
+    /// la machine à son `init` sans effacer les countdowns.
+    pub fn reset(&mut self) {
+        match self.trade {
+            Trade::Stonemason => {
+                if let Some(machine) = self.stonemason.as_mut() {
+                    machine.reset();
+                }
+            }
+            Trade::StoneSmeltery => {
+                if let Some(machine) = self.stone_smeltery.as_mut() {
+                    machine.reset();
+                }
+            }
+            Trade::Pupil => {
+                if let Some(machine) = self.pupil.as_mut() {
+                    machine.reset();
+                }
+            }
+        }
+    }
+
     /// Un tick du métier, rendu comme un état de base qu'un [`crate::ai::JobAi`]
     /// peut nommer.
     ///
@@ -115,21 +176,19 @@ impl TradeAi {
                 let machine = self.stonemason.as_mut()?;
                 let mut facts = CraftFacts::default();
                 let _ = machine.tick(&mut facts);
-                craft_state(machine.state())
             }
             Trade::StoneSmeltery => {
                 let machine = self.stone_smeltery.as_mut()?;
                 let mut scene = Scene::chef(SmelterFacts::default());
                 let _ = machine.tick(&mut scene);
-                work_state(machine.state())
             }
             Trade::Pupil => {
                 let machine = self.pupil.as_mut()?;
                 let mut scene = PupilScene::new(PupilFacts::default());
                 let _ = machine.tick(&mut scene);
-                pupil_state(machine.state())
             }
         }
+        self.state()
     }
 }
 
@@ -317,6 +376,119 @@ mod tests {
         // L'écolier : `Base` porte le `WorkerState`, `STUDY` et `RECESS` non.
         for state in PupilState::ALL {
             assert_eq!(pupil_state(state), state.worker(), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn per_trade_state_accessors_name_the_entry_state_without_ticking() {
+        let mason = TradeAi::new(Trade::Stonemason);
+        assert_eq!(mason.stonemason_state(), Some(CraftState::Idle));
+        assert_eq!(mason.stone_smeltery_state(), None);
+        assert_eq!(mason.pupil_state(), None);
+
+        let smeltery = TradeAi::new(Trade::StoneSmeltery);
+        assert_eq!(smeltery.stonemason_state(), None);
+        assert_eq!(
+            smeltery.stone_smeltery_state(),
+            Some(WorkState::Base(CraftState::Idle))
+        );
+        assert_eq!(smeltery.pupil_state(), None);
+
+        // Lire deux fois ne tique pas : un tick sortirait l'écolier d'`IDLE`
+        // (`EntityAIWorkPupil.java:73`), ce que `state()` ne doit pas faire.
+        let pupil = TradeAi::new(Trade::Pupil);
+        assert_eq!(pupil.stonemason_state(), None);
+        assert_eq!(pupil.stone_smeltery_state(), None);
+        assert_eq!(pupil.state(), Some(WorkerState::Idle));
+        assert_eq!(
+            pupil.pupil_state(),
+            Some(PupilState::Base(WorkerState::Idle))
+        );
+        assert_eq!(
+            pupil.pupil_state(),
+            Some(PupilState::Base(WorkerState::Idle))
+        );
+    }
+
+    #[test]
+    fn state_names_the_entry_state_and_agrees_with_tick() {
+        for trade in Trade::ALL {
+            let mut ai = TradeAi::new(trade);
+            assert_eq!(ai.state(), Some(WorkerState::Idle), "{trade:?} entry");
+            assert_eq!(ai.tick(), ai.state(), "{trade:?} after one tick");
+        }
+    }
+
+    #[test]
+    fn reset_returns_each_machine_to_its_entry_state() {
+        for trade in Trade::ALL {
+            let mut ai = TradeAi::new(trade);
+            // Chaque machine sort d'`IDLE` par le tick que son test d'entrée
+            // utilise déjà : tâche en file pour l'atelier et le four, un
+            // tick à vide pour l'écolier.
+            match trade {
+                Trade::Stonemason => {
+                    {
+                        let machine = ai
+                            .stonemason()
+                            .expect("un tailleur de pierre tient la table d'atelier");
+                        let mut facts = CraftFacts {
+                            task_queue: 1,
+                            current_task: true,
+                            ..CraftFacts::default()
+                        };
+                        machine.tick(&mut facts);
+                    }
+                    assert_eq!(ai.stonemason_state(), Some(CraftState::StartWorking));
+                }
+                Trade::StoneSmeltery => {
+                    {
+                        let machine = ai
+                            .stone_smeltery()
+                            .expect("une pierre taillée tient la table du four");
+                        let mut scene = Scene::chef(SmelterFacts::default());
+                        scene.craft.task_queue = 1;
+                        scene.craft.current_task = true;
+                        machine.tick(&mut scene);
+                    }
+                    assert_eq!(
+                        ai.stone_smeltery_state(),
+                        Some(WorkState::Base(CraftState::StartWorking))
+                    );
+                }
+                Trade::Pupil => {
+                    {
+                        let machine = ai.pupil().expect("un écolier tient sa propre table");
+                        let mut scene = PupilScene::new(PupilFacts::default());
+                        machine.tick(&mut scene);
+                    }
+                    assert_eq!(
+                        ai.pupil_state(),
+                        Some(PupilState::Base(WorkerState::StartWorking))
+                    );
+                }
+            }
+            assert_eq!(
+                ai.state(),
+                Some(WorkerState::StartWorking),
+                "{trade:?} moved"
+            );
+
+            ai.reset();
+
+            assert_eq!(ai.state(), Some(WorkerState::Idle), "{trade:?} reset");
+            match trade {
+                Trade::Stonemason => {
+                    assert_eq!(ai.stonemason_state(), Some(CraftState::Idle))
+                }
+                Trade::StoneSmeltery => assert_eq!(
+                    ai.stone_smeltery_state(),
+                    Some(WorkState::Base(CraftState::Idle))
+                ),
+                Trade::Pupil => {
+                    assert_eq!(ai.pupil_state(), Some(PupilState::Base(WorkerState::Idle)))
+                }
+            }
         }
     }
 }
