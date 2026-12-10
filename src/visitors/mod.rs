@@ -64,6 +64,26 @@
 //! **What is not here, and it costs a dialogue**: the chat window that shows the
 //! offer (`WindowInteraction`, a blockui window, no equivalent), the item icon
 //! beside the button, and the two client messages. `MANQUANT.md` §1-2.
+//!
+//! **The external call sites that do not exist yet (measured 10/12/2026,
+//! T-0159).** One correction to the ticket's measure: `tavern` alone *is* named
+//! outside this folder — `tile_entities::slow::tick_tavern`
+//! (`src/tile_entities/slow.rs:49`, `:222`), citing
+//! `TavernBuildingModule.java:157-160` — but that dispatcher has no production
+//! caller (only its own tests): the loop slot still writes
+//! `tick_town_hall(&data, time).0` and throws the colony `Plan` away
+//! (`src/loops/hut_tick.rs:130`), exactly as `slow.rs:39-44` already says.
+//! The recruitment body is likewise unapplied: `Served::respond`
+//! (`src/interaction_registry/dispatch.rs:347`) resolves the click and its doc
+//! (`:407-412`) leaves the visitor enlistment to another module. Neither file
+//! is in this ticket's reach, and neither handover can be pure-composed here
+//! without breaking Java's staging: the price is taken and the visitor
+//! unregistered *between* `offer::server_answer` and `enlist::enlist`
+//! (`RecruitmentInteraction.java:161-172`), and an arrival needs world draws
+//! (gaussian, count, gate, pack rolls: `TavernBuildingModule.java:196-230`)
+//! that `Tavern::tick`'s signature deliberately does not carry. The one
+//! handover that *is* pure — flavour → story key
+//! (`TavernBuildingModule.java:182-187`) — is `arrival::Flavour::story_key`.
 
 pub mod arrival;
 pub mod enlist;

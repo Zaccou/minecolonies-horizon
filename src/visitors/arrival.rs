@@ -267,6 +267,27 @@ pub fn story_key(roll: i32) -> Option<String> {
     Some(format!("{STORY_KEY_PREFIX}{}", roll + 1))
 }
 
+impl Flavour {
+    /// The story line this flavour carries, if any
+    /// (`TavernBuildingModule.java:182-187`): the generic guest's roll becomes
+    /// its `recruitstory<n>` key, and a custom guest carries **none** — Java
+    /// triggers the interaction only under `!chanceCustomVisitors(...)`
+    /// (`:182`), with the key built from the draw at `:185`.
+    ///
+    /// This is the handover [`flavour`] leaves open: it decides which of the
+    /// two happened, this answers what the caller may announce. Attaching the
+    /// key to the visitor record (`triggerInteraction`, `:184-186`) is the
+    /// caller's host effect, not this pure rule's.
+    pub fn story_key(self) -> Option<String> {
+        match self {
+            // `TavernBuildingModule.java:185`
+            Flavour::Generic { story_roll } => story_key(story_roll),
+            // `:182` — the custom roll won, so no generic story is drawn.
+            Flavour::Custom { .. } => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,5 +466,29 @@ mod tests {
         assert_eq!(story_key(20), None, "nextInt(20) never answers 20");
         assert_eq!(story_key(-1), None);
         assert_eq!(STORY_COUNT, 20);
+    }
+
+    #[test]
+    fn only_the_generic_flavour_carries_a_story_key() {
+        // `TavernBuildingModule.java:182-187`: the key exists only on the
+        // `!chanceCustomVisitors` branch, numbered from the generic roll.
+        assert_eq!(
+            Flavour::Generic { story_roll: 0 }.story_key(),
+            Some(format!("{STORY_KEY_PREFIX}1"))
+        );
+        assert_eq!(
+            Flavour::Generic { story_roll: 19 }.story_key(),
+            Some(format!("{STORY_KEY_PREFIX}20"))
+        );
+        assert_eq!(
+            Flavour::Custom { index: 0 }.story_key(),
+            None,
+            "a custom guest took the roll, so no generic story is announced"
+        );
+        assert_eq!(
+            Flavour::Generic { story_roll: 20 }.story_key(),
+            None,
+            "an out-of-range roll stays refused, as `story_key` already said"
+        );
     }
 }
