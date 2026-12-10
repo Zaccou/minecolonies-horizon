@@ -57,7 +57,7 @@
 use super::facts::{Placement, Pos, Stages, WorkOrder};
 use super::state::{Action, Blocking, Machine, Transition, WorkerState};
 use super::worker::{
-    JobProfile, Refusal, Scene, MIN_OPEN_SLOTS, STANDARD_DELAY, WOKR_IN_BUILDING_DIST,
+    JobProfile, Refusal, Scene, BUILDING_REACH_DIST, MIN_OPEN_SLOTS, STANDARD_DELAY,
 };
 
 /// `EntityAIStructureBuilder.ACTIONS_UNTIL_DUMP` (`:50`): a builder carries 4096
@@ -498,7 +498,7 @@ fn start_working(scene: &mut Scene, state: WorkerState) -> Option<WorkerState> {
         .facts
         .worker
         .at
-        .is_living_at_site(scene.facts.building.position, WOKR_IN_BUILDING_DIST)
+        .is_within_reach(scene.facts.building.position, BUILDING_REACH_DIST)
     {
         return Some(state); // `!walkToBuilding()`, :146-149
     }
@@ -1004,6 +1004,24 @@ mod tests {
         assert_eq!(
             start_working(&mut scene, WorkerState::StartWorking),
             Some(WorkerState::LoadStructure)
+        );
+    }
+
+    #[test]
+    fn a_builder_four_blocks_from_its_hut_has_arrived_five_has_not() {
+        // `!walkToBuilding()` (`EntityAIStructureBuilder.java:146-149`) →
+        // `BUILDING_REACH_DIST` = 4 (`EntityNavigationUtils.java:20`, `:123`),
+        // arrival `dist <= distToDesired` (`:72`): 4 piles is arrived, 5 is not.
+        let mut scene = builder_scene(ready(WorkOrder::new_build(Pos::new(1, 64, 1))));
+        scene.facts.worker.at = Pos::new(4, 64, 0);
+        assert_eq!(
+            start_working(&mut scene, WorkerState::StartWorking),
+            Some(WorkerState::StartBuilding)
+        );
+        scene.facts.worker.at = Pos::new(5, 64, 0);
+        assert_eq!(
+            start_working(&mut scene, WorkerState::StartWorking),
+            Some(WorkerState::StartWorking)
         );
     }
 

@@ -260,7 +260,7 @@ fn at_hut(facts: &WorldFacts) -> bool {
     facts
         .worker
         .at
-        .is_living_at_site(facts.building.position, super::worker::WOKR_IN_BUILDING_DIST)
+        .is_within_reach(facts.building.position, super::worker::BUILDING_REACH_DIST)
 }
 
 /// The `GET_MATERIALS` target (`:98`, `:139-196`).
@@ -679,5 +679,22 @@ mod tests {
         };
         let mut memory = Memory::default();
         assert_eq!(get_materials(&facts, &mut memory), MaterialsOutcome::Walking);
+    }
+
+    #[test]
+    fn a_composter_four_blocks_from_its_hut_has_arrived_five_has_not() {
+        // `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) →
+        // `BUILDING_REACH_DIST` = 4 (`EntityNavigationUtils.java:20`, `:123`),
+        // arrival `dist <= distToDesired` (`:72`): 4 piles is arrived, 5 is not.
+        let at = |x: i32| WorldFacts {
+            worker: WorkerFacts {
+                at: Pos::new(x, 64, 0),
+                ..WorkerFacts::default()
+            },
+            job: JobFacts::Composter(ComposterFacts::default()),
+            ..WorldFacts::new()
+        };
+        assert!(at_hut(&at(4)));
+        assert!(!at_hut(&at(5)));
     }
 }
