@@ -1054,6 +1054,31 @@ fn the_druid_tables_are_four_support_and_two_adverse_effects() {
 }
 
 #[test]
+fn the_druid_tables_agree_with_the_job_rules_tables() {
+    // Les deux tables vivent en deux endroits : ici, l'ordre est celui que
+    // `nextInt(gotMaterial ? 4 : 1)` tire (`DruidCombatAI.java:157`, `:152`), et
+    // dans les règles du métier de druide (`src/jobs/kinds/militaire.rs:208`,
+    // `:212`, mêmes lignes Java). Aucun appelant ne relie encore les deux — voir
+    // M-8 dans `super::` — donc une divergence silencieuse est exactement le
+    // défaut que ce test doit rendre bruyant le jour du branchement.
+    use crate::jobs::kinds::militaire::{DRUID_ADVERSE_EFFECTS, DRUID_SUPPORT_EFFECTS};
+    let snake = |kind: EffectKind| -> String {
+        kind.java()
+            .strip_prefix("MobEffects.")
+            .expect("chaque effet du druide est une constante MobEffects")
+            .to_ascii_lowercase()
+    };
+    assert_eq!(SUPPORT_EFFECTS.len(), DRUID_SUPPORT_EFFECTS.len());
+    for (kind, named) in SUPPORT_EFFECTS.iter().zip(DRUID_SUPPORT_EFFECTS.iter()) {
+        assert_eq!(snake(*kind).as_str(), *named, "soutien, ordre compris");
+    }
+    assert_eq!(ADVERSE_EFFECTS.len(), DRUID_ADVERSE_EFFECTS.len());
+    for (kind, named) in ADVERSE_EFFECTS.iter().zip(DRUID_ADVERSE_EFFECTS.iter()) {
+        assert_eq!(snake(*kind).as_str(), *named, "néfaste, ordre compris");
+    }
+}
+
+#[test]
 fn the_splash_lists_each_target_once_even_with_three_effects() {
     // `Splash::targets` sert la question « qui a été touché », pas « combien de
     // fois » : trois effets sur une entité donnent une cible.
