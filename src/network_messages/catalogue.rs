@@ -290,6 +290,21 @@ pub fn of_id(id: i32) -> Option<&'static Row> {
     CATALOGUE.iter().find(|row| row.id == id)
 }
 
+/// The wire numbers `NetworkChannel` registers but no row here covers: six classes
+/// registered from outside `core/network/messages/` (`GlobalResearchTree` is 128; the
+/// test `the_ids_are_the_ones_network_channel_registers` derives this list as the
+/// complement of the rows in `0..=138`, so the two cannot drift apart).
+const UNROWED_REGISTERED: [i32; 6] = [128, 129, 134, 135, 136, 137];
+
+/// Whether `NetworkChannel` registers a class under `id` — the table
+/// `SplitPacketMessage.java:110` reads (`getMessagesTypes().get(innerMessageId)`):
+/// `0` for `SplitPacketMessage` (`NetworkChannel.java:284`) and `1..=138` by `++idx`
+/// (`NetworkChannel.java:111-279`). A row is not proof of registration: the abstract
+/// `OpenBuildWindow` carries id `-1` here and is registered nowhere.
+pub(crate) fn registered(id: i32) -> bool {
+    UNROWED_REGISTERED.contains(&id) || of_id(id).is_some_and(|row| row.id >= 0)
+}
+
 /// The rows of a file. Nine for `PermissionsMessage.java`, one for the rest.
 pub fn of_file(file: &str) -> Vec<&'static Row> {
     CATALOGUE.iter().filter(|row| row.file == file).collect()
@@ -668,6 +683,7 @@ mod tests {
             .filter(|id| !CATALOGUE.iter().any(|row| row.id == *id))
             .collect();
         assert_eq!(holes, vec![128, 129, 134, 135, 136, 137]);
+        assert_eq!(holes, UNROWED_REGISTERED.to_vec());
         assert_eq!(of_class("OpenBuildWindow").map(|row| row.id), Some(-1));
 
         // the column is usable: a fragment's `innerMessageId` resolves to a row

@@ -39,15 +39,17 @@
 //!    the reassembler runs out of room ([`Gap::TooManyChains`]) and
 //!    [`Reassembler::forget`] exists for a caller that knows the sender is gone.
 //! 4. **No bound on the inner id.** `messageEntry.getCreator()` on an id the table does
-//!    not hold is an NPE (`:110-113`). Here it is [`Gap::InnerUnknown`], and the table is
-//!    the one thing a caller must supply: [`Reassembler`] carries the *bytes*, not a
-//!    decoder.
+//!    not hold is an NPE (`:110-113`). Here a completed chain resolves its id against
+//!    the registered table (`catalogue::registered`, the rows of
+//!    `NetworkChannel` plus its six unrowed numbers) and an unknown id is
+//!    [`Gap::InnerUnknown`]: [`Reassembler`] still carries the *bytes*, not a decoder.
 //!
 //! **What it still cannot do**, said once: turn the bytes into a message. That needs the
 //! sender's table of ids (`SplitPacketMessage.java:41`, "Identical to the index codec
 //! system in SimpleChannel"), which belongs to the layer that registers the payloads, not
 //! to a format. [`Whole`] hands back the id and the bytes, which is what that layer needs.
 
+use super::catalogue;
 use super::effects::Effect;
 use crate::network::debug::SplitPacket;
 
@@ -99,7 +101,8 @@ pub enum Gap {
     /// The reassembled message would exceed [`MAX_PAYLOAD`]. Java has no such limit; it
     /// is the port's own bound on the buffer a sender can make it allocate.
     MessageTooLarge { size: usize },
-    /// The inner message id names nothing in the table the caller would need to decode it.
+    /// The inner message id is registered by no class: Java dereferences the null
+    /// table entry (`SplitPacketMessage.java:110-113`), here it is a refusal.
     InnerUnknown { id: i32 },
 }
 
@@ -263,6 +266,12 @@ impl Reassembler {
         self.chains.remove(at);
         match hole {
             Some(index) => Err(Gap::Hole { index }),
+            // `SplitPacketMessage.java:110-113`: the completed chain's inner id is
+            // resolved in the registered table before anything decodes it; an absent
+            // entry is a null `messageEntry` there and [`Gap::InnerUnknown`] here.
+            None if !catalogue::registered(inner_message_id) => Err(Gap::InnerUnknown {
+                id: inner_message_id,
+            }),
             None => Ok(Some(Whole {
                 inner_message_id,
                 bytes,
@@ -462,6 +471,47 @@ mod tests {
             Err(Gap::MessageTooLarge {
                 size: MAX_FRAGMENT * 2
             })
+        );
+    }
+
+    fn fragment_carrying(inner_message_id: i32, payload: &[u8]) -> SplitPacket {
+        SplitPacket {
+            communication_id: 11,
+            packet_index: 0,
+            terminator: true,
+            inner_message_id,
+            payload: payload.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_completed_chain_whose_inner_id_is_registered_nowhere_is_refused() {
+        // `SplitPacketMessage.java:110-113` resolves the inner id in the registered
+        // table and dereferences the entry: absent there, null here refused. `-1` is
+        // the abstract `OpenBuildWindow` row — present in the catalogue, registered
+        // nowhere in `NetworkChannel` — so it is refused like any unregistered number.
+        for id in [-1, 139, 999] {
+            let mut reassembler = Reassembler::new();
+            assert_eq!(
+                reassembler.push(SENDER, &fragment_carrying(id, b"abc")),
+                Err(Gap::InnerUnknown { id }),
+                "inner id {id} names no registered class"
+            );
+            assert_eq!(reassembler.open_chains(), 0, "a refused chain is dropped");
+        }
+    }
+
+    #[test]
+    fn a_registered_number_without_a_row_still_reassembles() {
+        // 128 is `GlobalResearchTree`: registered by `NetworkChannel` (so Java's table
+        // at `SplitPacketMessage.java:110` holds it) but without a catalogue row.
+        let mut reassembler = Reassembler::new();
+        assert_eq!(
+            reassembler.push(SENDER, &fragment_carrying(128, b"abc")),
+            Ok(Some(Whole {
+                inner_message_id: 128,
+                bytes: b"abc".to_vec()
+            }))
         );
     }
 
