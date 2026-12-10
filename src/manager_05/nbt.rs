@@ -108,16 +108,29 @@ fn number(tag: &Tag) -> Option<i32> {
     }
 }
 
+/// The one body of the `a_position_round_trips_and_a_missing_coordinate_is_none`
+/// test, shared with `crate::manager_04::nbt` (T-0106): this copy is the
+/// `pub mod nbt` one, so `manager_04`'s test can reach it, and each caller
+/// passes its own copy's three reads, so both copies stay checked.
+#[cfg(test)]
+pub(crate) fn assert_position_round_trips(
+    position: fn([i32; 3]) -> Tag,
+    position_of: fn(&Tag) -> Option<[i32; 3]>,
+    position_in: fn(&Compound, &str) -> Option<[i32; 3]>,
+) {
+    assert_eq!(position_of(&position([-3, 71, 1208])), Some([-3, 71, 1208]));
+    let halved = Tag::compound([("x", Tag::Int(4)), ("z", Tag::Int(9))]);
+    assert_eq!(position_of(&halved), None);
+    assert_eq!(position_in(&Compound::new(), "pos"), None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_position_round_trips_and_a_missing_coordinate_is_none() {
-        assert_eq!(position_of(&position([-3, 71, 1208])), Some([-3, 71, 1208]));
-        let halved = Tag::compound([("x", Tag::Int(4)), ("z", Tag::Int(9))]);
-        assert_eq!(position_of(&halved), None);
-        assert_eq!(position_in(&Compound::new(), "pos"), None);
+        super::assert_position_round_trips(position, position_of, position_in);
     }
 
     #[test]

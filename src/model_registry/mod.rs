@@ -104,21 +104,7 @@ mod tests {
     #[test]
     fn nothing_in_this_module_opens_a_file_or_calls_a_host() {
         // Skip this test's own body: it mentions the strings it forbids.
-        let forbidden = [
-            ["std::", "fs"].concat(),
-            ["std::", "net"].concat(),
-            ["std::", "process"].concat(),
-            ["mod_api::", "Host"].concat(),
-        ];
-        for (name, source) in SOURCES {
-            let rules = source.split("fn nothing_in_this_module_opens_a_file").next().unwrap_or("");
-            for needle in &forbidden {
-                assert!(
-                    !rules.contains(needle.as_str()),
-                    "{name} uses {needle}, so its rules need the game to run"
-                );
-            }
-        }
+        crate::client_model::assert_sources_open_no_file_and_call_no_host(&SOURCES);
     }
 
     #[test]

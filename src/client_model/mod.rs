@@ -63,6 +63,32 @@ pub mod textures;
 pub mod transforms;
 pub mod variants;
 
+/// The one body of the `nothing_in_this_module_opens_a_file_or_calls_a_host`
+/// test, shared with `crate::model_registry` (T-0106). The needles and the
+/// scan marker are built by concatenation so this helper, which sits before
+/// that test's scan boundary in this file, does not itself trip the rule it
+/// checks. Each caller passes its own module's sources, so both file sets
+/// stay checked.
+#[cfg(test)]
+pub(crate) fn assert_sources_open_no_file_and_call_no_host(sources: &[(&str, &str)]) {
+    let forbidden = [
+        ["std::", "fs"].concat(),
+        ["std::", "net"].concat(),
+        ["std::", "process"].concat(),
+        ["mod_api::", "Host"].concat(),
+    ];
+    let marker = ["fn nothing_in_this_module_opens_a_", "file_or_calls_a_host"].concat();
+    for &(name, source) in sources {
+        let rules = source.split(marker.as_str()).next().unwrap_or("");
+        for needle in &forbidden {
+            assert!(
+                !rules.contains(needle.as_str()),
+                "{name} uses {needle}, so its rules need the game to run"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// The five sources of this module, read from the repository at compile time.
@@ -81,24 +107,7 @@ mod tests {
     #[test]
     fn nothing_in_this_module_opens_a_file_or_calls_a_host() {
         // Skip this test's own body: it mentions the strings it forbids.
-        let forbidden = [
-            ["std::", "fs"].concat(),
-            ["std::", "net"].concat(),
-            ["std::", "process"].concat(),
-            ["mod_api::", "Host"].concat(),
-        ];
-        for (name, source) in SOURCES {
-            let rules = source
-                .split("fn nothing_in_this_module_opens_a_file")
-                .next()
-                .unwrap_or("");
-            for needle in &forbidden {
-                assert!(
-                    !rules.contains(needle.as_str()),
-                    "{name} uses {needle}, so its rules need the game to run"
-                );
-            }
-        }
+        super::assert_sources_open_no_file_and_call_no_host(&SOURCES);
     }
 
     #[test]
