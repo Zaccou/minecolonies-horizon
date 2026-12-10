@@ -54,12 +54,26 @@
 //! names the other halves instead of pretending the traits are the end state.
 //!
 //! **No production caller yet (measured 10/12/2026, T-0153).** Outside this
-//! folder only `src/lib.rs:195` names the module. Java's callers are
-//! `RecipeAnalyzer.java:74,96`, `InteractionValidatorInitializer.java:140`,
-//! `AbstractRequest.java:403,410` and `IRequestFactory.java:32-67`; their Rust
-//! counterparts either do not exist or lack the data listed in `MANQUANT.md`
-//! §1-§7, consolidated as §8. Wiring therefore belongs in those caller modules
-//! once the perimeter lifts — not in a test here.
+//! folder only `src/lib.rs:195` names the module. Java's real callers and
+//! what their Rust counterparts still lack: `create`/`filter_inputs` via
+//! `RecipeAnalyzer.java:74,96` — no `RecipeAnalyzer` port, and
+//! `GenericRecipe` has no `restrictions` field
+//! (`crafting_api/recipes.rs:561`; `MANQUANT.md` §1-§2);
+//! `calculate_restrictions`/`display_name` via
+//! `GenericRecipeUtils.java:32-59,129-151`
+//! — `JobRecipe.restrictions` carries no arguments
+//! (`compatibility/recipes.rs:497`), `research::Tree` has no name
+//! (`research/tree.rs:124`; §7); `chain_needs_player` via
+//! `InteractionValidatorInitializer.java:140` and `RequestUtils.java:30-55`
+//! — no children and no resolver (`manager_07/requestmanager.rs:616-617`; §5);
+//! `add_delivery`/`merge_deliveries` via `AbstractRequest.java:403,410` and
+//! `AbstractWarehouseRequestResolver.java:289` — `Request` has no delivery
+//! list, `delivered: u32` only (`requests/request.rs:130,138`; §6);
+//! `slots`/`RequestFactory::build` via `IRequestFactory.java:32-67` and
+//! `StandardRequestFactories.java:117-121` — concrete factories absent,
+//! 2 installed (`rs_factory/init.rs:45,121`; §3-§4). Wiring therefore
+//! belongs in those caller modules once the perimeter lifts — not in a
+//! test here, and not as a fabricated call.
 
 mod chain;
 mod delivery;
