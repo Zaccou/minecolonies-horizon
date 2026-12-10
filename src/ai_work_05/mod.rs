@@ -90,7 +90,7 @@ use crate::jobs::job::Job;
 pub use crafting_shop::{
     active_fuels, bench_machine, chain, check_gate, delta, job_sounds, machine, Chain, Errand,
     ErrandGuard, FuelRefusal, FurnaceRecipe, GateRefusal, GateTags, PreGuard, RecipeGate,
-    RecipePath, SoundRequest, TagVerdict, TradeDelta, ACCELERATE_TICKS, BASE_XP_GAIN,
+    RecipePath, SoundRequest, TagVerdict, TradeDelta, ACCELERATE_TICKS,
     BURNING_WAIT_TICKS, CRAFTING_TARGETS, ERRAND_ORDER, FUEL_CHECK_TICKS, FURNACE_VISIT_TICKS,
     LEFTOVER_CHECK_TICKS, NO_FURNACES_MESSAGE, NO_FUEL_MESSAGE, NO_FURNACE_DELAY, PRE_GUARDS,
     STACKSIZE, STONEMASON_KEY, STONEMASON_TAGS, STONE_SMELTERY_KEY, STONE_SMELTERY_TAGS,

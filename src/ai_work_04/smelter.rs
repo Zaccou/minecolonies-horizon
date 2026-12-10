@@ -73,8 +73,6 @@ pub const SOURCE: &str = "AbstractEntityAIUsesFurnace.java:55,:60,:66,:76-82,:11
 pub const BASE_XP_GAIN: f64 = 5.0;
 /// `EntityAIWorkSmelter.ORE_LIST` (`:59`): the id of the hut's ore filter module.
 pub const ORE_LIST: &str = "ores";
-/// `EntityAIWorkSmelter`'s experience per broken ore (`:109`, `addExperience(0.2)`).
-pub const ORE_BREAK_XP_GAIN: f64 = 0.2;
 /// `AbstractEntityAIUsesFurnace.RETRIEVE_SMELTABLE_IF_MORE_THAN` (`:60`): above this
 /// many bars, a **lit** furnace is harvested too (`:141`).
 pub const RETRIEVE_SMELTABLE_IF_MORE_THAN: u32 = 10;

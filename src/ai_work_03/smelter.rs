@@ -56,10 +56,6 @@ use super::furnace::{self, OutputScan, UnrelatedScan};
 use super::state::{base, Decision, TradeAction, TradeRefusal, TradeState};
 use super::{STANDARD_DELAY, TICKS_SECOND};
 
-/// `AbstractEntityAIRequestSmelter.BASE_XP_GAIN` (`:56`) : 5 xp par extraction de la
-/// sortie d'un four (`:622`). Ce n'est pas une décision — l'appelant crédite — mais la
-/// constante est citée parce qu'elle accompagne l'action.
-pub const BASE_XP_GAIN: f64 = 5.0;
 /// Le rythme des quatre états et de l'accélération (`:74`, `:78-81`) :
 /// `Constants.TICKS_SECOND` (`Constants.java:21`).
 pub const TICK_RATE: u32 = TICKS_SECOND;

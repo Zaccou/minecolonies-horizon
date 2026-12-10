@@ -76,9 +76,6 @@ pub const BUILDING_LEVEL_MULTIPLIER: u32 = 64;
 /// `BuildingSifter.MAX_BUILDING_LEVEL` (`:32`): from this level up the quota is
 /// unlimited (`:82-85`).
 pub const SIFTER_MAX_BUILDING_LEVEL: u32 = 5;
-/// `EntityAIWorkSifter`'s experience per output (`:211`, `addExperience(0.2)`).
-pub const SIFT_XP_GAIN: f64 = 0.2;
-
 /// `BuildingSifter.getMaxDailyQuantity` (`:80-90`): `level² × 64`, and
 /// `Integer.MAX_VALUE` from level 5 on (`:82-85`).
 ///

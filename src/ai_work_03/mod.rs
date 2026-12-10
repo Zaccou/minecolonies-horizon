@@ -101,7 +101,7 @@ pub use furnace::{
 };
 pub use smelter::{
     accelerate_furnaces, add_fuel, check_for_left_overs, check_furnace_fuel, execute_crafting_action,
-    fill_up, retrieve_product, retrieve_unrelated, BASE_XP_GAIN, SLOW_TICK_RATE, TICK_RATE,
+    fill_up, retrieve_product, retrieve_unrelated, SLOW_TICK_RATE, TICK_RATE,
 };
 pub use state::{base, Decision, TradeAction, TradeRefusal, TradeState};
 
