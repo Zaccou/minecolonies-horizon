@@ -525,7 +525,12 @@ pub struct Unported {
 /// crafting table's `CRAFT`; it
 /// keeps its machine in `concrete` and reports its base state. The student runs
 /// on `crate::ai_study`, whose `STUDY` state [`WorkerState`] does not name; it
-/// keeps its machine in `study` and reports its base state.
+/// keeps its machine in `study` and reports its base state. The pupil runs
+/// on `crate::ai_work_05::PupilAi`, whose `STUDY` and `RECESS` states
+/// [`WorkerState`] does not name; it keeps its machine in `pupil` and
+/// reports its base state. The quarrier runs on `crate::quarrier`, whose
+/// three layer states report as `BUILDING_STEP`; it keeps its machine in
+/// `quarrier` and reports its base state.
 pub struct JobAi {
     job: Job,
     profile: JobProfile,
@@ -644,6 +649,19 @@ pub struct JobAi {
     /// so after one of those this field keeps the base state the machine was in
     /// before it.
     study_base: WorkerState,
+    /// The trade's own machine, for the pupil `ai_work_05::PupilAi` ports.
+    pupil: Option<crate::ai_work_05::PupilAi>,
+    /// The last state of the pupil machine that [`WorkerState`] can name.
+    /// `STUDY` and `RECESS` have no counterpart
+    /// ([`crate::ai_work_05::PupilState::worker`]), so after one of those this
+    /// field keeps the base state the machine was in before it.
+    pupil_base: WorkerState,
+    /// The trade's own machine, for the quarrier `crate::quarrier` ports.
+    quarrier: Option<crate::quarrier::QuarrierAi>,
+    /// The last state of the quarrier machine that [`WorkerState`] can name.
+    /// Its three layer states report as `BUILDING_STEP`
+    /// ([`crate::quarrier::QuarrierState::base`], `EntityAIQuarrier.java:230`).
+    quarrier_base: WorkerState,
 }
 
 /// The facts plus the AI's memory: what a transition reads and writes.
@@ -782,6 +800,10 @@ impl JobAi {
             concrete_base: WorkerState::Init,
             study: None,
             study_base: WorkerState::Init,
+            pupil: None,
+            pupil_base: WorkerState::Init,
+            quarrier: None,
+            quarrier_base: WorkerState::Init,
         }
     }
 
@@ -841,6 +863,8 @@ impl JobAi {
             Job::StoneSmeltery => ai.start_work05(crate::ai_work_05::Trade::StoneSmeltery),
             Job::ConcreteMixer => ai.start_concrete(),
             Job::Student => ai.start_study(),
+            Job::Pupil => ai.start_pupil(),
+            Job::Quarrier => ai.start_quarrier(),
             other => return Err(Unported { job: other }),
         }
         Ok(ai)
@@ -1098,6 +1122,34 @@ impl JobAi {
         self.study = Some(ai);
     }
 
+    /// Build the pupil machine — the pupil, whose table lives in
+    /// `crate::ai_work_05::PupilAi` and not in [`JobAi::machine`].
+    fn start_pupil(&mut self) {
+        let ai = crate::ai_work_05::PupilAi::new();
+        // `PupilAi::new` starts in `Base(IDLE)` (`EntityAIWorkPupil.java:73`):
+        // the reported state is exact until the first tick. After it the
+        // machine may be in `STUDY` or `RECESS`, which `WorkerState` does not
+        // name, so the base stays the last base state it crossed
+        // ([`crate::ai_work_05::PupilState::worker`]).
+        if let Some(base) = ai.state().worker() {
+            self.pupil_base = base;
+        }
+        self.pupil = Some(ai);
+    }
+
+    /// Build the quarrier machine — the quarrier, whose table lives in
+    /// `crate::quarrier` and not in [`JobAi::machine`].
+    fn start_quarrier(&mut self) {
+        let ai = crate::quarrier::QuarrierAi::new();
+        // `QuarrierAi::new` starts in `Base(START_WORKING)` (`Trade::entry`):
+        // the reported state is exact until the first tick, and the trade's
+        // own state after it ([`crate::quarrier::QuarrierState::base`]).
+        if let Some(base) = ai.state().base() {
+            self.quarrier_base = base;
+        }
+        self.quarrier = Some(ai);
+    }
+
     /// The overrides this trade applies ([`JobProfile`]).
     pub fn profile(&self) -> JobProfile {
         self.profile
@@ -1136,7 +1188,11 @@ impl JobAi {
     /// mixer answers the same way: `CRAFT`, `QUERY_ITEMS`, `GET_RECIPE` and
     /// the two mixing states have no [`WorkerState`], see
     /// [`JobAi::concrete_state`]. The student answers the same way: `STUDY`
-    /// has no [`WorkerState`], see [`JobAi::study_state`].
+    /// has no [`WorkerState`], see [`JobAi::study_state`]. The pupil answers
+    /// the same way: `STUDY` and `RECESS` have no [`WorkerState`], so their
+    /// last base state is kept here. The quarrier answers the same way: its
+    /// three layer states have no [`WorkerState`] of their own and report as
+    /// `BUILDING_STEP` ([`crate::quarrier::QuarrierState::base`]).
     pub fn state(&self) -> WorkerState {
         if self.work04.is_some() {
             return self.work04_base;
@@ -1152,6 +1208,12 @@ impl JobAi {
         }
         if self.study.is_some() {
             return self.study_base;
+        }
+        if self.pupil.is_some() {
+            return self.pupil_base;
+        }
+        if self.quarrier.is_some() {
+            return self.quarrier_base;
         }
         if self.work07.is_some() {
             return self.work07_base;
@@ -1422,6 +1484,22 @@ impl JobAi {
             .as_ref()
             .and_then(|ai| ai.state().worker())
             .unwrap_or(self.study_base);
+        if let Some(ai) = self.pupil.as_mut() {
+            ai.reset();
+        }
+        self.pupil_base = self
+            .pupil
+            .as_ref()
+            .and_then(|ai| ai.state().worker())
+            .unwrap_or(self.pupil_base);
+        if let Some(ai) = self.quarrier.as_mut() {
+            ai.reset();
+        }
+        self.quarrier_base = self
+            .quarrier
+            .as_ref()
+            .and_then(|ai| ai.state().base())
+            .unwrap_or(self.quarrier_base);
     }
 
     /// One AI tick (`AbstractAISkeleton.tick`, `:63-66` → `TickRateStateMachine.tick`).
@@ -1529,6 +1607,16 @@ impl JobAi {
     /// module's default scene on the facts the caller passed (`StudyAi::scene`)
     /// and one tick; [`Outcome`] reports the base state and carries neither
     /// transition nor refusal.
+    ///
+    /// **A pupil ticks the same way.** It gets a default pupil scene
+    /// (`PupilScene::new` on the default facts) on the facts the caller
+    /// passed, and one tick; [`Outcome`] reports the last base state, which
+    /// does not move while the machine stands in `STUDY` or `RECESS`.
+    ///
+    /// **A quarrier ticks the same way.** It gets the module's default scene
+    /// (`QuarrierAi::scene`) and one tick; [`Outcome`] reports the base state
+    /// (`BUILDING_STEP` for a layer state) and carries neither transition nor
+    /// refusal.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
         if let Some((_, ai)) = self.herd.as_mut() {
             let mut herd_scene = ai.scene(scene.facts.clone());
@@ -1714,6 +1802,32 @@ impl JobAi {
             }
             return Outcome {
                 state: self.study_base,
+                fired: None,
+                refusal: None,
+            };
+        }
+        if let Some(ai) = self.pupil.as_mut() {
+            let mut pupil_scene =
+                crate::ai_work_05::PupilScene::new(crate::ai_work_05::PupilFacts::default());
+            pupil_scene.world = scene.facts.clone();
+            let outcome = ai.tick(&mut pupil_scene);
+            if let Some(base) = outcome.state.worker() {
+                self.pupil_base = base;
+            }
+            return Outcome {
+                state: self.pupil_base,
+                fired: None,
+                refusal: None,
+            };
+        }
+        if let Some(ai) = self.quarrier.as_mut() {
+            let mut quarrier_scene = ai.scene();
+            let outcome = ai.tick(&mut quarrier_scene);
+            if let Some(base) = outcome.state.base() {
+                self.quarrier_base = base;
+            }
+            return Outcome {
+                state: self.quarrier_base,
                 fired: None,
                 refusal: None,
             };
@@ -4405,6 +4519,87 @@ mod tests {
         assert_eq!(
             hired.study_state(),
             Some(StudyState::Base(WorkerState::Idle))
+        );
+    }
+
+    // ------------------------------------------------ l'élève et le carrier
+
+    /// **L'élève cesse d'être refusé.** `for_job` rendait `Err(Unported)` ; il
+    /// lui donne la machine de `crate::ai_work_05::PupilAi`, dont l'entrée est
+    /// `Base(IDLE)` (`EntityAIWorkPupil.java:73`) et dont `STUDY` et `RECESS`
+    /// n'ont pas de contrepartie `WorkerState` : `pupil_base` part de `IDLE`
+    /// et ne bouge pas sur ces deux états. La suite des états rapportés suit
+    /// celle de la machine (`IDLE → START_WORKING → STUDY`, `trail` dans
+    /// `ai_work_05::tests`) : au tick `STUDY`, l'état rapporté reste
+    /// `START_WORKING`.
+    #[test]
+    fn a_pupil_ticks_its_ai_work_05_machine() {
+        use crate::ai_work_05::PupilState;
+
+        let mut ai = JobAi::for_job(Job::Pupil).expect("porté par ai_work_05");
+        assert_eq!(ai.job(), Job::Pupil);
+        assert!(ai.pupil.is_some(), "l'élève ne tique pas PupilAi");
+        assert_eq!(
+            ai.pupil.as_ref().map(|pupil| pupil.state()),
+            Some(PupilState::Base(WorkerState::Idle)),
+            "l'élève ne part pas de IDLE"
+        );
+        assert_eq!(ai.state(), WorkerState::Idle);
+        let mut scene = ai.scene(WorldFacts::new());
+        assert_eq!(ai.tick(&mut scene).state, WorkerState::StartWorking);
+        assert_eq!(ai.tick(&mut scene).state, WorkerState::StartWorking);
+        assert_eq!(
+            ai.pupil.as_ref().map(|pupil| pupil.state()),
+            Some(PupilState::Study),
+            "au deuxième tick la machine est en STUDY (`:222`)"
+        );
+        assert_eq!(
+            ai.state(),
+            WorkerState::StartWorking,
+            "STUDY n'a pas de contrepartie : l'état de base ne bouge pas"
+        );
+        ai.reset();
+        assert_eq!(ai.state(), WorkerState::Idle, "le reset revient à IDLE");
+        assert_eq!(
+            ai.pupil.as_ref().map(|pupil| pupil.state()),
+            Some(PupilState::Base(WorkerState::Idle))
+        );
+    }
+
+    /// **Le carrier cesse d'être refusé.** `for_job` rendait
+    /// `Err(Unported)` ; il lui donne la machine de `crate::quarrier`, dont
+    /// l'entrée est `Base(START_WORKING)` (`Trade::entry`) et dont les trois
+    /// états de couche rapportent `BUILDING_STEP`
+    /// (`QuarrierState::base`, `EntityAIQuarrier.java:230`). Sur la scène par
+    /// défaut (aucune carrière), `checkIfCanceled` rend `IDLE`
+    /// (`EntityAIQuarrier.java:465-469`) : le tick rapporte cet état de base,
+    /// et `reset()` revient à l'entrée.
+    #[test]
+    fn a_quarrier_ticks_its_quarrier_machine() {
+        use crate::quarrier::QuarrierState;
+
+        let mut ai = JobAi::for_job(Job::Quarrier).expect("porté par quarrier");
+        assert_eq!(ai.job(), Job::Quarrier);
+        assert!(ai.quarrier.is_some(), "le carrier ne tique pas QuarrierAi");
+        assert_eq!(
+            ai.quarrier.as_ref().map(|quarrier| quarrier.state()),
+            Some(QuarrierState::Base(WorkerState::StartWorking)),
+            "le carrier ne part pas de START_WORKING"
+        );
+        assert_eq!(ai.state(), WorkerState::StartWorking);
+        let mut scene = ai.scene(WorldFacts::new());
+        let outcome = ai.tick(&mut scene);
+        assert_eq!(outcome.state, WorkerState::Idle);
+        assert_eq!(ai.state(), outcome.state);
+        ai.reset();
+        assert_eq!(
+            ai.state(),
+            WorkerState::StartWorking,
+            "le reset revient à START_WORKING"
+        );
+        assert_eq!(
+            ai.quarrier.as_ref().map(|quarrier| quarrier.state()),
+            Some(QuarrierState::Base(WorkerState::StartWorking))
         );
     }
 
