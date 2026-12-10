@@ -20,6 +20,7 @@
 //! | `key` | the 157 module keys Java declares, and which of them carry a rule |
 //! | `catalog` | one row per kind: max level, research effect, every module |
 //! | `capacity` | what a module holds at a level, and what research does to it |
+//! | `recipes` | which recipes a crafting hut has learned, and which are switched off |
 //! | `refusal` | why the answer was no, named |
 //! | `rules` | the same, asked of a live building |
 //!
@@ -82,12 +83,14 @@ pub mod capacity;
 pub mod catalog;
 pub mod expedition_log;
 pub mod key;
+pub mod recipes;
 pub mod refusal;
 pub mod rules;
 
 pub use capacity::{CAPACITIES, Capacity, capacity_on, expected_stock};
 pub use catalog::{HUTS, HutSpec, accepts, modules_of, spec_of};
 pub use key::{MODULE_KEY_COUNT, ModuleKey};
+pub use recipes::RecipeBook;
 pub use refusal::Refusal;
 pub use rules::{
     Hut, SORT_FROM_LEVEL, StaffPool, barracks_claim_radius, claim_radius, default_claim_radius,
