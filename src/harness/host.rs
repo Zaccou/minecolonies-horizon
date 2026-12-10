@@ -219,6 +219,25 @@ impl LevelsBackend for FakeHost {
             .then(|| self.level.property_at(pos, key))
             .flatten()
     }
+
+    /// Every entity of the fake level: its mobs, as `ServerLevel.getAllEntities`
+    /// lists the server level's lookup members
+    /// (`crates/horizon-mod-vocab/src/host/levels.rs:288`). `None` for a level this
+    /// host does not have, as a stale handle reads. Left unimplemented, the SDK
+    /// default panicked in `check_access` during `Packages`
+    /// (`world/phase.rs:258`) before it could name the method — the fourteen
+    /// `hire`/`wiring` reds of T-0121, through `wiring::prune_dead`
+    /// (`src/wiring.rs:266`).
+    fn level_all_entities(&self, level: LevelRef) -> Option<Vec<EntityRef>> {
+        self.record(Call::AllEntities);
+        (level == self.level.level()).then(|| {
+            self.level
+                .entity_ids()
+                .into_iter()
+                .map(|id| EntityRef::new(WorldEpoch::new(EPOCH), id))
+                .collect()
+        })
+    }
 }
 
 impl MobsBackend for FakeHost {

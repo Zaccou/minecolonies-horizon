@@ -181,4 +181,10 @@ impl FakeLevel {
     pub fn mob_mut(&mut self, id: u32) -> Option<&mut FakeMob> {
         self.mobs.get_mut(&id)
     }
+
+    /// The ids of the mobs standing in this level, in id order: what
+    /// `level_all_entities` answers, the fake's whole entity lookup.
+    pub fn entity_ids(&self) -> Vec<u32> {
+        self.mobs.keys().copied().collect()
+    }
 }

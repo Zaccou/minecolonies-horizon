@@ -4,7 +4,7 @@ use mod_api::{Compound, Text};
 
 /// One host call the port made, with the arguments a test checks it against.
 ///
-/// Closed on purpose: it names the eighteen calls this slice makes, so a test can
+/// Closed on purpose: it names the nineteen calls this slice makes, so a test can
 /// assert **the order** of a whole step and not only its result.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
@@ -26,6 +26,8 @@ pub enum Call {
     PlayerLevel,
     /// `level.spawn_mob(host, kind, at, reason)`.
     Spawn { kind: String, at: [f64; 3] },
+    /// `level.all_entities(host)`.
+    AllEntities,
     /// `host.entity(id)`.
     Entity(u32),
     /// `host.mob(entity)`.
@@ -59,6 +61,7 @@ impl Call {
             Self::ActingPlayer => "acting_player",
             Self::PlayerLevel => "player_level",
             Self::Spawn { .. } => "spawn_mob",
+            Self::AllEntities => "level_all_entities",
             Self::Entity(_) => "entity",
             Self::Mob(_) => "mob",
             Self::Goals(_) => "mob_goals",

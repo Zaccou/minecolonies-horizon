@@ -5,7 +5,7 @@
 //! and mobs, a fake player, a record of every call the port makes, and a scenario
 //! that replays "place the hut, click it, hire".
 //!
-//! **What is faked, and what is not.** [`FakeHost`] implements the eighteen host
+//! **What is faked, and what is not.** [`FakeHost`] implements the nineteen host
 //! calls `hut`, `menu`, `hire` and `citizen` make, plus `list_levels` (the dimension,
 //! which the harness asks for itself), and no other. Every method it leaves out keeps
 //! the default the SDK's `#[host_area]` macro writes — a panic naming the method and

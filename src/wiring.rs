@@ -1835,6 +1835,9 @@ mod tests {
             MAIN,
             Compound::from([(KEY_RECORD.into(), Tag::Compound(town.to_compound()))]),
         );
+        // Citizen 1 is alive in this world: without its mob in the level,
+        // `World::read`'s `prune_dead` would drop it from the record it reads.
+        host.level.spawn(1, crate::citizen::KIND, Vec::new());
         let mut refused = Saved::with_job(Job::Builder);
         refused.unported = Some(Job::Builder);
         CITIZEN
