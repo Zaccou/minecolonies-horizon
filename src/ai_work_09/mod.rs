@@ -105,7 +105,7 @@ use core::fmt;
 
 use crate::ai::facts::WorldFacts;
 use crate::ai::state::{
-    Action, Fired, Machine, MissingTransition, Transition, WorkerState, ENTITY_AI_TICKRATE,
+    ENTITY_AI_TICKRATE, Fired, Machine, MissingTransition, Transition, WorkerState,
 };
 
 pub use facts::{
@@ -442,26 +442,11 @@ pub fn dump_due(trade: WorkTrade, scene: &WorkScene, state: WorkState) -> bool {
     && !scene.facts.worker.deliveryman
 }
 
-/// `new AITarget(state, action, tickRate)` — la forme qu'utilisent les trois
-/// constructeurs (`AITarget.java:24-53`), écrite une fois parce que les trois tables
-/// ajoutent le même genre de transition et qu'une fermeture tiendrait `machine`
-/// emprunté pendant qu'on ajoute un `goto` à côté.
-pub(crate) fn add_target(
-    machine: &mut Machine<WorkState, WorkScene>,
-    state: WorkState,
-    rule: &'static str,
-    java: &'static str,
-    tick_rate: u32,
-    action: fn(&mut WorkScene, WorkState) -> Option<WorkState>,
-) {
-    machine.add(Transition::target(
-        state,
-        rule,
-        java,
-        tick_rate,
-        Action::Run(action),
-    ));
-}
+// `new AITarget(state, action, tickRate)` (`AITarget.java:24-53`) : la définition
+// unique vit dans `crate::ai_work_07::add_target`, générique sur l'état et la scène —
+// ce module a ses propres `WorkState`/`WorkScene`, mais la même `Machine` générique.
+// Réexportée ici pour que les sous-modules gardent leur `super::add_target`.
+pub(crate) use crate::ai_work_07::add_target;
 
 /// La forme d'`Action::Run` que toutes les actions de ces trois buts ont : découper la
 /// scène en ses quatre champs, faire la décision sur les faits du métier, noter le
