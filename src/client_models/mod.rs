@@ -69,6 +69,31 @@
 //! wasm et sans ressource preparee. Ce qui manque a l'API — et non au port — est
 //! dans `MANQUANT.md`. Ce qui manque au **port** est dans `RAPPORT.md` §5 et dans
 //! [`rest`].
+//!
+//! # Le site d'appel qui manque (mesure T-0149, 10/12/2026)
+//!
+//! `nomme_dehors = 0`, re-mesure : `grep -rn "crate::client_models" src` hors ce
+//! dossier ne rend que `pub mod client_models;` (`src/lib.rs:171`). Il n'y a donc
+//! aucun appelant reel dans l'arbre, et celui que Java fait ne peut pas etre pose
+//! depuis ce module : `ClientRegistryHandler.registerLayerDefinitions`
+//! (`ClientRegistryHandler.java:159` ; mercenaire `:161`, epouvantail `:175`,
+//! enfants `:179-184`, citoyens et gardes `:198-254`) est le pendant de
+//! `Hooks::register_layer_definitions`, qui ne vit que dans l'unique
+//! `impl Hooks for Mod` de `src/lib.rs:302`. Ce fichier — et `src/lib.rs` — sont
+//! hors des `owns` de T-0149 ; la ligne a poser la-bas est celle-ci :
+//!
+//! ```text
+//! fn register_layer_definitions(&self, _context: &RegistrationContext,
+//!                               event: &mut RegisterLayerDefinitionsEvent<'_>) {
+//!     client_models::register_layers(event.layers).expect("les 21 maillages se montent");
+//! }
+//! ```
+//!
+//! Second maillon, meme hors perimetre : le renderer du citoyen garde
+//! `model: Model::Player` (`src/render/entities.rs:151`) la ou Java cuit le modele
+//! du type (`RenderBipedCitizen.java:82-83`, `MANQUANT.md` §3). Sans ces deux
+//! lignes, les 21 couches restent enregistrables et jamais enregistrees — la
+//! lance comprise, couche portee que Java ne demande jamais (`MANQUANT.md` §5).
 
 pub mod core;
 pub mod guards;
