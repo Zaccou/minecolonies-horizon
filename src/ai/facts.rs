@@ -59,6 +59,15 @@ impl Pos {
         self.dist_sqr(other) < (range as i64) * (range as i64)
     }
 
+    /// Arrival as the walk helpers decide it: `BlockPosUtil.dist(pos, desired) <=
+    /// range` (`EntityNavigationUtils.java:72`, `:168`), euclidean and **inclusive** —
+    /// exactly `range` blocks away counts as arrived, unlike
+    /// [`Pos::is_living_at_site`]'s strict `<`. Comparing squared distances is the
+    /// same test on integer block positions.
+    pub fn is_within_reach(self, other: Pos, range: i32) -> bool {
+        self.dist_sqr(other) <= (range as i64) * (range as i64)
+    }
+
     /// `BlockPosUtil.getDistance2D`, the horizontal distance the builder measures
     /// before it decides it is close enough to build (`EntityAIStructureBuilder.java:
     /// 256`).
@@ -1010,6 +1019,12 @@ mod tests {
         // (`EntityUtils.java:301-305`).
         assert!(origin.is_living_at_site(Pos::new(3, 64, 0), 4));
         assert!(!origin.is_living_at_site(Pos::new(4, 64, 0), 4));
+        // `walkToPos`/`walkCloseToXNearY` arrival is inclusive
+        // (`EntityNavigationUtils.java:72`, `:168`): exactly `range` counts, and a
+        // diagonal past `range` (3,3 = 4.24) does not.
+        assert!(origin.is_within_reach(Pos::new(4, 64, 0), 4));
+        assert!(!origin.is_within_reach(Pos::new(3, 64, 3), 4));
+        assert!(!origin.is_within_reach(Pos::new(5, 64, 0), 4));
         // `getDistance2D` ignores Y (`EntityAIStructureBuilder.java:256`).
         assert_eq!(Pos::new(0, 64, 0).dist_2d(Pos::new(3, 200, 4)), 5.0);
     }

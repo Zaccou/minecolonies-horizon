@@ -414,12 +414,13 @@ impl WorkAi {
     }
 }
 
-/// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) : le citoyen est à moins
-/// de `WOKR_IN_BUILDING_DIST` de sa hutte, le même test que `crate::ai::worker`.
+/// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) : le citoyen est à
+/// `BUILDING_REACH_DIST` (4, `EntityNavigationUtils.java:20`, passé en `:123`) de sa
+/// hutte ou moins, arrivée inclusive (`dist <= reach`, `:72`).
 pub fn at_hut(facts: &WorldFacts) -> bool {
-    facts.worker.at.is_living_at_site(
+    facts.worker.at.is_within_reach(
         facts.building.position,
-        crate::ai::worker::WOKR_IN_BUILDING_DIST,
+        crate::ai::worker::BUILDING_REACH_DIST,
     )
 }
 

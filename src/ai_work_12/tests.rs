@@ -14,7 +14,8 @@ use crate::ai_work_12::facts::{
     HealerFacts, Patient, PatientState, ServiceJob, ServiceScene, UndertakerFacts,
 };
 use crate::ai_work_12::{
-    Effect, EnchanterFacts, ServiceAi, ServiceOutcome, ServiceRefusal, ServiceState, ServiceTrade,
+    at_hut, Effect, EnchanterFacts, ServiceAi, ServiceOutcome, ServiceRefusal, ServiceState,
+    ServiceTrade,
 };
 use crate::citizens::happiness::disease::Disease;
 
@@ -30,6 +31,21 @@ fn states(start: ServiceState, outcomes: &[ServiceOutcome]) -> Vec<ServiceState>
         visited.push(outcome.state);
     }
     visited
+}
+
+#[test]
+fn la_hutte_est_atteinte_a_quatre_blocs_inclusif() {
+    // `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) :
+    // `BUILDING_REACH_DIST` = 4 (`EntityNavigationUtils.java:20`, `:123`), arrivée
+    // inclusive (`dist <= reach`, `:72`).
+    let mut facts = WorldFacts::new();
+    facts.building.position = Pos::new(0, 64, 0);
+    facts.worker.at = Pos::new(4, 64, 0);
+    assert!(at_hut(&facts), "quatre blocs pile, c'est arrivé");
+    facts.worker.at = Pos::new(5, 64, 0);
+    assert!(!at_hut(&facts), "cinq blocs, encore en marche");
+    facts.worker.at = Pos::new(7, 64, 0);
+    assert!(!at_hut(&facts), "sept, c'est walkToWorkPos, pas walkToBuilding");
 }
 
 #[test]

@@ -18,7 +18,7 @@ use super::facts::{
     TradeJob, TradeMemory,
 };
 use super::state::{Refusal, TradeState};
-use super::{dump_due, Decision, Effect, Trade, TradeAi, TradeOutcome};
+use super::{at_hut, dump_due, Decision, Effect, Trade, TradeAi, TradeOutcome};
 
 /// Ce qu'une suite de ticks a produit : le dernier résultat, et tout ce qui a été décidé
 /// ou refusé en chemin.
@@ -109,6 +109,20 @@ fn world_at_hut() -> WorldFacts {
     facts.building.position = Pos::new(0, 64, 0);
     facts.worker.at = Pos::new(0, 64, 0);
     facts
+}
+
+#[test]
+fn la_hutte_est_atteinte_a_quatre_blocs_inclusif() {
+    // `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) :
+    // `BUILDING_REACH_DIST` = 4 (`EntityNavigationUtils.java:20`, `:123`), arrivée
+    // inclusive (`dist <= reach`, `:72`).
+    let mut facts = world_at_hut();
+    facts.worker.at = Pos::new(4, 64, 0);
+    assert!(at_hut(&facts), "quatre blocs pile, c'est arrivé");
+    facts.worker.at = Pos::new(5, 64, 0);
+    assert!(!at_hut(&facts), "cinq blocs, encore en marche");
+    facts.worker.at = Pos::new(7, 64, 0);
+    assert!(!at_hut(&facts), "sept, c'est walkToWorkPos, pas walkToBuilding");
 }
 
 /// Un cuisinier dans sa hutte, avec un four vide et un menu non vide.

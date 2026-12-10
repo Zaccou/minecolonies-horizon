@@ -52,7 +52,7 @@ pub const WALK_TO_ITEM_RANGE: i32 = 1;
 /// dit oui. La nuance est invisible la plupart du temps et fausse un test de bord, donc
 /// elle est écrite ici plutôt qu'héritée par accident.
 pub fn arrived(facts: &WorldFacts, pos: Pos, range: i32) -> bool {
-    facts.worker.at.dist_sqr(pos) <= (range as i64) * (range as i64)
+    facts.worker.at.is_within_reach(pos, range)
 }
 
 /// Le même test, sur une scène.
@@ -68,21 +68,19 @@ pub fn arrived_at(scene: &HerdScene, pos: Pos, range: i32) -> bool {
 /// `walkToPosInBuilding(entity, building.getPosition(), building, BUILDING_REACH_DIST)`
 /// (`:123`) — alors que les sept (`:25`) sont la portée d'un *poste de travail*
 /// (`walkToWorkPos`, `AbstractEntityAIBasic.java:791`, `:807`), une autre règle.
-/// `crate::ai_work_07` fait la même lecture ; `crate::ai::worker` n'expose encore que les
-/// sept et ne peut pas être corrigé d'ici.
-pub const BUILDING_REACH_DIST: i32 = 4;
+/// `crate::ai_work_07` fait la même lecture ; la constante vit dans
+/// `crate::ai::worker` et est ré-exportée ici.
+pub const BUILDING_REACH_DIST: i32 = crate::ai::worker::BUILDING_REACH_DIST;
 
 /// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) : le citoyen est à
 /// [`BUILDING_REACH_DIST`] de la hutte, au sens **inclusif** de `walkToPos`
 /// (`EntityNavigationUtils.java:168`).
 pub fn at_hut(scene: &HerdScene) -> bool {
-    let reach = i64::from(BUILDING_REACH_DIST);
     scene
         .facts
         .worker
         .at
-        .dist_sqr(scene.facts.building.position)
-        <= reach * reach
+        .is_within_reach(scene.facts.building.position, BUILDING_REACH_DIST)
 }
 
 /// L'espèce d'un animal de l'enclos, réduite à ce que ces trois métiers distinguent.

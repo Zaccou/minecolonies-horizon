@@ -518,21 +518,24 @@ impl Scene {
     }
 
     /// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) : le citoyen est à
-    /// moins de `WOKR_IN_BUILDING_DIST` de sa hutte, le même test que la table de base.
+    /// `BUILDING_REACH_DIST` (4, `EntityNavigationUtils.java:20`, passé en `:123`) de
+    /// sa hutte ou moins, arrivée inclusive (`dist <= reach`, `:72`).
     pub fn at_hut(&self) -> bool {
-        self.facts.worker.at.is_living_at_site(
+        self.facts.worker.at.is_within_reach(
             self.facts.building.position,
-            crate::ai::worker::WOKR_IN_BUILDING_DIST,
+            crate::ai::worker::BUILDING_REACH_DIST,
         )
     }
 
-    /// `walkToWorkPos(pos)` (`AbstractEntityAIBasic.java:800-806`) : à portée d'une
-    /// position de travail, le test de `EntityAIWorkCook.java:179`, `:270`.
+    /// `walkToWorkPos(pos)` (`AbstractEntityAIBasic.java:800-808`) : à portée d'une
+    /// position de travail (`WOKR_IN_BUILDING_DIST` = 7,
+    /// `EntityNavigationUtils.java:25`), arrivée inclusive (`:72`), le test de
+    /// `EntityAIWorkCook.java:179`, `:270`.
     pub fn at_work_pos(&self, pos: Pos) -> bool {
         self.facts
             .worker
             .at
-            .is_living_at_site(pos, crate::ai::worker::WOKR_IN_BUILDING_DIST)
+            .is_within_reach(pos, crate::ai::worker::WOKR_IN_BUILDING_DIST)
     }
 }
 
@@ -596,18 +599,25 @@ mod tests {
 
     #[test]
     fn a_scene_measures_the_distance_to_its_hut_and_to_a_work_position() {
-        // `walkToBuilding` (`AbstractEntityAIBasic.java:757-766`) et `walkToWorkPos`
-        // (`:800-806`) partagent `EntityUtils.isLivingAtSite` (`EntityUtils.java:
-        // 301-305`) : strictement moins de 7 blocs.
+        // `walkToBuilding` (`AbstractEntityAIBasic.java:757-766`) passe
+        // `BUILDING_REACH_DIST` = 4 (`EntityNavigationUtils.java:20`, `:123`) ;
+        // `walkToWorkPos` (`:800-808`) passe `WOKR_IN_BUILDING_DIST` = 7 (`:25`).
+        // Les deux arrivées sont inclusives (`dist <= reach`, `:72`) — ce n'est pas
+        // le test strict d'`EntityUtils.isLivingAtSite` (`EntityUtils.java:301-305`).
         let mut scene = Scene::default();
         scene.facts.building.position = Pos::new(0, 64, 0);
         scene.facts.worker.at = Pos::new(3, 64, 0);
         assert!(scene.at_hut());
         assert!(scene.at_work_pos(Pos::new(3, 68, 0)), "4 blocs en Y");
+        scene.facts.worker.at = Pos::new(4, 64, 0);
+        assert!(scene.at_hut(), "4 pile, c'est arrivé à la hutte");
+        scene.facts.worker.at = Pos::new(5, 64, 0);
+        assert!(!scene.at_hut(), "5 blocs, encore en marche");
         scene.facts.worker.at = Pos::new(7, 64, 0);
-        assert!(!scene.at_hut(), "7 n'est pas strictement moins que 7");
-        scene.facts.worker.at = Pos::new(6, 64, 0);
-        assert!(scene.at_hut());
+        assert!(!scene.at_hut(), "7, c'est la portée du poste de travail");
+        assert!(scene.at_work_pos(Pos::new(0, 64, 0)), "7 pile, arrivé au poste");
+        scene.facts.worker.at = Pos::new(8, 64, 0);
+        assert!(!scene.at_work_pos(Pos::new(0, 64, 0)), "8 blocs du poste");
     }
 
     #[test]
