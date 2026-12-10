@@ -517,6 +517,27 @@ fn can_mate(first: HerdAnimal, second: HerdAnimal) -> bool {
     first.is_breed_able() && second.is_breed_able() && second.can_mate
 }
 
+/// Le montant de `feedAnimal` (`:550`) :
+/// `(int)((float)(-toFeed.getAge() / TICKS_SECOND) * 0.1F)`. La division par
+/// `TICKS_SECOND` (20) est **entière** — `getAge()` et la constante sont des `int`
+/// en Java — puis seulement le produit par `0.1F` est flottant, tronqué par le cast.
+/// `wrapping_neg` garde le débordement Java sur `Integer.MIN_VALUE` au lieu de paniquer
+/// sur un fait dégénéré (les âges de bébés restent entre -24000 et -1).
+pub fn age_up_amount(age: i32) -> i32 {
+    ((age.wrapping_neg() / TICKS_SECOND as i32) as f32 * 0.1_f32) as i32
+}
+
+/// La règle de `feedAnimal` (`:548-550`) réduite à sa réponse : l'ordre de croissance
+/// à consigner, ou `None` quand l'animal n'est pas un petit ou que la compétence
+/// secondaire est sous [`LIMIT_TO_FEED_CHILDREN`].
+pub fn age_up_order(animal: HerdAnimal, secondary_skill: u32) -> Option<i32> {
+    if animal.baby && secondary_skill >= LIMIT_TO_FEED_CHILDREN {
+        Some(age_up_amount(animal.age))
+    } else {
+        None
+    }
+}
+
 /// `feedAnimal` (`:517-568`).
 pub fn feed_animal(
     facts: &mut WorldFacts,
@@ -548,9 +569,13 @@ pub fn feed_animal(
     if walking_to_animal(facts, to_feed) {
         return Decision::refuse(WorkRefusal::NotAtAnimal);
     }
-    // :548-551 — `toFeed.isBaby() && getSecondarySkillLevel() >= LIMIT_TO_FEED_CHILDREN`,
-    // l'appelant fait grandir ; :554-561, il nourrit, décrémente la pile, compte
-    // l'expérience et note l'heure.
+    // :548-550 — `toFeed.isBaby() && getSecondarySkillLevel() >= LIMIT_TO_FEED_CHILDREN` :
+    // l'ordre de croissance calculé est consigné dans la mémoire ; l'écriture sur
+    // l'entité vivante (`ageUp`) est à l'appelant, comme le reste de ce bloc.
+    if let Some(amount) = age_up_order(to_feed, trade.secondary_skill) {
+        memory.herd.record_age_up(to_feed.id, amount);
+    }
+    // :554-561 — il nourrit, décrémente la pile, compte l'expérience et note l'heure.
     memory.herd.record_fed(to_feed.id, trade.game_time); // :561
     // :563
     Decision::go(WorkState::Base(WorkerState::Decide))
@@ -1167,6 +1192,69 @@ mod tests {
         let decision = feed_animal(&mut facts, &no_item, &mut memory, WorkState::HerderFeed);
         assert_eq!(decision.next, Some(WorkState::Base(WorkerState::StartWorking)));
         assert_eq!(decision.refusal, Some(WorkRefusal::NoBreedingItem));
+    }
+
+    #[test]
+    fn age_up_amount_is_the_java_formula() {
+        // `:550` : `(-age / TICKS_SECOND)` en division entière, puis `* 0.1F`, tronqué.
+        assert_eq!(age_up_amount(-24000), 120, "24000 / 20 = 1200, puis * 0.1");
+        assert_eq!(age_up_amount(-12000), 60);
+        assert_eq!(age_up_amount(-600), 3, "30 * 0.1");
+        assert_eq!(age_up_amount(-200), 1, "10 * 0.1");
+        assert_eq!(age_up_amount(-199), 0, "199 / 20 = 9, puis 9 * 0.1 tronqué");
+        assert_eq!(age_up_amount(-19), 0, "19 / 20 = 0 en division entière");
+        assert_eq!(age_up_amount(0), 0);
+        assert_eq!(LIMIT_TO_FEED_CHILDREN, 10, "`:88`");
+    }
+
+    #[test]
+    fn feeding_a_baby_at_the_secondary_limit_records_the_growth_order() {
+        // `:548-550` : petit et compétence secondaire 10, donc `ageUp(3)` consigné.
+        let mut facts = world_at_hut();
+        let mut memory = WorkMemory::default();
+        memory.herd.has_current_module = true;
+        let mut baby = animal(7, Pos::new(0, 64, 0));
+        baby.baby = true;
+        baby.age = -600;
+        let mut facts_herd = herd(vec![baby]);
+        facts_herd.game_time = 7000;
+        facts_herd.secondary_skill = LIMIT_TO_FEED_CHILDREN;
+        let decision = feed_animal(&mut facts, &facts_herd, &mut memory, WorkState::HerderFeed);
+        assert_eq!(decision.next, Some(WorkState::Base(WorkerState::Decide)));
+        assert_eq!(memory.herd.fed_at(7), 7000, "`:561`, le nourrissage suit toujours");
+        assert_eq!(memory.herd.age_up_orders, vec![(7, 3)], "30 * 0.1");
+    }
+
+    #[test]
+    fn feeding_below_the_limit_or_an_adult_records_no_growth_order() {
+        // `:548` est une conjonction : compétence 9 sur un petit, ou adulte à 10,
+        // nourrit sans consigner d'ordre.
+        let mut facts = world_at_hut();
+        let mut baby = animal(7, Pos::new(0, 64, 0));
+        baby.baby = true;
+        baby.age = -600;
+        let mut under_limit = herd(vec![baby]);
+        under_limit.game_time = 7000;
+        under_limit.secondary_skill = LIMIT_TO_FEED_CHILDREN - 1;
+        let mut memory = WorkMemory::default();
+        memory.herd.has_current_module = true;
+        let decision =
+            feed_animal(&mut facts, &under_limit, &mut memory, WorkState::HerderFeed);
+        assert_eq!(decision.next, Some(WorkState::Base(WorkerState::Decide)));
+        assert_eq!(memory.herd.fed_at(7), 7000, "nourri quand même (`:554-561`)");
+        assert!(memory.herd.age_up_orders.is_empty(), "9 < 10 : pas d'`ageUp`");
+
+        let mut adult = animal(8, Pos::new(0, 64, 0));
+        adult.age = 600;
+        let mut grown = herd(vec![adult]);
+        grown.game_time = 7000;
+        grown.secondary_skill = LIMIT_TO_FEED_CHILDREN;
+        let mut memory = WorkMemory::default();
+        memory.herd.has_current_module = true;
+        let decision = feed_animal(&mut facts, &grown, &mut memory, WorkState::HerderFeed);
+        assert_eq!(decision.next, Some(WorkState::Base(WorkerState::Decide)));
+        assert_eq!(memory.herd.fed_at(8), 7000);
+        assert!(memory.herd.age_up_orders.is_empty(), "pas un petit : pas d'`ageUp`");
     }
 
     #[test]
