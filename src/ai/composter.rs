@@ -325,7 +325,7 @@ pub fn fill_barrels(scene: &mut Scene, state: WorkerState) -> Option<WorkerState
         .facts
         .worker
         .at
-        .is_living_at_site(target, super::worker::WOKR_IN_BUILDING_DIST)
+        .is_within_reach(target, super::worker::WOKR_IN_BUILDING_DIST)
     {
         scene.memory.delay = 2; // :271
         return Some(state);
@@ -353,7 +353,7 @@ pub fn harvest_barrels(scene: &mut Scene, state: WorkerState) -> Option<WorkerSt
         .facts
         .worker
         .at
-        .is_living_at_site(target, super::worker::WOKR_IN_BUILDING_DIST)
+        .is_within_reach(target, super::worker::WOKR_IN_BUILDING_DIST)
     {
         scene.memory.delay = 2; // :305
         return Some(state);
@@ -696,5 +696,90 @@ mod tests {
         };
         assert!(at_hut(&at(4)));
         assert!(!at_hut(&at(5)));
+    }
+
+    #[test]
+    fn filling_seven_blocks_from_the_barrel_has_arrived_eight_has_not() {
+        // `walkToWorkPos()` (`EntityAIWorkComposter.java:269`) →
+        // `WOKR_IN_BUILDING_DIST` = 7 (`EntityNavigationUtils.java:25`), arrival
+        // `dist <= distToDesired` (`:72`): 7 blocks is arrived, 8 is not.
+        let scene_at = |dist: i32| {
+            let at = Pos::new(dist, 64, 0);
+            let mut scene = Scene::with_profile(
+                WorldFacts {
+                    worker: WorkerFacts {
+                        at: Pos::new(0, 64, 0),
+                        ..WorkerFacts::default()
+                    },
+                    inventory: InventoryFacts {
+                        empty_main_hand: false,
+                        compostable: 2,
+                        ..InventoryFacts::default()
+                    },
+                    job: JobFacts::Composter(ComposterFacts {
+                        barrels: vec![Barrel::empty(at)],
+                        ..ComposterFacts::default()
+                    }),
+                    ..WorldFacts::new()
+                },
+                PROFILE,
+            );
+            scene.memory.target = Some(at);
+            scene
+        };
+        let mut arrived = scene_at(7);
+        assert_eq!(
+            fill_barrels(&mut arrived, WorkerState::ComposterFill),
+            Some(WorkerState::StartWorking)
+        );
+        assert_eq!(arrived.facts.inventory.compostable, 1);
+        assert_eq!(arrived.memory.delay, AFTER_TASK_DELAY as i32);
+        let mut far = scene_at(8);
+        assert_eq!(
+            fill_barrels(&mut far, WorkerState::ComposterFill),
+            Some(WorkerState::ComposterFill)
+        );
+        assert_eq!(far.facts.inventory.compostable, 2);
+        assert_eq!(far.memory.delay, 2);
+    }
+
+    #[test]
+    fn harvesting_seven_blocks_from_the_barrel_has_arrived_eight_has_not() {
+        // `walkToWorkPos()` (`EntityAIWorkComposter.java:303`) →
+        // `WOKR_IN_BUILDING_DIST` = 7 (`EntityNavigationUtils.java:25`), arrival
+        // `dist <= distToDesired` (`:72`): 7 blocks is arrived, 8 is not.
+        let scene_at = |dist: i32| {
+            let at = Pos::new(dist, 64, 0);
+            let mut scene = Scene::with_profile(
+                WorldFacts {
+                    worker: WorkerFacts {
+                        at: Pos::new(0, 64, 0),
+                        ..WorkerFacts::default()
+                    },
+                    job: JobFacts::Composter(ComposterFacts {
+                        barrels: vec![Barrel::done(at)],
+                        ..ComposterFacts::default()
+                    }),
+                    ..WorldFacts::new()
+                },
+                PROFILE,
+            );
+            scene.memory.target = Some(at);
+            scene
+        };
+        let mut arrived = scene_at(7);
+        assert_eq!(
+            harvest_barrels(&mut arrived, WorkerState::ComposterHarvest),
+            Some(WorkerState::StartWorking)
+        );
+        assert_eq!(arrived.facts.inventory.actions_done, 1);
+        assert_eq!(arrived.memory.delay, AFTER_TASK_DELAY as i32);
+        let mut far = scene_at(8);
+        assert_eq!(
+            harvest_barrels(&mut far, WorkerState::ComposterHarvest),
+            Some(WorkerState::ComposterHarvest)
+        );
+        assert_eq!(far.facts.inventory.actions_done, 0);
+        assert_eq!(far.memory.delay, 2);
     }
 }
