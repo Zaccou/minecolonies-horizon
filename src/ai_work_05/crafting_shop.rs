@@ -93,10 +93,6 @@ use super::{STANDARD_DELAY, TICKS_SECOND, Trade};
 /// 111`, `:185`, `:211`, `:395`).
 pub const STACKSIZE: u32 = 64;
 
-/// `AbstractEntityAIRequestSmelter.BASE_XP_GAIN` (`:56`) : l'expérience d'une
-/// extraction réussie d'un four (`:622`).
-pub const BASE_XP_GAIN: f64 = 5.0;
-
 /// L'accélération d'un four par dix niveaux de la compétence secondaire :
 /// `(level / 10) * 2` (`:122`).
 pub const ACCELERATION_PER_TEN_LEVELS: u32 = 2;
@@ -1059,7 +1055,6 @@ mod tests {
         assert_eq!(BURNING_WAIT_TICKS, 20, "`:489`");
         assert_eq!(crate::ai_build::work_time::CRAFT_HIT_DELAY, 10, "`:73`");
         assert_eq!(STACKSIZE, 64);
-        assert_eq!(BASE_XP_GAIN, 5.0);
         assert_eq!(ACCELERATION_PER_TEN_LEVELS, 2, "`:122`");
     }
 
