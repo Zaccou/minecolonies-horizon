@@ -80,6 +80,28 @@
 //! dégâts et leur NBT (`ItemStackUtils.compareItemStacksIgnoreStackSize`), et
 //! `ItemId` est exactement « un nom, et le SNBT collé derrière » (`ingredient.rs:56-93`).
 //! `ItemName` seul perdrait un `Stack` qui demande un objet précis.
+//!
+//! **Câblage : aucun site d'appel réel dans l'arbre (mesuré le 10/12/2026, T-0146).**
+//! Hors ce dossier, seul `src/lib.rs:168` nomme ce module ; aucun module de
+//! production n'appelle [`Deliverable`] ni [`Kind`]. Les sites réels du Java
+//! portent tous sur le demandeable de la requête —
+//! `BuildingRequestResolver.java:72,78,104,146`
+//! (`canBeResolvedByBuilding`, `matches`), `WarehouseRequestResolver.java:28,33`
+//! et `WarehouseConcreteRequestResolver.java:33` (`instanceof IConcreteDeliverable`),
+//! `AbstractWarehouseRequestResolver.java:181,184,258,260` (`getLeftOver`, `matches`),
+//! `AbstractCraftingRequestResolver.java:146,149,279` (`instanceof Food`, `matches`).
+//! Leurs pendants Rust sont dans `requests_factory::attempt`, mais
+//! `Site::concrete` (`attempt.rs:384`) et `Site::is_food` (`attempt.rs:391`)
+//! rendent `false` : `crate::requests::Request` (`requests/request.rs:130-140`)
+//! ne porte aucun champ demandable, et `Chain::pick`
+//! (`colony_requests/chain.rs:319`) n'a aucun appelant de production (seul
+//! `impl Resolver for` : le `Stub` de test, `rs_management/resolver.rs:279`).
+//! Prérequis, hors du périmètre de ce module : un champ demandable sur
+//! `Request` (sérialisé avec elle, cf. `MANQUANT.md` §M-6), puis le branchement
+//! de [`Deliverable::matches`] et de [`Kind::is_concrete`] aux sites Java
+//! ci-dessus. Reconstruire ici un `Stack` depuis `item` + `count` serait un
+//! appel que le Java ne fait jamais pour `Tool`, `Food`, `RequestTag`,
+//! `StackList` ni `Burnable` : aucun n'est donc fabriqué.
 
 pub mod amount;
 pub mod burnable;
