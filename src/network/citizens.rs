@@ -31,88 +31,17 @@ use crate::base::Dimension;
 use mod_api::Compound;
 
 /// The eleven citizen skills, in Java's declaration order
-/// (`api/entity/citizen/Skill.java:10-150`).
+/// (`api/entity/citizen/Skill.java:10-150`): the one definition lives in
+/// `jobs::employment` (`Skill::name`, `Skill::ALL`, the complimentary/adverse
+/// pairs), and this module re-exports it so `network::citizens::Skill` stays
+/// the path its callers wrote. There used to be a second, parallel enum here
+/// with its own copy of `name` — same eleven variants, no conversion between
+/// the two — so the tables could drift apart silently.
 ///
 /// Java writes the ordinal (`AdjustSkillCitizenMessage.java:74`) and reads it back
-/// through `Skill.values()` (`:66`); the port
-/// writes the name and says why in `common`'s note. `Skill` is a domain value here —
-/// raising a skill is a rule the port will have to honour — so it earns a type
-/// rather than an integer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the eleven values of Java's Skill
-pub enum Skill {
-    Athletics,
-    Dexterity,
-    Strength,
-    Agility,
-    Stamina,
-    Mana,
-    Adaptability,
-    Focus,
-    Creativity,
-    Knowledge,
-    Intelligence,
-}
-
-impl Skill {
-    pub const ALL: [Skill; 11] = [
-        Skill::Athletics,
-        Skill::Dexterity,
-        Skill::Strength,
-        Skill::Agility,
-        Skill::Stamina,
-        Skill::Mana,
-        Skill::Adaptability,
-        Skill::Focus,
-        Skill::Creativity,
-        Skill::Knowledge,
-        Skill::Intelligence,
-    ];
-
-    /// The enum constant as Java spells it — `Skill.values()[…].name()`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Skill::Athletics => "Athletics",
-            Skill::Dexterity => "Dexterity",
-            Skill::Strength => "Strength",
-            Skill::Agility => "Agility",
-            Skill::Stamina => "Stamina",
-            Skill::Mana => "Mana",
-            Skill::Adaptability => "Adaptability",
-            Skill::Focus => "Focus",
-            Skill::Creativity => "Creativity",
-            Skill::Knowledge => "Knowledge",
-            Skill::Intelligence => "Intelligence",
-        }
-    }
-
-    pub fn parse(name: &str) -> Option<Skill> {
-        Skill::ALL.into_iter().find(|skill| skill.name() == name)
-    }
-
-    /// The skill that complements this one, block by block of Java's enum
-    /// (`api/entity/citizen/Skill.java:13-15`, `:27-29`, `:41-43`, `:55-57`,
-    /// `:69-71`, `:83-85`, `:97-99`, `:111-113`, `:125-127`, `:139-141`).
-    ///
-    /// **`None` for `Intelligence`**: Java's `getComplimentary()` returns `null`
-    /// there (`:153-155`) and the method is `@Nullable` (`:170-171`). A rule of the
-    /// citizen layer, kept here because the enum is here.
-    pub fn complementary(self) -> Option<Skill> {
-        match self {
-            Skill::Athletics => Some(Skill::Strength),
-            Skill::Dexterity => Some(Skill::Agility),
-            Skill::Strength => Some(Skill::Athletics),
-            Skill::Agility => Some(Skill::Dexterity),
-            Skill::Stamina => Some(Skill::Knowledge),
-            Skill::Mana => Some(Skill::Focus),
-            Skill::Adaptability => Some(Skill::Creativity),
-            Skill::Focus => Some(Skill::Mana),
-            Skill::Creativity => Some(Skill::Adaptability),
-            Skill::Knowledge => Some(Skill::Stamina),
-            Skill::Intelligence => None,
-        }
-    }
-}
+/// through `Skill.values()` (`:66`); the port writes the name (`Skill::name`) and
+/// says why in `common`'s note, and reads it back through `Skill::parse`.
+pub use crate::jobs::employment::Skill;
 
 /// `AdjustSkillCitizenMessage.java:20-110` — add or remove levels of one skill
 /// (`:107`).
@@ -399,6 +328,28 @@ mod tests {
         .to_compound();
         data.remove(&"key".into());
         assert_eq!(InteractionResponse::from_compound(&data), Err(Refusal::Missing { key: "key" }));
+    }
+
+    #[test]
+    fn citizens_skill_is_the_employment_skill_with_the_same_names() {
+        // One type, reached by two paths: this assignment only compiles if
+        // `citizens::Skill` and `jobs::employment::Skill` are the same enum,
+        // not two parallel ones.
+        let employment: crate::jobs::employment::Skill = Skill::Athletics;
+        assert_eq!(employment, Skill::Athletics);
+        // The eleven names, in order, from both paths.
+        let here: Vec<&str> = Skill::ALL.iter().map(|skill| skill.name()).collect();
+        let there: Vec<&str> = crate::jobs::employment::Skill::ALL
+            .iter()
+            .map(|skill| skill.name())
+            .collect();
+        assert_eq!(here, there);
+        assert_eq!(here.len(), 11);
+        // The former citizens spelling still answers the employment table.
+        for skill in Skill::ALL {
+            assert_eq!(skill.complementary(), skill.complimentary());
+            assert_eq!(Skill::parse(skill.name()), Some(skill));
+        }
     }
 
     #[test]

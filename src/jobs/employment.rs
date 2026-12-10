@@ -120,6 +120,13 @@ impl Skill {
         }
     }
 
+    /// [`Skill::complimentary`] under the spelling `network::citizens::Skill`
+    /// used before the two were unified — same table, kept so that path's
+    /// callers do not move.
+    pub fn complementary(self) -> Option<Skill> {
+        self.complimentary()
+    }
+
     /// The skill that **loses** the same XP, or `None` (`Skill.java:18-22` and its
     /// ten siblings).
     pub fn adverse(self) -> Option<Skill> {
@@ -154,6 +161,12 @@ impl Skill {
             Skill::Knowledge => "Knowledge",
             Skill::Intelligence => "Intelligence",
         }
+    }
+
+    /// The skill whose [`Skill::name`] is `name`, or `None` — the inverse of
+    /// `name`, for reading a written skill back.
+    pub fn parse(name: &str) -> Option<Skill> {
+        Skill::ALL.into_iter().find(|skill| skill.name() == name)
     }
 }
 
