@@ -1123,6 +1123,13 @@ mod tests {
     /// suivant ne reconstruit plus rien.
     #[test]
     fn un_metier_sans_table_est_marque_une_fois_et_plus_reconstruit() {
+        assert_eq!(
+            JobAi::for_job(Job::Druid).err(),
+            Some(Unported { job: Job::Druid }),
+            "précondition : Druid n'a toujours pas de table en propre \
+             (`ai/worker.rs:819`) ; s'il en gagne une, choisir un métier \
+             réellement sans table au lieu de réécrire cette attente"
+        );
         let mut saved = Saved::with_job(Job::Druid);
         let job = saved.job;
 

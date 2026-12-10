@@ -582,6 +582,11 @@ mod tests {
         }
 
         let town_hall = crate::wire_founding::TOWN_HALL_BLOCK;
+        assert_eq!(
+            BLOCK_IDS[11], town_hall,
+            "src/hire.rs:357 reads BLOCK_IDS[11] for the town hall: the \
+             first twelve entries keep their historical order"
+        );
         for &name in BLOCK_IDS.iter().filter(|name| **name != town_hall) {
             let block = crate::blocks::huts::BLOCKS
                 .iter()
