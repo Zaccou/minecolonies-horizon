@@ -263,6 +263,16 @@ pub fn colony_of(
 /// colony's list is the count (`src/hire.rs`). A citizen with no entity is
 /// kept: nothing proves it dead.
 pub fn prune_dead(host: &dyn Host, level: LevelRef, colony: &mut Colony) {
+    // Nothing to prove dead: a citizen with no entity is kept either way, so
+    // a colony whose citizens carry none never spends the level scan — and
+    // never asks it of a host that has not provided it.
+    if colony
+        .citizens
+        .iter()
+        .all(|citizen| citizen.entity.is_none())
+    {
+        return;
+    }
     let Some(all) = level.all_entities(host) else {
         return;
     };
