@@ -559,14 +559,21 @@ pub fn set_delay(scene: &mut WorkScene, ticks: u32) {
 /// (`AITarget.java:24-53`), written once because all of them add the same kind of
 /// transition and a closure would hold `machine` borrowed while a `goto` transition is
 /// added next to it.
-pub(crate) fn add_target(
-    machine: &mut Machine<WorkState, WorkScene>,
-    state: WorkState,
+///
+/// Generic over the caller's state `S` and scene `F`: `ai_work_07` and `ai_work_09`
+/// each carry their own `WorkState`/`WorkScene`, but both machines are the generic
+/// `crate::ai::state::Machine` and both targets are `Transition::target`, so the one
+/// definition serves both — `ai_work_09` re-exports it instead of recopying it.
+pub(crate) fn add_target<S, F>(
+    machine: &mut Machine<S, F>,
+    state: S,
     rule: &'static str,
     java: &'static str,
     tick_rate: u32,
-    action: fn(&mut WorkScene, WorkState) -> Option<WorkState>,
-) {
+    action: fn(&mut F, S) -> Option<S>,
+) where
+    S: Copy + Eq + fmt::Debug,
+{
     machine.add(Transition::target(
         state,
         rule,

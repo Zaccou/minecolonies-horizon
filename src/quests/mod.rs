@@ -78,6 +78,8 @@ pub mod reward;
 pub mod template;
 pub mod trigger;
 
+use mod_api::serde_json::{Map, Value};
+
 pub use instance::{Advance, Completion, Deletion, Holdings, Instance, Step, NO_GIVER};
 pub use json::Refusal;
 pub use objective::{
@@ -86,6 +88,19 @@ pub use objective::{
 pub use reward::{Cast, Change, Outcome, Partners, Reward, WorkerIdle};
 pub use template::Template;
 pub use trigger::{Citizen, Colony, Difficulty, Node, Order, Return, Trigger};
+
+/// The `details` block, and the path of every read inside it.
+fn details<'a>(
+    map: &'a Map<String, Value>,
+    at: &str,
+) -> Result<(&'a Map<String, Value>, String), Refusal> {
+    let details_at = json::field(at, "details");
+    let value = map.get("details").ok_or_else(|| Refusal::MissingKey {
+        at: at.to_owned(),
+        key: "details",
+    })?;
+    Ok((json::object(value, &details_at)?, details_at))
+}
 
 #[cfg(test)]
 mod tests {
