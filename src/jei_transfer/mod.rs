@@ -84,6 +84,24 @@
 //! quatre reponses que Java exprime par un `null` ou une infobulle — voir
 //! `MANQUANT.md` §2 et [`Refusal::result`].
 //!
+//! ### Aucun site d'appel externe dans l'arbre
+//!
+//! Mesure du 10/12/2026 (base `7d30c219b417`) : `grep -nw jei_transfer` hors
+//! ce dossier ne rend que `src/lib.rs:146` — ni fonction de tick, ni
+//! gestionnaire de paquet, ni initialiseur de registre, ni commande de ce
+//! crate n'appelle ce module. Cote Java, l'appelant est JEI lui-meme, qui
+//! enregistre les handlers (`JEIPlugin.java:215-219`, les transferts ;
+//! `:223-228`, les fenetres) ; ce crate n'implemente aucun equivalent : son
+//! `impl Hooks` (`src/lib.rs:302`) n'a ni hook d'ecran ni `menu_transfer`,
+//! et les deux primitives du debut du chemin manquent au SDK — le glisser
+//! depuis le lecteur (`MANQUANT.md` §1) et l'ouverture d'une categorie
+//! (§3). Le seul site d'appel ajoute par T-0151 est donc interne :
+//! [`window::clickable_area`] appelle [`category::resolve`] comme
+//! `getGuiClickableAreas` appelle `getRecipeCategory`
+//! (`AbstractTeachingGuiHandler.java:50-69`). Brancher ce module sur un
+//! ecran reel demande soit ces primitives, soit un fichier appelant hors
+//! `jei_transfer/` ; aucun appel creux n'est ajoute a la place.
+//!
 //! | Fichier | Question |
 //! | --- | --- |
 //! | `window` | quelle fenetre accepte quelle case, et quelle zone clique ouvre les recettes |
