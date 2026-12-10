@@ -507,7 +507,11 @@ pub struct Unported {
 /// [`WorkerState`] can name. The sawmill, the sifter and the smelter run on
 /// `crate::ai_work_04`, whose three machines carry three different fact types; they
 /// keep their door in `work04`, ticked on the `JobFacts` variant their
-/// `WorldFacts` carries, and report its base state.
+/// `WorldFacts` carries, and report its base state. The concrete mixer runs on
+/// `crate::ai_work_13`, whose entry state is the crafting table's `CRAFT`; it
+/// keeps its machine in `concrete` and reports its base state. The student runs
+/// on `crate::ai_study`, whose `STUDY` state [`WorkerState`] does not name; it
+/// keeps its machine in `study` and reports its base state.
 pub struct JobAi {
     job: Job,
     profile: JobProfile,
@@ -604,6 +608,21 @@ pub struct JobAi {
     /// (`QUERY_ITEMS`, `GET_RECIPE`, `CRAFT`) have no counterpart, so after one of
     /// those this field keeps the base state the machine was in before it.
     work04_base: WorkerState,
+    /// The trade's own machine, for the concrete mixer `ai_work_13` ports.
+    concrete: Option<crate::ai_work_13::ConcreteAi>,
+    /// The last state of the concrete machine that [`WorkerState`] can name.
+    /// `QUERY_ITEMS`, `GET_RECIPE`, `CRAFT` and the two mixing states
+    /// (`CONCRETE_MIXER_PLACING`, `CONCRETE_MIXER_HARVESTING`) have no
+    /// counterpart, so after one of those this field keeps the base state the
+    /// machine was in before it ([`concrete_base`]).
+    concrete_base: WorkerState,
+    /// The trade's own machine, for the student `ai_study` ports.
+    study: Option<crate::ai_study::StudyAi>,
+    /// The last state of the student machine that [`WorkerState`] can name.
+    /// `STUDY` has no [`WorkerState`] counterpart ([`crate::ai_study::StudyState::worker`]),
+    /// so after one of those this field keeps the base state the machine was in
+    /// before it.
+    study_base: WorkerState,
 }
 
 /// The facts plus the AI's memory: what a transition reads and writes.
@@ -736,12 +755,16 @@ impl JobAi {
             guard_base: WorkerState::Init,
             work04: None,
             work04_base: WorkerState::Init,
+            concrete: None,
+            concrete_base: WorkerState::Init,
+            study: None,
+            study_base: WorkerState::Init,
         }
     }
 
     /// The full AI for `job`: the base table plus the trade's own targets.
     ///
-    /// `Err(Unported)` for the 11 jobs whose AI this slice does not carry — see
+    /// `Err(Unported)` for the 9 jobs whose AI this slice does not carry — see
     /// `RAPPORT.md` §3 for the list and the cost.
     pub fn for_job(job: Job) -> Result<JobAi, Unported> {
         let mut ai = JobAi::base(job);
@@ -791,6 +814,8 @@ impl JobAi {
             Job::Sawmill => ai.start_work04(crate::ai_work_04::Trade::Sawmill),
             Job::Sifter => ai.start_work04(crate::ai_work_04::Trade::Sifter),
             Job::Smelter => ai.start_work04(crate::ai_work_04::Trade::Smelter),
+            Job::ConcreteMixer => ai.start_concrete(),
+            Job::Student => ai.start_study(),
             other => return Err(Unported { job: other }),
         }
         Ok(ai)
@@ -803,7 +828,7 @@ impl JobAi {
     /// `Err(Unported)` means the same as for [`JobAi::for_job`]. `reset()` still
     /// goes back to `INIT`: only the current state is resumed, not the entry one.
     ///
-    /// **Thirty-seven trades ignore `state`.** The lumberjack and the miner keep
+    /// **Thirty-nine trades ignore `state`.** The lumberjack and the miner keep
     /// their state in `crate::ai_gather`'s machine, the farmer, fisherman, florist,
     /// swineherder, cook, deliveryman, planter, chicken herder and cowboy in
     /// `crate::ai_work_08` / `crate::ai_work_11` / `crate::ai_work_09`'s own machine,
@@ -814,8 +839,9 @@ impl JobAi {
     /// `crate::ai_work_12`'s, the rabbit herder, shepherd and stablemaster in
     /// `crate::ai_work_10`'s, the nether miner and beekeeper in
     /// `crate::ai_work_07`'s, the knight, ranger, marksman and huscarl in
-    /// `crate::entity_ai::guard`'s, and the sawmill, sifter and smelter in
-    /// `crate::ai_work_04`'s; the saved
+    /// `crate::entity_ai::guard`'s, the sawmill, sifter and smelter in
+    /// `crate::ai_work_04`'s, the concrete mixer in `crate::ai_work_13`'s and
+    /// the student in `crate::ai_study`'s; the saved
     /// citizen state does not carry those machines' states. They are built exactly as
     /// [`JobAi::for_job`] builds them and start again at their module's entry state
     /// (`IDLE`, or `DECIDE` for the three herd trades). Resuming them is a later
@@ -1007,6 +1033,33 @@ impl JobAi {
         self.work07 = Some((trade, ai));
     }
 
+    /// Build the concrete machine — the concrete mixer, whose table lives in
+    /// `crate::ai_work_13` and not in [`JobAi::machine`].
+    ///
+    /// `ConcreteAi::new` starts in `Base(CRAFT)` (`ai_work_13`'s entry state),
+    /// which `WorkerState` does not name; the reported state still starts at
+    /// `INIT`, like the saved citizen state, until the first tick reports a
+    /// base state the machine crosses ([`concrete_base`]).
+    fn start_concrete(&mut self) {
+        self.concrete_base = WorkerState::Init;
+        self.concrete = Some(crate::ai_work_13::ConcreteAi::new());
+    }
+
+    /// Build the student machine — the student, whose table lives in
+    /// `crate::ai_study` and not in [`JobAi::machine`].
+    fn start_study(&mut self) {
+        let ai = crate::ai_study::StudyAi::new();
+        // `StudyAi::new` starts in `Base(IDLE)`: the reported state is exact
+        // until the first tick. After it the machine may be in `STUDY`, which
+        // `WorkerState` does not name, so the base stays `IDLE` until the
+        // machine crosses a base state again
+        // ([`crate::ai_study::StudyState::worker`]).
+        if let Some(base) = ai.state().worker() {
+            self.study_base = base;
+        }
+        self.study = Some(ai);
+    }
+
     /// The overrides this trade applies ([`JobProfile`]).
     pub fn profile(&self) -> JobProfile {
         self.profile
@@ -1038,13 +1091,23 @@ impl JobAi {
     /// `GUARD_*` goals have no [`WorkerState`], see [`JobAi::guard_state`]. The
     /// sawmill, the sifter and the smelter answer the same way: `SIFT`,
     /// `BREAK_ORES`, the furnace states and the craft steps have no
-    /// [`WorkerState`], so their last base state is kept here.
+    /// [`WorkerState`], so their last base state is kept here. The concrete
+    /// mixer answers the same way: `CRAFT`, `QUERY_ITEMS`, `GET_RECIPE` and
+    /// the two mixing states have no [`WorkerState`], see
+    /// [`JobAi::concrete_state`]. The student answers the same way: `STUDY`
+    /// has no [`WorkerState`], see [`JobAi::study_state`].
     pub fn state(&self) -> WorkerState {
         if self.work04.is_some() {
             return self.work04_base;
         }
         if self.guard.is_some() {
             return self.guard_base;
+        }
+        if self.concrete.is_some() {
+            return self.concrete_base;
+        }
+        if self.study.is_some() {
+            return self.study_base;
         }
         if self.work07.is_some() {
             return self.work07_base;
@@ -1157,6 +1220,21 @@ impl JobAi {
     /// ([`JobAi::state`]).
     pub fn guard_state(&self) -> Option<crate::entity_ai::GuardGoal> {
         self.guard.as_ref().map(|(_, ai)| ai.state())
+    }
+
+    /// The concrete mixer's own state — `crate::ai_work_13`'s
+    /// [`crate::ai_work_13::ConcreteState`], which names `CRAFT` and the two
+    /// mixing states. `None` for every other job: their state is
+    /// [`JobAi::state`].
+    pub fn concrete_state(&self) -> Option<crate::ai_work_13::ConcreteState> {
+        self.concrete.as_ref().map(|ai| ai.state())
+    }
+
+    /// The student's own state — `crate::ai_study`'s
+    /// [`crate::ai_study::StudyState`], which names `STUDY`. `None` for every
+    /// other job: their state is [`JobAi::state`].
+    pub fn study_state(&self) -> Option<crate::ai_study::StudyState> {
+        self.study.as_ref().map(|ai| ai.state())
     }
 
     /// `AbstractAISkeleton.resetAI` (`:145-152`): back to `INIT`, and Java also
@@ -1273,6 +1351,27 @@ impl JobAi {
             .as_ref()
             .and_then(|(_, work04)| work04.state())
             .unwrap_or(self.work04_base);
+        if let Some(ai) = self.concrete.as_mut() {
+            ai.reset();
+        }
+        if self.concrete.is_some() {
+            // The entry state is `CRAFT`, which [`WorkerState`] does not name,
+            // so a reset reports `INIT` again, exactly as `start_concrete`
+            // left it — the entry state has no base to fall back on.
+            self.concrete_base = self
+                .concrete
+                .as_ref()
+                .and_then(|ai| concrete_base(ai.state()))
+                .unwrap_or(WorkerState::Init);
+        }
+        if let Some(ai) = self.study.as_mut() {
+            ai.reset();
+        }
+        self.study_base = self
+            .study
+            .as_ref()
+            .and_then(|ai| ai.state().worker())
+            .unwrap_or(self.study_base);
     }
 
     /// One AI tick (`AbstractAISkeleton.tick`, `:63-66` → `TickRateStateMachine.tick`).
@@ -1364,6 +1463,16 @@ impl JobAi {
     /// and carries neither transition nor refusal. A scene whose `job` is
     /// `Unported` — or another trade's variant — ticks the module's defaults,
     /// exactly what the door answered before the wiring.
+    ///
+    /// **An `crate::ai_work_13` trade ticks the same way.** The concrete mixer
+    /// gets the module's default scene (`ConcreteAi::scene`, which takes no
+    /// facts — its `ConcreteFacts` are its own) and one tick; [`Outcome`]
+    /// reports the base state and carries neither transition nor refusal.
+    ///
+    /// **An `crate::ai_study` trade ticks the same way.** The student gets the
+    /// module's default scene on the facts the caller passed (`StudyAi::scene`)
+    /// and one tick; [`Outcome`] reports the base state and carries neither
+    /// transition nor refusal.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
         if let Some((_, ai)) = self.herd.as_mut() {
             let mut herd_scene = ai.scene(scene.facts.clone());
@@ -1519,6 +1628,30 @@ impl JobAi {
                 refusal: None,
             };
         }
+        if let Some(ai) = self.concrete.as_mut() {
+            let mut concrete_scene = ai.scene();
+            let outcome = ai.tick(&mut concrete_scene);
+            if let Some(base) = concrete_base(outcome.state) {
+                self.concrete_base = base;
+            }
+            return Outcome {
+                state: self.concrete_base,
+                fired: None,
+                refusal: None,
+            };
+        }
+        if let Some(ai) = self.study.as_mut() {
+            let mut study_scene = ai.scene(scene.facts.clone());
+            let outcome = ai.tick(&mut study_scene);
+            if let Some(base) = outcome.state.worker() {
+                self.study_base = base;
+            }
+            return Outcome {
+                state: self.study_base,
+                fired: None,
+                refusal: None,
+            };
+        }
         scene.memory.refusal = None;
         let fired = self.machine.tick(scene);
         if matches!(fired, Some(trace) if trace.reset) {
@@ -1630,6 +1763,54 @@ impl JobAi {
         Some(outcome)
     }
 
+    /// The module's default scene for this trade — `ConcreteAi::scene` takes no
+    /// facts, so this is all the scene there is.
+    ///
+    /// `None` for every other job: they have no `crate::ai_work_13` scene.
+    pub fn concrete_scene(&self) -> Option<crate::ai_work_13::Scene> {
+        self.concrete.as_ref().map(|ai| ai.scene())
+    }
+
+    /// One tick of the concrete machine on a scene the caller owns, keeping its
+    /// [`crate::ai_work_13::Outcome`].
+    ///
+    /// `None` for every other job: their machine is [`JobAi::tick`]'s.
+    pub fn tick_concrete(
+        &mut self,
+        scene: &mut crate::ai_work_13::Scene,
+    ) -> Option<crate::ai_work_13::Outcome> {
+        let ai = self.concrete.as_mut()?;
+        let outcome = ai.tick(scene);
+        if let Some(base) = concrete_base(outcome.state) {
+            self.concrete_base = base;
+        }
+        Some(outcome)
+    }
+
+    /// The module's default scene for this trade, on `facts` — the pairing
+    /// [`JobAi::tick`] makes on its own, for a caller that wants to own the scene.
+    ///
+    /// `None` for every other job: they have no `crate::ai_study` scene.
+    pub fn study_scene(&self, facts: WorldFacts) -> Option<crate::ai_study::StudyScene> {
+        self.study.as_ref().map(|ai| ai.scene(facts))
+    }
+
+    /// One tick of the student machine on a scene the caller owns, keeping its
+    /// [`crate::ai_study::StudyOutcome`].
+    ///
+    /// `None` for every other job: their machine is [`JobAi::tick`]'s.
+    pub fn tick_study(
+        &mut self,
+        scene: &mut crate::ai_study::StudyScene,
+    ) -> Option<crate::ai_study::StudyOutcome> {
+        let ai = self.study.as_mut()?;
+        let outcome = ai.tick(scene);
+        if let Some(base) = outcome.state.worker() {
+            self.study_base = base;
+        }
+        Some(outcome)
+    }
+
     /// `AbstractEntityAIBasic.onException` (`:353-390`): wait
     /// `EXCEPTION_TIMEOUT × exceptionTimer` ticks, then double the timer. Returns the
     /// timeout applied.
@@ -1707,6 +1888,28 @@ fn work_base(state: crate::ai_work_01::WorkState) -> Option<WorkerState> {
 /// [`JobAi::state`] keeps the base state the machine was in before it.
 fn work03_base(state: crate::ai_work_03::TradeState) -> Option<WorkerState> {
     match state.craft()? {
+        crate::ai_build::crafter::CraftState::Idle => Some(WorkerState::Idle),
+        crate::ai_build::crafter::CraftState::StartWorking => Some(WorkerState::StartWorking),
+        crate::ai_build::crafter::CraftState::InventoryFull => Some(WorkerState::InventoryFull),
+        crate::ai_build::crafter::CraftState::GatheringRequiredMaterials => {
+            Some(WorkerState::GatheringRequiredMaterials)
+        }
+        crate::ai_build::crafter::CraftState::QueryItems
+        | crate::ai_build::crafter::CraftState::GetRecipe
+        | crate::ai_build::crafter::CraftState::Craft => None,
+    }
+}
+
+/// The [`WorkerState`] that names this concrete state, when one does — the join
+/// with the fourteen-target base table, as [`work03_base`] is for
+/// `crate::ai_work_03`.
+///
+/// The seven shared states are the same `CraftState` the workshop machine uses;
+/// `QUERY_ITEMS`, `GET_RECIPE` and `CRAFT` have no counterpart, and neither do
+/// the two mixing states, so after one of them [`JobAi::state`] keeps the base
+/// state the machine was in before it.
+fn concrete_base(state: crate::ai_work_13::ConcreteState) -> Option<WorkerState> {
+    match state.base()? {
         crate::ai_build::crafter::CraftState::Idle => Some(WorkerState::Idle),
         crate::ai_build::crafter::CraftState::StartWorking => Some(WorkerState::StartWorking),
         crate::ai_build::crafter::CraftState::InventoryFull => Some(WorkerState::InventoryFull),
@@ -3103,12 +3306,11 @@ mod tests {
 
     #[test]
     fn a_trade_that_is_not_ported_says_so_instead_of_guessing() {
-        // Most jobs have no trade table; thirty-nine do.
+        // Most jobs have no trade table; forty-one do.
         assert!(JobAi::for_job(Job::Composter).is_ok());
         assert!(JobAi::for_job(Job::Builder).is_ok());
-        let refused =
-            JobAi::for_job(Job::ConcreteMixer).expect_err("concrete mixer is not ported");
-        assert_eq!(refused.job, Job::ConcreteMixer);
+        let refused = JobAi::for_job(Job::Druid).expect_err("druid is not ported");
+        assert_eq!(refused.job, Job::Druid);
         assert_eq!(Refusal::TradeNotPorted.key(), "ai.refusal.trade_not_ported");
         // The base half still exists for every job.
         assert_eq!(JobAi::base(Job::Sawmill).machine().transitions().len(), 14);
@@ -3456,9 +3658,8 @@ mod tests {
                 "{job:?} part d'un état de métier"
             );
         }
-        let unported =
-            JobAi::for_job(Job::ConcreteMixer).expect_err("le bétonnier n'a pas de table");
-        assert_eq!(unported.job, Job::ConcreteMixer);
+        let unported = JobAi::for_job(Job::Druid).expect_err("le druide n'a pas de table");
+        assert_eq!(unported.job, Job::Druid);
     }
 
     /// **Un tick sur la scène par défaut fait avancer la machine.** Le scénario est
@@ -3929,6 +4130,116 @@ mod tests {
         assert_eq!(full.state(), WorkerState::InventoryFull);
         full.reset();
         assert_eq!(full.state(), WorkerState::Idle);
+    }
+
+    // ------------------------------------------------ le bétonnier et l'écolier
+
+    /// **Le bétonnier cesse d'être refusé.** `for_job` rendait
+    /// `Err(Unported)` ; il lui donne la machine de `crate::ai_work_13`, dont
+    /// l'entrée est `Base(CRAFT)`, sans contrepartie `WorkerState` :
+    /// `concrete_base` part de `INIT`. Sur la scène par défaut (aucune
+    /// recette), `executeCraftingAction` rend `START_WORKING`
+    /// (`EntityAIConcreteMixer.java:169-172`) : le tick tire une transition
+    /// (`fired` vrai côté machine) et le rapporteur passe à `StartWorking`.
+    /// `JobAi::tick` tique la même machine sur sa scène par défaut.
+    #[test]
+    fn a_concrete_mixer_ticks_its_ai_work_13_machine() {
+        use crate::ai_build::crafter::CraftState;
+        use crate::ai_work_13::ConcreteState;
+
+        let mut ai = JobAi::for_job(Job::ConcreteMixer).expect("porté par ai_work_13");
+        assert_eq!(ai.job(), Job::ConcreteMixer);
+        assert_eq!(
+            ai.concrete_state(),
+            Some(ConcreteState::Base(CraftState::Craft)),
+            "le bétonnier ne tique pas la machine de ai_work_13"
+        );
+        assert_eq!(ai.state(), WorkerState::Init, "CRAFT n'a pas de base");
+        let mut owned = ai.concrete_scene().expect("une scène de bétonnier");
+        let fired_outcome = ai.tick_concrete(&mut owned).expect("un tick du bétonnier");
+        assert!(
+            fired_outcome.fired.is_some(),
+            "le tick du bétonnier n'a tiré aucune transition"
+        );
+        assert_eq!(
+            fired_outcome.state,
+            ConcreteState::Base(CraftState::StartWorking)
+        );
+        assert_eq!(ai.state(), WorkerState::StartWorking);
+
+        let mut hired = JobAi::for_job(Job::ConcreteMixer).expect("porté par ai_work_13");
+        let mut scene = hired.scene(WorldFacts::new());
+        let outcome = hired.tick(&mut scene);
+        assert_eq!(outcome.state, WorkerState::StartWorking);
+        assert_eq!(hired.state(), WorkerState::StartWorking);
+        assert_eq!(
+            hired.concrete_state(),
+            Some(ConcreteState::Base(CraftState::StartWorking))
+        );
+        hired.reset();
+        assert_eq!(
+            hired.state(),
+            WorkerState::Init,
+            "le reset ne revient pas à INIT"
+        );
+        assert_eq!(
+            hired.concrete_state(),
+            Some(ConcreteState::Base(CraftState::Craft))
+        );
+    }
+
+    /// **L'écolier cesse d'être refusé.** `for_job` rendait
+    /// `Err(Unported)` ; il lui donne la machine de `crate::ai_study`, dont
+    /// l'entrée est `IDLE` et dont `STUDY` n'a pas de contrepartie
+    /// `WorkerState` : `study_base` part de `IDLE`. Le premier tick tire
+    /// `IDLE → START_WORKING` (`EntityAIStudy.java:75`) : `fired` vrai côté
+    /// machine, et le rapporteur passe à `StartWorking`. `JobAi::tick` tique
+    /// la même machine sur les faits de l'appelant.
+    #[test]
+    fn a_student_ticks_its_ai_study_machine() {
+        use crate::ai_study::StudyState;
+
+        let mut ai = JobAi::for_job(Job::Student).expect("porté par ai_study");
+        assert_eq!(ai.job(), Job::Student);
+        assert_eq!(
+            ai.study_state(),
+            Some(StudyState::Base(WorkerState::Idle)),
+            "l'écolier ne tique pas la machine de ai_study"
+        );
+        assert_eq!(ai.state(), WorkerState::Idle);
+        let mut owned = ai
+            .study_scene(WorldFacts::new())
+            .expect("une scène d'écolier");
+        let fired_outcome = ai.tick_study(&mut owned).expect("un tick de l'écolier");
+        assert!(
+            fired_outcome.fired.is_some(),
+            "le tick de l'écolier n'a tiré aucune transition"
+        );
+        assert_eq!(
+            fired_outcome.state,
+            StudyState::Base(WorkerState::StartWorking)
+        );
+        assert_eq!(ai.state(), WorkerState::StartWorking);
+
+        let mut hired = JobAi::for_job(Job::Student).expect("porté par ai_study");
+        let mut scene = hired.scene(WorldFacts::new());
+        let outcome = hired.tick(&mut scene);
+        assert_eq!(outcome.state, WorkerState::StartWorking);
+        assert_eq!(hired.state(), WorkerState::StartWorking);
+        assert_eq!(
+            hired.study_state(),
+            Some(StudyState::Base(WorkerState::StartWorking))
+        );
+        hired.reset();
+        assert_eq!(
+            hired.state(),
+            WorkerState::Idle,
+            "le reset ne revient pas à IDLE"
+        );
+        assert_eq!(
+            hired.study_state(),
+            Some(StudyState::Base(WorkerState::Idle))
+        );
     }
 
     #[test]
