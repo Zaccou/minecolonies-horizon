@@ -130,7 +130,32 @@ complète des 18 cellules (`Troupe`), les stats exactes
 
 ---
 
-## 6. Ce que je n'ai pas fait, volontairement
+## 6. M-C5 — les mobs posés par une structure ne passent pas par `finalize_spawn`
+
+**Ce qui est fermé.** Un barbare de camp créé par le jeu (œuf d'apparition,
+`/summon`, spawner — les sites que le hook du SDK liste) reçoit maintenant à la
+création la vie, les dégâts et l'armure de `camp_stats` à la difficulté du
+monde : `entity_mobs::spawn::finalize` écrit
+`spawn::camp_attributes(kind, difficulté)` par `edits.set_attribute_base`, après
+l'équipement (l'ordre du constructeur Java). Un raider de raid n'y est pas
+touché.
+
+**Ce qui ne l'est pas.** Les mobs qu'une génération de structure pose — et les
+entités chargées du disque — ne déclenchent pas ce hook, donc ne reçoivent ni
+l'équipement ni les attributs de camp : ils gardent les défauts du template.
+Preuve, dans le hook du SDK lui-même
+(`.horizon/sdk/api/crates/horizon-mod-vocab/src/hooks/finalize_spawn.rs:4`) :
+« Nor for entities loaded from disk or structure mobs placed by world
+generation », à côté de la liste des sites qui déclenchent (natural spawning,
+chunk generation's animals, spawners, `/summon`, spawn eggs…). La pose par
+structure est l'option 1 du §5 : si un jour les six structures de
+`data/minecolonies/structures/camps/` peuplent des camps, leurs mobs
+arriveront sans stats de camp, et il faudra une autre porte que `finalize` —
+hors du périmètre de cette tranche.
+
+---
+
+## 7. Ce que je n'ai pas fait, volontairement
 
 - **Aucun fichier dans `data/` ni `assets/`** — règle 1 de l'`AGENTS.md`.
 - **Aucun hook** : ce module décide, il n'exécute pas (même doctrine que

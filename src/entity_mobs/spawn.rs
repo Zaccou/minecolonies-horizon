@@ -26,7 +26,10 @@
 //! the stats arrive later, in `registerWithColony` (`:410`), on a mob that is
 //! already in the level. The port therefore keeps both moments and puts the same
 //! content in each: [`finalize`] equips (Java's `:376`), and the attributes are
-//! written on the live entity in [`spawn_raiders`] (Java's `:410`).
+//! written on the live entity in [`spawn_raiders`] (Java's `:410`). The one
+//! exception is a **camp** mob, which never registers with a colony: its
+//! constructor stats (the family constructor, `AbstractEntityBarbarian.java:31`)
+//! are written by [`finalize`] itself — see [`camp_attributes`].
 //!
 //! # The three things this slice cannot do exactly, and says so
 //!
@@ -562,15 +565,53 @@ fn equip_living(
 // 7. `finalizeSpawn` (AbstractEntityMinecoloniesRaider.java:367-378)
 // ---------------------------------------------------------------------------
 
-/// `finalizeSpawn`: `RaiderMobUtils.setEquipment(this)` and nothing else
-/// (`:376-377`).
+/// The three attribute bases a **camp** mob receives at creation, or `None` for
+/// a raid row.
 ///
-/// **No attributes here.** Java's `finalizeSpawn` does not touch a single
-/// attribute: the numbers arrive in `registerWithColony` (`:410`), on a mob that
-/// is already in the world, because they depend on the colony's raid level and its
-/// difficulty modifier, neither of which a finalized mob carries. The port keeps
-/// that split — equipment here, attributes in [`spawn_raiders`] — instead of
-/// putting the two in the one hook the brief pointed at.
+/// Java writes them in the camp family constructor, after the monster
+/// constructor's equipment (`AbstractEntityBarbarian.java:31` and its five
+/// siblings, measured in [`stats::camp_stats`]):
+/// `initStatsFor(BARBARIAN_BASE_HEALTH * (d + 0.1), d + 0.1, ATTACK_DAMAGE * d)`
+/// with `d = world.getDifficulty().getId()` — the **world** difficulty, never a
+/// colony's raid level, which a camp mob has none of. The write order is
+/// `initStatsFor`'s (`Monster:245`, `:247-248`, `:250`): damage, armour, health.
+/// `follow_range` and `movement_speed` are absent on purpose: no camp class
+/// writes them, so they stay at `getDefaultAttributes` (70 blocks, 0.25).
+///
+/// A raid kind returns `None`: its numbers depend on the colony's raid level
+/// and difficulty modifier and arrive in [`spawn_raiders`] (`adopt`), on a mob
+/// already in the world — this hook must not touch them.
+pub fn camp_attributes(kind: &Kind, world_difficulty_id: i32) -> Option<[(&'static str, f64); 3]> {
+    if !kind.camp {
+        return None;
+    }
+    // The camps jointure, not `stats::camp_stats` directly: it refuses a raid
+    // row by name, and `kind.variant` is the row's own `initStatsFor` override.
+    let stats = crate::camps::camp::camp_stats_du_kind(kind, world_difficulty_id).ok()?;
+    Some([
+        (ATTR_MOB_ATTACK_DAMAGE, stats.attack_damage),
+        (ATTR_ARMOR, stats.armor),
+        (ATTR_MAX_HEALTH, stats.max_health),
+    ])
+}
+
+/// `finalizeSpawn`: `RaiderMobUtils.setEquipment(this)` (`:376-377`), plus —
+/// for a camp kind only — the constructor stats above.
+///
+/// **No attributes here for a raid mob.** Java's `finalizeSpawn` does not touch
+/// a single attribute: the numbers arrive in `registerWithColony` (`:410`), on a
+/// mob that is already in the world, because they depend on the colony's raid
+/// level and its difficulty modifier, neither of which a finalized mob carries.
+/// The port keeps that split for raid kinds — equipment here, attributes in
+/// [`spawn_raiders`].
+///
+/// A camp mob is in the other position: it never reaches `registerWithColony`
+/// (no colony, no event), and in Java its stats come from its family
+/// constructor (`AbstractEntityBarbarian.java:31`). A mob the game makes in the
+/// port runs no Java constructor, so this hook — the one creation gate a spawn
+/// egg, `/summon` or a spawner passes through — is where
+/// [`camp_attributes`] is written, after the equipment, as in Java's order
+/// (monster constructor, then the family constructor).
 ///
 /// The coin is not drawn: this hook's host is read-only (`fn finalize_spawn(&self,
 /// _: &dyn Host, …)` in `surface.json`), so `LevelRef::with_random` — which needs
@@ -606,6 +647,21 @@ pub fn finalize(host: &dyn Host, event: &mut FinalizeSpawnEvent<'_>) -> Flow {
         kind,
         FALLBACK_PIRATE_ARMOUR,
     );
+    // A camp kind's constructor stats (`camp_attributes`): the world difficulty
+    // id arrives in the event (`Difficulty.base`, larger values taken as 3).
+    // A raid kind gets `None` here and keeps its raid-level numbers from
+    // `spawn_raiders`. A refused base write is left alone for the same reason
+    // as a refused slot above: a listener cannot refuse the mob, only lose
+    // that one attribute.
+    if let Some(attributes) = camp_attributes(kind, i32::from(event.difficulty.base.min(3))) {
+        for (attribute, value) in attributes {
+            if let Ok(attribute_id) = Identifier::parse(attribute) {
+                let _ = event
+                    .edits
+                    .set_attribute_base(event.mob, &attribute_id, value);
+            }
+        }
+    }
     Flow::Continue
 }
 

@@ -771,6 +771,59 @@ fn every_camp_variant_is_the_raid_variant_except_the_three_norsemen() {
     }
 }
 
+#[test]
+fn camp_creation_attributes_barbarian_at_world_difficulty() {
+    // Ce que `finalize` écrit à la création d'un barbare de camp : les trois
+    // attributs d'`initStatsFor` (`Monster:245`, `:248`, `:250`), aux chiffres
+    // de `camp_stats` — à d=2 (normal) 21 PV et 4 dégâts, à d=0 (paisible) 1
+    // et 0. Ni `follow_range` ni `movement_speed` : aucune classe de camp ne
+    // les écrit, ils restent au défaut.
+    use crate::entity_mobs::spawn::camp_attributes;
+
+    fn valeur(attrs: &[(&'static str, f64); 3], id: &str) -> f64 {
+        attrs
+            .iter()
+            .find(|(attribut, _)| *attribut == id)
+            .map(|(_, valeur)| *valeur)
+            .unwrap_or_else(|| panic!("{id} absent de {attrs:?}"))
+    }
+
+    let barbare = t(Peuple::Barbarians, Classe::Combattant)
+        .kind(Cote::Camp)
+        .expect("camp");
+
+    let normal = camp_attributes(barbare, 2).expect("un camp reçoit ses attributs");
+    assert!(proche(valeur(&normal, "minecraft:max_health"), 21.0));
+    assert!(proche(valeur(&normal, "minecolonies:mc_mob_damage"), 4.0));
+    assert!(proche(valeur(&normal, "minecraft:armor"), 2.1));
+    assert!(
+        !normal
+            .iter()
+            .any(|(id, _)| *id == "minecraft:follow_range" || *id == "minecraft:movement_speed"),
+        "{normal:?} ne doit pas toucher aux deux attributs que Java laisse au défaut"
+    );
+
+    let paisible = camp_attributes(barbare, 0).expect("un camp reçoit ses attributs");
+    assert!(proche(valeur(&paisible, "minecraft:max_health"), 1.0));
+    assert!(proche(valeur(&paisible, "minecolonies:mc_mob_damage"), 0.0));
+    assert!(proche(valeur(&paisible, "minecraft:armor"), 0.1));
+}
+
+#[test]
+fn camp_creation_attributes_leave_a_raid_kind_untouched() {
+    // Un raider de raid garde ses stats du niveau de raid (posées par
+    // `spawn_raiders`) : la porte de création ne doit rien écrire pour lui,
+    // à aucune difficulté du monde.
+    use crate::entity_mobs::spawn::camp_attributes;
+
+    let raid = t(Peuple::Barbarians, Classe::Combattant)
+        .kind(Cote::Raid)
+        .expect("raid");
+    assert_eq!(camp_attributes(raid, 2), None);
+    assert_eq!(camp_attributes(raid, 0), None);
+    assert_eq!(camp_attributes(raid, 3), None);
+}
+
 // ---------------------------------------------------------------------------
 // 7. Le despawn : un raid s'en va, un camp reste
 // ---------------------------------------------------------------------------
