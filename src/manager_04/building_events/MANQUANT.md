@@ -246,3 +246,47 @@ tableau de bord afficherait des ressources réclamées pour un chantier fini.
 
 **La sortie.** `Building::clear_needed_resources()` dans `crate::requests`, appelé par l'appelant sur
 `Finished`.
+
+---
+
+## 12. `building_events_api` n'a aucun site d'appel réel dans l'arbre (T-0154)
+
+**Ce qui manque.** Un site Rust de jeu (tick, paquet, commande, registre) qui emploie
+`crate::building_events_api` (`Classe`, `Flow`, `level_source`, `cancellable`…). Mesuré le 10/12/2026 :
+`grep building_events_api` hors `src/building_events_api/` ne rend que `src/lib.rs:161`
+(`pub mod building_events_api;`), donc `nomme_dehors = 0` — le module est un contrat (table), pas
+un écrivain : il ne poste, n'écrit et ne mute rien (`src/building_events_api/mod.rs:40-44`).
+
+**D'où ça vient.** Les trois sites Java qui écrivent les sept classes n'ont pas encore d'équivalent
+Rust branché au jeu :
+
+- la complétion (`AbstractEntityAIStructureWithWorkOrder.java:404`, `:409`, `:414`, `:419`, post
+  `:456`) est portée par `complete` (`src/manager_04/building_events/complete.rs:252`, post à
+  `:361`), mais `complete` n'a aucun appelant de production : tous ses appels sont dans ses tests
+  (`complete.rs:400`, `mod tests`), et le tick du maçon qui finit un chantier,
+  `complete_build` (`src/ai/builder.rs:599-603`), fait l'xp et oublie la structure sans appeler
+  `complete` ;
+- l'ajout et le retrait (`RegisteredStructureManager.java:615` et `:680`) sont portés sans bus par
+  `Registry::add` / `Registry::remove` (`src/manager_05/registry.rs:310`, `:345`) : aucun
+  `EventBus`, `ColonieEvent` ni `post` dans ce fichier, donc aucun `BuildingAddedModEvent` /
+  `BuildingRemovedModEvent` n'est posté en production (`ColonieEvent::BuildingAdded` /
+  `BuildingRemoved` n'apparaissent hors tests que dans `src/events/payload.rs:388-390`, le mapping
+  vers `Topic`).
+
+**Ce que fait le port.** Rien de fictif : les tables de `building_events_api` sont comparées à
+celles de `manager_04::building_events::Kind` et `events::topic::Topic` par ses tests
+(`src/building_events_api/mod.rs:56-58`), et l'écriture/livraison restent `complete` et
+`events::bus`. Câbler le contrat dans `complete` ou dans `payload` ne ferait qu'un `assert` creux
+ou effondrerait deux tables que les tests comparent volontairement ; `src/_audit/CABLAGE2.md:52`
+classe d'ailleurs ce module `api-manquante` #8, pas `cablable`. Le périmètre T-0154
+(`.bureau/base.json`, `owns`) ne couvre en outre que `src/building_events_api/*.rs` : tout site
+d'appel réel est hors périmètre et serait refusé par la porte.
+
+**Ce que ça coûte.** Tant que le tick du maçon n'appelle pas `complete`, une hutte finie en jeu ne
+produit ni la description de l'anneau ni le post `BuildingConstruction` — le contrat est juste, le
+chemin ne court pas. C'est le même trou que §2/§11, vu du côté de l'événement.
+
+**La sortie.** D'abord brancher `complete` depuis le chemin de fin de chantier
+(`src/ai/builder.rs:599`), puis élargir un ticket aux fichiers appelants
+(`complete.rs:361`, `src/events/payload.rs:388-390`, `src/manager_05/registry.rs:310`/`:345` avec
+un bus) pour y consommer `Classe`/`Flow`/`level_source` au lieu de re-taper les tables.
