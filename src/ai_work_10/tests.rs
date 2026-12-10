@@ -986,10 +986,10 @@ fn the_leather_a_mount_needs_is_a_counted_duration() {
     assert_eq!(stablemaster::leathers_to_ready(0, 20.0), None);
     // Le soin d'un nourrissage, `:523`.
     assert!((stablemaster::heal_amount(20.0) - 4.0).abs() < 0.001);
-    assert!(!stablemaster::feed_horse(PenAnimal::cavalry(
-        1,
-        Pos::new(0, 64, 0)
-    )));
+    // Le nourrissage rend le tempérament (`:524`, appliqué `:535`) même à pleine santé.
+    let fed = stablemaster::feed_horse(PenAnimal::cavalry(1, Pos::new(0, 64, 0)));
+    assert!(!fed.healed);
+    assert_eq!(fed.temper, 3);
 }
 
 #[test]
