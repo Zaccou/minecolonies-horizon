@@ -64,6 +64,31 @@
 //! **Aucun aléa n'est tiré ici.** Java appelle `getRandom()` deux fois dans ces trois
 //! classes — la hauteur du son de jet (`DruidPotionEntity.java:157`) et rien d'autre —
 //! et les deux passages sont des faits : [`potion::throw_at`] reçoit `pitch_roll`.
+//!
+//! # Aucun site d'appel réel dans l'arbre — MANQUANT (M-8)
+//!
+//! Mesuré le 10/12/2026 : `grep -rn "crate::entity_other\|entity_other::" src/` ne
+//! rend **aucun** match hors de ce dossier, et la seule mention externe du module est
+//! sa déclaration (`src/lib.rs:194`). Les trois appelants Java existent, mais aucun
+//! n'a d'équivalent exécutable dans le port : chacun y est réduit à des nombres purs,
+//! et le seul hook de tick du mod (`src/lib.rs:519`, `entity_tick_pre`) ne route que
+//! le citoyen (`src/wire_tick/citizen.rs:689`, filtré par `is_citizen` `:663`).
+//! `spawn_projectile_from_rotation` n'est appelé nulle part dans `src/`.
+//!
+//! | Appelant Java | Ce qu'il exécute | Pendant actuel dans le port |
+//! | --- | --- | --- |
+//! | `DruidCombatAI.java:162` (`throwPotionAt`, effets `:56`/`:61` posés `:161`) | lance [`potion::throw_at`] | durée/inaccuracy seules (`src/entity_ai/combat.rs:624`, `:630`) |
+//! | `RangeCombatAI.java:193`, `:218` (`createArrowForShooter` + `setBaseDamage`) | crée une `mcnormalarrow` (`CombatUtils.java:46-48`) et la tire | [`crate::entity_ai::combat::try_attack`] (`src/entity_ai/combat.rs:418`) décide et pose `swung`, ne tire rien |
+//! | `RaiderRangedAI.java:106-126` (`setWaterInertia:109`, `setBaseDamage:112`, perce-armure et feu `:115-117`) | règle la flèche puis `shootArrow:126` | nombres purs (`src/entity_mobs_behaviour/fight.rs:131`, `:140`, `:146`, `:152`) ; son `MANQUANT.md` M-F : « Aucun projectile n'existe » |
+//!
+//! Brancher l'un d'eux demande ce qui manque déjà, et rien ici ne le fabrique :
+//! une primitive de spawn acceptant les types-flèches (`MANQUANT.md` M-6 pour la
+//! direction calculée de `throwPotionAt`, `src/entity_mobs/GAP_RAIDS.md` M-7 pour la
+//! liste des types acceptés), le `leftOwner` (M-4), et un site d'appel dans un fichier
+//! hors du périmètre de ce ticket (`src/lib.rs`, `src/wire_tick/`,
+//! `src/render/entities.rs:169`, `:196`, `:206`, qui nomme encore les trois ids en
+//! littéraux). Tant que ces trois conditions ne sont pas réunies, ce module reste
+//! appelé uniquement par ses tests — c'est l'écart M-8, pas un branchement.
 
 pub mod arrow;
 pub mod fire_arrow;
