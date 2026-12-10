@@ -50,6 +50,42 @@
 //! `:91`) gives `2` — which is exactly
 //! [`crate::entity_pathfinding::HEURISTIC_MODIFIER`]. [`Navigator::heuristic_modifier`]
 //! keeps that `1 +` in one place, and a test holds the two numbers together.
+//!
+//! # MANQUANT — aucun appelant réel encore (T-0155)
+//!
+//! `grep -rnF 'pathfinding_api::' src` hors ce module ne rend que la
+//! déclaration `src/lib.rs:184` : aucun site d'appel runtime. L'appelant
+//! désigné est le tick citoyen réel, `lib.rs:519-524` (`entity_tick_pre` →
+//! `wire_tick::citizen::entity_tick`, `citizen.rs:689`), dont le pas `JobAi`
+//! passe par `Saved::job_ai_reporting` (`citizen.rs:505-522`) — le pas de
+//! Java `CitizenAI.java:92-104`, tous les 5 ticks (`ENTITY_AI_TICKRATE`,
+//! `AbstractEntityCitizen.java:64`). C'est là que Java atteint le navigateur :
+//! `EntityNavigationUtils.walkToPos` (`:154-184`, `nav.walkTo(...)` `:180`) →
+//! `MinecoloniesAdvancedPathNavigate.walkTo` (`:552-562`) construit le job
+//! depuis `start` et `desiredPos` et appelle
+//! `setPathJob(job, desiredPos, speed, safe)` (`:273-278`, départ lu
+//! `job.getStart()` `:310`, job remis à l'exécuteur `:348-349`).
+//!
+//! Ce tick ne peut pas encore construire la demande, faute de quatre faits :
+//!
+//! 1. **ni position ni destination** — `situation()` rend
+//!    `Situation::worker([0, 0, 0])` (`citizen.rs:721-722`) et l'`Outcome` du
+//!    pas de métier (`ai/worker.rs:693-700`) ne porte aucun `Pos` de marche ;
+//! 2. **pas de `Cells`** — les gardes d'admission lisent les chunks chargés du
+//!    départ et de la destination ; le tick n'a que `WorldFacts::default()`
+//!    (`citizen.rs:518`) ;
+//! 3. **aucun `Installed` persistant** — `Saved` (`citizen.rs:362-381`) n'a ni
+//!    champ pour l'`Admission` (pause, goal sûr) ni codec pour l'échelle de
+//!    blocage ;
+//! 4. **pas de monde à passer au job** — `WalkJob::run` exige le `WorldView`
+//!    de l'appelant ; le tick n'en a pas.
+//!
+//! Branchement (ticket futur, `owns` à élargir : `src/wire_tick/citizen.rs`,
+//! plus `src/lib.rs` seulement si les faits de position/monde deviennent
+//! lisibles depuis `ServerHost`) : l'appelant construit la `Demand` depuis
+//! son job (`start: job.start()`) et appelle l'`admit` existant — aucune API
+//! nouvelle ici — puis court le job là où Java le remet à l'exécuteur
+//! (`:348-349`). Aucun appel n'est inventé avec des faits fabriqués.
 
 use crate::entity_pathfinding::{Action, StuckHandler as Ported, Tick};
 use crate::navigation::{Admission, Admit, Calculated, Cells, Demand};
