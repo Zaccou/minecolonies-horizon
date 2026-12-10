@@ -30,6 +30,11 @@
 //! `CitizenManager.java:471`). Le port garde les deux modules et la fiche porte
 //! les deux noms ; une seule réponse, `crate::manager_04::citizens`, est citée
 //! ici, l'autre est en commentaire sur la ligne.
+//!
+//! **Aucun site d'appel runtime, mesuré le 10/12/2026** : hors ce dossier, rien
+//! n'appelle `ask`, `summon` ni `offset_ticks` (voir `MANQUANT.md` §8, qui nomme
+//! les deux sites candidats écartés et ce qui les débloquerait). Cette table
+//! reste donc un contrat consultable par les tests, pas encore un chemin du jeu.
 
 use super::api::{Iface, Owner};
 use super::api::Iface::*;

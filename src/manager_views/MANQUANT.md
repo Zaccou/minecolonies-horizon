@@ -21,6 +21,7 @@ manque : c'est une réponse négative, motivée, définitive pour un mod wasm.
 | 4 | la boucle de tick de la colonie | 5 |
 | 5 | les collections gardées en privé, et l'entité | 11 |
 | 6 | les cinq sans cause commune | 5 |
+| 8 | aucun site d'appel runtime dans l'arbre (transversal, hors des 44) | 0 |
 | | **total** | **44** |
 
 ## 1. Les quatre tirages aléatoires — 4
@@ -170,3 +171,37 @@ lignes) et elles sont portées en entier. Elles ne demandent rien.
 `manager_04::events::Events::news` — mais son `serialize` (`:32`) est refusé
 (`WIRE`) : la description d'événement existe des deux côtés du fil, et le port
 n'a que le côté serveur.
+
+## 8. Aucun site d'appel runtime dans l'arbre (mesuré le 10/12/2026)
+
+Ce module est déclaré (`src/lib.rs:173`) et ses 37 tests passent, mais **aucun
+code runtime du port ne l'appelle** : `grep` de `manager_views::ask`,
+`::summon`, `::offset_ticks`, `::delegation` et `answer_at` sur `src/` hors
+`src/manager_views/` ne rend que des chaînes de documentation
+(`src/_audit/CABLAGE2.md:38,117`). C'est le verdict déjà mesuré de l'audit
+(`CABLAGE2.md:61`, entrée 14 : « hors-perimetre — aucun consommateur runtime »),
+reconfirmé le 10/12/2026. Deux sites candidats ont été examinés :
+
+1. **`ask` dans le résumé de colonie** — `src/wiring.rs:307` `summary` passe par
+   `commands::reply::render` (`src/commands/reply.rs:272`), qui imprime
+   `Citizens: <count>` seul. Java y met `getCurrentCitizenCount() + "/" +
+   getMaxCitizens()` (`CommandColonyInfo.java:52`) et
+   `getMaxCitizens() = max(1, min(maxCitizens, min(recherche, config)))`
+   (`CitizenManager.java:503-506`) ; recherche et config ne sont pas dans le
+   record (`src/commands/MANQUANT.md` §2). `ask` rendrait ici le nom du symbole
+   (`manager_04::citizens::Manager::max`), pas la valeur : l'appeler ne
+   changerait aucune sortie. Ce serait un appel creux, pas un branchement.
+2. **`offset_ticks` dans le rafraîchissement client** — la seule règle portée
+   ici-même (`IManagedAnimal.java:66-69`, `Home::Here`). Ses appelants Java sont
+   côté client : `CavalryHorseEntity.java:252` et `VisitorCitizen.java:515`
+   (`getOffsetTicks() % CitizenConstants.TICKS_20 == 0`). Le port n'a pas ces
+   branches : `src/cavalry/transitions.rs:308` dit « Côté client, rien », et
+   `src/cavalry/spec.rs:507` porte `OFFSET_TICK_MULTIPLIER = 7` sans aucun
+   `aiStep` client pour l'appliquer.
+
+**Ce qui débloquerait**, l'un ou l'autre : (a) un tick client cavalry/visitor
+dans le port — l'appelant y écrirait alors une ligne
+`offset_ticks(tick_count, managed_animal_id) % 20 == 0` ; (b) un périmètre
+autorisant `src/commands/reply.rs` le jour où le max de citoyens deviendra
+calculable depuis le record. D'ici là, rien n'appelle ce module en exécution, et
+cette absence est la réponse — pas un appel à inventer pour la masquer.
