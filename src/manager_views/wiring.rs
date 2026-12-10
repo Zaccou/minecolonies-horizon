@@ -32,9 +32,22 @@
 //! ici, l'autre est en commentaire sur la ligne.
 //!
 //! **Aucun site d'appel runtime, mesuré le 10/12/2026** : hors ce dossier, rien
-//! n'appelle `ask`, `summon` ni `offset_ticks` (voir `MANQUANT.md` §8, qui nomme
-//! les deux sites candidats écartés et ce qui les débloquerait). Cette table
-//! reste donc un contrat consultable par les tests, pas encore un chemin du jeu.
+//! n'appelle `ask`, `summon` ni `offset_ticks` (seules occurrences hors dossier :
+//! les chaînes de `src/_audit/CABLAGE2.md:38,117` ; audit CABLAGE2 entrée 14,
+//! `hors-perimetre`). Deux sites candidats examinés et écartés : (1) `ask` dans
+//! `summary` (`src/wiring.rs:338`, via `commands::reply::render`,
+//! `src/commands/reply.rs:219`) — Java y affiche
+//! `getCurrentCitizenCount()/getMaxCitizens()` (`CommandColonyInfo.java:52`,
+//! `CitizenManager.java:503-506`), mais recherche et config sont absentes du
+//! record (`src/commands/MANQUANT.md` §2) et `ask` rend un nom de symbole, pas
+//! la valeur : l'appeler ne changerait aucune sortie, appel creux refusé ;
+//! (2) `offset_ticks` (`IManagedAnimal.java:66-69`) — ses appelants Java sont
+//! client (`CavalryHorseEntity.java:252`, `VisitorCitizen.java:515`), branches
+//! absentes du port (`src/cavalry/transitions.rs:308` : « Côté client, rien »).
+//! Déblocage : un tick client cavalry/visitor quand il existera, ou un
+//! périmètre autorisant `src/commands/reply.rs` quand le max deviendra
+//! calculable. Cette table reste donc un contrat consultable par les tests,
+//! pas encore un chemin du jeu.
 
 use super::api::{Iface, Owner};
 use super::api::Iface::*;
