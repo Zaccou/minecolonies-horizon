@@ -9,7 +9,7 @@
 //! | Qui | Par quel hook | Quelle fonction ici |
 //! | --- | --- | --- |
 //! | **une hutte** | `block_entity_tick` (`hooks/block_entity_tick.rs:7-30`) | [`hut::route`] |
-//! | **une colonie** | aucun hook n'existe (`hook.rs`) | [`tick_colony`] |
+//! | **une colonie** | aucun hook n'existe (`hook.rs`) | [`tick_town_hall`] (le compound de la mairie) |
 //! | **un citoyen** | aucun (`general_entity_tick` ne voit pas les familles vanilla) | [`citizen::tick`] |
 //!
 //! **Pourquoi la colonie n'est pas dans un hook.** Elle n'est pas une entité du
@@ -30,7 +30,11 @@
 //! paramétrable, parce que celui de Java dépend d'un statique global
 //! (`TickingTransition.java:53-58`).
 //!
-//! **Ce que ce module ne fait pas.** Il n'écrit rien : `tick_colony` rend un
+//! [`tick_town_hall`] est l'appelant qui range l'état de la colonie dans le
+//! compound de la mairie, à chaque tick de sa block entity : c'est le seul ici
+//! qui écrive, et il écrit dans le compound que le jeu sauvegarde.
+//!
+//! **Ce que ce module ne fait pas.** `tick_colony` n'écrit rien : il rend un
 //! [`Plan`] et laisse l'appelant appeler les modules qu'il nomme. C'est la même
 //! règle que `crate::manager_06` et `crate::manager_08` : une décision qui a besoin
 //! du monde rend une liste d'ordres, et c'est un test qui prouve qu'aucun ordre
@@ -50,6 +54,8 @@ pub use citizen::{
 pub use gate::{ACTIVE_CHUNKS, Watch, update_state};
 pub use hook::TickHook;
 pub use hut::{HutFacts, HutOrder, Routed, Side, route};
+
+use mod_api::{Compound, Tag};
 
 use crate::colony_world::State;
 use crate::manager::lifecycle::Attendance;
@@ -257,6 +263,210 @@ pub fn tick_colony(colony: &mut ColonyTick<'_>, delta: u32) -> Plan {
         });
     }
     plan
+}
+
+/// La clé du sous-compound où [`tick_town_hall`] range la colonie dans le
+/// compound de la mairie : c'est lui que le jeu sauvegarde avec le chunk, donc
+/// l'horloge, la cadence et la garde anti-double survivent au rechargement et
+/// au changement de dimension sans aucun état global.
+pub const KEY_TICK: &str = "colonyTick";
+const KEY_TICK_CLOCK: &str = "clock";
+const KEY_TICK_LAST: &str = "lastGameTime";
+const KEY_TICK_STATE: &str = "state";
+const KEY_TICK_CADENCE: &str = "cadence";
+/// `abandoned`, la clé que Java écrit (`Colony.java:993`) : les heures d'absence.
+const KEY_TICK_ABANDONED: &str = "abandoned";
+const KEY_TICK_AWAY: &str = "awayTicks";
+
+/// Le sous-compound `colonyTick` du compound, ou `None` si la mairie n'a
+/// encore jamais été tickée par ici.
+fn tick_compound(data: &Compound) -> Option<&Compound> {
+    match data.get(&KEY_TICK.into()) {
+        Some(Tag::Compound(tick)) => Some(tick),
+        _ => None,
+    }
+}
+
+/// Un entier dans la largeur où il a été écrit, comme `citizen::int` le fait.
+fn tick_number(data: &Compound, key: &str) -> Option<i64> {
+    match data.get(&key.into()) {
+        Some(Tag::Byte(value)) => Some(i64::from(*value)),
+        Some(Tag::Short(value)) => Some(i64::from(*value)),
+        Some(Tag::Int(value)) => Some(i64::from(*value)),
+        Some(Tag::Long(value)) => Some(*value),
+        _ => None,
+    }
+}
+
+/// Les noms de `ColonyState.java:13-26`, écrits tels quels dans le compound.
+fn state_name(state: State) -> &'static str {
+    match state {
+        State::Active => "ACTIVE",
+        State::Inactive => "INACTIVE",
+        State::Unloaded => "UNLOADED",
+    }
+}
+
+fn state_named(name: &str) -> State {
+    match name {
+        "ACTIVE" => State::Active,
+        "UNLOADED" => State::Unloaded,
+        _ => State::Inactive,
+    }
+}
+
+/// L'état d'une colonie relu dans son compound : `None` tant que le
+/// sous-compound `colonyTick` n'y est pas (mairie jamais tickée par ici).
+pub fn state_in(data: &Compound) -> Option<State> {
+    match tick_compound(data)?.get(&KEY_TICK_STATE.into()) {
+        Some(Tag::String(name)) => Some(state_named(&name.to_string_lossy())),
+        _ => None,
+    }
+}
+
+/// L'horloge de la colonie relue dans son compound, zéro avant le premier tick.
+pub fn clock_in(data: &Compound) -> u64 {
+    match tick_compound(data) {
+        Some(tick) => {
+            u64::try_from(tick_number(tick, KEY_TICK_CLOCK).unwrap_or(0).max(0)).unwrap_or(0)
+        }
+        None => 0,
+    }
+}
+
+/// Ce que le compound de la mairie garde d'un tick à l'autre.
+struct SavedTick {
+    clock: u64,
+    last_game_time: Option<u64>,
+    state: State,
+    cadence: Cadence,
+    away: Attendance,
+}
+
+fn read_saved(data: &Compound) -> SavedTick {
+    let empty = Compound::from([]);
+    let tick = tick_compound(data).unwrap_or(&empty);
+    let nonnegative = |key: &str| tick_number(tick, key).unwrap_or(0).max(0);
+    // `with_phase` borne chaque compteur à `period - 1` (`cadence.rs`) : un
+    // compteur retombé exactement à sa période serait relu zéro et retirerait
+    // au tick suivant. Le compteur State est le seul que `Watch::none()`
+    // fasse bouger (la colonie reste INACTIVE, les autres restent à zéro) ;
+    // il est restauré exactement par un passage jetable en INACTIVE, qui ne
+    // visite que lui et le fait tirer, donc retomber à 100.
+    let mut phase = [0u32; STEPS];
+    let mut state_left = 0i32;
+    if let Some(Tag::IntArray(values)) = tick.get(&KEY_TICK_CADENCE.into()) {
+        for (step, value) in Step::ALL.iter().zip(values.iter()) {
+            let left = (*value).max(0);
+            if *step == Step::State {
+                state_left = left;
+            }
+            phase[step.index()] = u32::try_from(left).unwrap_or(0);
+        }
+    }
+    let mut cadence = Cadence::with_phase(phase);
+    if state_left == Step::State.period() as i32 {
+        let _ = cadence.tick(State::Inactive);
+    }
+    // Le compteur d'absence se rejoue exactement : `advance` refait les
+    // `updateStates` de 100 ticks, comme `update_state` les a comptés.
+    let mut away =
+        Attendance::from_hours(i32::try_from(nonnegative(KEY_TICK_ABANDONED)).unwrap_or(0));
+    let interval = i64::from(crate::manager::lifecycle::UPDATE_STATE_INTERVAL);
+    let cap = i64::from(crate::manager::lifecycle::TICKS_HOUR);
+    away.advance(
+        false,
+        u32::try_from(nonnegative(KEY_TICK_AWAY).min(cap) / interval.max(1)).unwrap_or(0),
+    );
+    SavedTick {
+        clock: u64::try_from(nonnegative(KEY_TICK_CLOCK)).unwrap_or(0),
+        last_game_time: tick_number(tick, KEY_TICK_LAST)
+            .map(|value| u64::try_from(value.max(0)).unwrap_or(0)),
+        state: state_in(data).unwrap_or(State::Inactive),
+        cadence,
+        away,
+    }
+}
+
+fn write_saved(
+    data: &Compound,
+    clock: u64,
+    last_game_time: u64,
+    state: State,
+    cadence: &Cadence,
+    away: &Attendance,
+) -> Compound {
+    let mut updated = data.clone();
+    updated.insert(
+        KEY_TICK.into(),
+        Tag::Compound(Compound::from([
+            (
+                KEY_TICK_CLOCK.into(),
+                Tag::Long(i64::try_from(clock).unwrap_or(i64::MAX)),
+            ),
+            (
+                KEY_TICK_LAST.into(),
+                Tag::Long(i64::try_from(last_game_time).unwrap_or(i64::MAX)),
+            ),
+            (KEY_TICK_STATE.into(), Tag::String(state_name(state).into())),
+            (
+                KEY_TICK_CADENCE.into(),
+                Tag::IntArray(Step::ALL.iter().map(|step| cadence.left(*step)).collect()),
+            ),
+            (KEY_TICK_ABANDONED.into(), Tag::Int(away.hours())),
+            (KEY_TICK_AWAY.into(), Tag::Int(away.ticks())),
+        ])),
+    );
+    updated
+}
+
+/// **Le tick de la colonie, porté par la mairie** (`Colony.onWorldTick`,
+/// `Colony.java:1211` : un tick de niveau = un tick de colonie), en fonction
+/// pure : le compound de la mairie et `game_time` en entrée, le compound mis
+/// à jour et le [`Plan`] en sortie. Celui qui appelle (`src/loops/hut_tick.rs`,
+/// règle `Rule::Hut`) range le compound rendu dans le block entity, et le jeu
+/// le sauvegarde avec le chunk.
+///
+/// **La mairie seule.** Un compound sans `colonyStore`
+/// (`crate::wire_founding::KEY_STORE`, [`hut::store_in`]) n'est pas la mairie :
+/// il rend le compound inchangé et un plan vide. Les huttes d'une colonie sont
+/// toutes tickées chaque tick, mais une seule porte son magasin — elle seule
+/// fait avancer la machine.
+///
+/// **La garde anti-double est dans le compound.** `lastGameTime` y est rangé à
+/// chaque tick : un second appel, ou une seconde hutte vue, au même
+/// `game_time` rend un plan vide et ne touche à rien. L'horloge, elle, ne
+/// repart jamais de zéro : elle se relit dans le compound, donc un
+/// rechargement ou un autre `game_time` après un changement de dimension la
+/// continuent au lieu de la remettre à zéro.
+///
+/// **`Watch::none()`.** Ni `game_time` ni le compound ne portent les abonnés
+/// proches ni les chunks forcés que [`gate::update_state`] lit : faute de ces
+/// faits, la colonie est vue par personne et reste `INACTIVE`
+/// (`Colony.java:439`) jusqu'à ce qu'un appelant qui a le monde injecte un
+/// vrai [`Watch`]. Le niveau, lui, est présent : c'est le tick de la mairie
+/// qui nous appelle.
+pub fn tick_town_hall(data: &Compound, game_time: u64) -> (Compound, Plan) {
+    if hut::store_in(data).is_none() {
+        return (data.clone(), Plan::default());
+    }
+    let saved = read_saved(data);
+    if saved.last_game_time == Some(game_time) {
+        return (data.clone(), Plan::default());
+    }
+    let mut away = saved.away;
+    let mut colony = ColonyTick {
+        clock: saved.clock,
+        state: saved.state,
+        level_present: true,
+        watch: Watch::none(),
+        away: &mut away,
+        cadence: saved.cadence,
+    };
+    let plan = tick_colony(&mut colony, 1);
+    let (clock, state, cadence) = (colony.clock, colony.state, colony.cadence);
+    let updated = write_saved(data, clock, game_time, state, &cadence, &away);
+    (updated, plan)
 }
 
 #[cfg(test)]
