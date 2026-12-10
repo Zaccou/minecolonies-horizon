@@ -1117,16 +1117,17 @@ mod tests {
         None
     }
 
-    /// **Un métier sans table.** `Job::Beekeeper` n'a pas d'IA dans ce port : le
-    /// refus est marqué au premier passage, et le suivant ne reconstruit plus
-    /// rien.
+    /// **Un métier sans table.** `Job::Druid` n'a pas d'IA dans ce port :
+    /// `JobAi::for_job` tombe sur `other => Err(Unported)`
+    /// (`src/ai/worker.rs:819`). Le refus est marqué au premier passage, et le
+    /// suivant ne reconstruit plus rien.
     #[test]
     fn un_metier_sans_table_est_marque_une_fois_et_plus_reconstruit() {
-        let mut saved = Saved::with_job(Job::Beekeeper);
+        let mut saved = Saved::with_job(Job::Druid);
         let job = saved.job;
 
-        assert_eq!(saved.job_ai(job), JobAiStep::Unported(Job::Beekeeper));
-        assert_eq!(saved.unported, Some(Job::Beekeeper));
+        assert_eq!(saved.job_ai(job), JobAiStep::Unported(Job::Druid));
+        assert_eq!(saved.unported, Some(Job::Druid));
         assert_eq!(
             saved.worker,
             WorkerState::Init,
@@ -1135,7 +1136,7 @@ mod tests {
 
         assert_eq!(
             saved.job_ai(job),
-            JobAiStep::AlreadyUnported(Job::Beekeeper),
+            JobAiStep::AlreadyUnported(Job::Druid),
             "le second passage ne reconstruit rien"
         );
         assert_eq!(saved.worker, WorkerState::Init);
