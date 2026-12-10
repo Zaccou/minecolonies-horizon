@@ -39,7 +39,7 @@ pub const BLOCK_ID: &str = "minecolonies:blockhutbuilder";
 /// The first twelve entries keep their historical order: `src/hire.rs:357`
 /// reads `BLOCK_IDS[11]` to reach the town hall, and that file is outside this
 /// ticket. The huts whose job ticks since then follow, alphabetically.
-pub const BLOCK_IDS: [&str; 34] = [
+pub const BLOCK_IDS: [&str; 42] = [
     "minecolonies:blockhutalchemist",
     "minecolonies:blockhutbaker",
     "minecolonies:blockhutblacksmith",
@@ -52,25 +52,33 @@ pub const BLOCK_IDS: [&str; 34] = [
     "minecolonies:blockhutflorist",
     "minecolonies:blockhutswineherder",
     "minecolonies:blockhuttownhall",
+    "minecolonies:blockhutbarrackstower",
     "minecolonies:blockhutbeekeeper",
     "minecolonies:blockhutchickenherder",
+    "minecolonies:blockhutconcretemixer",
     "minecolonies:blockhutcowboy",
     "minecolonies:blockhutcrusher",
     "minecolonies:blockhutdyer",
     "minecolonies:blockhutenchanter",
     "minecolonies:blockhutfletcher",
+    "minecolonies:blockhutgatehouse",
     "minecolonies:blockhutglassblower",
     "minecolonies:blockhutgraveyard",
+    "minecolonies:blockhutguardtower",
     "minecolonies:blockhuthospital",
     "minecolonies:blockhutkitchen",
+    "minecolonies:blockhutlibrary",
     "minecolonies:blockhutlumberjack",
     "minecolonies:blockhutmechanic",
     "minecolonies:blockhutminer",
     "minecolonies:blockhutnetherworker",
     "minecolonies:blockhutplantation",
     "minecolonies:blockhutrabbithutch",
+    "minecolonies:blockhutsawmill",
     "minecolonies:blockhutschool",
     "minecolonies:blockhutshepherd",
+    "minecolonies:blockhutsifter",
+    "minecolonies:blockhutsmeltery",
     "minecolonies:blockhutstable",
     "minecolonies:blockhutuniversity",
     "minecolonies:blockhutwarehouse",
@@ -574,6 +582,11 @@ mod tests {
         }
 
         let town_hall = crate::wire_founding::TOWN_HALL_BLOCK;
+        assert_eq!(
+            BLOCK_IDS[11], town_hall,
+            "src/hire.rs:357 reads BLOCK_IDS[11] for the town hall: the \
+             first twelve entries keep their historical order"
+        );
         for &name in BLOCK_IDS.iter().filter(|name| **name != town_hall) {
             let block = crate::blocks::huts::BLOCKS
                 .iter()
