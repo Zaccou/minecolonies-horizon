@@ -12,7 +12,7 @@
 //!
 //! | Java | Here | Where the rule lives |
 //! | --- | --- | --- |
-//! | `setPathJob(job, dest, speed, safe)` `:27-30` | [`Installed::admit_job`] (the job-taking form), [`Navigator::admit`] | `navigation::Admission::admit` (`:329`), five guards, four named refusals |
+//! | `setPathJob(job, dest, speed, safe)` `:27-30` | [`Navigator::admit`] (the caller builds the [`Demand`] from its job) | `navigation::Admission::admit` (`:329`), five guards, four named refusals |
 //! | `setPauseTicks(int)` `:63` | [`Navigator::pause_ticks`] | `Admission::pause` (`:440`), the `MAX_PAUSE` cap |
 //! | `getSafeDestination()` `:49` | [`Navigator::safe_destination`] | `Admission::safe_destination` (`:311`) |
 //! | `getStuckHandler()` `:70` | [`Navigator::check_stuck`] + [`Navigator::stuck_level`] + [`Installed::stuck`] | `entity_pathfinding::StuckHandler` |
@@ -51,12 +51,9 @@
 //! [`crate::entity_pathfinding::HEURISTIC_MODIFIER`]. [`Navigator::heuristic_modifier`]
 //! keeps that `1 +` in one place, and a test holds the two numbers together.
 
-use crate::entity_pathfinding::{
-    Action, StuckHandler as Ported, Tick, HEURISTIC_MODIFIER,
-};
+use crate::entity_pathfinding::{Action, StuckHandler as Ported, Tick};
 use crate::navigation::{Admission, Admit, Calculated, Cells, Demand};
 use crate::pathfinding::Pos;
-use crate::pathfinding_api::job::{PathJob, WalkJob};
 
 /// A navigator, as the API declares it — `IMinecoloniesNavigator`
 /// (`IMinecoloniesNavigator.java:14-76`), plus the one member of
@@ -177,42 +174,6 @@ impl Installed {
     pub fn tick(&mut self) {
         self.admission.tick();
     }
-
-    /// `setPathJob(job, dest, speed, safeDestination)`
-    /// (`MinecoloniesAdvancedPathNavigate.java:273-278`), as `walkTo` calls it
-    /// with a fresh `PathJobMoveToLocation`
-    /// (`MinecoloniesAdvancedPathNavigate.java:552-562`): the job enters the
-    /// navigator, and the demand is read off it — its start is
-    /// `job.getStart()` (`:310`, [`PathJob::start`]). `dest` and the safe flag
-    /// stay the caller's two arguments, because Java's are not the job's
-    /// target: the guard AI passes `null` for `dest` and `true` for safe
-    /// (`DruidCombatAI.java:219-221`).
-    ///
-    /// The five guards are [`Navigator::admit`]'s, unchanged. Starting the
-    /// search is not done here: Java hands the job to the executor
-    /// (`:348-349`), and the port's search is the caller's synchronous
-    /// [`WalkJob::run`]. Two demand fields are the caller's facts and stay at
-    /// [`Demand::to`]'s answers: `standing` is `true` (the pose reset
-    /// [`Admit`] reports is the caller's half, and a body that is not standing
-    /// goes through `admit` with its own demand) and `home` is `None`.
-    pub fn admit_job(
-        &mut self,
-        job: &WalkJob,
-        destination: Option<Pos>,
-        speed: f64,
-        safe_destination: bool,
-        cells: &Cells,
-    ) -> Admit {
-        let demand = Demand {
-            start: job.start(),
-            destination,
-            speed,
-            standing: true,
-            home: None,
-            safe_destination,
-        };
-        self.admit(&demand, cells)
-    }
 }
 
 impl Default for Installed {
@@ -266,9 +227,10 @@ impl Navigator for Installed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity_pathfinding::Action;
+    use crate::entity_pathfinding::{Action, HEURISTIC_MODIFIER};
     use crate::navigation::{Outcome, Refusal, MAX_PAUSE, OVERLONG_PAUSE, TOO_FAR_PAUSE};
     use crate::pathfinding::at;
+    use crate::pathfinding_api::job::{PathJob, WalkJob};
 
     #[test]
     fn a_fresh_navigator_takes_a_plain_walk() {
@@ -474,10 +436,19 @@ mod tests {
     fn walk_to_admits_its_own_job() {
         // `walkTo` (`MinecoloniesAdvancedPathNavigate.java:552-562`): the job
         // is built from start and desiredPos, then handed to setPathJob with
-        // that same pos as dest.
+        // that same pos as dest. The caller builds the demand from its job —
+        // start is `job.getStart()` (`:310`) — and `admit` is the only entry.
         let mut navigator = Installed::new();
         let job = WalkJob::new(at(0, 64, 0), at(5, 64, 0), 30);
-        let admit = navigator.admit_job(&job, Some(at(5, 64, 0)), 1.0, true, &Cells::LOADED);
+        let demand = Demand {
+            start: job.start(),
+            destination: Some(job.target()),
+            speed: 1.0,
+            standing: true,
+            home: None,
+            safe_destination: true,
+        };
+        let admit = navigator.admit(&demand, &Cells::LOADED);
         assert!(admit.starts(), "setPathJob lets an ordinary job through");
         assert_eq!(
             navigator.safe_destination(),
@@ -495,11 +466,11 @@ mod tests {
         let near = WalkJob::new(at(0, 64, 0), at(5, 64, 0), 30);
         assert!(
             navigator
-                .admit_job(&near, Some(at(5, 64, 0)), 1.0, true, &Cells::LOADED)
+                .admit(&Demand::to(near.start(), near.target()), &Cells::LOADED)
                 .starts()
         );
         let far = WalkJob::new(at(0, 64, 0), at(0, 64, 1000), 30);
-        let admit = navigator.admit_job(&far, Some(at(0, 64, 1000)), 1.0, true, &Cells::LOADED);
+        let admit = navigator.admit(&Demand::to(far.start(), far.target()), &Cells::LOADED);
         assert!(
             matches!(admit.refusal(), Some(Refusal::TooFar { .. })),
             "a thousand blocks is past the ceiling"
@@ -519,7 +490,7 @@ mod tests {
         // records no goal.
         let mut navigator = Installed::new();
         let job = WalkJob::new(at(0, 64, 0), at(5, 64, 0), 30);
-        let admit = navigator.admit_job(&job, None, 1.0, true, &Cells::LOADED);
+        let admit = navigator.admit(&Demand::no_destination(job.start()), &Cells::LOADED);
         assert!(admit.starts());
         assert_eq!(navigator.safe_destination(), None);
     }
@@ -530,7 +501,7 @@ mod tests {
         // search is synchronous, so the caller runs it — admit first, then run.
         let mut navigator = Installed::new();
         let job = WalkJob::new(at(1, 0, 1), at(8, 0, 1), 10);
-        let admit = navigator.admit_job(&job, Some(at(8, 0, 1)), 1.0, true, &Cells::LOADED);
+        let admit = navigator.admit(&Demand::to(job.start(), job.target()), &Cells::LOADED);
         assert!(admit.starts());
         let grid = crate::pathfinding::fake::Grid::new();
         let path = job.run(&grid).expect("a flat, empty world");

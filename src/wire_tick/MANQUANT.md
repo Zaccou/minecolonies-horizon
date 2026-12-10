@@ -207,3 +207,52 @@ lignes, ni la position des panneaux (`getWorldTagNamePosMap()`, `:478`). `Refres
   block entity ; `TileEntityCompostedDirt` (`:71`) s'en sert pour autre chose, et c'est
   `src/tile_entities/composted_dirt.rs` qui le porte.
 - **`inventory_tick`** (`hooks/inventory_tick.rs`) : le tick d'un conteneur, pas d'une hutte.
+
+## 13. `pathfinding_api::navigator::Installed` n'a aucun appelant : le tick citoyen désigné, et les faits qui manquent pour y brancher `admit` (T-0155)
+
+**Appelant désigné.** Le seul tick citoyen réel du port : `lib.rs:519-525`
+(`entity_tick_pre` → `wire_tick::citizen::entity_tick`, `citizen.rs:689`), dont le pas
+`JobAi` (`CitizenAI.java:92-104`, tous les 5 ticks) passe par
+`Saved::job_ai_reporting` (`citizen.rs:505-522`). C'est là que Java atteint le
+navigateur : les IA de métier appellent `EntityNavigationUtils.walkToPos`
+(`EntityNavigationUtils.java:154-184`, `nav.walkTo(...)` `:180`), et
+`MinecoloniesAdvancedPathNavigate.walkTo` (`:552-562`) construit un
+`PathJobMoveToLocation(start, desiredPos)` puis appelle
+`setPathJob(job, desiredPos, speed, safe)` (`:273-278`, départ lu `job.getStart()`
+`:310`, exécution remise à l'exécuteur `:348-349`).
+
+**Le manque, mesuré.** `grep -rnF 'pathfinding_api::' src` hors `src/pathfinding_api/`
+ne rend que la déclaration `src/lib.rs:184` (`pub mod pathfinding_api;`) : aucun
+appelant runtime. Et ce tick-ci ne peut pas en devenir un aujourd'hui, faute des
+quatre faits que `admit` exige :
+
+1. **Ni position, ni destination.** Un hook n'a que `ServerHost` :
+   `entity_block_position` est une méthode de backend, pas de l'API remise à un mod
+   (doc de `situation()`, `citizen.rs:708-721` ; le tick lit
+   `Situation::worker([0, 0, 0])`). L'`Outcome` du pas de métier
+   (`ai/worker.rs:693-700`) ne porte que `state`/`fired`/`refusal` — aucun `Pos`
+   de marche : le `walkTo` des faits (`ai/facts.rs`) reste un booléen par défaut.
+2. **Pas de `Cells`.** Les gardes d'admission lisent les chunks chargés du départ
+   et de la destination (`navigation::Admission::admit`) ; le tick n'a aucun fait
+   de monde (`WorldFacts::default()`, `citizen.rs:518`).
+3. **Aucun `Installed` persistant.** `Saved` (`citizen.rs:362-381`) tient
+   `state`/`last`/`cadence`/`job`/`worker`/`unported` dans l'attachement
+   `CITIZEN` ; ni l'`Admission` (pause, goal sûr, heuristique) ni l'échelle de
+   blocage n'y ont de champ, et aucun codec ne les sérialise.
+4. **Pas de monde à passer au job.** `WalkJob::run` exige le `WorldView` de
+   l'appelant (l'`IPathJob` du port ne lit jamais le monde) ; le tick n'en a pas.
+
+**Ce qu'il faudrait (ticket de branchement, `owns` à élargir).**
+`src/wire_tick/citizen.rs` (l'appelant et `Saved`), plus `src/lib.rs` seulement si
+les faits de position/monde deviennent lisibles depuis `ServerHost`. `pathfinding_api`
+n'a **rien à ajouter** : pas de nouvel API — l'appelant construit la demande depuis
+son job (`Demand { start: job.start(), destination, speed, standing, home,
+safe_destination }`, `job.getStart()`=`IPathJob.java:33`) et appelle le `Navigator::admit`
+existant, puis court `WalkJob::run` (synchrone, là où Java remet le job à
+l'exécuteur `:348-349`) et rend le `Calculated` à `after_calculation`.
+
+**Ce que le code fait à la place.** Rien, et c'est voulu : aucun appel inventé
+avec des faits fabriqués (`[0, 0, 0]` comme départ serait un appel creux). T-0155
+se termine donc par le fallback de son ticket (`TICKET.md:19`) : ce manque est
+inscrit ici, l'effet en jeu n'est pas constatable tant que ce tick n'a pas les
+faits 1–4, et `nomme_dehors` de `pathfinding_api` reste à 0.
