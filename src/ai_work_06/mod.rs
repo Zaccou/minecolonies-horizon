@@ -128,7 +128,7 @@ pub const TICKS_SECOND: u32 = 20;
 /// belongs to `walkToWorkPos` (`AbstractEntityAIBasic.java:800-808` →
 /// `EntityNavigationUtils.java:25`), a different call: walking to a block *inside* the
 /// hut is allowed to stop further away than "standing at the hut" is.
-pub const BUILDING_REACH_DIST: i32 = 4;
+pub const BUILDING_REACH_DIST: i32 = crate::ai::worker::BUILDING_REACH_DIST;
 
 /// `AbstractEntityAIBasic.STANDARD_DELAY` (`:100`), as `crate::ai::worker` fixed it: the
 /// rate the base table's dump and pickup rules run at, used here for the hand-over.
@@ -542,16 +542,14 @@ impl EduAi {
 ///
 /// Java's test is `BlockPosUtil.dist(worker.blockPosition(), building.getPosition())
 /// <= 4` — euclidean, **non-strict**, and measured from the hut's own block
-/// (`EntityNavigationUtils.java:72`, `:123`, `BlockPosUtil.java:563-569`). Comparing
-/// the squared distance with `<= range²` is the same test on integer coordinates, so a
+/// (`EntityNavigationUtils.java:72`, `:123`, `BlockPosUtil.java:563-569`).
+/// [`Pos::is_within_reach`](crate::ai::facts::Pos::is_within_reach) is that test, so a
 /// citizen exactly four blocks away counts as arrived, as it does in Java.
 pub fn at_hut(facts: &WorldFacts) -> bool {
-    let reach = i64::from(BUILDING_REACH_DIST);
     facts
         .worker
         .at
-        .dist_sqr(facts.building.position)
-        <= reach * reach
+        .is_within_reach(facts.building.position, BUILDING_REACH_DIST)
 }
 
 /// `inventoryNeedsDump` (`AbstractEntityAIBasic.java:409-416`) for an education scene.

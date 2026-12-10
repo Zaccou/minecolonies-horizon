@@ -98,7 +98,7 @@ pub const STANDARD_DELAY: u32 = crate::ai::worker::STANDARD_DELAY;
 /// range `walkToWorkPos` uses (`:800-808`), a different rule. Arrival is
 /// `BlockPosUtil.dist(pos, target) <= reach` (`:72`), i.e. inclusive — and on integer
 /// block positions `dist <= 4` is exactly `dist_sqr <= 16`.
-pub const BUILDING_REACH_DIST: i32 = 4;
+pub const BUILDING_REACH_DIST: i32 = crate::ai::worker::BUILDING_REACH_DIST;
 
 /// The three trades this slice names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -526,13 +526,15 @@ impl WorkerAi {
 /// rule: a module that must keep compiling while another agent edits its folder reads
 /// only `crate::ai`, whose constant is the shared part.
 ///
-/// **It is four blocks, not the seven of `WOKR_IN_BUILDING_DIST`.** `crate::ai::worker`
-/// uses the seven for its own `walkToBuilding`-shaped checks (`worker.rs:1116`,
-/// `:1217`); `walkToBuilding` itself passes `BUILDING_REACH_DIST` (`:20`, `:123`), and
-/// that is the line this function follows.
+/// **It is four blocks, not the seven of `WOKR_IN_BUILDING_DIST`.** `walkToBuilding`
+/// itself passes `BUILDING_REACH_DIST` (`EntityNavigationUtils.java:20`, `:123`), and
+/// that is the line this function follows; the constant now lives in
+/// `crate::ai::worker`.
 pub fn at_hut(facts: &WorldFacts) -> bool {
-    let reach = BUILDING_REACH_DIST as i64;
-    facts.worker.at.dist_sqr(facts.building.position) <= reach * reach
+    facts
+        .worker
+        .at
+        .is_within_reach(facts.building.position, BUILDING_REACH_DIST)
 }
 
 /// `walkToWorkPos(pos)` (`AbstractEntityAIBasic.java:800-808`): the citizen stands
@@ -540,8 +542,7 @@ pub fn at_hut(facts: &WorldFacts) -> bool {
 /// position, **inclusive** (`:72`). The portal of the nether miner (`:343`, `:663`,
 /// `:697`) and the hive of the beekeeper (`:364`) are reached this way.
 pub fn at_work_pos(from: crate::ai::facts::Pos, target: crate::ai::facts::Pos) -> bool {
-    let reach = crate::ai::worker::WOKR_IN_BUILDING_DIST as i64;
-    from.dist_sqr(target) <= reach * reach
+    from.is_within_reach(target, crate::ai::worker::WOKR_IN_BUILDING_DIST)
 }
 
 /// A one-shot delay, so a trade does not have to reach into `crate::ai::worker` for it:

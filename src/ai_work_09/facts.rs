@@ -624,12 +624,12 @@ impl WorkScene {
     }
 
     /// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) : le citoyen est à
-    /// moins de `WOKR_IN_BUILDING_DIST` de sa hutte, le même test que la table de
-    /// base.
+    /// `BUILDING_REACH_DIST` (4, `EntityNavigationUtils.java:20`, passé en `:123`) de
+    /// sa hutte ou moins, arrivée inclusive (`dist <= reach`, `:72`).
     pub fn at_hut(&self) -> bool {
-        self.facts.worker.at.is_living_at_site(
+        self.facts.worker.at.is_within_reach(
             self.facts.building.position,
-            crate::ai::worker::WOKR_IN_BUILDING_DIST,
+            crate::ai::worker::BUILDING_REACH_DIST,
         )
     }
 }
@@ -648,6 +648,19 @@ mod tests {
         assert!(PlantAction::Harvest.increases_action_count());
         assert!(!PlantAction::Clear.increases_action_count());
         assert_eq!(PlantAction::Bonemeal.java(), "BONEMEAL");
+    }
+
+    #[test]
+    fn une_scene_mesure_sa_hutte_a_quatre_blocs_inclusif() {
+        // `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) :
+        // `BUILDING_REACH_DIST` = 4 (`EntityNavigationUtils.java:20`, `:123`),
+        // arrivée inclusive (`dist <= reach`, `:72`) — quatre pile, c'est arrivé.
+        let mut facts = WorldFacts::new();
+        facts.building.position = Pos::new(0, 64, 0);
+        facts.worker.at = Pos::new(4, 64, 0);
+        assert!(WorkScene::new(facts.clone(), WorkJob::default()).at_hut());
+        facts.worker.at = Pos::new(5, 64, 0);
+        assert!(!WorkScene::new(facts, WorkJob::default()).at_hut());
     }
 
     #[test]

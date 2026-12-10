@@ -35,6 +35,20 @@ fn at_hut() -> WorldFacts {
     facts
 }
 
+#[test]
+fn la_hutte_est_atteinte_a_quatre_blocs_inclusif() {
+    // `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) :
+    // `BUILDING_REACH_DIST` = 4 (`EntityNavigationUtils.java:20`, `:123`), arrivée
+    // inclusive (`dist <= reach`, `:72`).
+    let mut facts = at_hut();
+    facts.worker.at = Pos::new(4, 64, 0);
+    assert!(super::at_hut(&facts), "quatre blocs pile, c'est arrivé");
+    facts.worker.at = Pos::new(5, 64, 0);
+    assert!(!super::at_hut(&facts), "cinq blocs, encore en marche");
+    facts.worker.at = Pos::new(7, 64, 0);
+    assert!(!super::at_hut(&facts), "sept, c'est walkToWorkPos, pas walkToBuilding");
+}
+
 /// Le planteur du scénario : un champ de cinq actions, une position à travailler, une
 /// graine en poche, et une réponse `PLANT` qui a réussi.
 fn planter_facts() -> PlanterFacts {

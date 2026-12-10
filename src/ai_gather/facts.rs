@@ -828,16 +828,13 @@ impl GatherScene {
     }
 
     /// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) against the hut's
-    /// own position: `isLivingAtSite(building, WOKR_IN_BUILDING_DIST)`, the same
-    /// test `crate::ai::worker` makes for the base states.
+    /// own position: within `BUILDING_REACH_DIST` (4,
+    /// `EntityNavigationUtils.java:20`, passed at `:123`), arrival inclusive (`:72`).
     pub fn at_hut(&self) -> bool {
-        self.facts
-            .worker
-            .at
-            .is_living_at_site(
-                self.facts.building.position,
-                crate::ai::worker::WOKR_IN_BUILDING_DIST,
-            )
+        self.facts.worker.at.is_within_reach(
+            self.facts.building.position,
+            crate::ai::worker::BUILDING_REACH_DIST,
+        )
     }
 
     /// The hut's inventory facts, for the rules that must read them.
@@ -930,15 +927,20 @@ mod tests {
 
     #[test]
     fn the_hut_is_reached_at_the_same_distance_the_base_table_uses() {
-        // `EntityNavigationUtils.WOKR_IN_BUILDING_DIST` = 7, as in
-        // `crate::ai::worker::WOKR_IN_BUILDING_DIST`.
+        // `walkToBuilding` (`AbstractEntityAIBasic.java:757-766`) →
+        // `BUILDING_REACH_DIST` = 4 (`EntityNavigationUtils.java:20`, `:123`), and
+        // arrival is inclusive (`dist <= reach`, `:72`): four pile counts, five
+        // does not — seven is `walkToWorkPos`'s reach (`:25`), not this one.
         let mut facts = WorldFacts::new();
         facts.building.position = Pos::new(0, 64, 0);
-        facts.worker.at = Pos::new(6, 64, 0);
+        facts.worker.at = Pos::new(4, 64, 0);
         let scene = GatherScene::new(facts.clone(), GatherJob::Miner(MinerFacts::default()));
-        assert!(scene.at_hut());
+        assert!(scene.at_hut(), "exactly four blocks is arrived");
+        facts.worker.at = Pos::new(5, 64, 0);
+        let scene = GatherScene::new(facts.clone(), GatherJob::Miner(MinerFacts::default()));
+        assert!(!scene.at_hut(), "five blocks is still walking");
         facts.worker.at = Pos::new(7, 64, 0);
         let scene = GatherScene::new(facts, GatherJob::Miner(MinerFacts::default()));
-        assert!(!scene.at_hut(), "the comparison is strict");
+        assert!(!scene.at_hut(), "seven is not walkToBuilding's reach");
     }
 }

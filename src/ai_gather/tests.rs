@@ -228,11 +228,18 @@ fn scene_with_lumberjack() -> GatherScene {
 #[test]
 fn the_hut_is_a_distance_rule_not_a_state_rule() {
     // `walkToBuilding` (`AbstractEntityAIBasic.java:757-766`) with
-    // `WOKR_IN_BUILDING_DIST`.
+    // `BUILDING_REACH_DIST` = 4 (`EntityNavigationUtils.java:20`, `:123`), inclusive
+    // (`dist <= reach`, `:72`): four blocks pile is arrived, five and seven are not.
     let mut world = WorldFacts::new();
     world.building.position = Pos::new(0, 64, 0);
     world.worker.at = Pos::new(20, 64, 0);
     assert!(!at_hut(&world), "twenty blocks away is not at the hut");
+    world.worker.at = Pos::new(4, 64, 0);
+    assert!(at_hut(&world), "exactly four blocks is arrived");
+    world.worker.at = Pos::new(5, 64, 0);
+    assert!(!at_hut(&world), "five blocks is still walking");
+    world.worker.at = Pos::new(7, 64, 0);
+    assert!(!at_hut(&world), "seven is the work-pos reach, not walkToBuilding's");
     world.worker.at = Pos::new(1, 64, 0);
     assert!(at_hut(&world), "next to the hut is");
 }

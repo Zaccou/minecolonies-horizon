@@ -78,7 +78,7 @@ use crate::ai::facts::WorldFacts;
 use crate::ai::state::{
     Action, Fired, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE,
 };
-use crate::ai::worker::WOKR_IN_BUILDING_DIST;
+use crate::ai::worker::BUILDING_REACH_DIST;
 
 pub use facts::{
     FarmerFacts, FarmerMemory, FieldFacts, FieldStage, FishermanFacts, FishermanMemory, GatherBlock,
@@ -481,12 +481,13 @@ impl GatherAi {
 }
 
 /// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`): the citizen is within
-/// `WOKR_IN_BUILDING_DIST` of its hut, the same test `crate::ai::worker` makes.
+/// `BUILDING_REACH_DIST` (4, `EntityNavigationUtils.java:20`, passed at `:123`) of
+/// its hut, arrival inclusive (`dist <= reach`, `:72`).
 pub fn at_hut(facts: &WorldFacts) -> bool {
     facts
         .worker
         .at
-        .is_living_at_site(facts.building.position, WOKR_IN_BUILDING_DIST)
+        .is_within_reach(facts.building.position, BUILDING_REACH_DIST)
 }
 
 /// `inventoryNeedsDump` (`AbstractEntityAIBasic.java:409-416`) for a harvest scene.

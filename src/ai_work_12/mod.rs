@@ -82,7 +82,7 @@ use core::fmt;
 
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::{Action, Fired, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE};
-use crate::ai::worker::{STANDARD_DELAY as BASE_STANDARD_DELAY, WOKR_IN_BUILDING_DIST};
+use crate::ai::worker::{BUILDING_REACH_DIST, STANDARD_DELAY as BASE_STANDARD_DELAY};
 use crate::ai_build::crafter::CraftState;
 use crate::jobs::job::Job;
 
@@ -657,13 +657,14 @@ impl ServiceAi {
     }
 }
 
-/// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) : le citoyen est à moins de
-/// `WOKR_IN_BUILDING_DIST` de sa hutte, le même test que fait `crate::ai::worker`.
+/// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) : le citoyen est à
+/// `BUILDING_REACH_DIST` (4, `EntityNavigationUtils.java:20`, passé en `:123`) de sa
+/// hutte ou moins, arrivée inclusive (`dist <= reach`, `:72`).
 pub fn at_hut(facts: &WorldFacts) -> bool {
     facts
         .worker
         .at
-        .is_living_at_site(facts.building.position, WOKR_IN_BUILDING_DIST)
+        .is_within_reach(facts.building.position, BUILDING_REACH_DIST)
 }
 
 /// `inventoryNeedsDump` (`AbstractEntityAIBasic.java:409-416`) pour une scène de ces trois

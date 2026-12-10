@@ -98,8 +98,19 @@ pub const EXCEPTION_TIMEOUT: u32 = 100;
 /// `CitizenConstants.DEFAULT_RANGE_FOR_DELAY` (`:161`): how close counts as "at the
 /// block" while hitting it.
 pub const DEFAULT_RANGE_FOR_DELAY: i32 = 4;
-/// `EntityNavigationUtils.WOKR_IN_BUILDING_DIST` (`:25`): how close counts as
-/// "arrived in the building".
+/// `EntityNavigationUtils.BUILDING_REACH_DIST`
+/// (`core/entity/pathfinding/navigation/EntityNavigationUtils.java:20`): how close
+/// counts as at the hut. `AbstractEntityAIBasic.walkToBuilding`
+/// (`AbstractEntityAIBasic.java:757-766`) delegates to
+/// `EntityNavigationUtils.walkToBuilding`, which passes this constant (`:123`), and
+/// arrival is `dist <= distToDesired` (`:72`) — inclusive, measured to the hut's own
+/// block. This is the one distance every `walkToBuilding` check uses.
+pub const BUILDING_REACH_DIST: i32 = 4;
+/// `EntityNavigationUtils.WOKR_IN_BUILDING_DIST` (`:25`, Java's own spelling): how
+/// close counts as arrived at a work position inside the building. `walkToWorkPos`
+/// (`AbstractEntityAIBasic.java:800-808`) and `walkToTaggedWorkPos` (`:791`) pass it
+/// to `walkToPosInBuilding`; arrival is likewise `dist <= 7` (`:72`). It is not the
+/// distance `walkToBuilding` ends on.
 pub const WOKR_IN_BUILDING_DIST: i32 = 7;
 /// `EquipmentLevelConstants.TOOL_LEVEL_WOOD_OR_GOLD` (`:20`): the floor
 /// `checkForToolOrWeapon(toolType)` uses.
@@ -2035,7 +2046,7 @@ pub fn check_for_tool(scene: &mut Scene) -> ToolCheck {
         .facts
         .worker
         .at
-        .is_living_at_site(scene.facts.building.position, WOKR_IN_BUILDING_DIST);
+        .is_within_reach(scene.facts.building.position, BUILDING_REACH_DIST);
     if at_hut && scene.facts.building.container_has_tool {
         // `retrieveToolInHut` (`:1094`, `:1104-1140`) took one.
         return ToolCheck::Took;
@@ -2350,12 +2361,14 @@ pub fn after_dump(scene: &mut Scene) -> WorkerState {
 /// Returns `true` while there are slots left, which is what `dumpInventory` turns
 /// into `INVENTORY_FULL` (`:1189-1192`).
 pub fn dump_one_more_slot(scene: &mut Scene) -> bool {
-    // :1232-1235 — walk to the hut first; while walking, there is more to dump.
+    // :1232-1235 — `walkToWorkPos(getBuildingToDump().getPosition())`: a work
+    // position, so 7 blocks (`WOKR_IN_BUILDING_DIST`, `:25`), inclusive (`:72`);
+    // while walking, there is more to dump.
     if !scene
         .facts
         .worker
         .at
-        .is_living_at_site(scene.facts.building.position, WOKR_IN_BUILDING_DIST)
+        .is_within_reach(scene.facts.building.position, WOKR_IN_BUILDING_DIST)
     {
         scene.refuse(Refusal::NotArrived);
         return true;
@@ -2451,12 +2464,13 @@ fn look_for_requests(scene: &mut Scene) -> Option<WorkerState> {
         scene.refuse(Refusal::StackGone);
         return Some(WorkerState::NeedsItem);
     }
-    // :637-640 — nothing completed but something is still coming: wait at the hut.
+    // :637-640 — nothing completed but something is still coming: `walkToBuilding()`
+    // (`:639`), so 4 blocks inclusive (`BUILDING_REACH_DIST`, `:20`, `:72`, `:123`).
     if !scene
         .facts
         .worker
         .at
-        .is_living_at_site(building.position, WOKR_IN_BUILDING_DIST)
+        .is_within_reach(building.position, BUILDING_REACH_DIST)
     {
         scene.refuse(Refusal::NotArrived);
     }
@@ -2478,7 +2492,13 @@ fn get_needed_item(scene: &mut Scene, state: WorkerState) -> Option<WorkerState>
         }
     }
     let walk_to = scene.memory.walk_to.unwrap_or(scene.facts.building.position);
-    if !scene.facts.worker.at.is_living_at_site(walk_to, WOKR_IN_BUILDING_DIST) {
+    // :300 — `walkToWorkPos(walkTo)`: a work position, 7 blocks inclusive.
+    if !scene
+        .facts
+        .worker
+        .at
+        .is_within_reach(walk_to, WOKR_IN_BUILDING_DIST)
+    {
         scene.refuse(Refusal::NotArrived); // :300
         if scene.memory.pickup_counter < PICKUP_ATTEMPTS {
             scene.memory.pickup_counter += 1;
@@ -3277,6 +3297,71 @@ mod tests {
         assert_eq!(check_for_tool(&mut far), ToolCheck::Asked { created: true });
         assert_eq!(far.memory.refusal, Some(Refusal::Navigating));
         assert_eq!(far.memory.delay, 0, ":1000 clears it again");
+    }
+
+    #[test]
+    fn walk_to_building_arrives_at_four_inclusive_and_walk_to_work_pos_at_seven() {
+        // `walkToBuilding` (`AbstractEntityAIBasic.java:757-766`) passes
+        // `BUILDING_REACH_DIST` = 4 (`EntityNavigationUtils.java:20`, `:123`) and
+        // arrival is `dist <= reach` (`:72`); `walkToWorkPos` (`:800-808`, `:300`,
+        // `:1232`) passes `WOKR_IN_BUILDING_DIST` = 7 (`:25`) with the same inclusive
+        // test. Sites exercised here: `check_for_tool` (`:1094`), `look_for_requests`
+        // (`:639`), `dump_one_more_slot` (`:1232`), `get_needed_item` (`:300`).
+        assert_eq!(BUILDING_REACH_DIST, 4);
+        assert_eq!(WOKR_IN_BUILDING_DIST, 7);
+        let hut = |x: i32| {
+            let mut facts = WorldFacts::new();
+            facts.building.position = Pos::new(0, 64, 0);
+            facts.worker.at = Pos::new(x, 64, 0);
+            facts
+        };
+
+        // `check_for_tool`: four blocks pile is arrived, five is still navigating
+        // (at seven the old strict test also refused, at five/six it did not).
+        let mut scene = Scene::new(hut(4));
+        scene.facts.building.container_has_tool = true;
+        assert_eq!(check_for_tool(&mut scene), ToolCheck::Took);
+        let mut scene = Scene::new(hut(5));
+        scene.facts.building.container_has_tool = true;
+        assert_eq!(check_for_tool(&mut scene), ToolCheck::Asked { created: true });
+        assert_eq!(scene.memory.refusal, Some(Refusal::Navigating));
+
+        // `look_for_requests`: same 4-block arrival before waiting at the hut.
+        let mut scene = Scene::new(hut(4));
+        scene.facts.building.has_open_sync_request = true;
+        assert_eq!(look_for_requests(&mut scene), Some(WorkerState::NeedsItem));
+        assert_eq!(scene.memory.refusal, None);
+        let mut scene = Scene::new(hut(5));
+        scene.facts.building.has_open_sync_request = true;
+        assert_eq!(look_for_requests(&mut scene), Some(WorkerState::NeedsItem));
+        assert_eq!(scene.memory.refusal, Some(Refusal::NotArrived));
+
+        // `dump_one_more_slot`: a work position, seven blocks pile is arrived.
+        let mut scene = Scene::new(hut(7));
+        assert!(!dump_one_more_slot(&mut scene));
+        assert_eq!(scene.memory.refusal, Some(Refusal::NothingToDump));
+        let mut scene = Scene::new(hut(8));
+        assert!(dump_one_more_slot(&mut scene));
+        assert_eq!(scene.memory.refusal, Some(Refusal::NotArrived));
+
+        // `get_needed_item`: the chest is a work position, seven pile is arrived.
+        let mut at_seven = Scene::new(hut(7));
+        at_seven.memory.need = Some(1);
+        at_seven.facts.building.chest_with_needed = Some(Pos::new(0, 64, 0));
+        at_seven.facts.inventory.needed_count = 1;
+        assert_eq!(
+            get_needed_item(&mut at_seven, WorkerState::GatheringRequiredMaterials),
+            Some(WorkerState::StartWorking)
+        );
+        let mut at_eight = Scene::new(hut(8));
+        at_eight.memory.need = Some(1);
+        at_eight.facts.building.chest_with_needed = Some(Pos::new(0, 64, 0));
+        at_eight.facts.inventory.needed_count = 1;
+        assert_eq!(
+            get_needed_item(&mut at_eight, WorkerState::GatheringRequiredMaterials),
+            Some(WorkerState::GatheringRequiredMaterials)
+        );
+        assert_eq!(at_eight.memory.refusal, Some(Refusal::NotArrived));
     }
 
     #[test]
