@@ -12,7 +12,7 @@
 //!
 //! | Java | Here | Where the rule lives |
 //! | --- | --- | --- |
-//! | `setPathJob(job, dest, speed, safe)` `:27-30` | [`Navigator::admit`] | `navigation::Admission::admit` (`:329`), five guards, four named refusals |
+//! | `setPathJob(job, dest, speed, safe)` `:27-30` | [`Navigator::admit`] (the caller builds the [`Demand`] from its job) | `navigation::Admission::admit` (`:329`), five guards, four named refusals |
 //! | `setPauseTicks(int)` `:63` | [`Navigator::pause_ticks`] | `Admission::pause` (`:440`), the `MAX_PAUSE` cap |
 //! | `getSafeDestination()` `:49` | [`Navigator::safe_destination`] | `Admission::safe_destination` (`:311`) |
 //! | `getStuckHandler()` `:70` | [`Navigator::check_stuck`] + [`Navigator::stuck_level`] + [`Installed::stuck`] | `entity_pathfinding::StuckHandler` |
@@ -50,10 +50,44 @@
 //! `:91`) gives `2` — which is exactly
 //! [`crate::entity_pathfinding::HEURISTIC_MODIFIER`]. [`Navigator::heuristic_modifier`]
 //! keeps that `1 +` in one place, and a test holds the two numbers together.
+//!
+//! # MANQUANT — aucun appelant réel encore (T-0155)
+//!
+//! `grep -rnF 'pathfinding_api::' src` hors ce module ne rend que la
+//! déclaration `src/lib.rs:184` : aucun site d'appel runtime. L'appelant
+//! désigné est le tick citoyen réel, `lib.rs:519-524` (`entity_tick_pre` →
+//! `wire_tick::citizen::entity_tick`, `citizen.rs:689`), dont le pas `JobAi`
+//! passe par `Saved::job_ai_reporting` (`citizen.rs:505-522`) — le pas de
+//! Java `CitizenAI.java:92-104`, tous les 5 ticks (`ENTITY_AI_TICKRATE`,
+//! `AbstractEntityCitizen.java:64`). C'est là que Java atteint le navigateur :
+//! `EntityNavigationUtils.walkToPos` (`:154-184`, `nav.walkTo(...)` `:180`) →
+//! `MinecoloniesAdvancedPathNavigate.walkTo` (`:552-562`) construit le job
+//! depuis `start` et `desiredPos` et appelle
+//! `setPathJob(job, desiredPos, speed, safe)` (`:273-278`, départ lu
+//! `job.getStart()` `:310`, job remis à l'exécuteur `:348-349`).
+//!
+//! Ce tick ne peut pas encore construire la demande, faute de quatre faits :
+//!
+//! 1. **ni position ni destination** — `situation()` rend
+//!    `Situation::worker([0, 0, 0])` (`citizen.rs:721-722`) et l'`Outcome` du
+//!    pas de métier (`ai/worker.rs:693-700`) ne porte aucun `Pos` de marche ;
+//! 2. **pas de `Cells`** — les gardes d'admission lisent les chunks chargés du
+//!    départ et de la destination ; le tick n'a que `WorldFacts::default()`
+//!    (`citizen.rs:518`) ;
+//! 3. **aucun `Installed` persistant** — `Saved` (`citizen.rs:362-381`) n'a ni
+//!    champ pour l'`Admission` (pause, goal sûr) ni codec pour l'échelle de
+//!    blocage ;
+//! 4. **pas de monde à passer au job** — `WalkJob::run` exige le `WorldView`
+//!    de l'appelant ; le tick n'en a pas.
+//!
+//! Branchement (ticket futur, `owns` à élargir : `src/wire_tick/citizen.rs`,
+//! plus `src/lib.rs` seulement si les faits de position/monde deviennent
+//! lisibles depuis `ServerHost`) : l'appelant construit la `Demand` depuis
+//! son job (`start: job.start()`) et appelle l'`admit` existant — aucune API
+//! nouvelle ici — puis court le job là où Java le remet à l'exécuteur
+//! (`:348-349`). Aucun appel n'est inventé avec des faits fabriqués.
 
-use crate::entity_pathfinding::{
-    Action, StuckHandler as Ported, Tick, HEURISTIC_MODIFIER,
-};
+use crate::entity_pathfinding::{Action, StuckHandler as Ported, Tick};
 use crate::navigation::{Admission, Admit, Calculated, Cells, Demand};
 use crate::pathfinding::Pos;
 
@@ -229,9 +263,10 @@ impl Navigator for Installed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity_pathfinding::Action;
+    use crate::entity_pathfinding::{Action, HEURISTIC_MODIFIER};
     use crate::navigation::{Outcome, Refusal, MAX_PAUSE, OVERLONG_PAUSE, TOO_FAR_PAUSE};
     use crate::pathfinding::at;
+    use crate::pathfinding_api::job::{PathJob, WalkJob};
 
     #[test]
     fn a_fresh_navigator_takes_a_plain_walk() {
@@ -431,5 +466,81 @@ mod tests {
             away_range: 1,
             ladder_coin: false,
         }), Action::None, "nothing to judge, nothing done");
+    }
+
+    #[test]
+    fn walk_to_admits_its_own_job() {
+        // `walkTo` (`MinecoloniesAdvancedPathNavigate.java:552-562`): the job
+        // is built from start and desiredPos, then handed to setPathJob with
+        // that same pos as dest. The caller builds the demand from its job —
+        // start is `job.getStart()` (`:310`) — and `admit` is the only entry.
+        let mut navigator = Installed::new();
+        let job = WalkJob::new(at(0, 64, 0), at(5, 64, 0), 30);
+        let demand = Demand {
+            start: job.start(),
+            destination: Some(job.target()),
+            speed: 1.0,
+            standing: true,
+            home: None,
+            safe_destination: true,
+        };
+        let admit = navigator.admit(&demand, &Cells::LOADED);
+        assert!(admit.starts(), "setPathJob lets an ordinary job through");
+        assert_eq!(
+            navigator.safe_destination(),
+            Some(at(5, 64, 0)),
+            "the destination becomes the goal (:337-340)"
+        );
+    }
+
+    #[test]
+    fn a_job_too_far_is_refused_from_its_own_start_and_target() {
+        // Nothing but the job is supplied: the distance guard reads
+        // `job.getStart()` (`:310`) against its destination, and pauses five
+        // minutes (`:330`) without moving the goal.
+        let mut navigator = Installed::new();
+        let near = WalkJob::new(at(0, 64, 0), at(5, 64, 0), 30);
+        assert!(
+            navigator
+                .admit(&Demand::to(near.start(), near.target()), &Cells::LOADED)
+                .starts()
+        );
+        let far = WalkJob::new(at(0, 64, 0), at(0, 64, 1000), 30);
+        let admit = navigator.admit(&Demand::to(far.start(), far.target()), &Cells::LOADED);
+        assert!(
+            matches!(admit.refusal(), Some(Refusal::TooFar { .. })),
+            "a thousand blocks is past the ceiling"
+        );
+        assert_eq!(navigator.paused(), TOO_FAR_PAUSE, ":330 writes 6000");
+        assert_eq!(
+            navigator.safe_destination(),
+            Some(at(5, 64, 0)),
+            "a refused job must not move the goal"
+        );
+    }
+
+    #[test]
+    fn a_job_admitted_without_a_destination_starts_and_leaves_no_goal() {
+        // The guard AI passes dest = null (`DruidCombatAI.java:219-221`): the
+        // destination guards are skipped, and a safe destination of `None`
+        // records no goal.
+        let mut navigator = Installed::new();
+        let job = WalkJob::new(at(0, 64, 0), at(5, 64, 0), 30);
+        let admit = navigator.admit(&Demand::no_destination(job.start()), &Cells::LOADED);
+        assert!(admit.starts());
+        assert_eq!(navigator.safe_destination(), None);
+    }
+
+    #[test]
+    fn an_admitted_job_then_runs_to_its_target() {
+        // Java hands the admitted job to the executor (`:348-349`); the port's
+        // search is synchronous, so the caller runs it — admit first, then run.
+        let mut navigator = Installed::new();
+        let job = WalkJob::new(at(1, 0, 1), at(8, 0, 1), 10);
+        let admit = navigator.admit(&Demand::to(job.start(), job.target()), &Cells::LOADED);
+        assert!(admit.starts());
+        let grid = crate::pathfinding::fake::Grid::new();
+        let path = job.run(&grid).expect("a flat, empty world");
+        assert_eq!(path.end(), Some(at(8, 0, 1)), "and ends on its target");
     }
 }
