@@ -406,9 +406,10 @@ pub struct HerdFacts {
     /// `getSecondarySkillLevel()` (`:270`, `:548`) : le seuil de nourrissage des
     /// petits, et le tirage de l'éleveur de poulets.
     ///
-    /// **Aucune décision de ce module ne le lit** non plus : il nourrit les deux règles
-    /// exportées `HerdAnimal::is_feed_able` (`:268-271`, que Java n'appelle jamais) et
-    /// [`super::herder::chicken_hit_lands`] (`EntityAIWorkChickenHerder.java:67`).
+    /// Terme de la règle `ageUp` de `feedAnimal` (`:548`, dans `super::herder`) et
+    /// paramètre de [`super::herder::chicken_hit_lands`]
+    /// (`EntityAIWorkChickenHerder.java:67`). Il nourrit aussi la règle exportée
+    /// `HerdAnimal::is_feed_able` (`:268-271`, que Java n'appelle jamais).
     pub secondary_skill: u32,
     /// `!ItemStackUtils.isEmpty(worker.getMainHandItem())`
     /// (`EntityAIWorkChickenHerder.java:63`) : sans objet en main, l'éleveur de poulets
@@ -436,6 +437,12 @@ pub struct HerdMemory {
     pub animals_to_breed: Vec<u32>,
     /// `fedRecently` (`:124`) : `(uuid, gameTime)`.
     pub fed_recently: Vec<(u32, u64)>,
+    /// Les ordres de croissance émis par `feedAnimal` (`AbstractEntityAIHerder.java:550`) :
+    /// `(uuid, montant en ticks)`, dans l'ordre d'émission. Java les applique sur-le-champ à
+    /// l'entité vivante (`toFeed.ageUp(amount, true)`) ; le port ne touche pas aux entités,
+    /// donc l'appelant draine cette file et applique chaque ordre — c'est le même partage
+    /// que `record_fed` (`:561`) pour le nourrissage. Voir `MANQUANT.md` §1.4.
+    pub age_up_orders: Vec<(u32, i32)>,
 }
 
 impl HerdMemory {
@@ -459,6 +466,12 @@ impl HerdMemory {
     /// `fedRecently.remove(uuid)` (`:385`) : un animal abattu ne se nourrit plus.
     pub fn forget_fed(&mut self, id: u32) {
         self.fed_recently.retain(|(known, _)| *known != id);
+    }
+
+    /// Consigne un ordre `toFeed.ageUp(amount, true)` (`:550`) pour l'appelant, qui
+    /// l'applique à l'entité vivante (voir [`HerdMemory::age_up_orders`]).
+    pub fn record_age_up(&mut self, id: u32, amount: i32) {
+        self.age_up_orders.push((id, amount));
     }
 }
 
