@@ -34,3 +34,49 @@ pas un nom en table) > `API manquante` (`MANQUANT.md` nommant le primitif) >
 | 53 | RecipeTypeEntry | api/crafting/registry | 86 | portee ailleurs | la règle est `StorageType` `src/crafting/kinds.rs:470` (`for_outputs` `:493`) ; dit par le module : `src/crafting_api/MANQUANT.md:157` ; transport sérialisation §8 `:146` non porté |
 | 54 | CitizenRenderData | core/client/render/worldevent/highlightmanager | 85 | client hors SPEC | Java `:14` `implements IHighlightRenderData`, `:36` `startRender(WorldEventContext)` (paquet `core/client/render`) ; `src/ui_window_13/MANQUANT.md:163` (« rien… demandent un rendu ») ; `projects/port-horizon/SPEC.md:28` |
 | 55 | ColonyEventDescriptionTypeRegistryEntry | api/colony/colonyEvents/registry | 83 | API manquante | registre ouvert = enum fermée de 9 types (`src/manager_04/events.rs:100`) ; sortie SDK nommée `src/manager_04/MANQUANT.md:144` (« Un registre de types de mod dans le SDK ») ; manque `:132` |
+| 56 | ImmutableItemStorageFactory | core/colony/crafting | 80 | a porter | le type existe (`ImmutableItemStorage` `src/crafting_api/storage.rs:215`) mais la fabrique de sérialisation non : `src/crafting_api/MANQUANT.md:148` (§8), dossiers internes requis `:162` ; nom seul en table `src/rs_factory/init.rs:172` (serial 45) |
+| 57 | AbstractBuildingModule | api/colony/buildings/modules | 80 | a porter | Java `:15` drapeau `isDirty`, `:28` `markDirty()` propage au bâtiment `:33`, `:63` producer ; aucun type de base module en Rust (grep `dirty` dans `src/building/`, `src/colony_buildings/` : seuls compteurs de `src/buildings_core/builder_state.rs:185`, sans rapport) |
+| 58 | Pathfinding | core/entity/pathfinding | 78 | API manquante | Java `:46` `ThreadPoolExecutor`, `:73` `enqueue` soumet au pool ; SDK sans thread : `src/path_results/MANQUANT.md:32` (« Rien, et c'est structurel : aucune déclaration `thread`… » `:33`, mod wasm `:35`) |
+| 59 | IRecipeManager | api/crafting | 78 | a porter | « pas de jeton, donc pas de `IRecipeManager` » `src/crafting_api/MANQUANT.md:97` ; table dictionnaire sans règle `:107`, attend `crate::requests` d'abord `:110` (prérequis interne, pas un primitif SDK nommé) ; seul `same_recipe` porté `:106` |
+| 60 | IAssignmentModuleView | api/colony/buildings/modules | 78 | portee ailleurs | règles de l'interface en fonctions : `may_assign` `src/moduleviews/assignment.rs:256` (= Java `canAssign:51`), `is_full` `:241` (:64), `max_inhabitants` `:218` (:58) ; les vues Java elles-mêmes sont du catalogue client (`src/client_gui/modules.rs:397` = nom seul) |
+| 61 | SimpleNotificationInteraction | core/colony/interactionhandling | 77 | a porter | « aucune des sept classes… `SimpleNotificationInteraction` n'est portée » `src/manager_03/MANQUANT.md:74` (table seule `src/colony_modules/interaction.rs:169`) ; règle serveur Java `:33` + retrait `active=false` `:57-65` |
+| 62 | VisitorSpawnedEvent | core/colony/eventhooks/citizenEvents | 77 | portee ailleurs | `Kind::VisitorSpawn` `src/manager_04/events.rs:103` (path `visitor_spawn` `:133`) ; record `Description` `:195` porte position `:197` + nom citoyen `:198`, écrits en NBT `:260-266` — les deux champs Java (`:34`) |
+| 63 | IServerWorkOrder | api/colony/workorders | 76 | portee ailleurs | type `WorkOrder` `src/colony/ordre.rs:115` : NBT `to_compound:230`/`from_compound:268` (= Java `write:49`/`read:42`) ; `can_build` `src/manager_08/work.rs:302` (= Java `canBuild:74`) ; limite : records `serializeViewNetworkData` non portés (`src/network/MANQUANT.md:27`) |
+| 64 | BuildingStatisticsModule | core/colony/buildings/modules | 75 | a porter | « Rien… ne la porte pas : c'est une table de noms » `src/colony_commands/MANQUANT.md:55-58` ; Java `:19` `StatisticsManager` neuf, `:22` NBT, `:34` vue réseau |
+| 65 | RecipeCraftingType | api/crafting | 75 | API manquante | `findRecipes` non porté `src/crafting_api/MANQUANT.md:177` ; primitif nommé `:181` (« le hook de recettes chargées côté moteur ») ; Java `:23` `extends CraftingType`, `:45` `findRecipes(RecipeManager…)` |
+| 66 | PlayerLeavingModEvent | api/eventbus/events/colony/permissions | 74 | portee ailleurs | variante `ColonieEvent::PlayerLeaving` `src/events/payload.rs:314` (colonie, joueur, `Notices` `:318`) ; les deux drapeaux veto Java sont le type `Notices` `:135` |
+| 67 | IModuleContainerView | api/colony/buildings/views | 73 | client hors SPEC | paquet `views` (miroir client de `IModuleContainer`) ; « Le côté client » `src/buildings_api/MANQUANT.md:125`, question de fenêtre hors tranche `:127` ; `projects/port-horizon/SPEC.md:28` |
+| 68 | IBuildingDataManager | api/colony/buildings/registry | 72 | portee ailleurs | `from_record` `src/manager_02/building_data.rs:118` (= Java `createFrom(compound):34`), `from_tile` `:151` (= `:43`), `view_kind` `:163` (1re moitié de `createViewFrom:63`) ; `openBuildingBrowser:70` = fenêtre client, rien à porter (`src/manager_02/MANQUANT.md:52`) |
+| 69 | ColonyPlayerRankChangedModEvent | api/eventbus/events/colony | 71 | portee ailleurs | variante `ColonieEvent::ColonyPlayerRankChanged` `src/events/payload.rs:217` (joueur `:220`, nouveau rang `:221`, ancien `:222` — Java `:17/:22/:27`) |
+| 70 | FieldDataModifier | core/colony | 70 | a porter | Java `:23` `isCanFarm(v)` remet `numberDaysInactive=0`, `:45` `increaseInactiveDays()` — modificateur de bonheur fermier (`src/graves/RAPPORT.md:75`) ; aucun équivalent Rust (grep `inactive` dans `src/` : seuls usages sans rapport) |
+
+## Totaux par verdict (rangs 41-70)
+
+| Verdict | Classes | Lignes Java | Détail |
+|---|---|---|---|
+| portee ailleurs | 8 | 621 | n° 52, 53, 60, 62, 63, 66, 68, 69 |
+| API manquante | 6 | 560 | n° 41, 42, 46, 55, 58, 65 |
+| client hors SPEC | 3 | 261 | n° 43, 54, 67 |
+| a porter | 13 | 1104 | n° 44, 45, 47, 48, 49, 50, 51, 56, 57, 59, 61, 64, 70 |
+
+- **Total `a porter` de la tranche : 1104 lignes** (13 classes ;
+  somme vérifiée : 98+98+91+90+90+89+88+80+80+78+77+75+70).
+  Contrôle : 621+560+261+1104 = **2546**, les 30 classes du ticket.
+- Rappel du total général (mesure du ticket, non remesurée) :
+  `1849/2062` citées, **213 jamais citées**, 15214 lignes ;
+  cette tranche (rangs 41-70) en porte 2546.
+
+## Les cinq prochaines `a porter`
+
+Les cinq fabriques déjà écrites en lignes `Unported` du dispatch Rust —
+même module, sérial/priorité déjà en place, besoin nommé au même endroit
+(`src/colony_requests/factories/MANQUANT.md`) ; prérequis : les résolveurs
+qu'elles construisent.
+
+| Classe | Paquet | Lig. | MANQUANT |
+|---|---|---|---|
+| PublicWorkerCraftingRequestResolverFactory (n°44) | `core/colony/requestsystem/resolvers/factory` | 98 | `src/colony_requests/factories/MANQUANT.md:47` |
+| PrivateWorkerCraftingProductionResolverFactory (n°45) | `core/colony/requestsystem/resolvers/factory` | 98 | `src/colony_requests/factories/MANQUANT.md:48` |
+| StationRequestResolverFactory (n°47) | `core/colony/requestsystem/resolvers/factory` | 91 | `src/colony_requests/factories/MANQUANT.md:43` |
+| WarehouseRequestResolverFactory (n°49) | `core/colony/requestsystem/resolvers/factory` | 90 | `src/colony_requests/factories/MANQUANT.md:44` |
+| WarehouseConcreteRequestResolverFactory (n°48) | `core/colony/requestsystem/resolvers/factory` | 90 | `src/colony_requests/factories/MANQUANT.md:45` |
