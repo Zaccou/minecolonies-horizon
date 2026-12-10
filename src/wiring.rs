@@ -51,7 +51,7 @@
 //!   [`record_in`] reads an id of `0` as "no colony", which is what
 //!   `Colony::from_compound` gives an empty compound; the block entity stays.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::colony::permissions::uuid;
 use crate::colony::Colony;
@@ -263,10 +263,20 @@ pub fn colony_of(
 /// colony's list is the count (`src/hire.rs`). A citizen with no entity is
 /// kept: nothing proves it dead.
 pub fn prune_dead(host: &dyn Host, level: LevelRef, colony: &mut Colony) {
+    // Nothing to prove dead: a citizen with no entity is kept either way, so
+    // a colony whose citizens carry none never spends the level scan — and
+    // never asks it of a host that has not provided it.
+    if colony
+        .citizens
+        .iter()
+        .all(|citizen| citizen.entity.is_none())
+    {
+        return;
+    }
     let Some(all) = level.all_entities(host) else {
         return;
     };
-    let alive: Vec<u32> = all.into_iter().map(|entity| entity.id()).collect();
+    let alive: BTreeSet<u32> = all.into_iter().map(|entity| entity.id()).collect();
     colony
         .citizens
         .retain(|citizen| match citizen.entity {
@@ -1835,6 +1845,9 @@ mod tests {
             MAIN,
             Compound::from([(KEY_RECORD.into(), Tag::Compound(town.to_compound()))]),
         );
+        // Citizen 1 is alive in this world: without its mob in the level,
+        // `World::read`'s `prune_dead` would drop it from the record it reads.
+        host.level.spawn(1, crate::citizen::KIND, Vec::new());
         let mut refused = Saved::with_job(Job::Builder);
         refused.unported = Some(Job::Builder);
         CITIZEN
