@@ -125,6 +125,9 @@ impl BlockEntityTickSlot for HutTick {
                     }
                 }
             }
+            // Le tick de la colonie, porté par la mairie seule : la garde
+            // anti-double et l'horloge sont rangées dans son compound.
+            data = ported_minecolonies::wire_tick::tick_town_hall(&data, time).0;
         }
 
         // `BlockEntity.setChanged` : le chunk est resauvegardé et les comparateurs relisent.

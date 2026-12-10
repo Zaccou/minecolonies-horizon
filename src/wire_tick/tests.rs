@@ -204,3 +204,155 @@ fn aucun_pas_hors_de_la_liste_de_l_etat_courant() {
     }
     assert_eq!(plan.count(Step::Unloaded), 4, "2 000 / 500");
 }
+
+/// Une mairie : le compound d'une hutte liée à la colonie 7, avec le magasin
+/// (`colonyStore`) que `wire_founding` y écrit — c'est lui qui la distingue.
+fn town_hall() -> Compound {
+    let mut data = crate::hut::initial_data();
+    data.extend(crate::hut::with_colony(7, [10, 64, -10]));
+    data.insert(
+        crate::wire_founding::KEY_STORE.into(),
+        Tag::Compound(Compound::from([])),
+    );
+    data
+}
+
+/// Une hutte ordinaire de la même colonie : liée, mais sans magasin, donc pas
+/// la mairie.
+fn hut_linked() -> Compound {
+    let mut data = crate::hut::initial_data();
+    data.extend(crate::hut::with_colony(7, [10, 64, -10]));
+    data
+}
+
+#[test]
+fn cinq_ticks_de_mairie_avancent_l_horloge_de_cinq() {
+    let mut data = town_hall();
+    assert_eq!(
+        clock_in(&data),
+        0,
+        "avant le premier tick, l'horloge n'existe pas"
+    );
+    for game_time in 1..=5 {
+        let (next, _plan) = tick_town_hall(&data, game_time);
+        data = next;
+        assert_eq!(
+            clock_in(&data),
+            game_time,
+            "un tick de jeu = un tick de colonie"
+        );
+    }
+    assert_eq!(clock_in(&data), 5);
+}
+
+#[test]
+fn trois_huttes_au_meme_game_time_ne_tickent_la_colonie_qu_une_fois() {
+    let mut hall = town_hall();
+    let mut hut_a = hut_linked();
+    let mut hut_b = hut_linked();
+    // Les trois huttes vues au même game_time, la mairie au milieu.
+    let (next, plan_a) = tick_town_hall(&hut_a, 42);
+    hut_a = next;
+    let (next, plan_hall) = tick_town_hall(&hall, 42);
+    hall = next;
+    let (next, plan_b) = tick_town_hall(&hut_b, 42);
+    hut_b = next;
+    assert!(
+        plan_a.fired.is_empty(),
+        "une hutte n'est pas la mairie : rien ne tire"
+    );
+    assert!(
+        plan_b.fired.is_empty(),
+        "une hutte n'est pas la mairie : rien ne tire"
+    );
+    assert_eq!(
+        plan_hall.count(Step::State),
+        1,
+        "la mairie fait tirer le pas dû"
+    );
+    assert_eq!(clock_in(&hall), 1, "+1 tick, pas +3");
+    assert_eq!(clock_in(&hut_a), 0);
+    assert_eq!(clock_in(&hut_b), 0);
+    // Et un second appel au même game_time, mairie comprise, ne reticke pas.
+    let (again, plan_again) = tick_town_hall(&hall, 42);
+    assert!(plan_again.fired.is_empty(), "même game_time : un seul tick");
+    assert_eq!(plan_again.state, None);
+    assert_eq!(clock_in(&again), 1);
+}
+
+#[test]
+fn l_etat_rendu_par_update_state_est_relu_dans_le_compound() {
+    let expected = update_state(true, &Watch::none(), &mut Attendance::new());
+    assert_eq!(
+        expected,
+        State::Inactive,
+        "personne ne regarde : Colony.java:439"
+    );
+    let (data, plan) = tick_town_hall(&town_hall(), 1);
+    assert_eq!(
+        plan.state,
+        Some(expected),
+        "la décision d'état a tiré au premier tick"
+    );
+    assert_eq!(
+        state_in(&data),
+        Some(expected),
+        "l'état rendu est rangé dans le compound qui sera sauvegardé"
+    );
+    assert_eq!(
+        state_in(&town_hall()),
+        None,
+        "avant le premier tick, rien de rangé"
+    );
+}
+
+#[test]
+fn apres_rechargement_et_changement_de_dimension_le_compteur_continue() {
+    let mut data = town_hall();
+    for game_time in 1..=5 {
+        data = tick_town_hall(&data, game_time).0;
+    }
+    // Rechargement : seul le compound traverse, cloné comme le chunk le serait.
+    let mut reloaded = data.clone();
+    for game_time in 6..=8 {
+        reloaded = tick_town_hall(&reloaded, game_time).0;
+    }
+    assert_eq!(
+        clock_in(&reloaded),
+        8,
+        "le compteur ne repart pas de zéro au rechargement"
+    );
+    // Changement de dimension : le game_time de l'autre niveau repart de
+    // zéro, l'horloge de la colonie, elle, continue.
+    let (next, _) = tick_town_hall(&reloaded, 1);
+    assert_eq!(
+        clock_in(&next),
+        9,
+        "ni dimension ni rechargement ne remettent à zéro"
+    );
+}
+
+#[test]
+fn le_tick_de_mairie_rejoue_tick_colony_a_l_identique() {
+    // Le rejeu de référence : `tick_colony` en continu, jamais relu.
+    let mut away = Attendance::new();
+    let mut colony = ColonyTick::new(&mut away); // Watch::none, donc INACTIVE
+    let mut expected = Vec::new();
+    for _ in 0..150 {
+        expected.extend(tick_colony(&mut colony, 1).fired);
+    }
+    // Le même rejeu, mais en relu/rangant le compound à chaque tick.
+    let mut data = town_hall();
+    let mut got = Vec::new();
+    for game_time in 1..=150 {
+        let (next, plan) = tick_town_hall(&data, game_time);
+        got.extend(plan.fired);
+        data = next;
+    }
+    assert_eq!(
+        got, expected,
+        "même suite de tirs que tick_colony en continu"
+    );
+    assert_eq!(clock_in(&data), colony.clock);
+    assert_eq!(state_in(&data), Some(colony.state));
+}
