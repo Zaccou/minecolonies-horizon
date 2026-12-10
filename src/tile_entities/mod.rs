@@ -63,6 +63,7 @@ pub mod named_grave;
 pub mod plantation;
 pub mod rack;
 pub mod scarecrow;
+pub mod slow;
 pub mod stash;
 pub mod tick;
 pub mod warehouse;
@@ -82,6 +83,7 @@ pub use named_grave::NamedGrave;
 pub use plantation::{PositionedTags, RotationMirror};
 pub use rack::{Content, Rack, RackType};
 pub use scarecrow::{FieldSize, ScarecrowType};
+pub use slow::{advance_town_hall, tick_barracks, tick_grave, tick_tavern, SlowGate, SLOW_PERIOD};
 pub use stash::Stash;
 pub use warehouse::Warehouse;
 
