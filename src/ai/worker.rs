@@ -518,8 +518,11 @@ pub struct Unported {
 /// [`WorkerState`] can name. The sawmill, the sifter and the smelter run on
 /// `crate::ai_work_04`, whose three machines carry three different fact types; they
 /// keep their door in `work04`, ticked on the `JobFacts` variant their
-/// `WorldFacts` carries, and report its base state. The concrete mixer runs on
-/// `crate::ai_work_13`, whose entry state is the crafting table's `CRAFT`; it
+/// `WorldFacts` carries, and report its base state. The stonemason and the
+/// stone smeltery run on `crate::ai_work_05`; they keep their door in `work05`,
+/// ticked on the module's default facts, and report its base state. The
+/// concrete mixer runs on `crate::ai_work_13`, whose entry state is the
+/// crafting table's `CRAFT`; it
 /// keeps its machine in `concrete` and reports its base state. The student runs
 /// on `crate::ai_study`, whose `STUDY` state [`WorkerState`] does not name; it
 /// keeps its machine in `study` and reports its base state.
@@ -619,6 +622,13 @@ pub struct JobAi {
     /// (`QUERY_ITEMS`, `GET_RECIPE`, `CRAFT`) have no counterpart, so after one of
     /// those this field keeps the base state the machine was in before it.
     work04_base: WorkerState,
+    /// The trade's own machine, for the two stone jobs `ai_work_05` ports.
+    work05: Option<(crate::ai_work_05::Trade, crate::ai_work_05::TradeAi)>,
+    /// The last state of the ai_work_05 machine that [`WorkerState`] can name.
+    /// The three craft steps (`QUERY_ITEMS`, `GET_RECIPE`, `CRAFT`) and the five
+    /// furnace states have no counterpart, so after one of those this field keeps
+    /// the base state the machine was in before it.
+    work05_base: WorkerState,
     /// The trade's own machine, for the concrete mixer `ai_work_13` ports.
     concrete: Option<crate::ai_work_13::ConcreteAi>,
     /// The last state of the concrete machine that [`WorkerState`] can name.
@@ -766,6 +776,8 @@ impl JobAi {
             guard_base: WorkerState::Init,
             work04: None,
             work04_base: WorkerState::Init,
+            work05: None,
+            work05_base: WorkerState::Init,
             concrete: None,
             concrete_base: WorkerState::Init,
             study: None,
@@ -825,6 +837,8 @@ impl JobAi {
             Job::Sawmill => ai.start_work04(crate::ai_work_04::Trade::Sawmill),
             Job::Sifter => ai.start_work04(crate::ai_work_04::Trade::Sifter),
             Job::Smelter => ai.start_work04(crate::ai_work_04::Trade::Smelter),
+            Job::StoneMason => ai.start_work05(crate::ai_work_05::Trade::Stonemason),
+            Job::StoneSmeltery => ai.start_work05(crate::ai_work_05::Trade::StoneSmeltery),
             Job::ConcreteMixer => ai.start_concrete(),
             Job::Student => ai.start_study(),
             other => return Err(Unported { job: other }),
@@ -1022,6 +1036,19 @@ impl JobAi {
         self.work04 = Some((trade, ai));
     }
 
+    /// Build the crafting machine of `trade` — the stonemason and the stone
+    /// smeltery, whose tables live in `crate::ai_work_05` and not in
+    /// [`JobAi::machine`].
+    fn start_work05(&mut self, trade: crate::ai_work_05::Trade) {
+        let ai = crate::ai_work_05::TradeAi::new(trade);
+        // Both machines start in `IDLE` (`TradeAi::new`: the stonemason's bench
+        // machine and the smeltery's `Base(Idle)`), which `WorkerState` names:
+        // the reported state is exact until the first tick. `TradeAi` exposes no
+        // `state()`, so this entry state is named here rather than read back.
+        self.work05_base = WorkerState::Idle;
+        self.work05 = Some((trade, ai));
+    }
+
     /// Build the work machine of `trade` — the nether miner and the beekeeper,
     /// whose tables live in `crate::ai_work_07` and not in [`JobAi::machine`].
     fn start_work07(&mut self, trade: crate::ai_work_07::WorkTrade) {
@@ -1102,7 +1129,10 @@ impl JobAi {
     /// `GUARD_*` goals have no [`WorkerState`], see [`JobAi::guard_state`]. The
     /// sawmill, the sifter and the smelter answer the same way: `SIFT`,
     /// `BREAK_ORES`, the furnace states and the craft steps have no
-    /// [`WorkerState`], so their last base state is kept here. The concrete
+    /// [`WorkerState`], so their last base state is kept here. The stonemason
+    /// and the stone smeltery answer the same way: the craft steps and the
+    /// furnace states have no [`WorkerState`], so their last base state is kept
+    /// here. The concrete
     /// mixer answers the same way: `CRAFT`, `QUERY_ITEMS`, `GET_RECIPE` and
     /// the two mixing states have no [`WorkerState`], see
     /// [`JobAi::concrete_state`]. The student answers the same way: `STUDY`
@@ -1110,6 +1140,9 @@ impl JobAi {
     pub fn state(&self) -> WorkerState {
         if self.work04.is_some() {
             return self.work04_base;
+        }
+        if self.work05.is_some() {
+            return self.work05_base;
         }
         if self.guard.is_some() {
             return self.guard_base;
@@ -1362,6 +1395,12 @@ impl JobAi {
             .as_ref()
             .and_then(|(_, work04)| work04.state())
             .unwrap_or(self.work04_base);
+        if let Some((trade, ai)) = self.work05.as_mut() {
+            // `TradeAi` has no `reset()`: rebuilding it is the way back to its
+            // entry state, `IDLE` for both stone trades (see `start_work05`).
+            *ai = crate::ai_work_05::TradeAi::new(*trade);
+            self.work05_base = WorkerState::Idle;
+        }
         if let Some(ai) = self.concrete.as_mut() {
             ai.reset();
         }
@@ -1474,6 +1513,12 @@ impl JobAi {
     /// and carries neither transition nor refusal. A scene whose `job` is
     /// `Unported` — or another trade's variant — ticks the module's defaults,
     /// exactly what the door answered before the wiring.
+    ///
+    /// **An `crate::ai_work_05` trade ticks the same way.** The stonemason and
+    /// the stone smeltery get the module's default facts (`TradeAi::tick` builds
+    /// its own scene, no `JobFacts` variant carries theirs yet) and one tick;
+    /// [`Outcome`] reports the base state and carries neither transition nor
+    /// refusal.
     ///
     /// **An `crate::ai_work_13` trade ticks the same way.** The concrete mixer
     /// gets the module's default scene (`ConcreteAi::scene`, which takes no
@@ -1623,6 +1668,16 @@ impl JobAi {
             }
             return Outcome {
                 state: self.work04_base,
+                fired: None,
+                refusal: None,
+            };
+        }
+        if let Some((_, ai)) = self.work05.as_mut() {
+            if let Some(base) = ai.tick() {
+                self.work05_base = base;
+            }
+            return Outcome {
+                state: self.work05_base,
                 fired: None,
                 refusal: None,
             };
@@ -4215,6 +4270,32 @@ mod tests {
         assert_eq!(full.state(), WorkerState::InventoryFull);
         full.reset();
         assert_eq!(full.state(), WorkerState::Idle);
+    }
+
+    // ------------------------------------------------ les deux métiers de ai_work_05
+
+    /// **Le tailleur de pierre et la pierre taillée cessent d'être refusés.**
+    /// `for_job` rendait `Err(Unported)` pour les deux ; il leur donne la porte
+    /// de `crate::ai_work_05`, dont les deux machines partent de `IDLE`. Sur les
+    /// faits par défaut du module (aucune tâche en file), le tick reste en
+    /// `Idle`, et `reset()` reconstruit la machine à son entrée.
+    #[test]
+    fn stonemason_stone_smeltery_are_portable() {
+        for job in [Job::StoneMason, Job::StoneSmeltery] {
+            let mut ai = JobAi::for_job(job).expect("porté par ai_work_05");
+            assert_eq!(ai.job(), job);
+            assert!(ai.work05.is_some(), "{job:?} ne tique pas ai_work_05");
+            assert_eq!(ai.state(), WorkerState::Idle, "{job:?} part de IDLE");
+            let mut scene = ai.scene(WorldFacts::new());
+            assert_eq!(ai.tick(&mut scene).state, WorkerState::Idle);
+            assert_eq!(ai.state(), WorkerState::Idle);
+            ai.reset();
+            assert_eq!(
+                ai.state(),
+                WorkerState::Idle,
+                "{job:?} reset revient à IDLE"
+            );
+        }
     }
 
     // ------------------------------------------------ le bétonnier et l'écolier
