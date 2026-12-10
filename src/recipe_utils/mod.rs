@@ -52,6 +52,14 @@
 //! a table instead of a game. One of the three has a host backing already
 //! (`Host::item_block` answers half of the Domum question); `MANQUANT.md` §1-§2
 //! names the other halves instead of pretending the traits are the end state.
+//!
+//! **No production caller yet (measured 10/12/2026, T-0153).** Outside this
+//! folder only `src/lib.rs:195` names the module. Java's callers are
+//! `RecipeAnalyzer.java:74,96`, `InteractionValidatorInitializer.java:140`,
+//! `AbstractRequest.java:403,410` and `IRequestFactory.java:32-67`; their Rust
+//! counterparts either do not exist or lack the data listed in `MANQUANT.md`
+//! §1-§7, consolidated as §8. Wiring therefore belongs in those caller modules
+//! once the perimeter lifts — not in a test here.
 
 mod chain;
 mod delivery;

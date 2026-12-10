@@ -68,7 +68,7 @@ nouvelle : la classe Java a le champ depuis toujours.
 
 **Ce que je voulais faire.** `IRequestFactory.getNewInstance` (`:57-66`) prend un
 `RequestState` en troisième position, et la désérialisation passe **l'état
-sauvegardé** (`StandardRequestFactories.java:117-120`).
+sauvegardé** (`StandardRequestFactories.java:117-121`).
 
 **Où j'en suis.** `requests::State` a cinq valeurs (`requests/request.rs:56-75`)
 et `requests/mod.rs:33-41` explique pourquoi : l'ordinal des treize états de Java
@@ -196,3 +196,29 @@ qu'on ne les cherche pas deux fois :
 C'est pour ça que `recipe_utils` ne définit **ni** `Storage` **ni**
 `GenericRecipe` : ma première version les avait, la lecture de `crafting_api/` les
 a fait supprimer (voir `RAPPORT.md` §3).
+
+---
+
+## §8 — Aucun site d'appel de production dans l'arbre (T-0153, 10/12/2026)
+
+**Mesure.** Hors `src/recipe_utils/`, `grep recipe_utils src/` ne rend que
+`src/lib.rs:195` (`pub mod`) et de la documentation. Les cinq familles ci-dessus
+n'ont aucun appelant runtime : seuls leurs tests les appellent. Le ticket
+T-0153 interdisait d'inventer un appel que Java ne fait pas et bornait
+l'écriture aux six `.rs` de ce dossier — dont aucun n'est une fonction de tick,
+un gestionnaire de paquet, un initialiseur de registre ni un gestionnaire de
+commande. Il n'y a donc **rien à brancher depuis ce périmètre** ; ce §8 tient
+lieu de site manquant, pour le module appelant comme pour celui-ci.
+
+| Fonction | Appelant Java réel | Ce qui manque côté Rust |
+|---|---|---|
+| `create` / `filter_inputs` | `RecipeAnalyzer.java:96` / `:74` (`core/colony/crafting/`) | pas de `RecipeAnalyzer` porté ; champ `restrictions` absent de `GenericRecipe` (`crafting_api/recipes.rs:561`) ; §1, §2 |
+| `calculate_restrictions` / `display_name` | `GenericRecipeUtils.java:32-59`, `:129-151` | `JobRecipe.restrictions` sans arguments (`compatibility/recipes.rs:497`) ; `ResearchTree` sans impl. de production (`research::Tree` n'a pas de nom, `research/tree.rs:124`) ; §7 |
+| `chain_needs_player` | `RequestUtils.java:30-55` via `InteractionValidatorInitializer.java:140` | ni enfants ni résolveur (`manager_07/requestmanager.rs:616-617`) ; prédicat identité (`interaction_registry/validators.rs:370`) ; §5 |
+| `add_delivery` / `merge_deliveries` | `AbstractRequest.java:403,410` via `AbstractWarehouseRequestResolver.java:289` | `Request` sans liste de livraisons (`requests/request.rs:130,138`) ; §6 |
+| `slots` / `RequestFactory::build` | `IRequestFactory.java:32-67` via `StandardRequestFactories.java:117-121` | fabriques concrètes absentes (2/59, `rs_factory/init.rs:45,121`) ; §3, §4 |
+
+**Pour brancher demain** : élargir le périmètre d'écriture aux modules
+appelants (`crafting_api`, `compatibility`, `requests`/`colony_requests`,
+`rs_factory`, `interaction_registry`), lever §1-§7, puis ajouter l'appel dans
+le flux runtime correspondant avec sa citation Java — pas dans un test.
