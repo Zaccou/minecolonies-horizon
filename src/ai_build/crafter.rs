@@ -31,8 +31,8 @@
 //! | 4 | `QUERY_ITEMS` | `queryItems` | 5 | `:167` |
 //! | 5 | `GET_RECIPE` | `getRecipe` | 5 | `:168` |
 //! | 6 | `CRAFT` | `craft` | 10 | `:169` |
-//! | — | `INVENTORY_FULL` | base `afterDump` → `IDLE` | — | `AbstractEntityAIBasic.java:1213-1222` |
-//! | — | `GATHERING_REQUIRED_MATERIALS` | `getStateAfterPickUp` → `START_WORKING` | — | `:436-439` |
+//! | — | `INVENTORY_FULL` | base `afterDump` → `IDLE` | 20 | `AbstractEntityAIBasic.java:226`, `:1213-1222` |
+//! | — | `GATHERING_REQUIRED_MATERIALS` | `getStateAfterPickUp` → `START_WORKING` | 20 | `AbstractEntityAIBasic.java:242`, `AbstractEntityAICrafting.java:436-439` |
 //!
 //! **The one number that decides everything.** `craft` only fires when
 //! `job.getProgress()` has reached `getRequiredProgressForMakingRawMaterial()`
@@ -923,22 +923,27 @@ pub fn register(machine: &mut Machine<CraftState, CraftFacts>) {
         work_time::CRAFT_HIT_DELAY,
         Action::Run(craft_action),
     ));
-    // The base class's `afterDump` (`AbstractEntityAIBasic.java:1213-1222`): a
-    // crafter is never paused in this port's facts, so the base rule is `IDLE`.
+    // The base class's dump (`AbstractEntityAIBasic.java:226`, `:1213-1222`): the
+    // `INVENTORY_FULL` target is `dumpInventory` at 20 ticks, and its last line is
+    // the `afterDump()` that answers `IDLE` — a crafter is never paused in this
+    // port's facts, so the base rule is `IDLE`. The rate is Java's (`:226`), not 1.
     machine.add(Transition::goto(
         CraftState::InventoryFull,
         CraftState::Idle,
         "afterDump",
-        "AbstractEntityAIBasic.java:1213-1222",
-        1,
+        "AbstractEntityAIBasic.java:226,:1213-1222",
+        20,
     ));
-    // `getStateAfterPickUp()` (`AbstractEntityAICrafting.java:436-439`).
+    // `new AITarget(GATHERING_REQUIRED_MATERIALS, this::getNeededItem, TICKS_SECOND)`
+    // (`AbstractEntityAIBasic.java:242`), whose walk ends on
+    // `getStateAfterPickUp()` (`AbstractEntityAICrafting.java:436-439`) →
+    // `START_WORKING`. Same rate as above: 20, not 1.
     machine.add(Transition::goto(
         CraftState::GatheringRequiredMaterials,
         CraftState::StartWorking,
         "getStateAfterPickUp",
-        "AbstractEntityAICrafting.java:436-439",
-        1,
+        "AbstractEntityAICrafting.java:436-439 · AbstractEntityAIBasic.java:242",
+        20,
     ));
 }
 
@@ -1543,5 +1548,77 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), 7);
+    }
+
+    /// The two base targets run at 20 ticks in Java: `INVENTORY_FULL` /
+    /// `dumpInventory` (`AbstractEntityAIBasic.java:226`, literal 20) and
+    /// `GATHERING_REQUIRED_MATERIALS` / `getNeededItem` (`:242`, `TICKS_SECOND`,
+    /// `Constants.java:21`). The four stand-in sites are this file's gotos
+    /// (`crafter.rs:935` and `:946` — both were `1`) and the smelter's pair
+    /// (`smelter.rs:852` and `:862`, `TICKS_SECOND`); the base table itself
+    /// (`worker.rs:2130` and `:2166`, literal 20) is the reference.
+    #[test]
+    fn inventory_full_and_gathering_run_at_twenty_ticks_at_every_site() {
+        assert_eq!(crate::ai_work_04::TICKS_SECOND, 20, "Constants.java:21");
+
+        let crafter = ai();
+        let craft_rate = |state: CraftState| {
+            crafter
+                .transitions()
+                .iter()
+                .find(|t| t.state == Some(state))
+                .map(|t| t.tick_rate)
+        };
+        assert_eq!(
+            craft_rate(CraftState::InventoryFull),
+            Some(20),
+            "crafter.rs:935, AbstractEntityAIBasic.java:226"
+        );
+        assert_eq!(
+            craft_rate(CraftState::GatheringRequiredMaterials),
+            Some(20),
+            "crafter.rs:946, AbstractEntityAIBasic.java:242"
+        );
+
+        let smelter = crate::ai_work_04::smelter::ai();
+        let smelt_rate = |state: crate::ai_work_04::states::SmeltState| {
+            smelter
+                .transitions()
+                .iter()
+                .find(|t| t.state == Some(state))
+                .map(|t| t.tick_rate)
+        };
+        assert_eq!(
+            smelt_rate(crate::ai_work_04::states::SmeltState::InventoryFull),
+            Some(crate::ai_work_04::TICKS_SECOND),
+            "smelter.rs:852, AbstractEntityAIBasic.java:226"
+        );
+        assert_eq!(
+            smelt_rate(crate::ai_work_04::states::SmeltState::GatheringRequiredMaterials),
+            Some(crate::ai_work_04::TICKS_SECOND),
+            "smelter.rs:862, AbstractEntityAIBasic.java:242"
+        );
+
+        let mut base = Machine::new(
+            crate::ai::state::WorkerState::Idle,
+            crate::ai::ENTITY_AI_TICKRATE,
+        );
+        crate::ai::worker::register_base(&mut base);
+        let base_rate = |state: crate::ai::state::WorkerState| {
+            base.transitions()
+                .iter()
+                .find(|t| t.state == Some(state))
+                .map(|t| t.tick_rate)
+        };
+        assert_eq!(
+            base_rate(crate::ai::state::WorkerState::InventoryFull),
+            Some(20),
+            "worker.rs:2130, AbstractEntityAIBasic.java:226"
+        );
+        assert_eq!(
+            base_rate(crate::ai::state::WorkerState::GatheringRequiredMaterials),
+            Some(20),
+            "worker.rs:2166, AbstractEntityAIBasic.java:242"
+        );
     }
 }
