@@ -49,6 +49,39 @@
 //! therefore the **declared** contract, reachable only by another mod that supplies the
 //! two arguments itself; the rules a *save* meets are the ones
 //! `building_settings_api::value::from_data` already holds.
+//!
+//! **The call sites that are missing in this tree (measured T-0160, 10/12/2026).**
+//!
+//! Outside this directory, only `pub mod settings_factories;` (`src/lib.rs:174`)
+//! names the module: no production module calls [`merge`], `trigger`, `to_show`
+//! or [`Family::new_instance`]. The sites Java really calls cannot be laid from
+//! here, and laying one inside this module would be a hollow call:
+//!
+//! - `merge` is `SettingsModuleView.deserialize` (`SettingsModuleView.java:40-69`:
+//!   `putIfAbsent` `:52`, `updateSetting`/`copyValue` `:65-66`). Its Rust pendant
+//!   is hand-paired in `Board::open` (`src/ui_window_16/settings.rs:263-271`),
+//!   which looks the five town-hall keys up one by one; and `Board::open` itself
+//!   has no production caller — only its tests (`settings.rs:412,436,444`), the
+//!   town-hall windows being declarations (`src/ui_window_16/mod.rs:71-73`: no
+//!   client, no packet). The seam, for a ticket that owns that file: build
+//!   `Settings::of(ModuleKey::TownhallSettings)`, parse the payload with
+//!   `SettingKey::parse(…, SettingKind::Bool)`, call `merge`, answer
+//!   `Refusal::SettingsModuleMissing` when `report.removed` is non-empty, then
+//!   read the five `flag(id)` back in `Row::ALL` order. `trigger`
+//!   (`SettingsModuleView.java:117-125`) has the same pendant in
+//!   `ui_window_16::settings::trigger` (`settings.rs:223`).
+//! - `Family::new_instance` is the variadic door above: unreachable in the mod,
+//!   and the buffer half that reaches the concrete factories
+//!   (`SettingsModuleView.java:47`, `TriggerSettingMessage.java:74`;
+//!   `SettingsFactories.java:80,187,285,345,662`) is the unported
+//!   `FriendlyByteBuf` codec (`MANQUANT.md` §6). A save meets only
+//!   `value::from_data` (`building_settings_api/value.rs:618`), the concrete
+//!   `deserialize` overloads (`SettingsFactories.java:56,162,269,331,638`).
+//! - `SettingKey::parse` (`SettingsModule.java:63`, `:68`) is hand-stripped in
+//!   `apply_compound` (`building_settings_api/module.rs:272,277`).
+//!
+//! None of those files is in this ticket's `owns`; until one is, the thirteen
+//! classes stay constructible and testable, and never constructed by the game.
 
 mod family;
 mod key;
