@@ -75,7 +75,7 @@
 //!    rend 0 (`ResearchEffectManager.java:21-30`). La table qui existe est celle des
 //!    identifiants **employés**, et elle a une ligne : [`USED`].
 //!
-//! # L'appel qui n'existe pas encore
+//! # L'appel, branché dans `src/lib.rs`
 //!
 //! Le SDK offre exactement le crochet qu'il faut : `[[native.hook]]` `loot_condition`
 //! (`crates/horizon-mod-vocab/src/hooks/loot_condition.rs:16-19`), dont la cible est
@@ -83,10 +83,15 @@
 //! contexte et un `holds` à écrire. Le moteur l'appelle pour tout genre hors de
 //! `minecraft:` (`horizon-world/src/loot.rs:112-123`), et un genre que personne ne
 //! revendique **vaut faux** (`hooks/notes.rs:2273` : « an unclaimed condition fails »).
-//! `verifier.py:252` le dit déjà des données livrées :
-//! « type de condition propre à un mod (`minecolonies:research_unlocked`) : sans
-//! écouteur il vaut faux ». Ce module porte la règle que ce crochet appellera ; il
-//! ne remplit pas le crochet, parce que `src/lib.rs` ne m'appartient pas.
+//! Le crochet est rempli depuis T-0043 : `Hooks::loot_condition` (`src/lib.rs:626-637`)
+//! reconnaît [`KIND`], relit la condition par [`Condition::read`], la construit en
+//! [`Parameters`] sur le contexte et écrit `holds` depuis [`Condition::evaluate`] —
+//! l'équivalent du `test(LootContext)` de Java (`ResearchUnlocked.java:80-92`, genre
+//! déclaré `ModLootConditions.java:26`, enregistré `:52-53`). Le lecteur de colonies
+//! passé par ce crochet reste [`colonies::Absent`] : sans `Host` ni id de colonie sur
+//! l'instantané (`MANQUANT.md` §2), la branche recherche répond donc faux en jeu tant
+//! que ce seam n'existe pas — le branchement, lui, est réel et son test
+//! (`src/lib.rs:1082`) exerce le hook lui-même.
 
 pub mod colonies;
 pub mod condition;
