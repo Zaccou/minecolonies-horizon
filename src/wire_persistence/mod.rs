@@ -488,12 +488,13 @@ fn whole(data: &Compound, key: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::building::{Kind, Module};
+    use crate::building::Kind;
     use crate::colony::permissions::Rank;
     use crate::colony::ordre::WorkType;
     use crate::colony::Citizen;
     use crate::harness::FakeHost;
     use crate::hut;
+    use crate::persistence::fixtures::{buildings, research};
     use crate::persistence::format;
 
     const OWNER: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
@@ -501,24 +502,6 @@ mod tests {
     const HALL: [i32; 3] = [10, 64, -20];
     const SITE: [i32; 3] = [16, 64, -20];
     const FARM: [i32; 3] = [4, 64, -20];
-
-    /// Trois bâtiments : la mairie (niveau 3), le chantier (niveau 2, un module et un
-    /// ouvrier), la ferme (niveau 1, un ouvrier). Trois, comme la démonstration demandée.
-    fn buildings() -> Vec<building::Building> {
-        let mut hall = building::Building::new(Kind::TownHall, HALL);
-        hall.complete(3).expect("une mairie se construit");
-        let mut site = building::Building::new(Kind::Builder, SITE);
-        site.complete(2).expect("le chantier se construit");
-        site.set_parent(Some(HALL))
-            .expect("le chantier appartient à la mairie");
-        site.attach_module(Module::new("work", 2).expect("un module nommé"))
-            .expect("deux sur deux");
-        site.hire(1).expect("un bâtiment construit embauche");
-        let mut farm = building::Building::new(Kind::Farmer, FARM);
-        farm.complete(1).expect("la ferme se construit");
-        farm.hire(2).expect("un bâtiment construit embauche");
-        vec![hall, site, farm]
-    }
 
     /// La colonie `Bridgewater` : trois bâtiments, **cinq** citoyens, deux ordres, un
     /// membre, la recherche. Ce que la sauvegarde doit rendre identique.
@@ -559,25 +542,6 @@ mod tests {
             needs.insert(id, held);
         }
         needs
-    }
-
-    fn research() -> Progress {
-        fn record(state: i32, id: &str, branch: &str, progress: i32, depth: i32) -> Tag {
-            Tag::compound([
-                ("state", Tag::Int(state)),
-                ("id", Tag::String(id.into())),
-                ("branch", Tag::String(branch.into())),
-                ("progress", Tag::Int(progress)),
-                ("depth", Tag::Int(depth)),
-            ])
-        }
-        Progress::from_compound(&Compound::from([(
-            "researchTree".into(),
-            Tag::List(vec![
-                record(2, "civilian/woodwork", "civilian", 5, 1),
-                record(1, "technology/glassblower", "technology", 12, 2),
-            ]),
-        )]))
     }
 
     /// Le monde d'un serveur qui vient de démarrer : les trois blocs, l'enregistrement

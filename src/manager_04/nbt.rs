@@ -123,10 +123,7 @@ mod tests {
 
     #[test]
     fn a_position_round_trips_and_a_missing_coordinate_is_none() {
-        assert_eq!(position_of(&position([-3, 71, 1208])), Some([-3, 71, 1208]));
-        let halved = Tag::compound([("x", Tag::Int(4)), ("z", Tag::Int(9))]);
-        assert_eq!(position_of(&halved), None);
-        assert_eq!(position_in(&Compound::new(), "pos"), None);
+        crate::manager_05::nbt::assert_position_round_trips(position, position_of, position_in);
     }
 
     #[test]
