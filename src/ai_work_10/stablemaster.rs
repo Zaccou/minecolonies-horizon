@@ -556,14 +556,27 @@ fn readied(mount: PenAnimal, facts: StableFacts) -> bool {
     remaining <= mount.max_health * COMBAT_READINESS_THRESHOLD
 }
 
+/// Ce qu'un nourrissage accorde (`feedHorse`, `:519-546`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FedHorse {
+    /// Vrai seulement quand le soin a eu lieu (`:529-533`) : `didSomething`.
+    pub healed: bool,
+    /// Le tempérament accordé : `temper` (`:524`), appliqué par
+    /// `setTemper(getTemper() + temper)` (`:535-538`), même à pleine santé,
+    /// parce que `temper != 0` (`:535`) est une constante.
+    pub temper: u32,
+}
+
 /// `feedHorse(horse)` (`:519-546`) : soigne 20 % de la santé maximale si la bête est
 /// blessée, et donne trois points de tempérament dans tous les cas.
 ///
-/// Rend `didSomething` : vrai seulement quand le soin a eu lieu (`:529-533`). Le
-/// tempérament, lui, est donné même à pleine santé, parce que `temper != 0` (`:535`) est
-/// une constante.
-pub fn feed_horse(mount: PenAnimal) -> bool {
-    mount.health < mount.max_health
+/// Rend le soin et le tempérament accordés ; aucun état de monture du port ne
+/// reçoit le second ici, la valeur rendue est la seule trace de la règle.
+pub fn feed_horse(mount: PenAnimal) -> FedHorse {
+    FedHorse {
+        healed: mount.health < mount.max_health,
+        temper: TEMPER,
+    }
 }
 
 /// La santé qu'un nourrissage rend : `maxHealth * healPercentage` (`:531`).

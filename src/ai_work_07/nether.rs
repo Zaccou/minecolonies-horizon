@@ -116,9 +116,6 @@ pub const FULL_SATURATION: f64 = 60.0;
 /// `CitizenConstants.LOW_SATURATION` (`:48`): below this, no healing at all (`:967-970`).
 pub const LOW_SATURATION: f64 = 6.0;
 
-/// `CitizenConstants.AVERAGE_SATURATION` (`:43`): below this, the fight eats (`:469`).
-pub const AVERAGE_SATURATION: f64 = 10.0;
-
 /// `Mesh` of the five armour tiers `EntityAIWorkNether`'s constructor builds
 /// (`:110-114`), from `GuardGearBuilder.buildGearForLevel(min, max, levelRange,
 /// buildingLevelRange)` (`api/entity/ai/workers/util/GuardGearBuilder.java:37-42`).
