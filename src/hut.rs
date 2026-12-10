@@ -39,7 +39,7 @@ pub const BLOCK_ID: &str = "minecolonies:blockhutbuilder";
 /// The first twelve entries keep their historical order: `src/hire.rs:357`
 /// reads `BLOCK_IDS[11]` to reach the town hall, and that file is outside this
 /// ticket. The huts whose job ticks since then follow, alphabetically.
-pub const BLOCK_IDS: [&str; 44] = [
+pub const BLOCK_IDS: [&str; 46] = [
     "minecolonies:blockhutalchemist",
     "minecolonies:blockhutbaker",
     "minecolonies:blockhutblacksmith",
@@ -84,6 +84,8 @@ pub const BLOCK_IDS: [&str; 44] = [
     "minecolonies:blockhutstonesmeltery",
     "minecolonies:blockhutuniversity",
     "minecolonies:blockhutwarehouse",
+    "minecolonies:mediumquarry",
+    "minecolonies:simplequarry",
 ];
 /// The block entity type, by full registry name: the namespace this package
 /// declares in `horizon-mod.toml`.
