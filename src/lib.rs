@@ -1226,6 +1226,12 @@ mod load_hook_tests {
         }
     }
 
+    impl BlockEntitiesServerHost for LoadHost {
+        fn block_entity_sync(&mut self, pos: [i32; 3]) {
+            <FakeHost as BlockEntitiesServerHost>::block_entity_sync(&mut self.inner, pos)
+        }
+    }
+
     impl Host for LoadHost {
         fn backend(&self) -> Option<BackendRef<'_>> {
             Some(<BackendRef<'_> as BackendRefOf<'_>>::of(self))

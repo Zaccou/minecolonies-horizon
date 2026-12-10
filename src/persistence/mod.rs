@@ -778,22 +778,15 @@ mod nbt {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
+pub(crate) mod fixtures {
     use super::*;
     use crate::building::{Kind, Module};
-    use crate::colony::permissions::Rank;
-    use crate::colony::ordre::WorkType;
-    use crate::colony::Citizen;
 
-    const OWNER: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
-    const FRIEND: u128 = 2;
     const HALL: [i32; 3] = [10, 64, -20];
     const SITE: [i32; 3] = [16, 64, -20];
     const FARM: [i32; 3] = [4, 64, -20];
 
-    fn buildings() -> Vec<building::Building> {
+    pub(crate) fn buildings() -> Vec<building::Building> {
         let mut hall = building::Building::new(Kind::TownHall, HALL);
         hall.complete(3).expect("a town hall is built");
         let mut site = building::Building::new(Kind::Builder, SITE);
@@ -807,6 +800,43 @@ mod tests {
         farm.hire(2).expect("a built hut hires");
         vec![hall, site, farm]
     }
+
+    pub(crate) fn research() -> Progress {
+        fn record(state: i32, id: &str, branch: &str, progress: i32, depth: i32) -> Tag {
+            Tag::compound([
+                ("state", Tag::Int(state)),
+                ("id", Tag::String(id.into())),
+                ("branch", Tag::String(branch.into())),
+                ("progress", Tag::Int(progress)),
+                ("depth", Tag::Int(depth)),
+            ])
+        }
+        Progress::from_compound(&Compound::from([(
+            "researchTree".into(),
+            Tag::List(vec![
+                record(2, "civilian/woodwork", "civilian", 5, 1),
+                record(1, "technology/glassblower", "technology", 12, 2),
+            ]),
+        )]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::fixtures::{buildings, research};
+    use super::*;
+    use crate::building::Kind;
+    use crate::colony::permissions::Rank;
+    use crate::colony::ordre::WorkType;
+    use crate::colony::Citizen;
+
+    const OWNER: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
+    const FRIEND: u128 = 2;
+    const HALL: [i32; 3] = [10, 64, -20];
+    const SITE: [i32; 3] = [16, 64, -20];
+    const FARM: [i32; 3] = [4, 64, -20];
 
     fn colony() -> Colony {
         let list = buildings();
@@ -844,25 +874,6 @@ mod tests {
             needs.insert(id, held);
         }
         needs
-    }
-
-    fn research() -> Progress {
-        fn record(state: i32, id: &str, branch: &str, progress: i32, depth: i32) -> Tag {
-            Tag::compound([
-                ("state", Tag::Int(state)),
-                ("id", Tag::String(id.into())),
-                ("branch", Tag::String(branch.into())),
-                ("progress", Tag::Int(progress)),
-                ("depth", Tag::Int(depth)),
-            ])
-        }
-        Progress::from_compound(&Compound::from([(
-            "researchTree".into(),
-            Tag::List(vec![
-                record(2, "civilian/woodwork", "civilian", 5, 1),
-                record(1, "technology/glassblower", "technology", 12, 2),
-            ]),
-        )]))
     }
 
     fn save() -> (Colony, Vec<building::Building>, BTreeMap<i32, Needs>, Progress) {
