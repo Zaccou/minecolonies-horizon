@@ -138,20 +138,26 @@ lectures pour les entités qu'il inscrit. La liste d'entités est ainsi filtrée
 en bout par `detonate_with`, en même temps que les blocs, joueur et monstre compris.
 Aucun manque du SDK ne subsiste ici.
 
-## 9. `getValidBreak` dépend d'un compteur de minage non porté
+## 9. `getValidBreak` : seul le rang hostile en pvp reste sans casse valide
 
-`BlockHutTownHall.getValidBreak()` (`:150`) lit `validTownHallBreak`, que seul
-`getDestroyProgress` met à `true`, et seulement en pvp, quand `breakProgressOnTownHall`
-atteint `hardness - 1` (`:83-118`).
+`BlockHutTownHall.getValidBreak()` (`:150`) lit `validTownHallBreak`, que
+`getDestroyProgress` calcule (`:77-127`). Le port le calcule dans
+`Rules::valid_town_hall_break` : hors pvp il est toujours vrai (`:125-127`), donc
+c'est `BREAK_HUTS` qui décide de l'hôtel de ville ; en pvp le `else` du test de rang
+hostile le met à vrai (`:122`), donc un rang non hostile a une casse valide. Le
+câblage (`gestures.rs`) passe ce calcul à `Rules::break_hut` au lieu d'un `false`
+constant.
 
-**Conséquence.** `Rules::break_hut` prend `valid_break: bool`. `crate::blocks::break_progress`
-porte la **vitesse** (`AbstractColonyBlock.java:105-115`) mais pas le compteur
-`breakProgressOnTownHall`, qui vit dans le bloc et non dans sa vitesse.
+**Ce qui reste ouvert.** En pvp, un rang hostile ne casse valablement l'hôtel de
+ville qu'à minage complet (`localProgress >= hardness - 1`,
+`BlockHutTownHall.java:103-105`). Le compteur `breakProgressOnTownHall` vit dans le
+bloc (`:83-118`) et n'est pas porté — `crate::blocks::break_progress` ne porte que la
+**vitesse** (`AbstractColonyBlock.java:105-115`).
 
-**Coût.** Hors pvp, `validTownHallBreak` est toujours vrai (`:122-127`) : l'appelant qui ne
-sait pas répondre doit passer `valid_break: true` hors pvp, et `false` en pvp tant que le
-compteur n'est pas porté, sinon n'importe qui casse l'hôtel de ville et supprime la
-colonie (`:252-255`).
+**Coût.** Conservateur : en pvp, `valid_town_hall_break` rend `false` pour un rang
+hostile, donc `break_hut` refuse l'hôtel de ville (`TownHallNotBreakable`) même à un
+joueur qui a `BREAK_HUTS`. On ne supprime pas une colonie par accident (`:252-255`) ;
+le jour où le compteur est porté, ce seul cas devient `true` à minage complet.
 
 ## 10. Les treize hooks sont câblés, deux sont inertes en l'état
 
@@ -204,10 +210,9 @@ La décision est celle de [`policy::Rules`]; le hook ne décide rien.
   `break_decoration`, qui demande le même bit. Les trois faits de `break_hut` se lisent sur
   l'événement et le record : `exists` est `Colony::building_at` (Java `getBuilding`,
   `:224`), `town_hall` compare l'id du bloc à `TOWN_HALL_BLOCK` (`:236`), et `valid_break`
-  vaut **`false`** — le compteur de minage n'est pas porté (§9). **Plus strict que Java** :
-  hors pvp, `getValidBreak` répond `true` (`BlockHutTownHall.java:125-128`), donc l'hôtel de
-  ville y est cassable par qui a `BREAK_HUTS` ; ce câblage le refuse à tous, propriétaire
-  compris.
+  se calcule par `Rules::valid_town_hall_break` — vrai hors pvp
+  (`BlockHutTownHall.java:125-127`), donc l'hôtel de ville y est cassable par qui a
+  `BREAK_HUTS`. Seul le rang hostile en pvp reste refusé, faute du compteur de minage (§9).
 - **Le garde attaqué n'est jamais reconnu** (`attack_entity`, `:612-615`) : `guard` vaut
   `false`. Le métier d'un citoyen est un fait du port (`src/citizens/employment.rs`,
   `is_guard`), pas une lecture du host pour une entité du niveau ; tant qu'aucune
