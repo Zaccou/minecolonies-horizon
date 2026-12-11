@@ -1481,7 +1481,10 @@ mod tests {
     /// défaut plein : `heal_amount` = 2) ne regagne rien pendant 99 ticks, puis
     /// la passe du 100e (`HEAL_CITIZENS_AFTER`, `EntityCitizen.java:279`)
     /// lui rend 2 PV dans l'état persisté et remet le compteur à cent. Le
-    /// compteur survit à un aller-retour compound (un rechargement de chunk ne
+    /// gain est aussi écrit sur l'hôte (`LivingRef::heal`) : sans cette écriture
+    /// l'état persisté grandirait seul et le tick suivant relirait 1 PV — le
+    /// second passage le prouve en montant à 5 PV, pas en repartant de 1.
+    /// Le compteur survit à un aller-retour compound (un rechargement de chunk ne
     /// rejoue pas cent ticks), la santé non — elle repart à `MAX_HEALTH` et se
     /// relit sur l'entité, comme Java (attribut d'entité, pas de compound).
     #[test]
@@ -1513,6 +1516,7 @@ mod tests {
             .expect("le store répond")
             .expect("l'état reste sur l'entité après le tick");
         assert_eq!(saved.health, 1.0, "aucun soin avant le passage des cent ticks");
+        assert_eq!(host.health, Some(1.0), "rien d'écrit sur l'entité avant le passage");
         assert_eq!(saved.until_heal_check, 1, "le compteur a descendu de 99");
         let halfway = from_compound(&to_compound(&saved));
         assert_eq!(
@@ -1531,6 +1535,27 @@ mod tests {
             .expect("l'état reste sur l'entité après le tick");
         assert_eq!(saved.health, 3.0, "1 PV + le soin plein (saturation pleine)");
         assert_eq!(saved.until_heal_check, HEAL_CITIZENS_AFTER, "le compteur repart");
+        assert_eq!(
+            host.health,
+            Some(3.0),
+            "le gain est écrit sur l'entité (`getEntity().heal`, `EntityCitizen.java:897`), \
+             pas seulement dans l'état persisté"
+        );
+
+        for _ in 0..HEAL_CITIZENS_AFTER {
+            entity_tick(&mut host, &event);
+        }
+        let saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("l'état reste sur l'entité après le tick");
+        assert_eq!(saved.health, 5.0, "3 PV + le soin plein du second passage");
+        assert_eq!(
+            host.health,
+            Some(5.0),
+            "le soin s'accumule sur l'entité : relu à 3 PV au second passage, \
+             pas reparti du 1 PV initial"
+        );
     }
 
     /// **Le repli.** Entité introuvable et niveau absent : les défauts actuels,
