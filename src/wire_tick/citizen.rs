@@ -962,7 +962,8 @@ mod tests {
     use mod_api::{Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, LevelRef, LivingRef};
 
     /// Un hôte de test pour les lectures de santé : `FakeHost` n'implémente ni
-    /// `LivingHost` ni `LivingBackend` (le manque M-11, `src/entity_mobs/e2e.rs:43`) —
+    /// `LivingHost` ni `LivingBackend`/`LivingBackendMut` (le manque M-11,
+    /// `src/entity_mobs/e2e.rs:43`) —
     /// `impl_host_areas!` y génère des impls vides dont les défauts sont des
     /// `unimplemented!` (`world/phase.rs:247`), pas des `None`. Le périmètre de
     /// ce ticket interdit `src/harness/` : ce double délègue donc tout au
@@ -1055,6 +1056,24 @@ mod tests {
         }
     }
 
+    /// Le soin n'était pas couvert par le `impl_backend_mut_areas!` global : sans
+    /// `except(living)` il générait un `living_heal` au corps par défaut, qui panique
+    /// `mod API living_heal is unavailable during Packages` (`world/phase.rs:258`) —
+    /// mesuré le 11/12/2026 sur le test du centième tick, alors que les douze tests de
+    /// `citizens::needs` passaient. Le double applique le soin à sa propre santé,
+    /// plafonné comme `LivingEntity.heal`, et refuse une entité sans santé.
+    impl mod_api::prelude::LivingBackendMut for SanteHost {
+        fn living_heal(&mut self, _living: LivingRef, amount: f32) -> bool {
+            match self.health {
+                Some(health) if amount.is_finite() => {
+                    self.health = Some((health + amount).min(MAX_HEALTH));
+                    true
+                }
+                _ => false,
+            }
+        }
+    }
+
     /// Vide : le `except(living)` de `impl_backend_areas!` ci-dessous saute aussi
     /// `LivingClientBackend`, que le trait composé `Backend` exige quand même —
     /// le même geste que `PlayersClientBackend` dans `src/harness/host.rs:289-292`.
@@ -1080,7 +1099,7 @@ mod tests {
     mod_api::impl_host_areas!(SanteHost, except(entities, living, mod_state));
     mod_api::impl_server_host_areas!(SanteHost);
     mod_api::impl_backend_areas!(SanteHost, except(entities, levels, living));
-    mod_api::impl_backend_mut_areas!(SanteHost);
+    mod_api::impl_backend_mut_areas!(SanteHost, except(living));
 
     /// Un citoyen embauché à la maison, à midi, en pleine forme : sa décision est
     /// `WORK` (`CitizenAI.java:250-257`).
