@@ -22,13 +22,14 @@
 //! a shield (`:335-351`), but the shield is only *used* on a coin flip (`:198`), so
 //! the requirement is about having it, not about raising it.
 
-use crate::ai::facts::Pos;
-use crate::ai::state::{Action, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE};
+use crate::ai::facts::{Pos, WorldFacts};
+use crate::ai::state::{Action, Fired, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE};
 use super::combat::{range_hit_chance};
 use super::facts::{TrainingFacts, Tuned};
 use super::goals::{
     Rule, TrainingGoal, ARCHER_TRAINING_TABLE, COMBAT_TRAINING_TABLE, TRAINING_TABLE,
 };
+use super::Trade;
 
 /// `TARGET_SEARCH_CHANCE` (`AbstractEntityAITraining.java:23`): thirty in a hundred.
 pub const TARGET_SEARCH_CHANCE: Tuned =
@@ -454,6 +455,89 @@ pub fn combat_machine() -> Machine<TrainingGoal, Scene> {
     machine
 }
 
+/// A trainee's AI: its trade and its academy's machine — the training
+/// counterpart of [`crate::entity_ai::guard::GuardAi`].
+///
+/// The trade changes the table, not the scene: [`machine_for`] answers
+/// [`archer_machine`] for the archer squire and [`combat_machine`] for the
+/// knight squire, and neither table is copied here. The two academies share
+/// this `Scene`, so unlike the guard there is no trade to stamp on it at tick
+/// time — the trade lives on this struct, as [`TrainingAi::trade`] reads it.
+pub struct TrainingAi {
+    trade: Trade,
+    machine: Machine<TrainingGoal, Scene>,
+}
+
+impl TrainingAi {
+    /// The trade this AI is.
+    pub fn trade(&self) -> Trade {
+        self.trade
+    }
+
+    /// The table itself, for a caller that reads it without ticking.
+    pub fn machine(&self) -> &Machine<TrainingGoal, Scene> {
+        &self.machine
+    }
+
+    /// A default scene — no world answers, [`Scene::default`]'s facts.
+    pub fn scene(&self) -> Scene {
+        Scene::default()
+    }
+
+    /// A scene built from `world` — the facts [`WorldFacts`] already carries,
+    /// and [`TrainingFacts`]' defaults for the rest.
+    ///
+    /// `worker.at` is the trainee's position; `building.citizen_has_tool` is
+    /// `hasTool()`, the closest fact `WorldFacts` carries to `isSetup()` — a
+    /// bow in hand for the archer (`EntityAIArcherTraining.java:246-257`), a
+    /// sword and a shield for the knight (`EntityAICombatTraining.java:333-351`).
+    /// `WorldFacts` does not distinguish those equipment checks, so a caller
+    /// that needs the exact `isSetup()` answer owns its scene instead.
+    pub fn scene_from(&self, world: &WorldFacts) -> Scene {
+        Scene {
+            facts: TrainingFacts {
+                at: world.worker.at,
+                setup: world.building.citizen_has_tool,
+                ..TrainingFacts::default()
+            },
+            ..Scene::default()
+        }
+    }
+
+    /// The goal the machine is in (`AbstractAISkeleton.getState`, `:120-126`).
+    pub fn state(&self) -> TrainingGoal {
+        self.machine.state()
+    }
+
+    /// `AbstractAISkeleton.resetAI` (`:145-152`): back to the entry goal, `IDLE`.
+    pub fn reset(&mut self) {
+        self.machine.reset();
+    }
+
+    /// One tick of this academy's machine on `scene`.
+    pub fn tick(&mut self, scene: &mut Scene) -> Option<Fired<TrainingGoal>> {
+        self.machine.tick(scene)
+    }
+}
+
+/// The trainee's AI for `trade`: [`archer_machine`] or [`combat_machine`],
+/// plus the trade that reaches it.
+///
+/// `None` for the four guard trades: their table is
+/// [`crate::entity_ai::guard::machine_for`]'s, and a trainee's machine ticked
+/// on a guard trade would be a table nobody asked for. The guard factory
+/// cannot answer for the trainees either — it returns a `GuardAi` over
+/// `Machine<GuardGoal, guard::Scene>`, a different goal and scene type — so
+/// each kind of trade has its own factory in its own module.
+pub fn machine_for(trade: Trade) -> Option<TrainingAi> {
+    let machine = match trade {
+        Trade::ArcherTraining => archer_machine(),
+        Trade::CombatTraining => combat_machine(),
+        Trade::Knight | Trade::Ranger | Trade::Marksman | Trade::Huscarl => return None,
+    };
+    Some(TrainingAi { trade, machine })
+}
+
 /// The three tables this module implements.
 pub fn tables() -> (
     &'static [Rule<TrainingGoal>],
@@ -756,6 +840,57 @@ mod tests {
             .map(|rule| rule.rule)
             .collect();
         assert_eq!(rules, expected);
+    }
+
+    /// **La fabrique répond par les deux tables des académies, sans les
+    /// recopier.** Le nombre de transitions est celui de la machine de
+    /// l'académie, et un garde n'a pas de machine d'entraînement.
+    #[test]
+    fn machine_for_answers_each_academys_own_machine() {
+        let archer = machine_for(Trade::ArcherTraining).expect("académie d'archerie");
+        assert_eq!(archer.trade(), Trade::ArcherTraining);
+        assert_eq!(
+            archer.machine().transitions().len(),
+            archer_machine().transitions().len(),
+            "l'écuyer archer ne tique pas la machine d'archerie"
+        );
+        assert_eq!(archer.state(), TrainingGoal::Worker(WorkerState::Idle));
+
+        let knight = machine_for(Trade::CombatTraining).expect("académie de combat");
+        assert_eq!(knight.trade(), Trade::CombatTraining);
+        assert_eq!(
+            knight.machine().transitions().len(),
+            combat_machine().transitions().len(),
+            "l'écuyer chevalier ne tique pas la machine de combat"
+        );
+        assert_eq!(knight.state(), TrainingGoal::Worker(WorkerState::Idle));
+
+        assert!(
+            machine_for(Trade::Knight).is_none(),
+            "un garde n'a pas de machine d'entraînement"
+        );
+    }
+
+    /// **Un tick de l'académie quitte `IDLE` vers `START_WORKING`**
+    /// (`AbstractEntityAITraining.java:55`), des deux côtés.
+    #[test]
+    fn a_trainee_ticks_from_idle_to_start_working() {
+        for trade in [Trade::ArcherTraining, Trade::CombatTraining] {
+            let mut ai = machine_for(trade).expect("académie");
+            let mut scene = trainee();
+            ai.tick(&mut scene);
+            assert_eq!(
+                ai.state(),
+                TrainingGoal::Worker(WorkerState::StartWorking),
+                "{trade:?} est resté à IDLE"
+            );
+            ai.reset();
+            assert_eq!(
+                ai.state(),
+                TrainingGoal::Worker(WorkerState::Idle),
+                "{trade:?} ne revient pas à IDLE au reset"
+            );
+        }
     }
 
     #[test]

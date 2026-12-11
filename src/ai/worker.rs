@@ -515,7 +515,10 @@ pub struct Unported {
 /// The knight, the ranger, the marksman and the huscarl run on
 /// [`crate::entity_ai::guard`], whose [`crate::entity_ai::GuardGoal`] names the
 /// guard's own states; they keep their machine in `guard` and report the last goal
-/// [`WorkerState`] can name. The sawmill, the sifter and the smelter run on
+/// [`WorkerState`] can name. The archer squire and the knight squire run on
+/// [`crate::entity_ai::training`], whose [`crate::entity_ai::TrainingGoal`] names
+/// the academies' own states; they keep their machine in `training` and report
+/// its base state. The sawmill, the sifter and the smelter run on
 /// `crate::ai_work_04`, whose three machines carry three different fact types; they
 /// keep their door in `work04`, ticked on the `JobFacts` variant their
 /// `WorldFacts` carries, and report its base state. The stonemason and the
@@ -620,6 +623,18 @@ pub struct JobAi {
     /// (`NoTarget`, `Attacking`, `GuardSleep`…) have no counterpart, so after one of
     /// those this field keeps the base state the machine was in before it.
     guard_base: WorkerState,
+    /// The trade's own machine, for the two training jobs `entity_ai::training`
+    /// carries — the archer squire and the knight squire.
+    training: Option<(
+        crate::entity_ai::Trade,
+        crate::entity_ai::training::TrainingAi,
+    )>,
+    /// The last state of the training machine that [`WorkerState`] can name.
+    /// `TrainingGoal::Worker(state)` gives it directly; `TrainingWander`,
+    /// `CombatTraining` and the academies' own states have no counterpart, so
+    /// after one of those this field keeps the base state the machine was in
+    /// before it.
+    training_base: WorkerState,
     /// The trade's own machine, for the three jobs `ai_work_04` ports.
     work04: Option<(crate::ai_work_04::Trade, crate::ai_work_04::TradeAi)>,
     /// The last state of the ai_work_04 machine that [`WorkerState`] can name.
@@ -792,6 +807,8 @@ impl JobAi {
             work07_base: WorkerState::Init,
             guard: None,
             guard_base: WorkerState::Init,
+            training: None,
+            training_base: WorkerState::Init,
             work04: None,
             work04_base: WorkerState::Init,
             work05: None,
@@ -856,6 +873,8 @@ impl JobAi {
             Job::Ranger => ai.start_guard(crate::entity_ai::Trade::Ranger),
             Job::Marksman => ai.start_guard(crate::entity_ai::Trade::Marksman),
             Job::Huscarl => ai.start_guard(crate::entity_ai::Trade::Huscarl),
+            Job::ArcherTraining => ai.start_training(crate::entity_ai::Trade::ArcherTraining),
+            Job::CombatTraining => ai.start_training(crate::entity_ai::Trade::CombatTraining),
             Job::Sawmill => ai.start_work04(crate::ai_work_04::Trade::Sawmill),
             Job::Sifter => ai.start_work04(crate::ai_work_04::Trade::Sifter),
             Job::Smelter => ai.start_work04(crate::ai_work_04::Trade::Smelter),
@@ -1047,6 +1066,25 @@ impl JobAi {
         self.guard = Some((trade, crate::entity_ai::guard::machine_for(trade)));
     }
 
+    /// Build the training machine of `trade` — the archer squire and the knight
+    /// squire, whose tables live in [`crate::entity_ai::training`] and not in
+    /// [`JobAi::machine`].
+    ///
+    /// `training::machine_for` starts in `Worker(IDLE)` (the academies'
+    /// machines), which `WorkerState` names; the reported state still starts
+    /// at `INIT`, like the saved citizen state, until the first tick reports
+    /// the machine's goal.
+    fn start_training(&mut self, trade: crate::entity_ai::Trade) {
+        // `training::machine_for` answers `None` for the four guard trades,
+        // whose tables are `entity_ai::guard`'s; those trades do not come
+        // through this door (`Job::ArcherTraining`/`Job::CombatTraining` do).
+        let Some(ai) = crate::entity_ai::training::machine_for(trade) else {
+            return;
+        };
+        self.training_base = WorkerState::Init;
+        self.training = Some((trade, ai));
+    }
+
     /// Build the crafting machine of `trade` — the sawmill, the sifter and the
     /// smelter, whose tables live in `crate::ai_work_04` and not in
     /// [`JobAi::machine`].
@@ -1179,6 +1217,9 @@ impl JobAi {
     /// [`crate::ai_work_07::WorkState`].
     /// The four guards answer the same way: `NO_TARGET`, `ATTACKING` and the five
     /// `GUARD_*` goals have no [`WorkerState`], see [`JobAi::guard_state`]. The
+    /// two trainees answer the same way: `TRAINING_WANDER`, `COMBAT_TRAINING`
+    /// and the academies' own goals have no [`WorkerState`], see
+    /// [`JobAi::training_state`]. The
     /// sawmill, the sifter and the smelter answer the same way: `SIFT`,
     /// `BREAK_ORES`, the furnace states and the craft steps have no
     /// [`WorkerState`], so their last base state is kept here. The stonemason
@@ -1202,6 +1243,9 @@ impl JobAi {
         }
         if self.guard.is_some() {
             return self.guard_base;
+        }
+        if self.training.is_some() {
+            return self.training_base;
         }
         if self.concrete.is_some() {
             return self.concrete_base;
@@ -1328,6 +1372,14 @@ impl JobAi {
         self.guard.as_ref().map(|(_, ai)| ai.state())
     }
 
+    /// The archer squire's and the knight squire's own state —
+    /// [`crate::entity_ai::TrainingGoal`], which names `TRAINING_WANDER`,
+    /// `COMBAT_TRAINING` and the academies' own goals. `None` for every other
+    /// job: their state is [`JobAi::state`].
+    pub fn training_state(&self) -> Option<crate::entity_ai::TrainingGoal> {
+        self.training.as_ref().map(|(_, ai)| ai.state())
+    }
+
     /// The concrete mixer's own state — `crate::ai_work_13`'s
     /// [`crate::ai_work_13::ConcreteState`], which names `CRAFT` and the two
     /// mixing states. `None` for every other job: their state is
@@ -1449,6 +1501,17 @@ impl JobAi {
                 _ => None,
             })
             .unwrap_or(self.guard_base);
+        if let Some((_, training)) = self.training.as_mut() {
+            training.reset();
+        }
+        self.training_base = self
+            .training
+            .as_ref()
+            .and_then(|(_, training)| match training.state() {
+                crate::entity_ai::TrainingGoal::Worker(state) => Some(state),
+                _ => None,
+            })
+            .unwrap_or(self.training_base);
         if let Some((_, work04)) = self.work04.as_mut() {
             work04.reset();
         }
@@ -1584,6 +1647,12 @@ impl JobAi {
     /// hut and its tool, which `WorldFacts` carries, with `GuardFacts`' defaults for
     /// the rest — and one tick; [`Outcome`] reports the last goal [`WorkerState`]
     /// names and carries neither the guard's transition nor its refusal.
+    ///
+    /// **A trainee ticks the same way.** The archer squire and the knight squire
+    /// get `TrainingAi::scene_from(scene.facts)` — the citizen's position and its
+    /// tool, which `WorldFacts` carries, with `TrainingFacts`' defaults for the
+    /// rest — and one tick; [`Outcome`] reports the last goal [`WorkerState`]
+    /// names and carries neither the academy's transition nor its refusal.
     ///
     /// **An `crate::ai_work_04` trade ticks on its own facts.** The sawmill, the
     /// sifter and the smelter get the `JobFacts` variant the caller's `WorldFacts`
@@ -1778,6 +1847,18 @@ impl JobAi {
             }
             return Outcome {
                 state: self.guard_base,
+                fired: None,
+                refusal: None,
+            };
+        }
+        if let Some((_, ai)) = self.training.as_mut() {
+            let mut training_scene = ai.scene_from(&scene.facts);
+            ai.tick(&mut training_scene);
+            if let crate::entity_ai::TrainingGoal::Worker(base) = ai.state() {
+                self.training_base = base;
+            }
+            return Outcome {
+                state: self.training_base,
                 fired: None,
                 refusal: None,
             };
@@ -4278,6 +4359,59 @@ mod tests {
     #[test]
     fn a_huscarl_ticks_its_guard_machine() {
         a_guard_trade_ticks(Job::Huscarl);
+    }
+
+    // ------------------------------------------------ les deux métiers d'entraînement
+
+    /// **L'écuyer archer et l'écuyer chevalier ont maintenant leur machine.**
+    /// `for_job` rendait `Err(Unported)` ; il donne la table de son académie
+    /// (`crate::entity_ai::training`), dont l'entrée est `Worker(IDLE)`.
+    /// `training_base` part de `INIT` (l'état sauvegardé), donc le premier tick
+    /// quitte l'entrée — `IDLE → START_WORKING`
+    /// (`AbstractEntityAITraining.java:55`) — et le rapporteur suit le but que
+    /// `WorkerState` nomme.
+    fn a_training_trade_ticks(job: Job) {
+        use crate::entity_ai::TrainingGoal;
+        let mut ai = JobAi::for_job(job).expect("porté par entity_ai::training");
+        assert_eq!(ai.job(), job);
+        assert_eq!(
+            ai.training_state(),
+            Some(TrainingGoal::Worker(WorkerState::Idle)),
+            "{job:?} ne tique pas la machine de entity_ai::training"
+        );
+        assert_eq!(ai.state(), WorkerState::Init, "{job:?} part de INIT");
+        let mut scene = ai.scene(WorldFacts::new());
+        let outcome = ai.tick(&mut scene);
+        assert_eq!(ai.state(), outcome.state, "{job:?} ne rapporte pas son tick");
+        assert_eq!(
+            outcome.state,
+            WorkerState::StartWorking,
+            "{job:?} est resté à INIT"
+        );
+        assert_eq!(
+            ai.training_state(),
+            Some(TrainingGoal::Worker(WorkerState::StartWorking))
+        );
+        ai.reset();
+        assert_eq!(
+            ai.state(),
+            WorkerState::Idle,
+            "{job:?} ne revient pas à IDLE"
+        );
+        assert_eq!(
+            ai.training_state(),
+            Some(TrainingGoal::Worker(WorkerState::Idle))
+        );
+    }
+
+    #[test]
+    fn an_archer_squire_ticks_its_training_machine() {
+        a_training_trade_ticks(Job::ArcherTraining);
+    }
+
+    #[test]
+    fn a_knight_squire_ticks_its_training_machine() {
+        a_training_trade_ticks(Job::CombatTraining);
     }
 
     /// **Le garde lit les faits de `WorldFacts`, pas les valeurs par défaut de

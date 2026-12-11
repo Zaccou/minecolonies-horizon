@@ -39,7 +39,7 @@ pub const BLOCK_ID: &str = "minecolonies:blockhutbuilder";
 /// The first twelve entries keep their historical order: `src/hire.rs:357`
 /// reads `BLOCK_IDS[11]` to reach the town hall, and that file is outside this
 /// ticket. The huts whose job ticks since then follow, alphabetically.
-pub const BLOCK_IDS: [&str; 46] = [
+pub const BLOCK_IDS: [&str; 48] = [
     "minecolonies:blockhutalchemist",
     "minecolonies:blockhutbaker",
     "minecolonies:blockhutblacksmith",
@@ -52,9 +52,11 @@ pub const BLOCK_IDS: [&str; 46] = [
     "minecolonies:blockhutflorist",
     "minecolonies:blockhutswineherder",
     "minecolonies:blockhuttownhall",
+    "minecolonies:blockhutarchery",
     "minecolonies:blockhutbarrackstower",
     "minecolonies:blockhutbeekeeper",
     "minecolonies:blockhutchickenherder",
+    "minecolonies:blockhutcombatacademy",
     "minecolonies:blockhutconcretemixer",
     "minecolonies:blockhutcowboy",
     "minecolonies:blockhutcrusher",
@@ -475,6 +477,8 @@ mod tests {
         for block in [
             "minecolonies:blockhutfarmer",
             "minecolonies:blockhuttownhall",
+            "minecolonies:blockhutarchery",
+            "minecolonies:blockhutcombatacademy",
         ] {
             let mut declared = BlockEntityTicksEvent {
                 block,
@@ -484,15 +488,15 @@ mod tests {
             assert!(declared.ticks, "{block} carries the hut block entity");
         }
 
-        // Une hutte du contenu dont le metier n'est pas encore cablé : son bloc
+        // Une hutte du contenu sans métier dont l'IA tique : son bloc
         // existe, mais ce n'est pas ce type de block entity.
-        let mut archery = BlockEntityTicksEvent {
-            block: "minecolonies:blockhutarchery",
+        let mut tavern = BlockEntityTicksEvent {
+            block: "minecolonies:blockhuttavern",
             ticks: false,
         };
-        Hut.block_entity_ticks(&host, &mut archery);
+        Hut.block_entity_ticks(&host, &mut tavern);
         assert!(
-            !archery.ticks,
+            !tavern.ticks,
             "a hut whose job's AI does not tick is not declared"
         );
 
