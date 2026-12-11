@@ -112,7 +112,7 @@ pub const FULL_SATURATION: f64 = 60.0;
 pub const SLOT_PER_LINE: u32 = 9;
 
 /// `AbstractEntityAIUsesFurnace.BASE_XP_GAIN` (`:55`) : l'expérience d'une sortie de
-/// four (`EntityAIWorkCook.java:119`).
+/// four (`EntityAIWorkCook.java:119`) et des deux services (`:244`, `:301`).
 pub const BASE_XP_GAIN: f64 = 2.0;
 
 /// `EntityAIWorkCook.getActionsDoneUntilDumping` (`:427-431`) : une action, puis on vide.
@@ -637,6 +637,7 @@ pub fn serve_food_to_citizen(facts: &CookFacts, memory: &mut CookMemory) -> Deci
         citizen: target.id,
         slot,
         qty,
+        xp: BASE_XP_GAIN,
     });
     if poor_restaurant {
         decision.refusal = Some(Refusal::PoorRestaurant);
@@ -698,6 +699,7 @@ pub fn serve_food_to_player(facts: &CookFacts, memory: &mut CookMemory) -> Decis
     Decision::go(TradeState::Furnace(SmeltState::StartWorking)).with_effect(Effect::ServePlayer {
         player: target.id,
         items: transfer.items,
+        xp: BASE_XP_GAIN,
     })
 }
 
@@ -1424,7 +1426,8 @@ mod tests {
             Some(Effect::ServePortion {
                 citizen: 4,
                 slot: 3,
-                qty: 18
+                qty: 18,
+                xp: BASE_XP_GAIN
             })
         );
         assert!(memory.citizens_to_serve.is_empty(), "`:184` poll");
@@ -1483,6 +1486,9 @@ mod tests {
                 items: 1
             })
         );
+        // `:190-214` retourne avant `addExperience` (`:244`) : le repas sur place
+        // ne paie rien, et l'effet ne porte aucun montant.
+        assert_eq!(decision.effect.map(Effect::xp), Some(0.0));
     }
 
     #[test]
@@ -1561,6 +1567,11 @@ mod tests {
         let decision = serve_food_to_citizen(&facts, &mut memory);
         assert_eq!(decision.refusal, Some(Refusal::PoorRestaurant));
         assert!(matches!(decision.effect, Some(Effect::ServePortion { .. })));
+        assert_eq!(
+            decision.effect.map(Effect::xp),
+            Some(BASE_XP_GAIN),
+            "`:244` : servi quand même, payé quand même"
+        );
     }
 
     #[test]
@@ -1589,7 +1600,8 @@ mod tests {
             served.effect,
             Some(Effect::ServePlayer {
                 player: 7,
-                items: 8
+                items: 8,
+                xp: BASE_XP_GAIN
             })
         );
         assert!(memory.players_to_serve.is_empty());
