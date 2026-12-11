@@ -56,7 +56,7 @@
 use mod_api::{BreakBlockEvent, EntityPlaceEvent, Flow, PlayerRef, ServerHost};
 
 use super::explosions::colonies_of;
-use super::policy::{Attempt, Decision, Rules};
+use super::policy::{Attempt, Config, Decision, Rules};
 
 /// Le nom du bloc de `BlockDecorationController` (`BlockDecorationController.java:61`,
 /// `BLOCK_NAME = "decorationcontroller"`). Java teste la classe (`:257`) ; le port
@@ -138,13 +138,29 @@ pub fn place(host: &mut dyn ServerHost, event: &mut EntityPlaceEvent) -> Flow {
     verdict(decide(host, player, at, Gesture::Place { hut }))
 }
 
-/// La décision pour un geste, ou `None` quand aucune colonie ne possède la
-/// position — et dans ce cas Java ne refuse rien (`isCoordInColony` faux).
+/// La décision pour un geste, sur le réglage du fichier du serveur
+/// ([`crate::server_config::current`]), ou `None` quand aucune colonie ne
+/// possède la position — et dans ce cas Java ne refuse rien
+/// (`isCoordInColony` faux).
 pub(super) fn decide(
     host: &mut dyn ServerHost,
     player: PlayerRef,
     at: [i32; 3],
     gesture: Gesture,
+) -> Option<Decision> {
+    decide_with(host, player, at, gesture, crate::server_config::current())
+}
+
+/// [`decide`] sur un réglage donné, comme `explosion_start_with` le fait pour
+/// les explosions : les tests prouvent les deux valeurs de `protection` sur la
+/// porte entière sans basculer le global `server_config::current()` que les
+/// tests parallèles des autres portes lisent aussi.
+pub(super) fn decide_with(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    at: [i32; 3],
+    gesture: Gesture,
+    config: Config,
 ) -> Option<Decision> {
     let level = player.level(&*host)?;
     let dimension = level.dimension_id();
@@ -155,7 +171,7 @@ pub(super) fn decide(
         .iter()
         .find_map(|manager| manager.record_at(dimension, at).ok())?;
     let attempt = attempt_of(host, player);
-    let rules = Rules::new(colony, crate::server_config::current(), false);
+    let rules = Rules::new(colony, config, false);
     Some(match gesture {
         // `:222-268`, dans l'ordre du Java : la hutte, le contrôleur de décoration,
         // puis le bloc ordinaire.
@@ -360,20 +376,25 @@ mod tests {
     mod_api::impl_backend_mut_areas!(GateHost, except(entities));
 
     #[test]
-    fn protection_read_from_the_server_config_governs_the_break_gate() {
-        // `enableColonyProtection` au fichier (`ServerConfiguration.java:186`) :
-        // à `false`, le même cassage que le rang refusait passe ; revenu au
-        // défaut, il est refusé de nouveau. C'est la valeur lue par `decide`
-        // qui gouverne, pas seulement celle que `current()` rend.
+    fn protection_off_lets_the_break_gate_pass_and_on_refuses_again() {
+        // `enableColonyProtection` (`ServerConfiguration.java:186`) : à `false`,
+        // le même cassage que le rang refusait passe ; à `true`, il est refusé
+        // de nouveau. `decide` passe `server_config::current()` à `decide_with` ;
+        // le test nomme les deux valeurs ici, sans basculer le global que les
+        // tests parallèles des autres portes lisent (course vue à la porte :
+        // `Allow(ProtectionOff)` chez `item_hook` et `gesture_hook`).
         let mut host = GateHost::new(STRANGER);
         host.found();
         let stranger = host.acting().expect("the acting stranger");
-        crate::server_config::load_text("");
-        let denied = decide(&mut host, stranger, INSIDE, Gesture::Break(Broken::Block));
-        crate::server_config::load_text("enablecolonyprotection = false\n");
-        let allowed = decide(&mut host, stranger, INSIDE, Gesture::Break(Broken::Block));
-        crate::server_config::load_text("");
-        let denied_again = decide(&mut host, stranger, INSIDE, Gesture::Break(Broken::Block));
+        let on = Config::default();
+        let off = Config {
+            protection: false,
+            ..Config::default()
+        };
+        let gesture = Gesture::Break(Broken::Block);
+        let denied = decide_with(&mut host, stranger, INSIDE, gesture, on);
+        let allowed = decide_with(&mut host, stranger, INSIDE, gesture, off);
+        let denied_again = decide_with(&mut host, stranger, INSIDE, gesture, on);
         let refusal = Some(Decision::Deny(Denial::Lacks {
             rank: Rank::Neutral,
             action: Action::BreakBlocks,

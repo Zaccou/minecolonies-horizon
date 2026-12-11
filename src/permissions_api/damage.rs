@@ -267,7 +267,9 @@ mod tests {
     use crate::wire_founding::{KEY_STORE, OVERWORLD, TOWN_HALL_BLOCK};
     use crate::wiring::colony_claims;
 
-    use super::explosion_start;
+    use super::super::explosions::Explosions;
+    use super::super::policy::Config;
+    use super::explosion_start_with;
 
     const OWNER: u128 = 1;
     const ID: i32 = 3;
@@ -296,9 +298,10 @@ mod tests {
         assert!(colony_claims::remember(host.attachments(), MAIN, ID));
     }
 
-    /// Le hook `explosion_start` tel que `lib.rs` l'appelle, d'une explosion
-    /// centrée sur le bloc [`INSIDE`].
-    fn start_inside(host: &mut FakeHost) -> Flow {
+    /// Le hook `explosion_start` sur le réglage `config`, d'une explosion
+    /// centrée sur le bloc [`INSIDE`]. `explosion_start` passe
+    /// `server_config::current()` à `explosion_start_with`.
+    fn start_inside(host: &mut FakeHost, config: Config) -> Flow {
         let explosion: mod_api::ExplosionStart<'static> =
             mod_api::__private::built::ExplosionStart {
                 dimension: OVERWORLD,
@@ -315,29 +318,29 @@ mod tests {
             explosion: &explosion,
             cancelled: false,
         };
-        explosion_start(host, &mut event)
+        explosion_start_with(host, &mut event, config)
     }
 
     #[test]
-    fn explosion_start_reads_damage_nothing_from_the_server_config() {
+    fn explosion_start_with_damage_nothing_refuses_inside_the_colony() {
         // `:321-329` : sous le défaut `DAMAGE_ENTITIES` le hook laisse
-        // partir ; `DAMAGE_NOTHING` au fichier — lu par `explosion_start`
-        // lui-même, pas passé à la main — annule une explosion dont
-        // l'origine est dans la colonie.
+        // partir ; `DAMAGE_NOTHING` annule une explosion dont l'origine est
+        // dans la colonie. Le réglage est nommé ici, sans basculer le global
+        // `server_config::current()` que les tests parallèles lisent aussi —
+        // `explosion_start` y passe `current()` en production.
         let mut host = FakeHost::new();
         found(&mut host);
-        crate::server_config::load_text("");
-        let started = start_inside(&mut host);
-        crate::server_config::load_text(
-            "turnoffexplosionsincolonies = \"DAMAGE_NOTHING\"\n",
-        );
-        let stopped = start_inside(&mut host);
-        crate::server_config::load_text("");
+        let nothing = Config {
+            explosions: Explosions::DamageNothing,
+            ..Config::default()
+        };
+        let started = start_inside(&mut host, Config::default());
+        let stopped = start_inside(&mut host, nothing);
         assert_eq!(started, Flow::Continue, "the default setting lets it start");
         assert_eq!(
             stopped,
             Flow::Cancel,
-            "DAMAGE_NOTHING at the file stops it"
+            "DAMAGE_NOTHING stops an explosion starting inside"
         );
     }
 }
