@@ -214,3 +214,103 @@ fn the_container_declares_the_menu_it_names() {
         "every face reaches every slot; nothing is automation-only"
     );
 }
+
+/// The hook claims both kinds the shipped tables name: `entity_in_biome_tag`
+/// is read and answered by its module (with `Absent` as the biome reader,
+/// the only one the event can offer today), `research_unlocked` behaves as
+/// before, and any other kind is left alone — `holds` starts `false` and
+/// nothing is written. No biome tags are invented here: the module's own
+/// tests cover the JSON reading.
+#[test]
+fn loot_condition_claims_both_kinds() {
+    /// No tag read on the event's `Tags`: the hook passes `Absent` seams.
+    struct NoTags;
+    impl mod_api::Tags for NoTags {}
+
+    // An empty context (no entity, no biome) still answers `any()` true, so
+    // a claimed kind that reads its data is visible against the preset.
+    let ctx = mod_api::LootContext::new(7);
+    let any = loot_conditions::Condition::any();
+    let data = any.json();
+    let mut event = LootConditionEvent {
+        kind: loot_conditions::KIND,
+        data: &data,
+        ctx: &ctx,
+        tags: &NoTags,
+        holds: false,
+    };
+    Mod.loot_condition(&mut event);
+    assert_eq!(
+        event.holds,
+        any.holds(
+            &loot_conditions::Parameters::of(&ctx),
+            &loot_conditions::Absent
+        ),
+        "the biome-tag kind is claimed, its data read, and `holds` follows"
+    );
+
+    // The tag in the data decides the other way on the same context: no
+    // entity, so a tagged condition cannot hold — `Absent` is not consulted.
+    let ocean = loot_conditions::Condition::of("minecraft:is_ocean");
+    let data = ocean.json();
+    let mut event = LootConditionEvent {
+        kind: loot_conditions::KIND,
+        data: &data,
+        ctx: &ctx,
+        tags: &NoTags,
+        holds: true,
+    };
+    Mod.loot_condition(&mut event);
+    assert_eq!(
+        event.holds,
+        ocean.holds(
+            &loot_conditions::Parameters::of(&ctx),
+            &loot_conditions::Absent
+        ),
+        "the tag read from the data decides, on this empty context"
+    );
+    assert!(
+        !event.holds,
+        "no entity in the context: the tag cannot hold"
+    );
+
+    // `research_unlocked` as before: preset true, and `Absent` (no colony id
+    // on the event) answers false through the module's own evaluation.
+    let research = research_unlocks::Condition::effect("minecolonies:effects/fishingtreasure");
+    let data = research.json();
+    let mut event = LootConditionEvent {
+        kind: research_unlocks::KIND,
+        data: &data,
+        ctx: &ctx,
+        tags: &NoTags,
+        holds: true,
+    };
+    Mod.loot_condition(&mut event);
+    assert!(
+        !event.holds,
+        "the research kind still runs, and `Absent` answered no"
+    );
+
+    // An unclaimed kind: `holds` stays false, and a preset true is left
+    // standing — the pair is what proves nothing was written.
+    let data = loot_conditions::Condition::any().json();
+    let mut event = LootConditionEvent {
+        kind: "minecolonies:not_a_claimed_kind",
+        data: &data,
+        ctx: &ctx,
+        tags: &NoTags,
+        holds: false,
+    };
+    Mod.loot_condition(&mut event);
+    assert!(!event.holds, "an unknown kind leaves `holds` false");
+
+    let mut event = LootConditionEvent {
+        kind: "minecolonies:not_a_claimed_kind",
+        data: &data,
+        ctx: &ctx,
+        tags: &NoTags,
+        holds: true,
+    };
+    Mod.loot_condition(&mut event);
+    assert!(event.holds, "an unknown kind writes nothing");
+}

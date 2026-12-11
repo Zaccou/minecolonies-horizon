@@ -736,16 +736,28 @@ impl Hooks for Mod {
         }
     }
 
-    /// A loot condition of this port's kind: `minecolonies:research_unlocked`.
+    /// A loot condition of one of this port's kinds:
+    /// `minecolonies:research_unlocked` and
+    /// `minecolonies:entity_in_biome_tag`.
     ///
     /// The kind is named, the JSON is parsed by the module, and `holds` is the
     /// module's answer. What the hook cannot read is the colony: the event has no
     /// `Host` (`hooks/loot_condition.rs:5-8`, "No enumeration or full Host is
     /// exposed"), and the entity snapshot carries no colony id
     /// (`research_unlocks/MANQUANT.md` §2), so `colonies::Absent` is the honest
-    /// reader until one of the two exists. The rule and its test are the
-    /// deliverable; the in-game answer is named in the report.
+    /// reader until one of the two exists. The biome-tag kind passes its own
+    /// `Absent` for the same reason: the event's `Tags` answers no
+    /// `biome.is(tag)` question (see `loot_conditions`' header). The rule and
+    /// its test are the deliverable; the in-game answer is named in the report.
     fn loot_condition(&self, event: &mut LootConditionEvent<'_>) {
+        if event.kind == loot_conditions::KIND {
+            let Ok(condition) = loot_conditions::Condition::read(event.data) else {
+                return;
+            };
+            let parameters = loot_conditions::Parameters::of(event.ctx);
+            event.holds = condition.holds(&parameters, &loot_conditions::Absent);
+            return;
+        }
         if event.kind != research_unlocks::KIND {
             return;
         }
