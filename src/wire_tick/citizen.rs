@@ -866,9 +866,6 @@ pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
         return;
     };
     let (situation, facts) = host_facts(&*host, event);
-    let living = host
-        .entity(event.entity)
-        .and_then(|entity| host.living(entity));
     let job = saved.job;
     let health_before = situation.needs.health;
     if saved.advance_with_facts(&situation, job, facts).is_err() {
@@ -884,7 +881,13 @@ pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
     // santé ne coûte aucun appel.
     let gained = saved.health - health_before;
     if gained > 0.0 {
-        if let Some(living) = living {
+        // La poignée vivante n'est demandée qu'ici : la lire à chaque tick coûtait un
+        // `entity` de plus dans la séquence d'appels du faux hôte et cassait les tests
+        // de cadence (mesuré le 11/12/2026, `un_citoyen_ticke_de_nuit_sous_la_pluie…`).
+        if let Some(living) = host
+            .entity(event.entity)
+            .and_then(|entity| host.living(entity))
+        {
             let _ = living.heal(host, gained);
         }
     }
