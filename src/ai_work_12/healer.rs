@@ -66,6 +66,10 @@ use super::{add_target, service_action, Decision, Effect};
 /// comme [`HEALER_XP`] par `crate::jobs::kinds::service`, réutilisé ici plutôt que
 /// réécrit.
 pub const BASE_XP_GAIN: f64 = HEALER_XP;
+/// `EntityAIWorkHealer.java:464` : `addExperience(1)` pour un joueur soigné (et
+/// `:501` pour un patient distant dans `wander`) — un point, **distinct** de
+/// `BASE_XP_GAIN` (= 2, `:43`) qui paie les trois chemins de `Treated`.
+pub const XP_PER_PLAYER_HEAL: f64 = 1.0;
 /// `EntityAIWorkHealer.REQUEST_COUNT` (`:48`, lu à `:296`) : seize remèdes par requête.
 pub const REQUEST_COUNT: u32 = CURE_REQUEST_COUNT as u32;
 /// `EntityAIWorkHealer.MAX_PROGRESS_TICKS` (`:63`, lu à `:412`) : trente ticks de
@@ -433,7 +437,8 @@ pub fn cure_player(
         .effect(Effect::HealedPlayer {
             player: id,
             amount: player.healed_by(trade.building_level),
-        }) // `:463`
+            xp: XP_PER_PLAYER_HEAL,
+        }) // `:463-464`
 }
 
 /// `wander()` (`:480-506`) : marcher vers le citoyen lointain et le soigner.
@@ -463,7 +468,8 @@ pub fn wander(
         .effect(Effect::HealedRemote {
             citizen: id,
             amount: remote.healed_by(trade.building_level),
-        }) // `:499`
+            xp: XP_PER_PLAYER_HEAL,
+        }) // `:499-501`
 }
 
 service_action!(decide_action, Healer, decide);
@@ -774,6 +780,11 @@ mod tests {
         assert_eq!(memory.healer.progress_ticks, MAX_PROGRESS_TICKS - 1);
         let done = free_cure(&facts, &trade, &mut memory);
         assert_eq!(done.next, Some(ServiceState::Base(WorkerState::Decide)));
+        // `:432-433` : le troisième chemin de `Treated`, à `BASE_XP_GAIN` (= 2).
+        assert!(done.effects.contains(&Effect::Treated {
+            patient: 11,
+            xp: BASE_XP_GAIN
+        }));
         assert!(done.effects.contains(&Effect::CureDisease { patient: 11 }));
         assert!(done
             .effects
@@ -872,6 +883,11 @@ mod tests {
         let mut memory = ServiceMemory::default();
         memory.healer.current_patient = Some(11);
         let decision = cure(&facts, &trade, &mut memory);
+        assert_eq!(
+            BASE_XP_GAIN, 2.0,
+            "EntityAIWorkHealer.java:43 : les trois `Treated` (`:336`, `:379`, `:433`) \
+             restent à 2, pas au 1 des soins joueur/distant"
+        );
         assert_eq!(decision.refusal, Some(ServiceRefusal::HealedWithoutCure));
         assert_eq!(
             decision.effects,
@@ -960,10 +976,15 @@ mod tests {
         assert_eq!(memory.healer.player_to_heal, Some(5));
         let healed = cure_player(&facts, &trade, &mut memory);
         assert_eq!(
+            XP_PER_PLAYER_HEAL, 1.0,
+            "EntityAIWorkHealer.java:464 : 1 XP, distinct de `BASE_XP_GAIN` (= 2)"
+        );
+        assert_eq!(
             healed.effects,
             vec![Effect::HealedPlayer {
                 player: 5,
-                amount: 20.0 - 4.0 - 5.0 - 2.0
+                amount: 20.0 - 4.0 - 5.0 - 2.0,
+                xp: XP_PER_PLAYER_HEAL
             }]
         );
         assert_eq!(
@@ -1040,7 +1061,8 @@ mod tests {
             healed.effects,
             vec![Effect::HealedRemote {
                 citizen: 9,
-                amount: 20.0 - 3.0 - 5.0 - 1.0
+                amount: 20.0 - 3.0 - 5.0 - 1.0,
+                xp: XP_PER_PLAYER_HEAL
             }]
         );
         // Un citoyen à dix points de vie n'est pas « critique » (`:227`).

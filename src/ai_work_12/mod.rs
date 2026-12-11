@@ -472,19 +472,25 @@ pub enum Effect {
         /// Le citoyen soigné.
         patient: u32,
     },
-    /// `playerToHeal.heal(max - health - 5 - niveau)` (`:463`).
+    /// `playerToHeal.heal(max - health - 5 - niveau)` (`:463`) puis
+    /// `addExperience(1)` (`:464`).
     HealedPlayer {
         /// L'identifiant du joueur.
         player: u32,
         /// Les points rendus.
         amount: f64,
+        /// `addExperience(1)` (`:464`).
+        xp: f64,
     },
-    /// `citizen.heal(max - health - 5 - niveau)` (`:499`).
+    /// `citizen.heal(max - health - 5 - niveau)` (`:499`) puis `addExperience(1)`
+    /// (`:501`).
     HealedRemote {
         /// L'identifiant du citoyen.
         citizen: u32,
         /// Les points rendus.
         amount: f64,
+        /// `addExperience(1)` (`:501`).
+        xp: f64,
     },
     // ---------------------------------------------------------------- croque-mort
     /// `building.ClearCurrentGrave()` (`EntityAIWorkUndertaker.java:141`, `:295`).
