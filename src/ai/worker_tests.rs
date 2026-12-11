@@ -1955,3 +1955,170 @@
             Some(QuarrierState::Base(WorkerState::StartWorking))
         );
     }
+
+    // ------------------------------------------------ l'expérience qui remonte à la scène commune
+
+    /// Tique jusqu'à ce que la scène commune ait reçu de l'expérience, au plus
+    /// `max` ticks : les actions payantes sont derrière des états à délai
+    /// (`TICKS_SECOND`, `AFTER_TASK_DELAY`…), jamais au premier tick.
+    fn ticks_until_paid(ai: &mut JobAi, scene: &mut Scene, max: usize) -> bool {
+        for _ in 0..max {
+            ai.tick(scene);
+            if scene.experience > 0.0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// **Le tamiseur remonte son expérience à la scène commune.** La porte de
+    /// `crate::ai_work_04` construisait sa scène en interne et la jetait,
+    /// expérience comprise ; la branche commune tique maintenant la machine
+    /// sur une scène qu'elle possède et y additionne le gain du module
+    /// (`SIFT_XP_GAIN`, `EntityAIWorkSifter.java:211`). Faits façon
+    /// `sieveable()` du module, au 51ᵉ coup (`progress: 50`).
+    #[test]
+    fn a_sifter_says_its_experience_to_the_common_scene() {
+        let mut ai = JobAi::for_job(Job::Sifter).expect("porté par ai_work_04");
+        let facts = WorldFacts {
+            job: JobFacts::Sifter(crate::ai_work_04::SiftFacts {
+                progress: 50,
+                building_meshes: 4,
+                recipe: Some(crate::ai_work_04::SiftRecipe::complete()),
+                craft: crate::ai_build::crafter::CraftFacts {
+                    task_queue: 1,
+                    current_task: true,
+                    ..crate::ai_build::crafter::CraftFacts::default()
+                },
+                ..crate::ai_work_04::SiftFacts::default()
+            }),
+            ..WorldFacts::new()
+        };
+        let mut scene = ai.scene(facts);
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 100),
+            "le tamiseur ne paie jamais sur ces faits : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience,
+            crate::ai_work_04::sifter::SIFT_XP_GAIN,
+            "`addExperience(0.2)` par production (`EntityAIWorkSifter.java:211`)"
+        );
+    }
+
+    /// **Le fondeur remonte son expérience à la scène commune.** Même porte
+    /// que le tamiseur ; le cassage de minerai paie le gain du module
+    /// (`ORE_BREAK_XP_GAIN`, `EntityAIWorkSmelter.java:109`), une fois par
+    /// cassage et non par minerai (`input_count: 2` ne double rien).
+    #[test]
+    fn a_smelter_says_its_break_experience_to_the_common_scene() {
+        let mut ai = JobAi::for_job(Job::Smelter).expect("porté par ai_work_04");
+        let mut smelter = crate::ai_work_04::SmelterFacts::new();
+        smelter.ore_recipe = Some(crate::ai_work_04::OreRecipe { input_count: 2 });
+        smelter.ore_fulfilled = true;
+        let facts = WorldFacts {
+            job: JobFacts::Smelter(smelter),
+            ..WorldFacts::new()
+        };
+        let mut scene = ai.scene(facts);
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 100),
+            "le fondeur ne paie jamais sur ces faits : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience,
+            crate::ai_work_04::smelter::ORE_BREAK_XP_GAIN,
+            "0,2 par cassage (`EntityAIWorkSmelter.java:109`)"
+        );
+    }
+
+    /// **Le composter remonte son expérience à la scène commune.** Son cas est
+    /// l'inverse des deux précédents : sa machine est celle de la scène
+    /// commune elle-même, et ses actions y écrivent déjà le gain du module
+    /// (`BASE_XP_GAIN`, `EntityAIWorkComposter.java:285`) — ce test prouve
+    /// que le montant survit au tick de `JobAi`, sans ligne de remontée à
+    /// ajouter. Tonneau vide à remplir, compostable en main.
+    #[test]
+    fn a_composter_says_its_barrel_experience_to_the_common_scene() {
+        use crate::ai::facts::{Barrel, Block, Blocks, ComposterFacts, Pos};
+
+        let mut ai = JobAi::for_job(Job::Composter).expect("porté par ai::composter");
+        let at = Pos::new(0, 64, 0);
+        let mut blocks = Blocks::new();
+        blocks.set(at, Block::Barrel);
+        let facts = WorldFacts {
+            inventory: InventoryFacts {
+                empty_main_hand: false,
+                compostable: 2,
+                ..InventoryFacts::default()
+            },
+            job: JobFacts::Composter(ComposterFacts {
+                barrels: vec![Barrel::empty(at)],
+                ..ComposterFacts::default()
+            }),
+            blocks,
+            ..WorldFacts::new()
+        };
+        let mut scene = ai.scene(facts);
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 500),
+            "le composter ne remplit jamais son tonneau : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience,
+            crate::ai::composter::BASE_XP_GAIN,
+            "1,0 par action sur un tonneau (`EntityAIWorkComposter.java:285`)"
+        );
+    }
+
+    /// **Les familles payantes dont `WorldFacts` ne porte pas les faits ne
+    /// fabriquent rien.** Leurs scènes sont reconstruites à chaque tick sur
+    /// les faits par défaut du métier (`trade.job_facts()`, mémoire fraîche) :
+    /// `JobFacts` (`ai/facts.rs:964`) ne porte que Composter/Builder/Sawmill/
+    /// Sifter/Smelter, donc ni les animaux du berger, ni l'arbre du bûcheron,
+    /// ni le champ du planteur, ni la recette du chef, ni la ruche de
+    /// l'apiculteur, ni le sommeil du garde, ni la cible de l'archer
+    /// n'atteignent la scène locale — sa ligne de remontée additionne alors
+    /// un zéro honnête. Quand ces faits auront une voie jusqu'à `WorldFacts`,
+    /// ces ticks paieront les montants de leurs modules.
+    #[test]
+    fn paying_families_the_common_scene_cannot_feed_award_nothing() {
+        for job in [
+            Job::Shepherd,
+            Job::Lumberjack,
+            Job::Planter,
+            Job::Cowboy,
+            Job::Chef,
+            Job::Beekeeper,
+            Job::Knight,
+            Job::ArcherTraining,
+        ] {
+            let mut ai = JobAi::for_job(job).expect("porté");
+            let mut world = WorldFacts::new();
+            world.building.citizen_has_tool = true;
+            let mut scene = ai.scene(world);
+            for _ in 0..100 {
+                ai.tick(&mut scene);
+            }
+            assert_eq!(
+                scene.experience, 0.0,
+                "{job:?} ne doit rien inventer tant que ses faits de métier ne lui parviennent pas"
+            );
+        }
+    }
+
+    /// **Une famille sans champ d'expérience n'ajoute rien.** La scène du
+    /// cuisinier (`ai_work_11`) ne porte aucun champ `experience` (grep = 0) :
+    /// sa branche ne remonte rien, et la scène commune reste à zéro.
+    #[test]
+    fn a_cook_adds_no_experience_because_its_scene_carries_none() {
+        let mut ai = JobAi::for_job(Job::Cook).expect("porté par ai_work_11");
+        let mut scene = ai.scene(WorldFacts::new());
+        for _ in 0..50 {
+            ai.tick(&mut scene);
+        }
+        assert_eq!(scene.experience, 0.0);
+    }
