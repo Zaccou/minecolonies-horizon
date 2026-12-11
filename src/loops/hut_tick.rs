@@ -199,10 +199,53 @@ impl BlockEntityTickSlot for HutTick {
                     // attendent leur source.
                     let (citizens, cap) =
                         ported_minecolonies::loops::tavern_facts_of(town_hall_data);
+                    // Le regard de la colonie (`gate::watch_from_players`) :
+                    // les joueurs en ligne du niveau que le record nomme,
+                    // relevés sur `tick.game` (le jeu, `Host`/`ServerHost`),
+                    // classés par les membres du record. « Proche » = dans
+                    // le territoire du centre : le record ne porte aucun
+                    // rayon, donc `with_default_radius`, seule réponse déjà
+                    // portée. Niveau absent, liste absente ou record
+                    // illisible : `Watch::none()` — même repli que la
+                    // taverne et les citoyens ci-dessus.
+                    let watch = (|| {
+                        let record =
+                            ported_minecolonies::wire_tick::hut::record_in(town_hall_data)?;
+                        let colony =
+                            ported_minecolonies::colony::Colony::from_compound(record);
+                        let level = tick.game.level(dimension_key(&colony.dimension))?;
+                        let territory =
+                            ported_minecolonies::base::territory::Territory::with_default_radius(
+                                colony.center,
+                            );
+                        let players: Vec<(u128, Option<[i32; 3]>)> = tick
+                            .game
+                            .level_online_players(level)?
+                            .into_iter()
+                            .filter_map(|player| {
+                                let uuid = player.uuid(&mut *tick.game)?;
+                                let at = player.position(&mut *tick.game).map(|position| {
+                                    [
+                                        position[0].floor() as i32,
+                                        position[1].floor() as i32,
+                                        position[2].floor() as i32,
+                                    ]
+                                });
+                                Some((uuid, at))
+                            })
+                            .collect();
+                        Some(ported_minecolonies::wire_tick::gate::watch_from_players(
+                            &players,
+                            &colony.members,
+                            &|at| territory.contains(at),
+                        ))
+                    })()
+                    .unwrap_or_else(ported_minecolonies::wire_tick::Watch::none);
                     let mut draw = || 0;
-                    let written = ported_minecolonies::tile_entities::slow::tick_slow(
+                    let written = ported_minecolonies::tile_entities::slow::tick_slow_with(
                         town_hall_data,
                         time,
+                        &watch,
                         &grave_compounds,
                         tavern.as_ref().map(|(_, compound)| compound),
                         barracks_state,
