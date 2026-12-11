@@ -34,6 +34,9 @@ pub const DELAY_TO_HARVEST_NETHERWART: u32 = 30;
 pub const DELAY_TO_HARVEST_MISTLETOE: u32 = 30;
 /// `worker.getRandom().nextInt(40) <= 0` (`:286`) : une chance sur quarante par coup.
 pub const MISTLETOE_CHANCE: u32 = 40;
+/// `EntityAIWorkAlchemist.BASE_XP_GAIN` (`:66`) : l'expérience d'une fiole
+/// sortie de l'alambic, payée une fois par slot extrait (`:842`).
+pub const BASE_XP_GAIN: f64 = 5.0;
 /// `checkIfRequestForItemExistOrCreateAsync(new ItemStack(NETHER_WART, 1), 16, 1)`
 /// (`:145`, `:191`).
 pub const NETHER_WART_REQUEST: u32 = 16;
@@ -348,7 +351,7 @@ pub fn fill_up(base: &CraftFacts, facts: &AlchemistFacts, memory: &super::state:
 }
 
 /// Ce que `retrieveBrewableFromBrewingStand` (`:733-794`) décide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 // exhaustive: les six sorties de `retrieveBrewableFromBrewingStand`
 pub enum Retrieve {
     /// Plus d'`walkTo` ou plus de requête (`:735-738`).
@@ -363,15 +366,38 @@ pub enum Retrieve {
     Delivered {
         /// `resultCount / primaryOutput.getCount()` (`:774`).
         steps: u32,
+        /// `BASE_XP_GAIN` par slot de potion extrait (`:756-762`, `:842`).
+        experience: f64,
     },
     /// Le compte demandé est atteint (`:782-789`) ; `:776-777` a déjà compté les pas
     /// avant de le constater.
     Finalized {
         /// Les pas servis par cette sortie (`:774`).
         steps: u32,
+        /// `BASE_XP_GAIN` par slot de potion extrait (`:756-762`, `:842`).
+        experience: f64,
     },
     /// `getPrimaryOutput().getCount()` vaut zéro : `:774` diviserait par zéro.
     DegenerateOutput,
+}
+
+impl Retrieve {
+    /// L'expérience due par cette sortie : `BASE_XP_GAIN` par slot de potion
+    /// extrait (`extractFromBrewingStandSlot`, `:832-844`), et zéro quand rien
+    /// n'est sorti (`Nothing`, `:768`) ou qu'il n'y a pas de travail (`NoWork`,
+    /// `:735-738`).
+    pub fn experience(self) -> f64 {
+        match self {
+            Retrieve::Delivered { experience, .. } | Retrieve::Finalized { experience, .. } => {
+                experience
+            }
+            Retrieve::NoWork
+            | Retrieve::StandGone
+            | Retrieve::Walking
+            | Retrieve::Nothing
+            | Retrieve::DegenerateOutput => 0.0,
+        }
+    }
 }
 
 /// `retrieveBrewableFromBrewingStand` (`:733-794`).
@@ -410,6 +436,20 @@ pub fn retrieve_brewed(
         })
         .map(|slot| stand.count_at(slot))
         .sum(); // `:756-762`, `:765-766`
+    // `extractFromBrewingStandSlot` (`:832-844`) est appelé une fois par slot
+    // non vide de `:756-762` et paie `BASE_XP_GAIN` à chaque appel (`:842`,
+    // test de slot `:839`) : le montant compte les slots extraits, pas les
+    // items ni les pas.
+    let slots_extracted: u32 = (0..POTION_SLOTS)
+        .filter(|slot| {
+            stand
+                .slots
+                .get(*slot)
+                .and_then(|stack| stack.as_ref())
+                .is_some_and(|stack: &Stack| stack.key == facts.output && stack.count > 0)
+        })
+        .count() as u32; // `:756-762`
+    let experience = BASE_XP_GAIN * f64::from(slots_extracted); // `:842`
     if extracted == 0 {
         return Retrieve::Nothing; // `:768`
     }
@@ -427,9 +467,9 @@ pub fn retrieve_brewed(
         base.max_crafting_count
     };
     if counter >= max && progress == 0 {
-        return Retrieve::Finalized { steps }; // `:782-789`
+        return Retrieve::Finalized { steps, experience }; // `:782-789`
     }
-    Retrieve::Delivered { steps }
+    Retrieve::Delivered { steps, experience }
 }
 
 /// Ce que `retrieveUsedFuel` (`:802-825`) décide.
@@ -953,7 +993,8 @@ fn retrieve_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
             scene.refuse(WorkRefusal::DegenerateOutput); // `:774`
             Some(craft_state(CraftState::StartWorking)) // `:793`
         }
-        Retrieve::Delivered { steps } => {
+        Retrieve::Delivered { steps, experience } => {
+            scene.memory.experience += experience; // `:842`
             // `:778-781`
             if scene.base.max_crafting_count == 0 {
                 scene.base.max_crafting_count = scene.base.request_count;
@@ -964,7 +1005,8 @@ fn retrieve_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
             scene.memory.delay = STANDARD_DELAY; // `:792`
             Some(craft_state(CraftState::StartWorking)) // `:793`
         }
-        Retrieve::Finalized { steps } => {
+        Retrieve::Finalized { steps, experience } => {
+            scene.memory.experience += experience; // `:842`
             scene.memory.walk_to = None; // `:751`
             // `:776-777` comptent les pas servis, puis `:785` les efface : les deux
             // écritures ont bien lieu, dans cet ordre.
@@ -1447,7 +1489,10 @@ mod tests {
         };
         assert_eq!(
             retrieve_brewed(&base, &facts, &memory),
-            Retrieve::Delivered { steps: 2 }
+            Retrieve::Delivered {
+                steps: 2,
+                experience: BASE_XP_GAIN
+            }
         );
         let last = CraftFacts {
             craft_counter: 6,
@@ -1455,7 +1500,10 @@ mod tests {
         };
         assert_eq!(
             retrieve_brewed(&last, &facts, &memory),
-            Retrieve::Finalized { steps: 2 }
+            Retrieve::Finalized {
+                steps: 2,
+                experience: BASE_XP_GAIN
+            }
         );
         let degenerate = CraftFacts {
             output_count: 0,
@@ -1469,6 +1517,59 @@ mod tests {
             retrieve_brewed(&CraftFacts::default(), &facts, &memory),
             Retrieve::NoWork
         );
+    }
+
+    /// `:756-762`, `:842` : l'expérience se paie par slot de potion extrait,
+    /// pas par item ni par pas — un slot de deux fioles paie 5,0 pour deux
+    /// pas, deux slots paient 10,0. Rien sorti (`:768`) ou pas de travail
+    /// (`:735-738`) paient 0,0.
+    #[test]
+    fn retrieval_pays_five_per_potion_slot_extracted() {
+        let mut facts = brewing();
+        let mut stand = Stand::new(Pos::new(1, 64, 1));
+        stand.slots[0] = Some(Stack::new(facts.output.clone(), 2));
+        facts.stands.push(stand);
+        let memory = walk_to(Pos::new(1, 64, 1));
+        let base = CraftFacts {
+            has_recipe: true,
+            has_request: true,
+            output_count: 1,
+            max_crafting_count: 8,
+            craft_counter: 2,
+            ..busy()
+        };
+        // Un slot, deux fioles : deux pas, un seul paiement (`:842` par appel
+        // à `extractFromBrewingStandSlot`, un appel par slot de `:756-762`).
+        let one_slot = retrieve_brewed(&base, &facts, &memory);
+        assert_eq!(one_slot.experience(), BASE_XP_GAIN, ":842");
+        assert_eq!(
+            one_slot,
+            Retrieve::Delivered {
+                steps: 2,
+                experience: BASE_XP_GAIN
+            }
+        );
+        // Deux slots pleins : le montant double, les pas aussi.
+        facts.stands[0].slots[1] = Some(Stack::new(facts.output.clone(), 1));
+        let two_slots = retrieve_brewed(&base, &facts, &memory);
+        assert_eq!(two_slots.experience(), 2.0 * BASE_XP_GAIN, ":756-762, :842");
+        assert_eq!(
+            two_slots,
+            Retrieve::Delivered {
+                steps: 3,
+                experience: 2.0 * BASE_XP_GAIN
+            }
+        );
+        // Alambic vide : rien n'est sorti (`:768`), aucun paiement.
+        let mut empty_facts = brewing();
+        empty_facts.stands.push(Stand::new(Pos::new(1, 64, 1)));
+        let nothing = retrieve_brewed(&base, &empty_facts, &memory);
+        assert_eq!(nothing, Retrieve::Nothing);
+        assert_eq!(nothing.experience(), 0.0, ":768");
+        // Pas de requête : pas de travail (`:735-738`), aucun paiement.
+        let no_work = retrieve_brewed(&CraftFacts::default(), &facts, &memory);
+        assert_eq!(no_work, Retrieve::NoWork);
+        assert_eq!(no_work.experience(), 0.0, ":735-738");
     }
 
     /// `:804-819` : la poudre usée se sort, mais il faut être sur place avant de

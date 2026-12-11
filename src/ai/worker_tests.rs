@@ -2298,3 +2298,50 @@
         }
         assert_eq!(scene.experience, 0.0);
     }
+
+    /// **L'alchimiste encaisse 5,0 sur la scène commune quand il vide un
+    /// alambic.** `addExperience(BASE_XP_GAIN)` par slot de potion extrait
+    /// (`EntityAIWorkAlchemist.java:842`, boucle `:756-762`) : l'action
+    /// d'extraction l'écrit dans la mémoire de la scène de l'atelier, et la
+    /// branche `work` de `JobAi::tick` l'additionne à la scène commune au lieu
+    /// de jeter la scène du métier. Faits façon
+    /// `the_alchemist_empties_a_finished_stand_then_dumps` de
+    /// `crate::ai_work_01::tests` : un alambic avec une fiole en slot 0, une
+    /// demande d'une fiole. `WorldFacts` ne porte pas les faits de l'alchimiste
+    /// (`JobFacts`, `ai/facts.rs:964`), donc ils entrent par la scène gardée,
+    /// comme ceux du cuisinier.
+    #[test]
+    fn an_alchemist_says_its_brewing_experience_to_the_common_scene() {
+        use crate::ai_work_01::facts::{AlchemistFacts, Stack, Stand, TradeFacts};
+
+        let mut ai = JobAi::for_job(Job::Alchemist).expect("porté par ai_work_01");
+        let mut facts = AlchemistFacts {
+            brewing_recipe: true,
+            ..AlchemistFacts::default()
+        };
+        let mut stand = Stand::new(crate::ai::Pos::new(1, 64, 1));
+        stand.slots[0] = Some(Stack::new(facts.output.clone(), 1));
+        facts.stands.push(stand);
+        let base = crate::ai_build::crafter::CraftFacts {
+            task_queue: 1,
+            current_task: true,
+            request_count: 1,
+            output_count: 1,
+            max_crafting_count: 1,
+            ..crate::ai_build::crafter::CraftFacts::default()
+        };
+        ai.work_scene = Some(crate::ai_work_01::state::Scene::new(
+            base,
+            TradeFacts::Alchemist(facts),
+        ));
+        let mut scene = ai.scene(WorldFacts::new());
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 100),
+            "l'alchimiste ne vide jamais son alambic sur ces faits : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience, 5.0,
+            "`addExperience(BASE_XP_GAIN)` par slot extrait (`EntityAIWorkAlchemist.java:842`)"
+        );
+    }

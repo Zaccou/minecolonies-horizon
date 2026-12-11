@@ -98,8 +98,9 @@ pub use brewing::{
     decide as brewing_decide, fill_up as fill_brewing_stand, get_recipe as brewing_recipe,
     fuel_needed, max_usable_stands, retrieve_brewed, retrieve_used_fuel, stand_to_retrieve_from,
     Able, BrewCraft, BrewItems, BrewRecipe, Decide as BrewDecide, Fill as BrewFill, Fuel, Retrieve,
-    Retrieval, Stoke as BrewStoke, DELAY_TO_HARVEST_MISTLETOE, DELAY_TO_HARVEST_NETHERWART,
-    MISTLETOE_CHANCE, NETHER_WART_REQUEST, NETHER_WART_REQUEST_MIN, TICKS_20_TIMES_20,
+    Retrieval, Stoke as BrewStoke, BASE_XP_GAIN, DELAY_TO_HARVEST_MISTLETOE,
+    DELAY_TO_HARVEST_NETHERWART, MISTLETOE_CHANCE, NETHER_WART_REQUEST, NETHER_WART_REQUEST_MIN,
+    TICKS_20_TIMES_20,
 };
 pub use facts::{
     Above, AlchemistFacts, BakerFacts, Furnace, Leaf, Soil, Stack, Stand, TradeFacts as Facts,
