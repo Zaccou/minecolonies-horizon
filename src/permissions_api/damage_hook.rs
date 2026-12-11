@@ -155,7 +155,7 @@ impl BlockEntitiesHost for DamageHost {
 
 impl BlockEntitiesBackend for DamageHost {
     fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
-        self.host.block_entity_data(entity)
+        BlockEntitiesBackend::block_entity_data(&self.host, entity)
     }
 }
 
