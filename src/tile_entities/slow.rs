@@ -48,8 +48,11 @@ use mod_api::{Compound, Tag};
 
 use super::grave::{Grave, Tick as GraveTick};
 use super::nbt;
+use crate::colony::Colony;
+use crate::colony::colonie::KEY_CHILD_TIME;
 use crate::ui_window_08::spies::{State as BarracksState, Transition as BarracksTransition};
 use crate::visitors::tavern::{Refusal as TavernRefusal, Step as TavernStep, Tavern, reschedule};
+use crate::wire_tick::child_time::update_child_time;
 use crate::wire_tick::hut::store_in;
 use crate::wire_tick::tick_town_hall;
 
@@ -189,6 +192,13 @@ fn number(data: &Compound, key: &str) -> Option<u64> {
 /// s'ancre sur la tranche courante ([`SlowGate::at`]) : une colonie fondée
 /// à `game_time` loin de zéro ne rattrape pas les tranches du monde entier,
 /// et sa première échéance est le prochain multiple de 500.
+///
+/// **Le pas ChildTime.** À chaque tranche due, `advance_child_time` applique
+/// `update_child_time` (`Colony.java:616-626`, appelé par `worldTickSlow`
+/// `:513`) au record décodé du `colonyStore`, une fois par tranche — un saut
+/// direct de deux tranches l'applique donc deux fois, dépassement du plafond
+/// compris — et réécrit `childTime` dans le compound rendu. Zéro tranche due,
+/// ou le même `game_time` rejoué (garde de T-0117), ne touche à rien.
 pub fn advance_town_hall(data: &Compound, game_time: u64) -> (Compound, u64) {
     if store_in(data).is_none() {
         return (data.clone(), 0);
@@ -199,7 +209,75 @@ pub fn advance_town_hall(data: &Compound, game_time: u64) -> (Compound, u64) {
     for (key, tag) in gate.merge() {
         updated.insert(key, tag);
     }
+    if due > 0 {
+        advance_child_time(&mut updated, due);
+    }
     (updated, due)
+}
+
+/// Le pas `ChildTime` (`Colony.java:616-626`) sur le record du `colonyStore` :
+/// décodé, avancé d'une tranche par tranche due via `update_child_time` avec
+/// le scan [`Colony::has_children`] (`updateHasChilds`, `:1846-1857`), puis
+/// `childTime` réécrit dans le record — aucune autre clé n'est touchée.
+///
+/// Deux formes de magasin, mesurées : en jeu, `colonyStore` est le compound
+/// du magasin (`manager::persist::write`, `src/manager/persist.rs:178`), dont
+/// les records vivent dans la liste `colonies` ; un record plat peut aussi
+/// tenir directement sous `colonyStore`, et se décode alors tel quel. Dans
+/// les deux formes, seuls les records sont relus et seul `childTime` y est
+/// réécrit : remplacer le magasin par un record régénéré perdrait ses clés
+/// (`colonymanager`, claims, `abandoned`…).
+fn advance_child_time(updated: &mut Compound, dues: u64) {
+    let Some(store) = store_in(updated).cloned() else {
+        return;
+    };
+    let colonies_key = crate::manager::persist::KEY_COLONIES;
+    let colonies = match store.get(&colonies_key.into()) {
+        Some(Tag::List(records)) => Some(records.clone()),
+        _ => None,
+    };
+    if let Some(records) = colonies {
+        let written_records: Vec<Tag> = records
+            .iter()
+            .map(|tag| {
+                let Tag::Compound(record) = tag else {
+                    return tag.clone();
+                };
+                let mut colony = Colony::from_compound(record);
+                let has_children = colony.has_children();
+                for _ in 0..dues {
+                    update_child_time(&mut colony, has_children);
+                }
+                let mut written_record = record.clone();
+                written_record.insert(
+                    KEY_CHILD_TIME.into(),
+                    Tag::Int(colony.additional_child_time),
+                );
+                Tag::Compound(written_record)
+            })
+            .collect();
+        let mut written = store;
+        written.insert(colonies_key.into(), Tag::List(written_records));
+        updated.insert(
+            crate::wire_founding::KEY_STORE.into(),
+            Tag::Compound(written),
+        );
+        return;
+    }
+    let mut colony = Colony::from_compound(&store);
+    let has_children = colony.has_children();
+    for _ in 0..dues {
+        update_child_time(&mut colony, has_children);
+    }
+    let mut written = store;
+    written.insert(
+        KEY_CHILD_TIME.into(),
+        Tag::Int(colony.additional_child_time),
+    );
+    updated.insert(
+        crate::wire_founding::KEY_STORE.into(),
+        Tag::Compound(written),
+    );
 }
 
 /// Les tranches dues appliquées à une tombe : `on_colony_tick(500.0)` une
@@ -439,6 +517,7 @@ fn tavern_merge(tavern: &Tavern) -> Compound {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colony::Citizen;
     use crate::tile_entities::grave::{KEY_DECAY_TIMER, Tick};
     use crate::wire_tick::Step;
 
@@ -653,6 +732,145 @@ mod tests {
         }
         let (_, due) = advance_town_hall(&reloaded, 500);
         assert_eq!(due, 1, "l'échéance est restée à 500, pas à 750");
+    }
+
+    /// Un record de colonie 7, ses citoyens dans l'ordre donné (`child` pour
+    /// chacun), et son compteur `childTime` d'entrée.
+    fn record_colony(children: &[bool], child_time: i32) -> Colony {
+        let names = ["Ada", "Bram", "Cato", "Dee"];
+        let mut colony =
+            Colony::new(7, "Bridgewater", "minecraft:overworld", [10, 64, -10], 1);
+        for (index, child) in children.iter().enumerate() {
+            let citizen =
+                Citizen::new(i32::try_from(index + 1).unwrap_or(i32::MAX), names[index % 4])
+                    .with_child(*child);
+            colony.citizens.push(citizen);
+        }
+        colony.additional_child_time = child_time;
+        colony
+    }
+
+    /// Une mairie dont le `colonyStore` porte le record plat de `colony`,
+    /// amorcée à `game_time` 0 pour que la porte tire à 500 (sans amorce,
+    /// elle s'ancre sur la tranche courante).
+    fn primed_record_hall(colony: &Colony) -> Compound {
+        let mut data = crate::hut::initial_data();
+        data.extend(crate::hut::with_colony(7, [10, 64, -10]));
+        data.insert(
+            crate::wire_founding::KEY_STORE.into(),
+            Tag::Compound(colony.to_compound()),
+        );
+        advance_town_hall(&data, 0).0
+    }
+
+    /// Le `childTime` relu dans le record plat du `colonyStore` rendu.
+    fn child_time_of(data: &Compound) -> i32 {
+        Colony::from_compound(store_in(data).expect("la mairie porte colonyStore"))
+            .additional_child_time
+    }
+
+    #[test]
+    fn un_enfant_du_record_fait_gagner_500_de_child_time_par_tranche_due() {
+        let hall = primed_record_hall(&record_colony(&[false, true], 0));
+        let (next, due) = advance_town_hall(&hall, 500);
+        assert_eq!(due, 1);
+        assert_eq!(
+            child_time_of(&next),
+            500,
+            "un citoyen enfant du record : +MAX_TICKRATE (Colony.java:618-620)"
+        );
+        let (next, due) = advance_town_hall(&next, 1_000);
+        assert_eq!(due, 1);
+        assert_eq!(child_time_of(&next), 1_000, "une tranche de plus, 500 de plus");
+        let (again, due) = advance_town_hall(&next, 1_000);
+        assert_eq!(due, 0, "même game_time rejoué : pas de double comptage");
+        assert_eq!(child_time_of(&again), 1_000);
+    }
+
+    #[test]
+    fn sans_enfant_du_record_le_child_time_est_remis_a_zero() {
+        let hall = primed_record_hall(&record_colony(&[false, false], 5_000));
+        assert_eq!(
+            child_time_of(&hall),
+            5_000,
+            "l'amorce à 0 ne doit rien : zéro tranche due"
+        );
+        let (next, due) = advance_town_hall(&hall, 500);
+        assert_eq!(due, 1);
+        assert_eq!(
+            child_time_of(&next),
+            0,
+            "sans enfant, remis à zéro (Colony.java:618-624)"
+        );
+    }
+
+    #[test]
+    fn le_plafond_de_child_time_est_depasse_comme_java_pas_borne_a_70000() {
+        let ceiling = crate::wire_tick::MAX_ADDITIONAL_CHILD_TIME;
+        let hall = primed_record_hall(&record_colony(&[true], ceiling - 200));
+        let (next, due) = advance_town_hall(&hall, 500);
+        assert_eq!(due, 1);
+        assert_eq!(
+            child_time_of(&next),
+            ceiling + 300,
+            "69 800 + 500 = 70 300 : Java additionne tant qu'on est sous le \
+             plafond (Colony.java:314, :618), il ne borne pas"
+        );
+        let (next, due) = advance_town_hall(&next, 1_000);
+        assert_eq!(due, 1);
+        assert_eq!(
+            child_time_of(&next),
+            0,
+            "à la tranche suivante, au-dessus du plafond : remis à zéro (:622-624)"
+        );
+    }
+
+    #[test]
+    fn un_record_dans_la_liste_colonies_du_magasin_gagne_lui_aussi_500() {
+        // La forme en jeu : `colonyStore` est le compound du magasin
+        // (`manager::persist::write`), records dans sa liste `colonies`.
+        let colony = record_colony(&[true], 0);
+        let mut data = crate::hut::initial_data();
+        data.extend(crate::hut::with_colony(7, [10, 64, -10]));
+        data.insert(
+            crate::wire_founding::KEY_STORE.into(),
+            Tag::Compound(Compound::from([
+                (
+                    crate::manager::persist::KEY_COLONIES.into(),
+                    crate::tile_entities::nbt::compound_list(vec![colony.to_compound()]),
+                ),
+                (
+                    crate::manager::persist::KEY_MANAGER.into(),
+                    Tag::Compound(Compound::from([(
+                        crate::manager::persist::KEY_DIST.into(),
+                        Tag::Byte(1),
+                    )])),
+                ),
+            ])),
+        );
+        let hall = advance_town_hall(&data, 0).0;
+        let (next, due) = advance_town_hall(&hall, 500);
+        assert_eq!(due, 1);
+        let written = store_in(&next).expect("la mairie garde son magasin");
+        let records =
+            crate::tile_entities::nbt::compounds(written, crate::manager::persist::KEY_COLONIES);
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            Colony::from_compound(records[0]).additional_child_time,
+            500,
+            "le record de la liste a gagné sa tranche (Colony.java:618-620)"
+        );
+        assert!(
+            matches!(
+                written.get(&crate::manager::persist::KEY_MANAGER.into()),
+                Some(Tag::Compound(_))
+            ),
+            "les autres clés du magasin ne sont pas touchées"
+        );
+        assert!(
+            written.get(&KEY_CHILD_TIME.into()).is_none(),
+            "childTime vit dans le record, pas au niveau du magasin"
+        );
     }
 
     fn tavern_compound(budget: i32, guests: &[i32], foreign: bool) -> Compound {

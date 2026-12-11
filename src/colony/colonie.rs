@@ -87,6 +87,11 @@ pub const KEY_CHILD_TIME: &str = "childTime";
 /// One citizen's keys (`NbtTagConstants.java:8`, `:9`).
 pub const KEY_CITIZEN_ID: &str = "id";
 pub const KEY_CITIZEN_NAME: &str = "name";
+/// `TAG_CHILD` (`NbtTagConstants.java:82`), written at `CitizenData.java:1327`
+/// (`putBoolean(TAG_CHILD, isChild)`) and read at `:1430`: whether this citizen
+/// is a child. Java's `getBoolean` answers `false` for an absent key, so a
+/// record saved before the flag existed reads as an adult.
+pub const KEY_CITIZEN_CHILD: &str = "child";
 /// The entity this record names, when it names one. Java has no such key: a
 /// citizen is re-spawned from its data when a colony loads, so `ICitizenData`
 /// never points at an entity. The port needs the pointer to read back what the
@@ -124,6 +129,9 @@ pub const LEVEL_MAX: i32 = 5;
 pub struct Citizen {
     pub id: i32,
     pub name: String,
+    /// Whether this citizen is a child (`CitizenData.isChild`,
+    /// `CitizenData.java:1298`; saved under [`KEY_CITIZEN_CHILD`]).
+    pub child: bool,
     /// The entity this citizen is, when the record knows: the id `spawn_mob`
     /// answered at the hire ([`KEY_CITIZEN_ENTITY`]). `None` for a citizen read
     /// from a save that predates the key — the record then names no entity, and
@@ -136,8 +144,16 @@ impl Citizen {
         Citizen {
             id,
             name: name.to_owned(),
+            child: false,
             entity: None,
         }
+    }
+
+    /// The same citizen, a child or not (`CitizenData.setIsChild`,
+    /// `CitizenData.java:1286`).
+    pub fn with_child(mut self, child: bool) -> Citizen {
+        self.child = child;
+        self
     }
 
     /// The same citizen, naming the entity it was spawned as. A hire writes the
@@ -152,6 +168,12 @@ impl Citizen {
         let mut data = Compound::from([
             (KEY_CITIZEN_ID.into(), Tag::Int(self.id)),
             (KEY_CITIZEN_NAME.into(), Tag::String(self.name.as_str().into())),
+            // Java writes the flag either way (`CitizenData.java:1327`,
+            // `putBoolean`); a boolean NBT stores as a byte.
+            (
+                KEY_CITIZEN_CHILD.into(),
+                Tag::Byte(i8::from(self.child)),
+            ),
         ]);
         if let Some(entity) = self.entity {
             // A `Long` holds every `u32` handle whole; `Int` would lose the top
@@ -165,6 +187,12 @@ impl Citizen {
         Some(Citizen {
             id: nbt::int(data, KEY_CITIZEN_ID)?,
             name: nbt::text(data, KEY_CITIZEN_NAME).unwrap_or_default(),
+            // `getBoolean(TAG_CHILD)` (`CitizenData.java:1430`): absent — or
+            // not a byte — reads `false`, like an adult.
+            child: match data.get(&KEY_CITIZEN_CHILD.into()) {
+                Some(Tag::Byte(value)) => *value != 0,
+                _ => false,
+            },
             entity: nbt::entity(data, KEY_CITIZEN_ENTITY),
         })
     }
@@ -297,6 +325,14 @@ impl Colony {
     /// hand out, never a caller's to set.
     pub fn last_order_id(&self) -> i32 {
         self.last_order_id
+    }
+
+    /// Whether any citizen of the record is a child — the first one suffices:
+    /// **`updateHasChilds`** (`Colony.java:1846-1857`) scans the citizens and
+    /// stops at the first `isChild()`. Recalculated, never saved, exactly as
+    /// Java recalculates its `hasChilds`.
+    pub fn has_children(&self) -> bool {
+        self.citizens.iter().any(|citizen| citizen.child)
     }
 
     /// **The resolution.** May `player` do `action` in **this** colony? `Ok(())`
@@ -814,6 +850,45 @@ mod tests {
             citizens[1].get(&KEY_CITIZEN_ENTITY.into()).is_none(),
             "a nameless citizen writes no entity key, not a zero"
         );
+    }
+
+    #[test]
+    fn a_citizen_keeps_whether_it_is_a_child() {
+        let mut with_child = colony();
+        with_child
+            .citizens
+            .push(Citizen::new(1, "Ada").with_child(true));
+        with_child.citizens.push(Citizen::new(2, "Bram"));
+
+        let read = Colony::from_compound(&with_child.to_compound());
+        assert_eq!(read, with_child, "the child flag round-trips (`CitizenData.java:1327`, `:1430`)");
+        assert!(read.citizens[0].child);
+        assert!(!read.citizens[1].child);
+        assert!(read.has_children(), "one child citizen suffices (`Colony.java:1846-1857`)");
+        let record = read.to_compound();
+        let citizens = nbt::compounds(&record, KEY_CITIZENS);
+        assert_eq!(
+            citizens[0].get(&KEY_CITIZEN_CHILD.into()),
+            Some(&Tag::Byte(1)),
+            "TAG_CHILD, NbtTagConstants.java:82"
+        );
+        assert_eq!(
+            citizens[1].get(&KEY_CITIZEN_CHILD.into()),
+            Some(&Tag::Byte(0)),
+            "Java writes the flag either way (`putBoolean`, CitizenData.java:1327)"
+        );
+        // A record saved before the key existed reads as an adult, like
+        // Java's `getBoolean` on an absent key (`:1430`).
+        let bare = Citizen::from_compound(&Compound::from([
+            (KEY_CITIZEN_ID.into(), Tag::Int(3)),
+            (KEY_CITIZEN_NAME.into(), Tag::String("Cato".into())),
+        ]))
+        .expect("id and name suffice");
+        assert!(!bare.child);
+        let mut adults = colony();
+        adults.citizens.push(Citizen::new(4, "Dee"));
+        assert!(!adults.has_children());
+        assert!(!colony().has_children(), "an empty record has no child");
     }
 
     #[test]
