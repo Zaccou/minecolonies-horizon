@@ -136,8 +136,15 @@ pub enum Breeding {
     /// Fewer than [`NUM_OF_ANIMALS_TO_BREED`] bees at age zero (`:451-453`).
     FewBees,
     /// Fewer than [`NUM_OF_FLOWERS_TO_BREED`] flowers and no request open: one just went
-    /// out, for [`NUM_OF_WANTED_FLOWERS`] (`:459-469`).
-    FlowersRequested,
+    /// out, for [`NUM_OF_WANTED_FLOWERS`] flowers, at least
+    /// [`NUM_OF_FLOWERS_TO_BREED`] (`:459-469`). The two numbers ride on the verdict
+    /// so the caller can build the request from them.
+    FlowersRequested {
+        /// [`NUM_OF_WANTED_FLOWERS`] (`:69`): how many the request asks for.
+        wanted: u32,
+        /// [`NUM_OF_FLOWERS_TO_BREED`] (`:64`): the request's minimum.
+        minimum: u32,
+    },
     /// Fewer than [`NUM_OF_FLOWERS_TO_BREED`] flowers with a request already open
     /// (`:471`).
     FlowersMissing,
@@ -157,7 +164,7 @@ impl Breeding {
             Breeding::Off => Some(WorkRefusal::BreedingOff),
             Breeding::Full => Some(WorkRefusal::TooManyBees),
             Breeding::FewBees => Some(WorkRefusal::NoBees),
-            Breeding::FlowersRequested | Breeding::FlowersMissing => {
+            Breeding::FlowersRequested { .. } | Breeding::FlowersMissing => {
                 Some(WorkRefusal::FlowersMissing)
             }
             Breeding::Ready => None,
@@ -170,7 +177,7 @@ impl Breeding {
             Breeding::Off => "EntityAIWorkBeekeeper.java:443-446",
             Breeding::Full => "EntityAIWorkBeekeeper.java:453",
             Breeding::FewBees => "EntityAIWorkBeekeeper.java:451-453",
-            Breeding::FlowersRequested => "EntityAIWorkBeekeeper.java:459-469",
+            Breeding::FlowersRequested { .. } => "EntityAIWorkBeekeeper.java:459-469",
             Breeding::FlowersMissing => "EntityAIWorkBeekeeper.java:471",
             Breeding::Ready => "EntityAIWorkBeekeeper.java:471",
         }
@@ -287,7 +294,10 @@ pub fn is_ready_for_breeding(facts: &BeekeeperFacts) -> Breeding {
         }
         // :461-467 — a `StackList` of the hut's flowers, wanted
         // `NUM_OF_WANTED_FLOWERS`, at least `NUM_OF_FLOWERS_TO_BREED`, then `false`.
-        return Breeding::FlowersRequested;
+        return Breeding::FlowersRequested {
+            wanted: NUM_OF_WANTED_FLOWERS,
+            minimum: NUM_OF_FLOWERS_TO_BREED,
+        };
     }
     Breeding::Ready // :471
 }
@@ -782,7 +792,13 @@ mod tests {
             Bee::grown(Pos::new(0, 65, 0)),
             Bee::grown(Pos::new(1, 65, 0)),
         ];
-        assert_eq!(is_ready_for_breeding(&facts), Breeding::FlowersRequested);
+        assert_eq!(
+            is_ready_for_breeding(&facts),
+            Breeding::FlowersRequested {
+                wanted: NUM_OF_WANTED_FLOWERS,
+                minimum: NUM_OF_FLOWERS_TO_BREED,
+            }
+        );
         facts.has_flower_request = true;
         assert_eq!(is_ready_for_breeding(&facts), Breeding::FlowersMissing);
         // One in the bag and one in the hut is two.
@@ -798,6 +814,52 @@ mod tests {
             },
         ];
         assert_eq!(is_ready_for_breeding(&facts), Breeding::FewBees);
+    }
+
+    #[test]
+    fn a_flower_request_carries_its_wanted_count_and_its_minimum() {
+        // `:461-467` — `StackList(flowers, REQUEST_TYPE_FLOWERS,
+        // NUM_OF_WANTED_FLOWERS, NUM_OF_FLOWERS_TO_BREED)`: the verdict carries
+        // both numbers, read from the module's constants, so the caller has
+        // something to put in the request.
+        let facts = BeekeeperFacts {
+            building_level: 1,
+            breeding_enabled: true,
+            bees: vec![
+                Bee::grown(Pos::new(0, 65, 0)),
+                Bee::grown(Pos::new(1, 65, 0)),
+            ],
+            ..Default::default()
+        };
+        let Breeding::FlowersRequested { wanted, minimum } = is_ready_for_breeding(&facts) else {
+            panic!("no flowers and no request open must ask for flowers");
+        };
+        assert_eq!(wanted, NUM_OF_WANTED_FLOWERS);
+        assert_eq!(minimum, NUM_OF_FLOWERS_TO_BREED);
+        assert_eq!(
+            (wanted, minimum),
+            (16, 2),
+            "Java wants sixteen, at least two"
+        );
+    }
+
+    #[test]
+    fn a_flower_request_already_open_carries_no_number() {
+        // `:459` — the `&&` that skips the request when one is already open:
+        // `FlowersMissing` is a bare verdict, it asks for nothing again.
+        let facts = BeekeeperFacts {
+            building_level: 1,
+            breeding_enabled: true,
+            bees: vec![
+                Bee::grown(Pos::new(0, 65, 0)),
+                Bee::grown(Pos::new(1, 65, 0)),
+            ],
+            has_flower_request: true,
+            ..Default::default()
+        };
+        let verdict = is_ready_for_breeding(&facts);
+        assert_eq!(verdict, Breeding::FlowersMissing);
+        assert!(!matches!(verdict, Breeding::FlowersRequested { .. }));
     }
 
     #[test]
