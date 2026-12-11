@@ -52,6 +52,7 @@ use super::{
 };
 use crate::jobs::job::Job;
 use crate::jobs::tool::ToolKind;
+use crate::util::attributes::Modifier;
 
 /// Build one row of [`RULES`]; the family is fixed by the file.
 macro_rules! rules {
@@ -168,6 +169,12 @@ pub const CAVALRY_HP_BONUS: i32 = 20;
 /// `GuardConstants.DRUID_HP_BONUS` (`GuardConstants.java:159`, read at
 /// `JobDruid.java:47-51`).
 pub const DRUID_HP_BONUS: i32 = 12;
+
+/// `CitizenConstants.GUARD_HEALTH_MOD_LEVEL_NAME`: the name every guard's
+/// level health modifier carries (`CitizenConstants.java:206`, value
+/// `"MinecoloniesGuardLevelHealth"`), read at `JobKnight.java:66`,
+/// `JobCavalry.java:74` and `JobDruid.java:48`.
+pub const GUARD_HEALTH_MOD_LEVEL_NAME: &str = "MinecoloniesGuardLevelHealth";
 
 /// `GuardConstants.CAVALRY_RANGE_MULTIPLIER`: a lance reaches 1.2 times a sword's
 /// two blocks (`GuardConstants.java:138`, read at `CavalryCombatAI.java:52-55`).
@@ -629,6 +636,27 @@ pub fn melee_damage(weapon_damage: f64, enchantment_bonus: f64, health_fraction:
         damage *= 1.5;
     }
     damage
+}
+
+/// The health modifier a guard's level-up grants — `JobKnight.onLevelUp`
+/// (`JobKnight.java:57-71`), `JobCavalry.onLevelUp` (`JobCavalry.java:65-79`)
+/// and `JobDruid.onLevelUp` (`JobDruid.java:39-53`): a knight or a cavalryman
+/// adds their Stamina to the job's bonus, a druid adds half their Mana to
+/// theirs, and every other job adds nothing.
+///
+/// The amount stays a `double` as Java's `AttributeModifier` carries it: a
+/// druid at 9 Mana earns `9 / 2.0 + 12 = 16.5`, not 16. All three hooks use
+/// the `ADDITION` operation; [`Modifier`] does not model the operation (see
+/// `crate::util::attributes`), so the name and the amount are all this answer
+/// carries — applying it, with the current-health prorata, is the caller's.
+pub fn health_on_level(job: Job, stamina: i32, mana: i32) -> Option<Modifier> {
+    let amount = match job {
+        Job::Knight => f64::from(stamina) + f64::from(KNIGHT_HP_BONUS),
+        Job::Cavalry => f64::from(stamina) + f64::from(CAVALRY_HP_BONUS),
+        Job::Druid => f64::from(mana) / 2.0 + f64::from(DRUID_HP_BONUS),
+        _ => return None,
+    };
+    Some(Modifier::new(GUARD_HEALTH_MOD_LEVEL_NAME, amount))
 }
 
 #[cfg(test)]

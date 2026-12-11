@@ -45,6 +45,8 @@ use crate::building::MAX_BUILDING_LEVEL;
 use crate::entity::data::Skills;
 use crate::jobs::Skill;
 use crate::jobs::kinds::{RuleRefusal, XpContext, xp_grant};
+use crate::jobs::kinds::militaire::health_on_level;
+use crate::util::attributes::Modifier;
 
 use super::skill::{Home, grant, lose_xp};
 
@@ -140,6 +142,59 @@ pub fn apply(
     Ok(applied)
 }
 
+/// What one credited grant did: the levels it bought, and the health modifier
+/// a guard's level-up earned.
+#[derive(Clone, Debug, PartialEq)]
+// exhaustive: this port's own value, not a `mod_api` type
+pub struct Credited {
+    /// Levels gained across the grant's gaining shares. The adverse shares
+    /// only lose, so they never add to this count.
+    pub levels: i32,
+    /// The job's level-up health modifier when at least one level was gained
+    /// and the job has one (`JobKnight.onLevelUp`, `JobCavalry.onLevelUp`,
+    /// `JobDruid.onLevelUp`); `None` otherwise.
+    pub modifier: Option<Modifier>,
+}
+
+/// Credit one raw grant to a sheet, and answer the guard level-up hook.
+///
+/// [`apply`] already chains `xp_grant` into `skill::grant`/`lose_xp` — the
+/// split, the house cap and the adverse tenth are its business and are not
+/// recomputed here. This function's only addition is the hook Java fires from
+/// inside `addXpToSkill` when a share buys a level (`levelUp` ->
+/// `job.onLevelUp()`): when the gaining shares bought at least one level, it
+/// renders that job's health modifier from the Stamina/Mana levels as they
+/// stand after the grant, through
+/// [`health_on_level`](crate::jobs::kinds::militaire::health_on_level). A grant
+/// that buys no level — or a job with no such hook — answers `None`.
+///
+/// **The caller does not exist yet — measured, not forgotten.** Like
+/// [`apply`], `credit` has no caller in `src/` yet: XP is today produced in
+/// per-module scenes (`src/ai_work_04/facts.rs:66`,
+/// `src/entity_ai/guard.rs:147`, `src/entity_ai/training.rs:105`,
+/// `src/ai_work_02/state.rs:437`), and `Scene` (`src/ai/worker.rs:686`) has
+/// no `experience` field to carry a grant to this function. Wiring the scenes
+/// to `credit` is a separate ticket, not a missing line of this one.
+pub fn credit(
+    skills: &mut Skills,
+    job: crate::jobs::Job,
+    raw: f64,
+    context: &XpContext,
+) -> Result<Credited, Refusal> {
+    let applied = apply(skills, job, raw, context)?;
+    let levels: i32 = applied
+        .iter()
+        .filter(|share| !share.lost)
+        .map(|share| share.gained)
+        .sum();
+    let modifier = if levels > 0 {
+        health_on_level(job, skills.level(Skill::Stamina), skills.level(Skill::Mana))
+    } else {
+        None
+    };
+    Ok(Credited { levels, modifier })
+}
+
 /// One gaining share, skipped when the house caps it.
 fn gain(applied: &mut Vec<Applied>, skills: &mut Skills, pair: (Skill, f64), home: Home) {
     let (skill, xp) = pair;
@@ -224,6 +279,7 @@ pub fn reach(counter: i32, draw: i32) -> f64 {
 mod tests {
     use super::*;
     use crate::jobs::Job;
+    use crate::jobs::kinds::militaire::GUARD_HEALTH_MOD_LEVEL_NAME;
 
     fn context() -> XpContext {
         XpContext {
@@ -323,5 +379,95 @@ mod tests {
         assert_eq!(reach(0, 20), GROW_FAR);
         assert_eq!(reach(1, 20), GROW_NEAR, "a pull already happened");
         assert_eq!(GROW_FAR * 2.0, GROW_NEAR);
+    }
+
+    /// The flat context of the `xp_grant` tests (`jobs::kinds` tests): no
+    /// hut, home, intelligence or research term, so the raw XP is the local XP.
+    fn flat_context() -> XpContext {
+        XpContext {
+            work_level: 0,
+            home_level: 0,
+            intelligence: 0,
+            saturation: 20.0,
+            leveling: 0.0,
+        }
+    }
+
+    fn sheet(skill: Skill, level: i32) -> Skills {
+        let mut skills = Skills::new();
+        skills.set(skill, level, 0.0).expect("a standing level");
+        skills
+    }
+
+    #[test]
+    fn a_knight_grant_too_small_for_a_level_earns_no_health_modifier() {
+        let mut skills = sheet(Skill::Stamina, 7);
+        let credited = credit(&mut skills, Job::Knight, 5.0, &flat_context()).expect("granted");
+        assert_eq!(credited.levels, 0, "5 XP buys nothing at level 1 or 7");
+        assert_eq!(credited.modifier, None);
+    }
+
+    #[test]
+    fn a_knight_level_up_renders_stamina_plus_the_knight_bonus() {
+        let mut skills = sheet(Skill::Stamina, 7);
+        // 10 XP levels the knight's primary (Adaptability, cost 6.005 at
+        // level 1); Stamina itself takes half and stays at 7.
+        let credited = credit(&mut skills, Job::Knight, 10.0, &flat_context()).expect("granted");
+        assert!(credited.levels >= 1, "a level was gained");
+        assert_eq!(skills.level(Skill::Adaptability), 2);
+        assert_eq!(skills.level(Skill::Stamina), 7, "unchanged by this grant");
+        assert_eq!(
+            credited.modifier,
+            Some(Modifier::new(GUARD_HEALTH_MOD_LEVEL_NAME, 22.0)),
+            "7 + KNIGHT_HP_BONUS (15), under the guard level name"
+        );
+    }
+
+    #[test]
+    fn a_cavalry_level_up_renders_stamina_plus_the_cavalry_bonus() {
+        let mut skills = sheet(Skill::Stamina, 7);
+        let credited = credit(&mut skills, Job::Cavalry, 10.0, &flat_context()).expect("granted");
+        assert!(credited.levels >= 1, "a level was gained");
+        assert_eq!(
+            credited.modifier,
+            Some(Modifier::new(GUARD_HEALTH_MOD_LEVEL_NAME, 27.0)),
+            "7 + CAVALRY_HP_BONUS (20)"
+        );
+    }
+
+    #[test]
+    fn a_druid_level_up_renders_half_mana_plus_the_druid_bonus_as_a_double() {
+        let mut skills = sheet(Skill::Mana, 9);
+        // 13 XP levels the druid's secondary (Focus, half of 13 beats the
+        // level-1 cost 6.005); Mana itself takes 13 against a level-9 cost
+        // of 49.645 and stays at 9.
+        let credited = credit(&mut skills, Job::Druid, 13.0, &flat_context()).expect("granted");
+        assert!(credited.levels >= 1, "a level was gained");
+        assert_eq!(skills.level(Skill::Mana), 9, "unchanged by this grant");
+        assert_eq!(
+            credited.modifier,
+            Some(Modifier::new(GUARD_HEALTH_MOD_LEVEL_NAME, 16.5)),
+            "9 / 2.0 + DRUID_HP_BONUS (12): a double, not truncated to 16"
+        );
+    }
+
+    #[test]
+    fn a_baker_level_up_earns_no_health_modifier() {
+        let mut skills = Skills::new();
+        let credited = credit(&mut skills, Job::Baker, 10.0, &flat_context()).expect("granted");
+        assert!(credited.levels >= 1, "the baker's primary still levels");
+        assert_eq!(credited.modifier, None, "JobBaker has no onLevelUp hook");
+    }
+
+    #[test]
+    fn credit_still_takes_the_adverse_tenth_through_apply() {
+        let mut skills = sheet(Skill::Stamina, 7);
+        skills.set(Skill::Focus, 5, 0.0).expect("a standing level");
+        credit(&mut skills, Job::Knight, 10.0, &flat_context()).expect("granted");
+        assert_eq!(
+            skills.level(Skill::Focus),
+            4,
+            "Adaptability's adverse share is a tenth of 10 XP, taken from an empty level 5"
+        );
     }
 }
