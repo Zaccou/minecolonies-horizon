@@ -49,7 +49,7 @@ use mod_api::{Compound, Tag};
 use super::grave::{Grave, Tick as GraveTick};
 use super::nbt;
 use crate::ui_window_08::spies::{State as BarracksState, Transition as BarracksTransition};
-use crate::visitors::tavern::{Refusal as TavernRefusal, Step as TavernStep, Tavern};
+use crate::visitors::tavern::{Refusal as TavernRefusal, Step as TavernStep, Tavern, reschedule};
 use crate::wire_tick::hut::store_in;
 use crate::wire_tick::tick_town_hall;
 
@@ -220,8 +220,10 @@ pub fn tick_grave(grave: &mut Grave, dues: u64) -> Option<GraveTick> {
 
 /// Les tranches dues appliquées à la taverne : `Tavern::tick` une fois par
 /// tranche, chacune décrémentant le compte à rebours d'arrivée de 500
-/// (`TavernBuildingModule.java:157-160`). `draw` est tiré frais à chaque
-/// tranche, comme le `nextInt(3000)` de Java à chaque arrivée (`:165`).
+/// (`TavernBuildingModule.java:157-160`). `draw` n'est tiré qu'à une arrivée,
+/// après l'élagage des invités, comme le `nextInt(3000)` de Java (`:155`,
+/// `:162-166`) : le tirer frais à chaque tranche consommerait un tirage aux
+/// tranches sans arrivée.
 pub fn tick_tavern(
     tavern: &mut Tavern,
     dues: u64,
@@ -232,7 +234,34 @@ pub fn tick_tavern(
 ) -> Result<Vec<TavernStep>, TavernRefusal> {
     let mut steps = Vec::new();
     for _ in 0..dues {
-        steps.push(tavern.tick(citizens, cap, alive, draw())?);
+        // `Tavern::tick` prend le tirage par valeur : l'évaluer ici le ferait
+        // passer avant l'élagage (`alive`, `TavernBuildingModule.java:155`)
+        // et à chaque tranche, alors que Java ne tire qu'à l'arrivée
+        // (`:162-166`). On lui passe donc un tirage neutre et, sur une
+        // arrivée décidée, on tire alors seulement et on repose le délai
+        // (`postpone`) : `reschedule` est la formule du tick (`:165-166`).
+        let before = tavern.budget();
+        let decremented = if before > 0 {
+            before - i32::try_from(SLOW_PERIOD).unwrap_or(i32::MAX)
+        } else {
+            before
+        };
+        match tavern.tick(citizens, cap, alive, 0)? {
+            TavernStep::Nothing => steps.push(TavernStep::Nothing),
+            TavernStep::Arrive { .. } => {
+                let next = match reschedule(tavern.level(), citizens, cap, draw()) {
+                    Ok(next) => next,
+                    Err(refusal) => {
+                        // Le tick au tirage réel aurait refusé après avoir
+                        // décrémenté, sans poser de délai : même état.
+                        tavern.postpone(decremented);
+                        return Err(refusal);
+                    }
+                };
+                tavern.postpone(next);
+                steps.push(TavernStep::Arrive { next });
+            }
+        }
     }
     Ok(steps)
 }
