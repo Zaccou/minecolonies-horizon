@@ -749,6 +749,32 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         &self.transitions
     }
 
+    /// The countdown of every transition (`ticksToUpdate`,
+    /// `TickingTransition.java:118-121`), in registration order — the value a
+    /// rebuilt table needs to resume where the previous one stopped instead of
+    /// firing every cadenced target again on its first tick.
+    pub fn counters(&self) -> impl Iterator<Item = i32> + '_ {
+        self.transitions.iter().map(|transition| transition.ticks_to_update)
+    }
+
+    /// Restore the countdowns [`Machine::counters`] read, by registration index.
+    ///
+    /// A slice whose length is not this machine's transition count is refused
+    /// whole (`false`, nothing written): the counters were counted for another
+    /// table — a different trade rebuilds a different number of transitions —
+    /// and applying them by index would hand one rule's wait to another. An
+    /// empty slice is refused the same way, which is how a caller with nothing
+    /// saved asks for a fresh table.
+    pub fn set_counters(&mut self, counters: &[i32]) -> bool {
+        if counters.len() != self.transitions.len() {
+            return false;
+        }
+        for (transition, counter) in self.transitions.iter_mut().zip(counters) {
+            transition.ticks_to_update = *counter;
+        }
+        true
+    }
+
     /// Whether any transition names `state` — i.e. whether the machine can leave it.
     pub fn can_leave(&self, state: S) -> bool {
         self.list(state).map(|list| !list.is_empty()).unwrap_or(false)
@@ -1025,6 +1051,71 @@ mod tests {
         // The fourth reaches 0, which is due (`TickingTransition.java:118-121`).
         assert!(machine.tick(&mut facts).is_some(), "due again");
         assert_eq!(machine.transitions()[0].ticks_to_update, 20);
+    }
+
+    #[test]
+    fn counters_carry_over_to_a_rebuilt_table_but_a_wrong_length_is_refused() {
+        // The reprise a rebuilt table needs (`TickingTransition.java:118-121`
+        // kept on the Java instance): read on one machine, written on the next.
+        let mut machine: Machine<WorkerState, Facts> =
+            Machine::new(WorkerState::Idle, ENTITY_AI_TICKRATE);
+        machine.add(Transition::goto(
+            WorkerState::Idle,
+            WorkerState::Idle,
+            "every-20",
+            "test",
+            20,
+        ));
+        machine.add(Transition::goto(
+            WorkerState::Idle,
+            WorkerState::Idle,
+            "every-40",
+            "test",
+            40,
+        ));
+        let mut facts = Facts::default();
+        assert!(machine.tick(&mut facts).is_some(), "first look always runs");
+        let saved: Vec<i32> = machine.counters().collect();
+        assert_eq!(saved, vec![20, 0], "only the rule that ran was restarted");
+
+        // A fresh table restored from those counters does not replay the
+        // 20-rate rule at the next look: 20 - 5 is still positive.
+        let mut rebuilt: Machine<WorkerState, Facts> =
+            Machine::new(WorkerState::Idle, ENTITY_AI_TICKRATE);
+        rebuilt.add(Transition::goto(
+            WorkerState::Idle,
+            WorkerState::Idle,
+            "every-20",
+            "test",
+            20,
+        ));
+        rebuilt.add(Transition::goto(
+            WorkerState::Idle,
+            WorkerState::Idle,
+            "every-40",
+            "test",
+            40,
+        ));
+        assert!(rebuilt.set_counters(&saved), "same table, same length");
+        assert_eq!(rebuilt.counters().collect::<Vec<_>>(), saved);
+        assert!(
+            rebuilt.tick(&mut facts).is_some(),
+            "the second rule is due from zero and runs instead"
+        );
+        assert_eq!(
+            rebuilt.transitions()[0].ticks_to_update, 15,
+            "the restored 20 was counted down, not replayed"
+        );
+
+        // Another table's counters (or none at all) are refused whole: the
+        // machine keeps its own, never a prefix applied by index.
+        assert!(!rebuilt.set_counters(&[1]), "one counter for two transitions");
+        assert!(!rebuilt.set_counters(&[]), "nothing saved is a fresh table");
+        assert_eq!(
+            rebuilt.counters().collect::<Vec<_>>(),
+            vec![15, 40],
+            "a refused restore writes nothing"
+        );
     }
 
     #[test]
