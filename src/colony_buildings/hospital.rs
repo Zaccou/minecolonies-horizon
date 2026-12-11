@@ -12,6 +12,7 @@
 //! | a bed is registered once, at its head | `registerBlockPosition` (`:150-162`) | [`BedBook::register_bed`], [`BedBook::head_of`] |
 //! | every known bed | `getBedList` (`:171-174`) | [`BedBook::beds`] |
 //! | a patient takes a bed, 0 releases it | `registerPatient` (`:244-252`) | [`BedBook::register_patient`], [`BedBook::release_patient`] |
+//! | the beds a sick citizen may read, free or not | `getBedList` (`:171-174`) and the free test of `findEmptyBed` (`EntityAISickTask.java:194-197`) | [`BedBook::fill_hospital_facts`] |
 //! | the book on disk | `serializeNBT`/`deserializeNBT` (`:87-141`) | [`BedBook::to_compound`], [`BedBook::from_compound`] |
 //!
 //! **No world call.** Java's `registerPatient` also calls `setBedOccupation`
@@ -28,6 +29,9 @@
 use std::collections::BTreeMap;
 
 use mod_api::{Compound, Tag};
+
+use crate::ai::facts::Pos;
+use crate::entity_ai::facts::HospitalFacts;
 
 /// `TAG_BEDS` (`api/util/constant/NbtTagConstants.java:408`): the key of the
 /// bed list in the saved compound.
@@ -94,13 +98,42 @@ impl BedBook {
         self.bed_map.keys().copied().collect()
     }
 
-    /// The known beds holding nobody (value 0), sorted.
+    /// The known beds holding nobody (value 0 in `bedMap`,
+    /// `BuildingHospital.java:52-55`), sorted.
     pub fn free_beds(&self) -> Vec<[i32; 3]> {
         self.bed_map
             .iter()
             .filter(|(_, patient)| **patient == 0)
             .map(|(bed, _)| *bed)
             .collect()
+    }
+
+    /// Fill [`HospitalFacts::beds`] and [`HospitalFacts::beds_free`] from
+    /// this book: every known bed (`getBedList`, `BuildingHospital.java:171-174`),
+    /// in the book's sorted order, with `true` exactly when no patient holds
+    /// it — the occupancy half of the free test in `findEmptyBed`
+    /// (`EntityAISickTask.java:194-197`, where Java reads the `OCCUPIED` flag
+    /// `registerPatient` sets, `BuildingHospital.java:244-247`). A bed taken
+    /// by [`BedBook::register_patient`] therefore leaves the free beds, and
+    /// [`BedBook::release_patient`] (`registerPatient(bed, 0)`, `:244-252`)
+    /// puts it back.
+    ///
+    /// Only those two fields are written: the hospital's position, the
+    /// citizen's own bed and the cure stock stay the caller's to fill. The
+    /// other three tests at `EntityAISickTask.java:194-197` (is a bed, is the
+    /// head, empty above) are registration facts — a bed enters the book at
+    /// its head ([`BedBook::register_bed`]) — not reads this book makes of
+    /// the world.
+    pub fn fill_hospital_facts(&self, facts: &mut HospitalFacts) {
+        let beds = self.beds();
+        facts.beds_free = beds
+            .iter()
+            .map(|bed| self.patient_of(*bed).is_none())
+            .collect();
+        facts.beds = beds
+            .into_iter()
+            .map(|bed| Pos::new(bed[0], bed[1], bed[2]))
+            .collect();
     }
 
     /// The head of a bed from its **foot** and the bed's facing
@@ -264,6 +297,38 @@ mod tests {
         book.register_patient(HEAD, 7);
         assert_eq!(book.beds(), vec![[5, 64, 10], HEAD, [20, 64, 10]]);
         assert_eq!(book.free_beds(), vec![[5, 64, 10], [20, 64, 10]]);
+    }
+
+    #[test]
+    fn hospital_facts_carry_every_bed_and_a_taken_bed_leaves_the_free_ones() {
+        // `getBedList` (`BuildingHospital.java:171-174`) for `beds`, and the
+        // occupancy half of `findEmptyBed`'s free test
+        // (`EntityAISickTask.java:194-197`) for `beds_free`, same order.
+        let other = [20, 64, 10];
+        let mut book = BedBook::new();
+        book.register_bed(other);
+        book.register_bed(HEAD);
+        book.register_patient(HEAD, 7);
+
+        let mut facts = HospitalFacts {
+            pos: Some(Pos::new(0, 64, 0)),
+            cure_present: vec![true],
+            ..HospitalFacts::default()
+        };
+        book.fill_hospital_facts(&mut facts);
+        assert_eq!(
+            facts.beds,
+            vec![Pos::new(HEAD[0], HEAD[1], HEAD[2]), Pos::new(20, 64, 10)]
+        );
+        assert_eq!(facts.beds_free, vec![false, true]);
+        // Only the two bed fields are written.
+        assert_eq!(facts.pos, Some(Pos::new(0, 64, 0)));
+        assert_eq!(facts.cure_present, vec![true]);
+
+        // `registerPatient(bed, 0)` (`:244-252`): the bed is free again.
+        book.release_patient(HEAD);
+        book.fill_hospital_facts(&mut facts);
+        assert_eq!(facts.beds_free, vec![true, true]);
     }
 
     #[test]
