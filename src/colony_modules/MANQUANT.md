@@ -125,3 +125,24 @@ Deux autres écarts mesurés dans les fichiers voisins, pour la même raison (ho
 `AbstractInteractionResponseHandler.serializeNBT` écrit `TAG_PRIORITY` en entier et `TAG_PRIMARY` en
 booléen, et `getResponseResult` (`:78-82`) ne distingue pas « réponse absente » de « réponse sans
 suite » — le second est porté, les deux premiers ne le sont pas.
+
+## 10. Le module `min_stock` n'a pas de persistance : aucun contrat de module
+
+**Ce que je voulais porter** : sauver la liste gardée par `minimum_stock::MinimumStock` comme Java
+sauve la sienne (`MinimumStockModule.java:164,176-189`, `deserializeNBT`/`serializeNBT`, la clé
+`minstock` `:39`, une entrée par objet avec sa quantité).
+
+**Ce qui existe** : la liste en mémoire (`minimum_stock::MinimumStock`), et rien d'autre dans ce
+dossier — `grep -rn 'nbt\|serial' src/colony_modules/*.rs` rend **0**. Le contrat qui porterait
+cette sauvegarde est celui d'`IPersistentModule` (`Family::Persistent`, `container.rs:54`) : une
+clé du conteneur, jamais citée comme classe portée, sans objet Rust qui en implémente les deux
+méthodes.
+
+**Ce que j'ai fait** : rien, à dessein. Inventer un encodage ici créerait un format que le futur
+contrat de module devrait défaire ; l'état vit donc en mémoire tant que ce contrat n'existe pas,
+et une hutte reconstruite repart d'une liste vide.
+
+**Ce qui débloquerait** : un contrat de persistance de module dans ce dossier (qui reçoit le
+compound, qui le rend), puis une entrée par objet gardé — quantité comprise, celle que Java range
+à côté de l'objet (`Map<ItemStorage, Integer>`, `MinimumStockModule.java:49`) et que
+`minimum_stock` ne tient pas encore.
