@@ -12,15 +12,18 @@
 //!
 //! **D'où vient `has_children`.** Java le recalcule en scannant les citoyens
 //! (`updateHasChilds`, `:1846-1857` : le premier `data.isChild()` suffit).
-//! Le `Citizen` du record de colonie ne porte aucun drapeau enfant
-//! (`colonie.rs` : `id`, `name`, `entity`) — celui qui existe vit sur les
-//! têtes du gestionnaire (`manager_04::citizens::Head::child`) — : l'appelant,
-//! qui tient la liste, passe le résultat du scan, comme `gate::Watch` passe
-//! les faits de `updateState`. Aucun champ `hasChilds` n'est fabriqué ici.
+//! Le `Citizen` du record de colonie porte ce drapeau (`colonie.rs`, sous
+//! `child`, `TAG_CHILD` de `NbtTagConstants.java:82`), et
+//! [`Colony::has_children`] rend ce scan : l'appelant — le tick lent de
+//! `tile_entities::slow`, qui tient le compound de la mairie — le passe ici,
+//! comme `gate::Watch` passe les faits de `updateState`. Aucun champ
+//! `hasChilds` n'est fabriqué là non plus : il se recalcule par record.
 //!
-//! **Ce fichier ne branche rien.** Le pas lent n'a pas d'appelant en jeu
-//! (`tick_colony` n'est appelé que dans ce dossier) : la règle est portée et
-//! testée, la souscription viendra avec le tick qui l'appellera.
+//! **L'appelant du tick lent.** `advance_town_hall` (`tile_entities::slow`)
+//! applique cette règle une fois par tranche de 500 due, au record décodé du
+//! `colonyStore` de la mairie, et réécrit `childTime` dans le compound rendu.
+//! Le tick déchargé (`worldTickUnloaded`, `:608`) n'a toujours pas d'appelant
+//! dans le port : seule la moitié lente de Java est branchée.
 
 use crate::colony::Colony;
 
