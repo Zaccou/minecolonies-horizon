@@ -22,5 +22,8 @@
     "timeout_s": 3000,
     "target_dir": "/home/zaccou/opencode-server/workspace/bureau-wt/_target-integration"
   },
-  "isolate_targets": true
+  "isolate_targets": true,
+  "registration_files": [
+    "src/lib.rs"
+  ]
 }
