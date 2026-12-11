@@ -71,6 +71,10 @@ pub const SOURCE: &str = "AbstractEntityAIUsesFurnace.java:55,:60,:66,:76-82,:11
 /// `EntityAIWorkSmelter.BASE_XP_GAIN` (`:54`): five experience per extraction, the
 /// parent's 2 (`AbstractEntityAIUsesFurnace.java:55`) overridden (`:144`).
 pub const BASE_XP_GAIN: f64 = 5.0;
+/// `addExperience(0.2)` per successful ore break (`EntityAIWorkSmelter.java:109`):
+/// paid **per break**, whatever the stack size — the quantity (`:97`, `:108`) goes
+/// to the `ORES_BROKEN` statistic, not into the award.
+pub const ORE_BREAK_XP_GAIN: f64 = 0.2;
 /// `EntityAIWorkSmelter.ORE_LIST` (`:59`): the id of the hut's ore filter module.
 pub const ORE_LIST: &str = "ores";
 /// `AbstractEntityAIUsesFurnace.RETRIEVE_SMELTABLE_IF_MORE_THAN` (`:60`): above this
@@ -773,7 +777,14 @@ fn break_action(scene: &mut Scene<SmelterFacts>, state: SmeltState) -> Option<Sm
             scene.refuse(Refusal::OreBreakFailed); // :103
             Some(SmeltState::Idle)
         }
-        BreakOres::Broken { .. } => Some(state), // :121, `getState()`
+        BreakOres::Broken { input } => {
+            // `:108` tracks `quantity` (= `input`, `:97`) as `ORES_BROKEN`; `Scene`
+            // has no sink for that statistic yet, so the quantity is bound and
+            // dropped here — the award below is per break, not per ore.
+            let _ = input;
+            scene.experience += ORE_BREAK_XP_GAIN; // `EntityAIWorkSmelter.java:109`
+            Some(state) // :121, `getState()`
+        }
     }
 }
 
@@ -1408,6 +1419,48 @@ mod tests {
             ":402 — rien à extraire, rien à payer"
         );
         assert_eq!(scene.facts.actions_done, 0);
+    }
+
+    /// `EntityAIWorkSmelter.java:109`: a successful break pays 0.2 — **per break**,
+    /// not per ore, so a stack of 2 still pays exactly 0.2 (`:101-110`).
+    #[test]
+    fn breaking_ore_awards_a_fifth_of_an_experience_per_break() {
+        let facts = SmelterFacts {
+            ore_recipe: Some(OreRecipe { input_count: 2 }),
+            ore_fulfilled: true,
+            ..SmelterFacts::new()
+        };
+        let mut scene = Scene::new(facts);
+        assert_eq!(
+            break_action(&mut scene, SmeltState::BreakOres),
+            Some(SmeltState::BreakOres) // :121, `getState()`
+        );
+        assert_eq!(scene.experience, ORE_BREAK_XP_GAIN, ":109");
+        assert_eq!(scene.experience, 0.2, "0,2 par cassage, pas par minerai");
+        assert_ne!(scene.experience, 0.4, "pas 0,2 × `input` (2 minerais)");
+        // A second break accumulates.
+        assert_eq!(
+            break_action(&mut scene, SmeltState::BreakOres),
+            Some(SmeltState::BreakOres)
+        );
+        assert_eq!(scene.experience, ORE_BREAK_XP_GAIN * 2.0, ":109 à chaque cassage");
+    }
+
+    /// `:101-104`: `fullFillRecipe` answered false, so Java takes the `IDLE` exit
+    /// without paying — the award sits inside the success branch only (`:105-110`).
+    #[test]
+    fn a_failed_break_awards_no_experience() {
+        let facts = SmelterFacts {
+            ore_recipe: Some(OreRecipe { input_count: 2 }),
+            ore_fulfilled: false,
+            ..SmelterFacts::new()
+        };
+        let mut scene = Scene::new(facts);
+        assert_eq!(
+            break_action(&mut scene, SmeltState::BreakOres),
+            Some(SmeltState::Idle) // :103
+        );
+        assert_eq!(scene.experience, 0.0, ":101-104 — rien à payer");
     }
 
     #[test]

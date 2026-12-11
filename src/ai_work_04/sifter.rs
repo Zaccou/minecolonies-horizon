@@ -67,6 +67,10 @@ pub const CHANCE_TO_DUMP_INV: u32 = 10;
 /// `EntityAIWorkSifter.NO_MESH_DELAY` (`:57`): the wait when the hut has no mesh
 /// (`:144`).
 pub const NO_MESH_DELAY: u32 = 100;
+/// `addExperience(0.2)` per output made (`EntityAIWorkSifter.java:211`): paid after
+/// the recipe ran (`:199-207`), before the particle (`:214`) — a recipe that
+/// refused to run returns at `:202`, unpaid.
+pub const SIFT_XP_GAIN: f64 = 0.2;
 /// `Constants.ONE_HUNDRED_PERCENT` (`api/util/constant/Constants.java:50`): the
 /// modulus of the dump draw (`:192`).
 pub const ONE_HUNDRED_PERCENT: u32 = 100;
@@ -302,7 +306,10 @@ fn sift_action(scene: &mut Scene<SiftFacts>, state: SiftState) -> Option<SiftSta
             }
             if failed {
                 scene.facts.recipe = None; // :201
-                scene.refuse(Refusal::RecipeFailed); // :202
+                scene.refuse(Refusal::RecipeFailed); // :202 — Java returns here,
+                // before the award (`:211`) is ever reached.
+            } else {
+                scene.experience += SIFT_XP_GAIN; // `EntityAIWorkSifter.java:211`
             }
             Some(state) // :221, `getState()`
         }
@@ -589,6 +596,69 @@ mod tests {
                 dump: false,
                 failed: true
             }
+        );
+    }
+
+    /// `EntityAIWorkSifter.java:211`: one output made pays 0.2, after the recipe
+    /// ran — at skill 0 the 51st hit (`progress: 50` → 51) is the one that fires.
+    #[test]
+    fn a_produced_output_awards_a_fifth_of_an_experience() {
+        let facts = SiftFacts {
+            progress: 50,
+            ..sieveable()
+        };
+        let mut scene = Scene::new(facts);
+        assert_eq!(
+            sift_action(&mut scene, SiftState::Sift),
+            Some(SiftState::Sift) // :221, `getState()`
+        );
+        assert_eq!(scene.experience, SIFT_XP_GAIN, ":211");
+        assert_eq!(scene.experience, 0.2, "0,2 par production");
+        assert_eq!(scene.facts.progress, 0, ":190");
+        assert_eq!(scene.facts.daily_quantity, 1, ":191");
+    }
+
+    /// No recipe, spent quota, and a recipe that refused to run
+    /// (`fullfillRecipeAndCopy == null`, `:199-202`) all leave the scene unpaid:
+    /// Java returns before `:211` on the last one, and never reaches it on the others.
+    #[test]
+    fn a_refused_sift_awards_no_experience() {
+        let no_recipe = SiftFacts {
+            recipe: None,
+            ..sieveable()
+        };
+        let mut scene = Scene::new(no_recipe);
+        assert_eq!(
+            sift_action(&mut scene, SiftState::Sift),
+            Some(SiftState::StartWorking) // :157
+        );
+        assert_eq!(scene.experience, 0.0, ":147-157 — pas de recette, pas de XP");
+
+        let spent = SiftFacts {
+            daily_quantity: 64,
+            max_daily_quantity: 64,
+            ..sieveable()
+        };
+        let mut scene = Scene::new(spent);
+        assert_eq!(
+            sift_action(&mut scene, SiftState::Sift),
+            Some(SiftState::Idle) // :110-113
+        );
+        assert_eq!(scene.experience, 0.0, ":110-113 — quota épuisé, pas de XP");
+
+        let failed_run = SiftFacts {
+            progress: 50,
+            fulfil_failed: true,
+            ..sieveable()
+        };
+        let mut scene = Scene::new(failed_run);
+        assert_eq!(
+            sift_action(&mut scene, SiftState::Sift),
+            Some(SiftState::Sift) // :202, `getState()`
+        );
+        assert_eq!(
+            scene.experience, 0.0,
+            ":199-202 — la recette a refusé, Java retourne avant :211"
         );
     }
 
