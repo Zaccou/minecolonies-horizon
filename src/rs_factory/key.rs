@@ -58,6 +58,26 @@ pub const INTEGER_FACTORY_ID: i16 = 30;
 /// (`SerializationIdentifierConstants.java:39`).
 pub const TYPE_TOKEN_ID: i16 = 31;
 
+/// `SerializationIdentifierConstants.STANDARD_TOKEN_ID`
+/// (`SerializationIdentifierConstants.java:8`).
+pub const STANDARD_TOKEN_ID: i16 = 0;
+
+/// `SerializationIdentifierConstants.INITIALIZED_TOKEN_ID`
+/// (`SerializationIdentifierConstants.java:9`).
+pub const INITIALIZED_TOKEN_ID: i16 = 1;
+
+/// `SerializationIdentifierConstants.RANDOM_SEED_TOKEN_ID`
+/// (`SerializationIdentifierConstants.java:10`).
+pub const RANDOM_SEED_TOKEN_ID: i16 = 2;
+
+/// `AbstractTokenFactory.NBT_MSB` (`token/AbstractTokenFactory.java:18`): the
+/// most significant half of a token's `UUID`, as a `long`.
+pub const TOKEN_MSB: &str = "Id_MSB";
+
+/// `AbstractTokenFactory.NBT_LSB` (`token/AbstractTokenFactory.java:19`): the
+/// least significant half of a token's `UUID`, as a `long`.
+pub const TOKEN_LSB: &str = "Id_LSB";
+
 /// `TypeConstants.INTEGER` — `TypeToken.of(Integer.class)`
 /// (`TypeConstants.java:26`).
 pub const INTEGER: &str = "java.lang.Integer";
@@ -75,6 +95,16 @@ pub const CLASS: &str = "java.lang.Class";
 /// every factory that needs no input at all (`IntegerFactory.java:25-28`).
 pub const FACTORY_VOID_INPUT: &str =
     "com.minecolonies.api.colony.requestsystem.factory.FactoryVoidInput";
+
+/// `TypeConstants.UUID` — `TypeToken.of(UUID.class)` (`TypeConstants.java:33`),
+/// the **input** type of `StandardTokenFactory`
+/// (`token/StandardTokenFactory.java:18-21`).
+pub const UUID: &str = "java.util.UUID";
+
+/// `TypeConstants.STANDARDTOKEN` — `TypeToken.of(StandardToken.class)`
+/// (`TypeConstants.java:70`), the **output** type of the three token factories
+/// (`token/AbstractTokenFactory.java:24-27`).
+pub const STANDARD_TOKEN: &str = "com.minecolonies.api.colony.requestsystem.token.StandardToken";
 
 /// The package fragment Java rewrites when reading a saved type name:
 /// `...coremod.X` became `...core.X` when the mod package was renamed. Both

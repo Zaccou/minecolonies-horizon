@@ -20,9 +20,10 @@ d'entrée que `IntegerFactory` déclare (`IntegerFactory.java:25-28`) et
 
 ## Chaque classe du Java a son entrée
 
-Il n'y a **aucune ligne « pourquoi celle-ci n'en a pas »** : les huit fichiers ont
-une entrée, deux d'entre eux en ont deux (le handler d'override vit avec sa
-fabrique).
+Il n'y a **aucune ligne « pourquoi celle-ci n'en a pas »** : les douze fichiers ont
+une entrée, l'un d'eux en a deux (le handler d'override vit avec sa
+fabrique) et `AbstractTokenFactory` est la sérialisation partagée des trois
+fabriques de jetons.
 
 | Fichier Java | Lignes | Entrée du port | Fichier |
 | --- | --- | --- | --- |
@@ -34,6 +35,10 @@ fabrique).
 | `standard/TypeTokenFactory.java` | 104 | `TypeNameFactory` + `TypeTokenSubTypeOverrideHandler` | `factory.rs` |
 | `init/StandardFactoryControllerInitializer.java` | 100 | `DECLARED`, `VERIFIED_IDS`, `install_in_scope` | `init.rs` |
 | `init/RequestSystemInitializer.java` | 32 | `Requestables`, `STANDARD` | `init.rs` |
+| `token/StandardTokenFactory.java` | 41 | `StandardTokenFactory` | `factory.rs` |
+| `token/InitializedTokenFactory.java` | 33 | `InitializedTokenFactory` | `factory.rs` |
+| `token/RandomSeededTokenFactory.java` | 33 | `RandomSeededTokenFactory` | `factory.rs` |
+| `token/AbstractTokenFactory.java` | 82 | sérialisation `{Id_MSB, Id_LSB}` partagée | `factory.rs` |
 
 Deux fichiers hors du périmètre annoncé sont lus comme sources de constantes, pas
 portés : `StandardFactoryController.java` (370 lignes, l'implémentation dont
@@ -88,7 +93,7 @@ parce que `TypeTokenFactory` n'écrit que `getRawType().getName()`
 - `colony_requests/factories/mod.rs` porte déjà les **fabriques de résolveurs** —
   quelle fabrique répond à quel type de requête — et cite
   `StandardFactoryController` au passage. Ce module-ci est le **registre** dans
-  lequel ces fabriques s'inscrivent, plus les deux fabriques qui ne sont pas des
+  lequel ces fabriques s'inscrivent, plus les cinq fabriques qui ne sont pas des
   résolveurs. Aucune ligne des deux ne traite la même question.
 - `building_settings_api` décode déjà l'enveloppe `NType`/`Data` à la main
   (`module.rs:319`). `Controller::write` en est l'écrivain canonique ; le
@@ -138,15 +143,15 @@ module — il m'a signalé mes propres erreurs de `Result<&dyn Factory>` au prem
 passage. Dès que ces modules compilent, `port-check rs_factory` passera au vert
 sans retouche ici.
 
-## Tests : 69
+## Tests : 76
 
 | Fichier | Tests | Ce qu'ils prouvent |
 | --- | --- | --- |
 | `key.rs` | 9 | nom vide refusé, réécriture `coremod`→`core` globale, marche des supertypes (ordre, cycle, arête sur soi), les quatre largeurs d'entier, lecture d'un nom dans un compound |
-| `factory.rs` | 12 | IO et ids des deux fabriques, zéro de `IntegerFactory`, aller-retour entier, compound cassé refusé, nom non réécrit à l'entrée mais réécrit à la lecture, univers de classes, handler d'override |
+| `factory.rs` | 15 | IO et ids des cinq fabriques, zéro de `IntegerFactory`, aller-retour entier, compound cassé refusé, nom non réécrit à l'entrée mais réécrit à la lecture, univers de classes, handler d'override, un jeton de ses deux moitiés et leurs refus, graine non entière refusée |
 | `controller.rs` | 26 | doublons (id, paire IO, override) refusés **par nom**, aucune inscription partielle, les deux asymétries de recherche, exact avant enfant, enveloppe `NType`/`Data`, `Type` hérité, id inconnu, payload corrompu, listes, `clear` |
-| `init.rs` | 18 | les 59 lignes dans l'ordre de Java, pas de doublon, 12 resolveurs contigus, **59 ids tous distincts et tous dans l'ordre de `DECLARED`**, `install_in_scope` (2 fabriques + handler, 57 absents), les 12 mappings, bijection dans les deux sens |
-| `mod.rs` | 4 | 21 refus aux 21 noms distincts et préfixés, un parcours complet par la surface publique |
+| `init.rs` | 22 | les 59 lignes dans l'ordre de Java, pas de doublon, 12 resolveurs contigus, **59 ids tous distincts et tous dans l'ordre de `DECLARED`**, `install_in_scope` (5 fabriques + handler, 54 absents), les trois jetons par le contrôleur (UUID, graine, frais non nul), les 12 mappings, bijection dans les deux sens |
+| `mod.rs` | 4 | 22 refus aux 22 noms distincts et préfixés, un parcours complet par la surface publique |
 
 ## Les ids de sérialisation
 

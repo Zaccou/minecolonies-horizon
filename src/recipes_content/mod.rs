@@ -1,12 +1,13 @@
 //! MineColonies' own recipe content, and where the pack's ids meet 26.3.
 //!
-//! # Three questions, three files
+//! # Four questions, four files
 //!
 //! | Question | Answered by |
 //! | --- | --- |
 //! | which id becomes what, and on whose authority? | [`renames`] — a view over [`crate::compat`], never a second table |
 //! | what does one palette still need, and how many cells does it cost? | [`plan`] — the verifier |
 //! | what do the four recipe files the load refuses carry, and what do they wait for? | [`excluded`] |
+//! | does anything define the `#tag`s the shipped recipes cite? | [`tag_refs`] |
 //!
 //! The renaming rules are **not written here**. [`crate::compat::table`] holds the
 //! two rows — `minecraft:grass` → `minecraft:short_grass`,
@@ -50,11 +51,13 @@
 //! | `renames` | which row, in which registry, over how much content |
 //! | `plan` | one palette → the ids to replace, the ids still unknown, weighted by cells |
 //! | `excluded` | the four files: bytes, Java type, and what the load will do with them |
+//! | `tag_refs` | do the pack's own files define every `#tag` the recipes cite? |
 //! | `MANQUANT.md` | what this module needs and does not have |
 
 pub mod excluded;
 pub mod plan;
 pub mod renames;
+pub mod tag_refs;
 
 pub use excluded::{
     custom_ingredient_kinds, Excluded, JavaType, Loads, Readiness, EXCLUDED, INGREDIENT_KEYS,
@@ -67,6 +70,7 @@ pub use renames::{
     apply, is_foreign, renamed, row, uses_of, Application, MeasuredRecipes, RecipeUse, Target,
     ITEM_DIGEST_26_3, ITEM_KEYS_26_3, MEASURED_RECIPES, RECIPE_USES, REGISTRY_ITEM_26_3,
 };
+pub use tag_refs::{defined_item_tags, engine_defined, extract_tag_refs, orphan_refs};
 
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,4 @@
-//! `IFactory` and the two factories the controller ships with.
+//! `IFactory` and the factories the controller ships with.
 //!
 //! Java's `IFactory<Input, Output>` (`IFactory.java:14-91`) is one interface with
 //! six members: the output type (`:22`), the input type (`:30`), a short
@@ -30,7 +30,11 @@
 //! (`TypeTokenFactory.java:64-78`), which exists so that a `TypeToken` of a
 //! *subclass* of `TypeToken` is stored as a plain `TypeToken`.
 
+use std::cell::Cell;
+
 use mod_api::{Compound, Tag};
+
+use crate::colony_requests::Token;
 
 use super::key::{self, Hierarchy, TypeName};
 use super::{Controller, Refusal};
@@ -190,7 +194,7 @@ pub struct TypeNameFactory {
     output: TypeName,
     /// The universe a read name must belong to, when the caller has one.
     /// `None` means "any non-empty name", which is what a controller holding
-    /// only the two standard factories can honestly promise.
+    /// no class universe at all can honestly promise.
     known: Option<Hierarchy>,
 }
 
@@ -288,6 +292,313 @@ impl Factory for TypeNameFactory {
             }
         }
         Ok(Tag::String(name.as_str().into()))
+    }
+}
+
+/// A token as it crosses the [`Factory`] trait: the `{Id_MSB, Id_LSB}` pair
+/// `AbstractTokenFactory.serialize` writes (`token/AbstractTokenFactory.java:42-43`,
+/// `putLong` LSB first, then MSB), which is also the shape this port already
+/// reads and writes tokens as everywhere else through
+/// [`Token::from_halves`]/[`Token::msb`]/[`Token::lsb`].
+fn token_compound(token: Token) -> Compound {
+    let mut compound = Compound::new();
+    compound.insert(key::TOKEN_LSB.into(), Tag::Long(token.lsb()));
+    compound.insert(key::TOKEN_MSB.into(), Tag::Long(token.msb()));
+    compound
+}
+
+fn token_tag(token: Token) -> Tag {
+    Tag::Compound(token_compound(token))
+}
+
+/// One half of a token compound, as a `long`. An `int` half is widened, as
+/// [`key::integer_of`] widens the widths a save can hold; anything else is
+/// refused by the caller, never read as `0` the way `CompoundTag.getLong`
+/// reads a mistyped key (`token/AbstractTokenFactory.java:59-60`).
+fn token_half(data: &Compound, key_name: &str) -> Option<i64> {
+    match data.get(&key_name.into()) {
+        Some(Tag::Long(value)) => Some(*value),
+        Some(Tag::Int(value)) => Some(i64::from(*value)),
+        _ => None,
+    }
+}
+
+fn token_in(data: &Compound) -> Option<Token> {
+    Some(Token::from_halves(
+        token_half(data, key::TOKEN_MSB)?,
+        token_half(data, key::TOKEN_LSB)?,
+    ))
+}
+
+fn token_of(value: &Tag) -> Option<Token> {
+    match value {
+        Tag::Compound(data) => token_in(data),
+        _ => None,
+    }
+}
+
+/// `AbstractTokenFactory.serialize` (`token/AbstractTokenFactory.java:38-46`),
+/// shared by the three token factories.
+fn token_write(factory: &'static str, value: &Tag) -> Result<Compound, Refusal> {
+    let token = token_of(value).ok_or(Refusal::NotAToken { factory })?;
+    Ok(token_compound(token))
+}
+
+/// `AbstractTokenFactory.deserialize` (`token/AbstractTokenFactory.java:57-65`),
+/// shared by the three token factories.
+fn token_read(factory: &'static str, data: &Compound) -> Result<Tag, Refusal> {
+    let token = token_in(data).ok_or(Refusal::NotAToken { factory })?;
+    Ok(token_tag(token))
+}
+
+/// `java.util.Random`, the 48-bit generator `RandomSeededTokenFactory` draws
+/// from (`token/RandomSeededTokenFactory.java:16-17`). Only the two steps the
+/// factory takes are ported: seeding, and `nextLong` through `next(32)`.
+struct JavaRandom {
+    /// The 48-bit state; bits above 48 are always zero.
+    seed: u64,
+}
+
+impl JavaRandom {
+    fn new(seed: i32) -> Self {
+        Self {
+            seed: (i64::from(seed) as u64 ^ 0x5DEE_CE66D) & ((1 << 48) - 1),
+        }
+    }
+
+    fn next(&mut self, bits: u32) -> i32 {
+        self.seed = (self.seed.wrapping_mul(0x5DEE_CE66D).wrapping_add(0xB)) & ((1 << 48) - 1);
+        (self.seed >> (48 - bits)) as i32
+    }
+
+    /// `((long) next(32) << 32) + next(32)`, kept with Java's sign extension
+    /// of each `int` half: the addition carries into the top half exactly as
+    /// the Java expression does, which a plain concatenation of the two
+    /// unsigned halves would not.
+    fn next_long(&mut self) -> i64 {
+        i64::from(self.next(32))
+            .wrapping_shl(32)
+            .wrapping_add(i64::from(self.next(32)))
+    }
+}
+
+/// `StandardTokenFactory` (`token/StandardTokenFactory.java:13-41`): a token
+/// built from a `UUID` input, saved by `AbstractTokenFactory`.
+///
+/// `getNewInstance` is `new StandardToken(input)` (`:31-34`).
+pub struct StandardTokenFactory {
+    input: TypeName,
+    output: TypeName,
+}
+
+impl StandardTokenFactory {
+    /// Built with the two names `TypeConstants` gives it: input `UUID`
+    /// (`token/StandardTokenFactory.java:18-21`, `TypeConstants.java:33`),
+    /// output `STANDARDTOKEN` (`token/AbstractTokenFactory.java:24-27`,
+    /// `TypeConstants.java:70`).
+    pub fn new() -> Self {
+        Self {
+            input: TypeName::new(key::UUID).expect("a constant type name"),
+            output: TypeName::new(key::STANDARD_TOKEN).expect("a constant type name"),
+        }
+    }
+}
+
+impl Default for StandardTokenFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Factory for StandardTokenFactory {
+    fn name(&self) -> &'static str {
+        "StandardTokenFactory"
+    }
+
+    fn input(&self) -> &TypeName {
+        &self.input
+    }
+
+    fn output(&self) -> &TypeName {
+        &self.output
+    }
+
+    fn serialization_id(&self) -> i16 {
+        key::STANDARD_TOKEN_ID
+    }
+
+    /// `new StandardToken(input)` (`token/StandardTokenFactory.java:33`): the
+    /// `UUID` input, carried as its two halves, becomes the token unchanged.
+    fn new_instance(
+        &self,
+        _controller: &Controller,
+        input: Option<&Tag>,
+        _context: &[Tag],
+    ) -> Result<Tag, Refusal> {
+        let tag = input.ok_or_else(|| Refusal::NoInput {
+            factory: "StandardTokenFactory",
+        })?;
+        let token = token_of(tag).ok_or(Refusal::NotAToken {
+            factory: "StandardTokenFactory",
+        })?;
+        Ok(token_tag(token))
+    }
+
+    fn write(&self, _controller: &Controller, value: &Tag) -> Result<Compound, Refusal> {
+        token_write("StandardTokenFactory", value)
+    }
+
+    fn read(&self, _controller: &Controller, data: &Compound) -> Result<Tag, Refusal> {
+        token_read("StandardTokenFactory", data)
+    }
+}
+
+/// `InitializedTokenFactory` (`token/InitializedTokenFactory.java:12-33`): a
+/// fresh token from no input, saved by `AbstractTokenFactory`.
+///
+/// `getNewInstance` is `new StandardToken()` (`:16-19`), the `UUID.randomUUID()`
+/// constructor (`token/StandardToken.java:19-22`). The port draws no randomness
+/// — fresh tokens are a counter in this port (`Tokens::take`,
+/// `colony_requests/token.rs`), starting at 1 so the all-zero token is never
+/// handed out as a fresh one.
+pub struct InitializedTokenFactory {
+    input: TypeName,
+    output: TypeName,
+    /// The next fresh token's bits; `1` to begin, saturating like `Tokens`.
+    next: Cell<u128>,
+}
+
+impl InitializedTokenFactory {
+    /// Built with the two names `TypeConstants` gives it: input
+    /// `FACTORYVOIDINPUT` (`token/InitializedTokenFactory.java:23-26`,
+    /// `TypeConstants.java:34`), output `STANDARDTOKEN`
+    /// (`token/AbstractTokenFactory.java:24-27`).
+    pub fn new() -> Self {
+        Self {
+            input: TypeName::new(key::FACTORY_VOID_INPUT).expect("a constant type name"),
+            output: TypeName::new(key::STANDARD_TOKEN).expect("a constant type name"),
+            next: Cell::new(1),
+        }
+    }
+}
+
+impl Default for InitializedTokenFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Factory for InitializedTokenFactory {
+    fn name(&self) -> &'static str {
+        "InitializedTokenFactory"
+    }
+
+    fn input(&self) -> &TypeName {
+        &self.input
+    }
+
+    fn output(&self) -> &TypeName {
+        &self.output
+    }
+
+    fn serialization_id(&self) -> i16 {
+        key::INITIALIZED_TOKEN_ID
+    }
+
+    /// `new StandardToken()` (`token/InitializedTokenFactory.java:18`): input
+    /// and context are both ignored, as `IntegerFactory` ignores them. Fresh
+    /// every call, and never the zero token.
+    fn new_instance(
+        &self,
+        _controller: &Controller,
+        _input: Option<&Tag>,
+        _context: &[Tag],
+    ) -> Result<Tag, Refusal> {
+        let value = self.next.get();
+        self.next.set(value.saturating_add(1));
+        Ok(token_tag(Token::new(value)))
+    }
+
+    fn write(&self, _controller: &Controller, value: &Tag) -> Result<Compound, Refusal> {
+        token_write("InitializedTokenFactory", value)
+    }
+
+    fn read(&self, _controller: &Controller, data: &Compound) -> Result<Tag, Refusal> {
+        token_read("InitializedTokenFactory", data)
+    }
+}
+
+/// `RandomSeededTokenFactory` (`token/RandomSeededTokenFactory.java:10-33`): a
+/// token drawn from an `Integer` seed, saved by `AbstractTokenFactory`.
+///
+/// `getNewInstance` is `new StandardToken(new UUID(new Random(input).nextLong(),
+/// random.nextLong()))` (`:14-19`): the same seed renders the same token.
+pub struct RandomSeededTokenFactory {
+    input: TypeName,
+    output: TypeName,
+}
+
+impl RandomSeededTokenFactory {
+    /// Built with the two names it declares: input `TypeToken.of(Integer.class)`
+    /// (`token/RandomSeededTokenFactory.java:23-26`), output `STANDARDTOKEN`
+    /// (`token/AbstractTokenFactory.java:24-27`).
+    pub fn new() -> Self {
+        Self {
+            input: TypeName::new(key::INTEGER).expect("a constant type name"),
+            output: TypeName::new(key::STANDARD_TOKEN).expect("a constant type name"),
+        }
+    }
+}
+
+impl Default for RandomSeededTokenFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Factory for RandomSeededTokenFactory {
+    fn name(&self) -> &'static str {
+        "RandomSeededTokenFactory"
+    }
+
+    fn input(&self) -> &TypeName {
+        &self.input
+    }
+
+    fn output(&self) -> &TypeName {
+        &self.output
+    }
+
+    fn serialization_id(&self) -> i16 {
+        key::RANDOM_SEED_TOKEN_ID
+    }
+
+    /// `new Random(input)`, two `nextLong` draws (`:16-17`). The seed is read
+    /// through [`key::integer_of`], so the widths a save can hold are accepted
+    /// the way `IntegerFactory` accepts them.
+    fn new_instance(
+        &self,
+        _controller: &Controller,
+        input: Option<&Tag>,
+        _context: &[Tag],
+    ) -> Result<Tag, Refusal> {
+        let tag = input.ok_or_else(|| Refusal::NoInput {
+            factory: "RandomSeededTokenFactory",
+        })?;
+        let seed = key::integer_of(tag).ok_or(Refusal::NotAnInteger {
+            factory: "RandomSeededTokenFactory",
+        })?;
+        let mut random = JavaRandom::new(seed);
+        let token = Token::from_halves(random.next_long(), random.next_long());
+        Ok(token_tag(token))
+    }
+
+    fn write(&self, _controller: &Controller, value: &Tag) -> Result<Compound, Refusal> {
+        token_write("RandomSeededTokenFactory", value)
+    }
+
+    fn read(&self, _controller: &Controller, data: &Compound) -> Result<Tag, Refusal> {
+        token_read("RandomSeededTokenFactory", data)
     }
 }
 
@@ -542,9 +853,95 @@ mod tests {
     }
 
     #[test]
+    fn the_three_token_factories_declare_java_s_io_types_and_ids() {
+        let standard = StandardTokenFactory::new();
+        assert_eq!(standard.input().as_str(), key::UUID);
+        assert_eq!(standard.output().as_str(), key::STANDARD_TOKEN);
+        assert_eq!(standard.serialization_id(), 0);
+
+        let initialized = InitializedTokenFactory::new();
+        assert_eq!(initialized.input().as_str(), key::FACTORY_VOID_INPUT);
+        assert_eq!(initialized.output().as_str(), key::STANDARD_TOKEN);
+        assert_eq!(initialized.serialization_id(), 1);
+
+        let seeded = RandomSeededTokenFactory::new();
+        assert_eq!(seeded.input().as_str(), key::INTEGER);
+        assert_eq!(seeded.output().as_str(), key::STANDARD_TOKEN);
+        assert_eq!(seeded.serialization_id(), 2);
+    }
+
+    #[test]
+    fn a_standard_token_from_a_uuid_writes_and_reads_back_as_its_two_halves() {
+        let controller = controller();
+        let factory = StandardTokenFactory::new();
+        let uuid = Tag::compound([
+            (key::TOKEN_MSB, Tag::Long(0x0123_4567_89ab_cdef_u64 as i64)),
+            (key::TOKEN_LSB, Tag::Long(-9)),
+        ]);
+        let built = factory
+            .new_instance(&controller, Some(&uuid), &[])
+            .expect("a token");
+        assert_eq!(built, uuid);
+
+        let compound = factory.write(&controller, &built).expect("written");
+        assert_eq!(
+            compound.get(&key::TOKEN_MSB.into()),
+            Some(&Tag::Long(0x0123_4567_89ab_cdef_u64 as i64))
+        );
+        assert_eq!(compound.get(&key::TOKEN_LSB.into()), Some(&Tag::Long(-9)));
+        assert_eq!(factory.read(&controller, &compound).expect("read"), built);
+    }
+
+    #[test]
+    fn a_token_factory_refuses_a_value_that_is_not_a_token_by_name() {
+        let controller = controller();
+        let factory = StandardTokenFactory::new();
+        assert_eq!(
+            factory.new_instance(&controller, None, &[]),
+            Err(Refusal::NoInput {
+                factory: "StandardTokenFactory"
+            })
+        );
+        assert_eq!(
+            factory.new_instance(&controller, Some(&Tag::Int(1)), &[]),
+            Err(Refusal::NotAToken {
+                factory: "StandardTokenFactory"
+            })
+        );
+        let Tag::Compound(half) = Tag::compound([(key::TOKEN_MSB, Tag::Long(1))]) else {
+            panic!("a compound");
+        };
+        assert_eq!(
+            factory.read(&controller, &half),
+            Err(Refusal::NotAToken {
+                factory: "StandardTokenFactory"
+            })
+        );
+        assert_eq!(
+            RandomSeededTokenFactory::new().new_instance(
+                &controller,
+                Some(&Tag::String("graine".into())),
+                &[]
+            ),
+            Err(Refusal::NotAnInteger {
+                factory: "RandomSeededTokenFactory"
+            })
+        );
+    }
+
+    #[test]
     fn every_factory_and_handler_names_itself_after_its_java_class() {
         assert_eq!(IntegerFactory::new().name(), "IntegerFactory");
         assert_eq!(TypeNameFactory::new().name(), "TypeTokenFactory");
+        assert_eq!(StandardTokenFactory::new().name(), "StandardTokenFactory");
+        assert_eq!(
+            InitializedTokenFactory::new().name(),
+            "InitializedTokenFactory"
+        );
+        assert_eq!(
+            RandomSeededTokenFactory::new().name(),
+            "RandomSeededTokenFactory"
+        );
         assert_eq!(
             TypeTokenSubTypeOverrideHandler::new().name(),
             "TypeTokenFactory.TypeTokenSubTypeOverrideHandler"

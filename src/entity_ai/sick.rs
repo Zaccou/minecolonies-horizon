@@ -184,7 +184,10 @@ pub fn wait_for_cure(scene: &mut Scene) -> Step<SickState> {
 ///
 /// A bed is chosen only if it is a bed, **not occupied**, a head, and has an empty
 /// block above it (`:194-197`) — the same four tests the sleeper makes, plus
-/// occupancy, because a hospital bed is shared.
+/// occupancy, because a hospital bed is shared. `beds_free` is filled from
+/// the hospital's bed book
+/// ([`BedBook::fill_hospital_facts`](crate::colony_buildings::hospital::BedBook::fill_hospital_facts)):
+/// a bed a patient already holds (`registerPatient`, `:201`) is not free.
 pub fn find_empty_bed(scene: &mut Scene) -> Step<SickState> {
     if scene.memory.used_bed.is_none() {
         if let Some(bed) = scene.hospital.our_bed {
@@ -327,6 +330,7 @@ pub fn table() -> &'static [Rule<SickState>] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colony_buildings::hospital::BedBook;
 
     fn sick_scene() -> Scene {
         let mut scene = Scene::default();
@@ -525,6 +529,78 @@ mod tests {
             step(SickState::FindEmptyBed, &mut scene),
             Step::Next(SickState::WaitForCure)
         );
+    }
+
+    #[test]
+    fn empty_bed_comes_from_the_book_first_then_another_then_none() {
+        // The chain book -> facts -> choice: `getBedList` (`:190`) feeds
+        // `beds`/`beds_free`, and the first free bed is registered
+        // (`registerPatient(usedBed, citizenID)`, `:201`).
+        let first = Pos::new(1, 64, 1);
+        let second = Pos::new(3, 64, 1);
+        let mut book = BedBook::new();
+        book.register_bed([1, 64, 1]);
+        book.register_bed([3, 64, 1]);
+
+        let mut scene = sick_scene();
+        book.fill_hospital_facts(&mut scene.hospital);
+        assert_eq!(
+            step(SickState::FindEmptyBed, &mut scene),
+            Step::Next(SickState::FindEmptyBed)
+        );
+        assert_eq!(scene.memory.used_bed, Some(first));
+        assert_eq!(scene.patient_registered, Some(first));
+
+        // That bed is now held in the book: the next citizen takes the other.
+        book.register_patient([1, 64, 1], 7);
+        let mut scene = sick_scene();
+        book.fill_hospital_facts(&mut scene.hospital);
+        assert_eq!(
+            step(SickState::FindEmptyBed, &mut scene),
+            Step::Next(SickState::FindEmptyBed)
+        );
+        assert_eq!(scene.memory.used_bed, Some(second));
+        assert_eq!(scene.patient_registered, Some(second));
+
+        // Every bed held: no bed is handed out (`:206-209`).
+        book.register_patient([3, 64, 1], 8);
+        let mut scene = sick_scene();
+        book.fill_hospital_facts(&mut scene.hospital);
+        assert_eq!(
+            step(SickState::FindEmptyBed, &mut scene),
+            Step::Next(SickState::WaitForCure)
+        );
+        assert_eq!(scene.memory.used_bed, None);
+        assert_eq!(scene.patient_registered, None);
+    }
+
+    #[test]
+    fn a_released_bed_becomes_choosable_again() {
+        // `registerPatient(usedBed, 0)` (`:217`, `:298`): the slot given back
+        // is the next citizen's to take.
+        let mut book = BedBook::new();
+        book.register_bed([1, 64, 1]);
+        book.register_bed([3, 64, 1]);
+        book.register_patient([1, 64, 1], 7);
+        book.register_patient([3, 64, 1], 8);
+
+        let mut scene = sick_scene();
+        book.fill_hospital_facts(&mut scene.hospital);
+        assert_eq!(
+            step(SickState::FindEmptyBed, &mut scene),
+            Step::Next(SickState::WaitForCure)
+        );
+
+        book.release_patient([3, 64, 1]);
+        assert_eq!(book.patient_of([3, 64, 1]), None);
+        let mut scene = sick_scene();
+        book.fill_hospital_facts(&mut scene.hospital);
+        assert_eq!(
+            step(SickState::FindEmptyBed, &mut scene),
+            Step::Next(SickState::FindEmptyBed)
+        );
+        assert_eq!(scene.memory.used_bed, Some(Pos::new(3, 64, 1)));
+        assert_eq!(scene.patient_registered, Some(Pos::new(3, 64, 1)));
     }
 
     #[test]
