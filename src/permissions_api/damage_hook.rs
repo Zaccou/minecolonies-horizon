@@ -423,13 +423,22 @@ fn a_citizen_spared_player_hurts_only_when_raided_and_the_rank_is_read() {
 fn the_citizen_attacker_is_read_from_his_attachment() {
     // Le seul fait d'attaquant lisible sur un `LevelRandomHost` : la présence
     // de l'attachement `CITIZEN` sur l'entité `causing`. `0` et les ids négatifs
-    // ne sont jamais des citoyens.
+    // ne sont jamais des citoyens. Le store de ce harnais est une carte unique
+    // qui repond pour tout porteur (`impl AttachmentHost for Attachments`, « a
+    // lone map answers for any holder ») : il ne distingue donc pas deux entites,
+    // et l'absence se prouve sur un niveau neuf, jamais sur un id voisin de
+    // celui qui est enrolé.
     let mut host = DamageHost::new(STRANGER, false, 0, INSIDE);
     host.enrol_citizen(CITIZEN_ID);
     assert!(attacker_is_citizen(&mut host, CITIZEN_ID as i32));
-    assert!(!attacker_is_citizen(&mut host, 43), "no attachment, no citizen");
     assert!(!attacker_is_citizen(&mut host, 0), "no attacker at all");
     assert!(!attacker_is_citizen(&mut host, -1), "a negative id names nobody");
+
+    let mut clean = DamageHost::new(STRANGER, false, 0, INSIDE);
+    assert!(
+        !attacker_is_citizen(&mut clean, CITIZEN_ID as i32),
+        "no attachment on a fresh level, no citizen"
+    );
 }
 
 #[test]
