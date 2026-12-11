@@ -337,6 +337,7 @@ pub fn fill_barrels(scene: &mut Scene, state: WorkerState) -> Option<WorkerState
         return Some(WorkerState::StartWorking);
     }
     // :284-290 — one item into the barrel, one base xp, one saturation point.
+    scene.experience += BASE_XP_GAIN; // :285
     scene.facts.inventory.compostable = scene.facts.inventory.compostable.saturating_sub(1);
     scene.facts.inventory.empty_main_hand = scene.facts.inventory.compostable == 0;
     scene.memory.delay = AFTER_TASK_DELAY as i32; // :292
@@ -369,6 +370,7 @@ pub fn harvest_barrels(scene: &mut Scene, state: WorkerState) -> Option<WorkerSt
     // one action, which is what makes it dump on the next tick
     // (`getActionsDoneUntilDumping() == 1`, :380-384).
     scene.facts.inventory.actions_done += 1; // :347
+    scene.experience += BASE_XP_GAIN; // :346
     scene.memory.delay = AFTER_TASK_DELAY as i32; // :349
     Some(WorkerState::StartWorking) // :350
 }
@@ -592,6 +594,7 @@ mod tests {
             Some(WorkerState::StartWorking)
         );
         assert_eq!(scene.facts.inventory.compostable, 1);
+        assert_eq!(scene.experience, 1.0); // `addExperience(BASE_XP_GAIN)`, :285
         assert_eq!(scene.memory.delay, AFTER_TASK_DELAY as i32);
     }
 
@@ -615,10 +618,34 @@ mod tests {
             Some(WorkerState::StartWorking)
         );
         assert_eq!(scene.facts.inventory.actions_done, 1);
+        assert_eq!(scene.experience, 1.0); // `addExperience(BASE_XP_GAIN)`, :346
         assert!(
             scene.facts.inventory.actions_done >= scene.profile.actions_until_dumping,
             "the base table will dump on the next STATE_BLOCKING pass"
         );
+    }
+
+    #[test]
+    fn a_refused_barrel_action_awards_no_experience() {
+        // No `currentTarget`: fill (`:322`) and harvest (`:354`) refuse `NoBarrel`
+        // before any XP is posted.
+        let mut fill_scene = Scene::with_profile(WorldFacts::new(), PROFILE);
+        fill_scene.facts.inventory.empty_main_hand = false;
+        fill_scene.facts.inventory.compostable = 1;
+        assert_eq!(
+            fill_barrels(&mut fill_scene, WorkerState::ComposterFill),
+            Some(WorkerState::GetMaterials)
+        );
+        assert_eq!(fill_scene.memory.refusal, Some(Refusal::NoBarrel));
+        assert_eq!(fill_scene.experience, 0.0);
+
+        let mut harvest_scene = Scene::with_profile(WorldFacts::new(), PROFILE);
+        assert_eq!(
+            harvest_barrels(&mut harvest_scene, WorkerState::ComposterHarvest),
+            Some(WorkerState::StartWorking)
+        );
+        assert_eq!(harvest_scene.memory.refusal, Some(Refusal::NoBarrel));
+        assert_eq!(harvest_scene.experience, 0.0);
     }
 
     #[test]

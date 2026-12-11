@@ -682,7 +682,7 @@ pub struct JobAi {
 }
 
 /// The facts plus the AI's memory: what a transition reads and writes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     /// What the caller observed.
     pub facts: WorldFacts,
@@ -690,6 +690,11 @@ pub struct Scene {
     pub memory: Memory,
     /// Which overrides this trade applies.
     pub profile: JobProfile,
+    /// Experience awarded by the actions ticked on this scene, accumulated:
+    /// `addExperience(BASE_XP_GAIN)` (`EntityAIWorkComposter.java:49`, `:285`,
+    /// `:346`) — 1.0 per barrel action, posted by the action itself. Paying it
+    /// to the citizen is the caller's; this scene only records the amount.
+    pub experience: f64,
 }
 
 impl Scene {
@@ -699,6 +704,7 @@ impl Scene {
             facts,
             memory: Memory::default(),
             profile: JobProfile::BASE,
+            experience: 0.0,
         }
     }
 
