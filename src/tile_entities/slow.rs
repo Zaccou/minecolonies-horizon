@@ -1250,9 +1250,12 @@ mod tests {
             &everyone,
             &mut draw,
         );
+        // `unwrap_err` plutôt que comparer le `Result` entier : `SlowWritten`
+        // n'est plus `PartialEq` depuis que `Lifecycle` y est entré (:392-394),
+        // et seule la variante d'erreur est l'attente ici.
         assert_eq!(
-            refused,
-            Err(TavernRefusal::NoCitizenCap { cap: 0 }),
+            refused.unwrap_err(),
+            TavernRefusal::NoCitizenCap { cap: 0 },
             "aucun compound réputé écrit quand la taverne refuse"
         );
     }
