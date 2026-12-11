@@ -668,7 +668,7 @@ impl Default for GatherJob {
 /// `:135`, `.stuckCounter` `:158`). `delay` and `hasDelayed` are the base class's and
 /// are reused from [`Memory`] in [`GatherMemory::base`], because `setDelay` and
 /// `hasNotDelayed` are the same two fields for every trade.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GatherMemory {
     /// `AbstractEntityAIBasic.delay` and `.hasDelayed` (`:121`, `:126`).
     pub base: Memory,
@@ -683,7 +683,10 @@ pub struct GatherMemory {
 }
 
 /// `EntityAIWorkLumberjack`'s own fields (`:149-175`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// `PartialEq` and not `Eq`: `experience` is an `f64` (`addExperience(XP_PER_TREE)`,
+/// `EntityAIWorkLumberjack.java:538`) and `f64` is not `Eq`. Nothing here needs `Eq`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LumberjackMemory {
     /// `searchIncrement` (`:170`): how much the search radius grew.
     pub search_increment: i32,
@@ -693,6 +696,9 @@ pub struct LumberjackMemory {
     pub checked_in_hut: bool,
     /// `workFrom` (`:149`): the block the forester works from.
     pub work_from: Option<Pos>,
+    /// The experience a finished tree paid (`addExperience(XP_PER_TREE)`,
+    /// `EntityAIWorkLumberjack.java:538`), credited to the citizen by the caller.
+    pub experience: f64,
 }
 
 /// `EntityAIStructureMiner`'s own fields, plus the module's three setters the AI
@@ -719,7 +725,7 @@ pub struct MinerMemory {
 
 /// `EntityAIWorkFarmer`'s own fields (`:116-126`), plus the two the hut holds
 /// (`building.setCell`, `building.setWorkingOffset`, `:318`, `:470-482`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FarmerMemory {
     /// `shouldDumpInventory` (`:116`): set when a field is finished (`:571`).
     pub should_dump_inventory: bool,
@@ -731,6 +737,10 @@ pub struct FarmerMemory {
     pub working_offset: Option<(i32, i32)>,
     /// `building.getCell()` (`:472`, `:477`): the spiral index.
     pub cell: i32,
+    /// The experience a harvested crop paid (`addExperience(XP_PER_HARVEST)`,
+    /// `EntityAIWorkFarmer.java:670`), credited to the citizen by the caller.
+    /// `f64` is why this struct is `PartialEq` and not `Eq`.
+    pub experience: f64,
 }
 
 impl Default for FarmerMemory {
@@ -743,6 +753,7 @@ impl Default for FarmerMemory {
             skipped_state: 0,
             working_offset: None,
             cell: -1,
+            experience: 0.0,
         }
     }
 }
