@@ -1,145 +1,187 @@
-# METIERS — les 39 métiers que `JobAi::for_job` ne porte pas
+# METIERS — 3 métiers sans bras `for_job` sur 50 variantes de `Job`
 
-Mesure du **30/11/2026** sur l'arbre de `bureau/T-0079-chaque-m-tier-non-c-bl-a-sa-ligne-module`,
-base `c33a06c1f71b`. Chaque ligne porte son `fichier:ligne` ou la commande `grep` qui la prouve
-(quand elle rend **0**, c'est écrit « → 0 »). Le code n'a pas été compilé : cette mesure est une
-lecture, la porte `hz-clone` reste le juge.
+mesure sur bureau/integration — commit 3c3e8ed5, le 11/12/2026
+(`git log -1 --format=%h bureau/integration` → `3c3e8ed5`, revérifié à l'écriture).
+Cette branche est basée sur `9cff416c` ; les fichiers mesurés sont inchangés entre
+les deux commits, donc les numéros de ligne ci-dessous valent sur les deux arbres :
+`git diff --stat 9cff416c..bureau/integration -- src/jobs/job.rs src/ai/worker.rs src/_audit/METIERS.md`
+→ vide. Chaque affirmation porte son `fichier:ligne` ou la commande qui la rend
+(quand elle rend 0 ou rien, le résultat est recopié). Aucune compilation, aucun
+test lancé : ticket d'audit, lecture seule.
 
-## 1. Ce que la mesure rend
+## 1. Les comptes, rejoués
 
 ```sh
-awk 'NR>82 && /=> "/{n++} END{print n}' src/jobs/job.rs   # 50 variantes de Job (jobs! ouvre :82)
-grep -n 'pub fn for_job'                 src/ai/worker.rs # 628
-grep -n 'other => return Err(Unported'   src/ai/worker.rs # 648
+git log -1 --format=%h bureau/integration                          # 3c3e8ed5
+awk '/^jobs! \{/{f=1;next} f&&/^\}/{f=0} f&&/=> "/{n++} END{print n}' src/jobs/job.rs  # 50
+grep -n '^jobs! {' src/jobs/job.rs                                 # 82, variantes :83-132
+grep -n 'pub fn for_job' src/ai/worker.rs                          # 831
+grep -n 'other => return Err(Unported' src/ai/worker.rs           # 887
+sed -n '831,887p' src/ai/worker.rs | grep -c 'Job::[A-Za-z]* =>'   # 47
+sed -n '831,887p' src/ai/worker.rs | grep -c 'Job::Placeholder'    # 0
+sed -n '831,887p' src/ai/worker.rs | grep -c 'Job::Cavalry'        # 0
+sed -n '831,887p' src/ai/worker.rs | grep -c 'Job::Druid'          # 0
+sed -n '831,887p' src/ai/worker.rs | grep -c 'register(&mut ai.machine)'  # 2
 ```
 
-Les 11 branches portées, une par ligne, `src/ai/worker.rs:631-647` :
+Identité mesurée : **50 variantes = 47 bras + 3 sans bras**
+(`Placeholder`, `Cavalry`, `Druid`). C'est le compte du jour qui remplace
+l'ancien titre de cette page. Le bloc `jobs!` ouvre à `src/jobs/job.rs:82` et
+ses 50 variantes occupent `:83-132` (fermeture `:133`) ; `JobAi::for_job`
+(`src/ai/worker.rs:831`) se termine sur
+`other => return Err(Unported { job: other })` (`src/ai/worker.rs:887`).
 
-| # | Métier | Branche |
-| ---: | --- | --- |
-| 1 | `Job::Composter` | `:631` |
-| 2 | `Job::Builder` | `:635` |
-| 3 | `Job::Farmer` | `:639` |
-| 4 | `Job::Fisherman` | `:640` |
-| 5 | `Job::Florist` | `:641` |
-| 6 | `Job::SwineHerder` | `:642` |
-| 7 | `Job::Cook` | `:643` |
-| 8 | `Job::Deliveryman` | `:644` |
-| 9 | `Job::Alchemist` | `:645` |
-| 10 | `Job::Baker` | `:646` |
-| 11 | `Job::Blacksmith` | `:647` |
+## 2. Le tableau — 50 lignes, une par variante de `Job`
 
-`50 − 11 = 39` métiers à classer — le compte annoncé par le ticket, re-mesuré ici.
+Ordre de déclaration de `Job::ALL` (`src/jobs/job.rs:82-133`). Colonne
+« bras » : ligne du bras dans `JobAi::for_job`, ou le `grep` qui rend 0.
+Colonne « module » : le module dont la table porte le métier (celui nommé
+par le bras), ou la raison mesurée de l'absence de bras. Dernière colonne :
+voir §3.
 
-**La contrainte structurelle qui fabrique tous les « ce qui manque » ci-dessous.**
-`JobAi` (`src/ai/worker.rs:485`) n'a que **trois** emplacements de machine de métier —
-`agri` (`ai_work_08`), `trade` (`ai_work_11`), `work` (`ai_work_01`) — et `JobAi::tick`
-(`:817`) n'a que trois passes correspondantes. Câbler un module qui n'est pas l'un de
-ces trois-là demande donc : un champ, un `start_*` (modèle `start_work`, `:688`), une passe dans
-`tick`, une branche `for_job`. `src/wire_tick/citizen.rs:467` n'a rien à changer : sa
-branche `Ok` tique déjà n'importe quel `JobAi` ; elle ne connaît pas les modules.
+| Métier (`Job::…`, `src/jobs/job.rs:<ligne>`) | Bras `for_job` (`src/ai/worker.rs:<ligne>`) | Module de la table | `JobAi::at` ignore l'état sauvegardé ? |
+|---|---|---|---|
+| `Job::Placeholder` (`placeholder`), `src/jobs/job.rs:83` | aucun, `grep -c` ci-dessus → 0 | aucun : `JobPlaceholder.java:29-31` rend `null` (`generateAI`) | n/a, pas de bras (`Err` :887) |
+| `Job::Alchemist` (`alchemist`), `src/jobs/job.rs:84` | `src/ai/worker.rs:850` | `crate::ai_work_01` (`Trade::Alchemist`) | oui |
+| `Job::ArcherTraining` (`archertraining`), `src/jobs/job.rs:85` | `src/ai/worker.rs:876` | `crate::entity_ai::training` (`Trade::ArcherTraining`) | oui |
+| `Job::Baker` (`baker`), `src/jobs/job.rs:86` | `src/ai/worker.rs:851` | `crate::ai_work_01` (`Trade::Baker`) | oui |
+| `Job::Beekeeper` (`beekeeper`), `src/jobs/job.rs:87` | `src/ai/worker.rs:871` | `crate::ai_work_07` (`WorkTrade::Beekeeper`) | oui |
+| `Job::Blacksmith` (`blacksmith`), `src/jobs/job.rs:88` | `src/ai/worker.rs:852` | `crate::ai_work_01` (`Trade::Blacksmith`) | oui |
+| `Job::Builder` (`builder`), `src/jobs/job.rs:89` | `src/ai/worker.rs:838` | `crate::ai::builder` (`register`, `src/ai/builder.rs:360`) | non, machine de base |
+| `Job::Cavalry` (`cavalry`), `src/jobs/job.rs:90` | aucun, `grep -c` ci-dessus → 0 | pas de bras à ce commit : la machine existe (`stable_machine`, `src/entity_ai/cavalry.rs:288`) mais aucun `Trade::Cavalry` (`grep -rn 'Trade::Cavalry' src/entity_ai src/ai src/cavalry` → 0) ; `src/entity_ai/mod.rs:123-125` | n/a, pas de bras (`Err` :887) |
+| `Job::Chef` (`chef`), `src/jobs/job.rs:91` | `src/ai/worker.rs:856` | `crate::ai_work_02` (`Trade::Chef`) | oui |
+| `Job::ChickenHerder` (`chickenherder`), `src/jobs/job.rs:92` | `src/ai/worker.rs:854` | `crate::ai_work_09` (`WorkTrade::ChickenHerder`) | oui |
+| `Job::CombatTraining` (`combattraining`), `src/jobs/job.rs:93` | `src/ai/worker.rs:877` | `crate::entity_ai::training` (`Trade::CombatTraining`) | oui |
+| `Job::Composter` (`composter`), `src/jobs/job.rs:94` | `src/ai/worker.rs:834` | `crate::ai::composter` (`register`, `src/ai/composter.rs:81`) | non, machine de base |
+| `Job::ConcreteMixer` (`concretemixer`), `src/jobs/job.rs:95` | `src/ai/worker.rs:883` | `crate::ai_work_13` (table dite à `src/ai/worker.rs:1136-1137`) | oui |
+| `Job::Cook` (`cook`), `src/jobs/job.rs:96` | `src/ai/worker.rs:848` | `crate::ai_work_11` (`Trade::Cook`) | oui |
+| `Job::Cowboy` (`cowboy`), `src/jobs/job.rs:97` | `src/ai/worker.rs:855` | `crate::ai_work_09` (`WorkTrade::Cowboy`) | oui |
+| `Job::Crusher` (`crusher`), `src/jobs/job.rs:98` | `src/ai/worker.rs:858` | `crate::ai_work_02` (`Trade::Crusher`) | oui |
+| `Job::Deliveryman` (`deliveryman`), `src/jobs/job.rs:99` | `src/ai/worker.rs:849` | `crate::ai_work_11` (`Trade::Deliveryman`) | oui |
+| `Job::Druid` (`druid`), `src/jobs/job.rs:100` | aucun, `grep -c` ci-dessus → 0 | pas de bras à ce commit : `src/entity_ai/druid.rs:14` (« does not wire the trade », aucun `Trade::Druid` dans l'énum `src/entity_ai/mod.rs:126`) ; test `src/ai/worker.rs:3647` attend `Err` | n/a, pas de bras (`Err` :887) |
+| `Job::Dyer` (`dyer`), `src/jobs/job.rs:101` | `src/ai/worker.rs:857` | `crate::ai_work_02` (`Trade::Dyer`) | oui |
+| `Job::Enchanter` (`enchanter`), `src/jobs/job.rs:102` | `src/ai/worker.rs:864` | `crate::ai_work_12` (`ServiceTrade::Enchanter`) | oui |
+| `Job::Farmer` (`farmer`), `src/jobs/job.rs:103` | `src/ai/worker.rs:844` | `crate::ai_work_08` (`AgriTrade::Farmer`) | oui |
+| `Job::Fisherman` (`fisherman`), `src/jobs/job.rs:104` | `src/ai/worker.rs:845` | `crate::ai_work_08` (`AgriTrade::Fisherman`) | oui |
+| `Job::Fletcher` (`fletcher`), `src/jobs/job.rs:105` | `src/ai/worker.rs:861` | `crate::ai_work_03` (`Trade::Fletcher`) | oui |
+| `Job::Florist` (`florist`), `src/jobs/job.rs:106` | `src/ai/worker.rs:846` | `crate::ai_work_08` (`AgriTrade::Florist`) | oui |
+| `Job::Glassblower` (`glassblower`), `src/jobs/job.rs:107` | `src/ai/worker.rs:862` | `crate::ai_work_03` (`Trade::Glassblower`) | oui |
+| `Job::Healer` (`healer`), `src/jobs/job.rs:108` | `src/ai/worker.rs:865` | `crate::ai_work_12` (`ServiceTrade::Healer`) | oui |
+| `Job::Huscarl` (`huscarl`), `src/jobs/job.rs:109` | `src/ai/worker.rs:875` | `crate::entity_ai::guard` (`Trade::Huscarl`) | oui |
+| `Job::Knight` (`knight`), `src/jobs/job.rs:110` | `src/ai/worker.rs:872` | `crate::entity_ai::guard` (`Trade::Knight`) | oui |
+| `Job::Lumberjack` (`lumberjack`), `src/jobs/job.rs:111` | `src/ai/worker.rs:842` | `crate::ai_gather` (`GatherTrade::Lumberjack`) | oui |
+| `Job::Marksman` (`marksman`), `src/jobs/job.rs:112` | `src/ai/worker.rs:874` | `crate::entity_ai::guard` (`Trade::Marksman`) | oui |
+| `Job::Mechanic` (`mechanic`), `src/jobs/job.rs:113` | `src/ai/worker.rs:863` | `crate::ai_work_03` (`Trade::Mechanic`) | oui |
+| `Job::Miner` (`miner`), `src/jobs/job.rs:114` | `src/ai/worker.rs:843` | `crate::ai_gather` (`GatherTrade::Miner`) | oui |
+| `Job::NetherWorker` (`netherworker`), `src/jobs/job.rs:115` | `src/ai/worker.rs:870` | `crate::ai_work_07` (`WorkTrade::Nether`) | oui |
+| `Job::Planter` (`planter`), `src/jobs/job.rs:116` | `src/ai/worker.rs:853` | `crate::ai_work_09` (`WorkTrade::Planter`) | oui |
+| `Job::Pupil` (`pupil`), `src/jobs/job.rs:117` | `src/ai/worker.rs:885` | `crate::ai_work_05::PupilAi` (table dite à `src/ai/worker.rs:1163-1164`) | oui |
+| `Job::Quarrier` (`quarrier`), `src/jobs/job.rs:118` | `src/ai/worker.rs:886` | `crate::quarrier` (table dite à `src/ai/worker.rs:1178-1179`) | oui |
+| `Job::RabbitHerder` (`rabbitherder`), `src/jobs/job.rs:119` | `src/ai/worker.rs:867` | `crate::ai_work_10` (`HerdTrade::RabbitHerder`) | oui |
+| `Job::Ranger` (`ranger`), `src/jobs/job.rs:120` | `src/ai/worker.rs:873` | `crate::entity_ai::guard` (`Trade::Ranger`) | oui |
+| `Job::Researcher` (`researcher`), `src/jobs/job.rs:121` | `src/ai/worker.rs:859` | `crate::ai_work_06` (`EducationTrade::Researcher`) | oui |
+| `Job::Sawmill` (`sawmill`), `src/jobs/job.rs:122` | `src/ai/worker.rs:878` | `crate::ai_work_04` (`Trade::Sawmill`) | oui |
+| `Job::Shepherd` (`shepherd`), `src/jobs/job.rs:123` | `src/ai/worker.rs:868` | `crate::ai_work_10` (`HerdTrade::Shepherd`) | oui |
+| `Job::Sifter` (`sifter`), `src/jobs/job.rs:124` | `src/ai/worker.rs:879` | `crate::ai_work_04` (`Trade::Sifter`) | oui |
+| `Job::Smelter` (`smelter`), `src/jobs/job.rs:125` | `src/ai/worker.rs:880` | `crate::ai_work_04` (`Trade::Smelter`) | oui |
+| `Job::Stablemaster` (`stablemaster`), `src/jobs/job.rs:126` | `src/ai/worker.rs:869` | `crate::ai_work_10` (`HerdTrade::Stablemaster`) | oui |
+| `Job::StoneMason` (`stonemason`), `src/jobs/job.rs:127` | `src/ai/worker.rs:881` | `crate::ai_work_05` (`Trade::Stonemason`) | oui |
+| `Job::StoneSmeltery` (`stonesmeltery`), `src/jobs/job.rs:128` | `src/ai/worker.rs:882` | `crate::ai_work_05` (`Trade::StoneSmeltery`) | oui |
+| `Job::Student` (`student`), `src/jobs/job.rs:129` | `src/ai/worker.rs:884` | `crate::ai_study` (table dite à `src/ai/worker.rs:1148-1149`) | oui |
+| `Job::SwineHerder` (`swineherder`), `src/jobs/job.rs:130` | `src/ai/worker.rs:847` | `crate::ai_work_11` (`Trade::SwineHerder`) | oui |
+| `Job::Teacher` (`teacher`), `src/jobs/job.rs:131` | `src/ai/worker.rs:860` | `crate::ai_work_06` (`EducationTrade::Teacher`) | oui |
+| `Job::Undertaker` (`undertaker`), `src/jobs/job.rs:132` | `src/ai/worker.rs:866` | `crate::ai_work_12` (`ServiceTrade::Undertaker`) | oui |
 
-Les états : **en vol** = module écrit, ticket ouvert ailleurs ; **pret** = module + machine
-+ tests, le câblage est mécanique (aucune règle de métier à écrire) ; **partiel** = module
-présent mais il manque la machine ou la clé `Trade`, donc le câblage demande d'abord du
-code ; **absent** = aucun module.
+Lectures des trois lignes sans bras, à ce commit :
 
-Le ticket dit « seule la branche `for_job` manque » : c'est vrai des neuf branches
-portées qui remplissent l'un des trois emplacements (`Farmer` à `Blacksmith`,
-`:639-647`) ; `Composter` et `Builder` (`:631-638`) enregistrent dans la machine de base
-`ai.machine` et n'ont donc pas eu besoin d'un champ. Pour tout autre module, `JobAi`
-(`:485`) n'a aucun champ où poser la machine : « pret » veut donc dire « champ +
-`start_*` + passe `tick` + branche », quatre lignes **mécaniques**, jamais une règle —
-c'est le trio de dépendance que le ticket nomme lui-même (étape 4).
+- `Placeholder` : rien à câbler, `generateAI()` rend `null`
+  (`JobPlaceholder.java:29-31`, lu dans l'arbre Java en lecture seule).
+- `Cavalry` : aucun bras et aucun `Trade::Cavalry` (`grep` → 0 ci-dessus,
+  énum des gardes `src/entity_ai/mod.rs:126`), alors que la machine de
+  stable existe (`src/entity_ai/cavalry.rs:288`). Autrement dit, au commit
+  mesuré le travail qui câblerait ce métier n'est pas dans cet arbre.
+- `Druid` : aucun bras, aucun `Trade::Druid` ; le fichier du métier dit
+  lui-même qu'il ne câble pas le métier (`src/entity_ai/druid.rs:14`) et un
+  test attend le refus (`src/ai/worker.rs:3647`). Même conclusion : pas
+  dans cet arbre au commit mesuré.
 
-## 2. Le tableau — 39 lignes, une par métier non porté
+## 3. `JobAi::at` et l'état sauvegardé ignoré — compte re-mesuré : 45
 
-Les numéros de la colonne « ticket suivant » après T-0079 sont des **propositions** : ils
-nomment le lot à ouvrir (3 métiers par module, comme T-0069/T-0071), ils ne sont pas ouverts.
+`JobAi::at` (`src/ai/worker.rs:917-921`) construit l'AI par `for_job` puis
+applique l'état sauvegardé à la seule machine de base :
+`ai.machine.set_state(state)` (`src/ai/worker.rs:919`). C'est le seul
+`set_state` du fichier (`grep -n 'set_state' src/ai/worker.rs` → `:919`
+uniquement). L'appelant réel est `src/wire_tick/citizen.rs:512`
+(`JobAi::at(job, self.worker)`).
 
-| Métier (`Job` / `path`) | État | Module | Preuve | Ce qui manque | Ticket suivant | Dépendance |
-| --- | --- | --- | --- | --- | --- | --- |
-| `Job::Chef` (`chef`) | en vol | `ai_work_02` | `src/ai_work_02/mod.rs:102` (`Trade::Chef`) ; `grep -n 'Job::Chef' src/ai/worker.rs` → 0 | la branche `for_job` ; T-0071 la tient | T-0071 | `ai/worker.rs` + `ai_work_02` |
-| `Job::Dyer` (`dyer`) | en vol | `ai_work_02` | `src/ai_work_02/mod.rs:104` ; `grep -n 'Job::Dyer' src/ai/worker.rs` → 0 | idem | T-0071 | `ai/worker.rs` + `ai_work_02` |
-| `Job::Crusher` (`crusher`) | en vol | `ai_work_02` | `src/ai_work_02/mod.rs:106` ; `grep -n 'Job::Crusher' src/ai/worker.rs` → 0 | idem | T-0071 | `ai/worker.rs` + `ai_work_02` |
-| `Job::Planter` (`planter`) | en vol | `ai_work_09` | `src/ai_work_09/mod.rs:139` (`WorkTrade::Planter`) ; `grep -n 'Job::Planter' src/ai/worker.rs` → 0 | la branche `for_job` ; T-0069 la tient | T-0069 | `ai/worker.rs` + `ai_work_09` |
-| `Job::ChickenHerder` (`chickenherder`) | en vol | `ai_work_09` | `src/ai_work_09/mod.rs:141` ; `grep -n 'Job::ChickenHerder' src/ai/worker.rs` → 0 | idem | T-0069 | `ai/worker.rs` + `ai_work_09` |
-| `Job::Cowboy` (`cowboy`) | en vol | `ai_work_09` | `src/ai_work_09/mod.rs:143` ; `grep -n 'Job::Cowboy' src/ai/worker.rs` → 0 | idem | T-0069 | `ai/worker.rs` + `ai_work_09` |
-| `Job::Fletcher` (`fletcher`) | pret | `ai_work_03` | `src/ai_work_03/facts.rs:261` (`Trade::Fletcher`) ; machine `src/ai_work_03/mod.rs:251` ; 73 `#[test]` dans `src/ai_work_03/` | 4ᵉ emplacement + `start_work03` + passe `tick` + branche `for_job` | T-0080 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_03` |
-| `Job::Glassblower` (`glassblower`) | pret | `ai_work_03` | `src/ai_work_03/facts.rs:263` ; tests `src/ai_work_03/tests.rs:159` | idem ; il est le seul des trois à atteindre les 4 états de four | T-0080 | idem |
-| `Job::Mechanic` (`mechanic`) | pret | `ai_work_03` | `src/ai_work_03/facts.rs:265` ; `src/ai_work_03/tests.rs:290` | idem | T-0080 | idem |
-| `Job::StoneMason` (`stonemason`) | pret | `ai_work_05` | `src/ai_work_05/mod.rs:129` ; machine `src/ai_work_05/crafting_shop.rs:800` (`machine()` rend `Some(bench_machine())`) ; 61 tests | 4ᵉ emplacement + `start_craft05` + `tick` + branche `for_job` | T-0081 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_05` |
-| `Job::Pupil` (`pupil`) | pret | `ai_work_05` | `src/ai_work_05/mod.rs:131` ; machine `src/ai_work_05/pupil.rs:626` (`ai() -> Machine<PupilState, PupilScene>`) ; tests `tests.rs:84` | idem | T-0081 | idem |
-| `Job::StoneSmeltery` (`stonesmeltery`) | partiel | `ai_work_05` | `src/ai_work_05/mod.rs:127` — le métier **est** dans le `Trade` ; **pas de machine** : `src/ai_work_05/crafting_shop.rs:798-801`, `machine()` rend `Some` pour `Stonemason` et **`None` pour `StoneSmeltery`** ; `src/ai_work_05/MANQUANT.md:109` : « `Trade::StoneSmeltery` n'a pas de machine complète ici » ; 61 tests | la table de four (les sept cibles d'`AbstractEntityAIRequestSmelter`, portées en fonctions dans `ai_work_02/smelter.rs:73` et `ai_work_03/smelter.rs:588`) doit d'abord être composée dans une machine à états propre au métier ; ensuite 4ᵉ emplacement + `start_*` + `tick` + branche `for_job` | T-0081 | `ai/worker.rs` + `ai_work_05` + `wire_tick/citizen.rs` |
-| `Job::Researcher` (`researcher`) | pret | `ai_work_06` | `src/ai_work_06/mod.rs:142` (`EducationTrade::Researcher`) ; machine `mod.rs:483` ; 58 tests | 4ᵉ emplacement + `start_edu` + `tick` + branche `for_job` | T-0082 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_06` |
-| `Job::Teacher` (`teacher`) | pret | `ai_work_06` | `src/ai_work_06/mod.rs:144` ; tests `tests.rs:208` | idem | T-0082 | idem |
-| `Job::NetherWorker` (`netherworker`) | pret | `ai_work_07` | `src/ai_work_07/mod.rs:108` (`WorkTrade::Nether`) ; `job()` `mod.rs:146` ; machine `mod.rs:415` ; 75 tests | 4ᵉ emplacement + `start_work07` + `tick` + branche `for_job` | T-0083 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_07` |
-| `Job::Beekeeper` (`beekeeper`) | pret | `ai_work_07` | `src/ai_work_07/mod.rs:110` ; `job()` `mod.rs:147` ; tests `tests.rs:59` | idem | T-0083 | idem |
-| `Job::RabbitHerder` (`rabbitherder`) | pret | `ai_work_10` | `src/ai_work_10/mod.rs:101` (`HerdTrade::RabbitHerder`) ; machine `mod.rs:252` ; 80 tests | 4ᵉ emplacement + `start_herd` + `tick` + branche `for_job` ; le module n'a aucun `fn job() -> Job` (`grep -c 'fn job(self)' src/ai_work_10/*.rs` → 0) | T-0084 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_10` |
-| `Job::Shepherd` (`shepherd`) | pret | `ai_work_10` | `src/ai_work_10/mod.rs:103` ; tests `tests.rs:256` | idem | T-0084 | idem |
-| `Job::Stablemaster` (`stablemaster`) | pret | `ai_work_10` | `src/ai_work_10/mod.rs:105` ; tests `tests.rs:273` | idem | T-0084 | idem |
-| `Job::Enchanter` (`enchanter`) | pret | `ai_work_12` | `src/ai_work_12/mod.rs:114` (`ServiceTrade::Enchanter`) ; machine `mod.rs:603` ; 83 tests | 4ᵉ emplacement + `start_service` + `tick` + branche `for_job` | T-0085 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_work_12` |
-| `Job::Healer` (`healer`) | pret | `ai_work_12` | `src/ai_work_12/mod.rs:116` ; tests `tests.rs:36` | idem | T-0085 | idem |
-| `Job::Undertaker` (`undertaker`) | pret | `ai_work_12` | `src/ai_work_12/mod.rs:118` ; tests `tests.rs:91` | idem | T-0085 | idem |
-| `Job::Lumberjack` (`lumberjack`) | pret | `ai_gather` | `src/ai_gather/mod.rs:109` (`GatherTrade::Lumberjack`) ; machine `mod.rs:428` ; 90 tests — **hors `src/ai_work_*`**, ce que le brief ne cherchait pas | 4ᵉ emplacement + `start_gather` + `tick` + branche `for_job` | T-0086 | `ai/worker.rs` + `wire_tick/citizen.rs` + `ai_gather` |
-| `Job::Miner` (`miner`) | pret | `ai_gather` | `src/ai_gather/mod.rs:112` (`GatherTrade::Miner`) ; machine `mod.rs:428` ; tests `src/ai_gather/tests.rs` | idem ; Java l'appelle `EntityAIStructureMiner` (`mod.rs:110-111`), pas `EntityAIWorkMiner` | T-0086 | idem |
-| `Job::Sawmill` (`sawmill`) | partiel | `ai_work_04` | `src/ai_work_04/sawmill.rs:112` (`machine()`) ; `grep -rn 'enum Trade' src/ai_work_04/*.rs` → 0 | pas de `Trade` : le métier n'est atteignable par aucune clé ; + `JobFacts` (4ᵉ variante) et tick à deux machines | T-0087 | `ai/facts.rs` + `ai/worker.rs` + `wire_tick/citizen.rs` |
-| `Job::Sifter` (`sifter`) | partiel | `ai_work_04` | `src/ai_work_04/sifter.rs:369` (`ai()`) ; `enum Trade` → 0 | idem ; `MANQUANT.md` §1 décrit le raccord exact | T-0087 | idem |
-| `Job::Smelter` (`smelter`) | partiel | `ai_work_04` | `src/ai_work_04/smelter.rs:867` (`ai()`) ; `enum Trade` → 0 | idem | T-0087 | idem |
-| `Job::Knight` (`knight`) | partiel | `entity_ai` | `src/entity_ai/guard.rs:546` (`machine()`) ; `src/manager_02/guard_type.rs:103` (clé `Job::Knight`) ; `grep -rn 'enum Trade' src/entity_ai/*.rs` → 0 | pas de `Trade` : la table de garde est unique et non indexée par `Job` ; + `GuardFacts` dans un `JobAi` | T-0088 | `ai/worker.rs` + `entity_ai/guard.rs` + `wire_tick/citizen.rs` |
-| `Job::Ranger` (`ranger`) | partiel | `entity_ai` | `guard.rs:546` ; `manager_02/guard_type.rs:113` ; 299 tests dans `entity_ai` | idem | T-0088 | idem |
-| `Job::Marksman` (`marksman`) | partiel | `entity_ai` | `guard.rs:546` ; `manager_02/guard_type.rs:123` | idem ; `JobMarksman` hérite de `JobRanger` en Java (`JobMarksman.java:12`) | T-0088 | idem |
-| `Job::Huscarl` (`huscarl`) | partiel | `entity_ai` | `guard.rs:546` ; `manager_02/guard_type.rs:133` | idem ; `JobHuscarl` hérite de `JobKnight` (`JobHuscarl.java:9`) | T-0088 | idem |
-| `Job::Druid` (`druid`) | partiel | `entity_ai` | `guard.rs:546` ; `manager_02/guard_type.rs:143` | idem + les 3 surcharges propres d'`EntityAIDruid` (84 lignes ; `EntityAIDruid.java:35`, `:46`, `:66`) : aucune n'est portée | T-0088 | idem |
-| `Job::Cavalry` (`cavalry`) | partiel | `entity_ai` + `cavalry` | `src/entity_ai/cavalry.rs:288` (`stable_machine()`) ; `src/cavalry/mod.rs` (cheval) ; `manager_02/guard_type.rs:153` | pas de `Trade` ; le cheval est porté, la table de garde montée n'est pas indexée par `Job` | T-0088 | `ai/worker.rs` + `entity_ai/cavalry.rs` |
-| `Job::ArcherTraining` (`archertraining`) | partiel | `entity_ai` | `src/entity_ai/training.rs:368` (`archer_machine()`) ; `grep -rn 'enum Trade' src/entity_ai/*.rs` → 0 | pas de `Trade` : machine atteignable seulement par son nom | T-0089 | `ai/worker.rs` + `entity_ai/training.rs` |
-| `Job::CombatTraining` (`combattraining`) | partiel | `entity_ai` | `src/entity_ai/training.rs:406` (`combat_machine()`) ; `enum Trade` → 0 | idem | T-0089 | idem |
-| `Job::ConcreteMixer` (`concretemixer`) | absent | — | `grep -rn 'Job::ConcreteMixer' src/ai_work_* src/ai_gather src/entity_ai` → 0 | module à écrire ; Java `EntityAIConcreteMixer` (`EntityAIConcreteMixer.java:29`) étend `AbstractEntityAICrafting`, dont la table **est déjà portée** (`ai_build::crafter`) — le delta est mince, comme les deux métiers de la pierre | T-0090 | `ai/worker.rs` + nouveau module |
-| `Job::Quarrier` (`quarrier`) | absent | — | `grep -rn 'Job::Quarrier' src/ai_work_* src/ai_gather src/entity_ai` → 0 | module à écrire ; Java `EntityAIQuarrier` (`EntityAIQuarrier.java:61`) étend `AbstractEntityAIStructureWithWorkOrder`, table portée par `ai_build::builder` et le mineur de structure par `ai_gather/miner.rs` | T-0090 | `ai/worker.rs` + nouveau module |
-| `Job::Student` (`student`) | absent | — | `grep -rn 'Job::Student' src/ai_work_* src/ai_gather src/entity_ai` → 0 | module à écrire ; Java `EntityAIStudy` (204 lignes, `EntityAIStudy.java:34`) est un but de citoyen (`AbstractEntityAISkill`), pas une table de métier : ce n'est pas un `ai_work_XX` à câbler | T-0091 | `entity_ai` + nouveau module |
-| `Job::Placeholder` (`placeholder`) | absent | — | `grep -rn 'Job::Placeholder' src/ai_work_* src/ai_gather src/entity_ai` → 0 | **rien à câbler** : `JobPlaceholder.generateAI()` rend `null` en Java (`JobPlaceholder.java:29-31`) ; la ligne est là pour que le compte tombe à 50 | aucun | — |
+Conséquence structurelle, rejouée bras par bras :
 
-## 3. Les comptes, recalculés depuis le tableau
+- **2 métiers reprennent l'état** : `Composter` et `Builder`, les deux
+  seuls bras qui enregistrent leur table dans `ai.machine`
+  (`register(&mut ai.machine)`, `src/ai/worker.rs:836` et `:840` ;
+  signatures `src/ai/composter.rs:81`, `src/ai/builder.rs:360`). Le
+  compteur du §1 rend 2 pour ce motif.
+- **45 métiers ignorent l'état sauvegardé** : tous les autres bras
+  appellent un `start_*` qui range la machine du métier dans un champ
+  dédié de `JobAi` (jamais `ai.machine`), construite neuve à son état
+  d'entrée par `for_job`. L'argument `state` de `at` ne lui est jamais
+  appliqué. Liste complète, regroupée par le `start_*` qui pose le champ
+  (les lignes sont celles du `fn start_*`) :
+  - `start_agri` (`src/ai/worker.rs:931`, champ `agri`) : Farmer, Fisherman, Florist.
+  - `start_gather` (`src/ai/worker.rs:944`, champ `gather`) : Lumberjack, Miner.
+  - `start_trade` (`src/ai/worker.rs:957`, champ `trade`) : SwineHerder, Cook, Deliveryman.
+  - `start_work` (`src/ai/worker.rs:970`, champ `work`) : Alchemist, Baker, Blacksmith.
+  - `start_production` (`src/ai/worker.rs:983`, champ `production`) : Planter, ChickenHerder, Cowboy.
+  - `start_craft` (`src/ai/worker.rs:995`, champ `craft`) : Chef, Dyer, Crusher.
+  - `start_education` (`src/ai/worker.rs:1007`, champ `edu`) : Researcher, Teacher.
+  - `start_work03` (`src/ai/worker.rs:1020`, champ `work03`) : Fletcher, Glassblower, Mechanic.
+  - `start_service` (`src/ai/worker.rs:1033`, champ `service`) : Enchanter, Healer, Undertaker.
+  - `start_herd` (`src/ai/worker.rs:1048`, champ `herd`) : RabbitHerder, Shepherd, Stablemaster.
+  - `start_guard` (`src/ai/worker.rs:1064`, champ `guard`) : Knight, Ranger, Marksman, Huscarl.
+  - `start_training` (`src/ai/worker.rs:1077`, champ `training`) : ArcherTraining, CombatTraining.
+  - `start_work04` (`src/ai/worker.rs:1091`, champ `work04`) : Sawmill, Sifter, Smelter.
+  - `start_work05` (`src/ai/worker.rs:1104`, champ `work05`) : StoneMason, StoneSmeltery.
+  - `start_work07` (`src/ai/worker.rs:1116`, champ `work07`) : NetherWorker, Beekeeper.
+  - `start_concrete` (`src/ai/worker.rs:1143`, champ `concrete`) : ConcreteMixer.
+  - `start_study` (`src/ai/worker.rs:1150`, champ `study`) : Student.
+  - `start_pupil` (`src/ai/worker.rs:1165`, champ `pupil`) : Pupil.
+  - `start_quarrier` (`src/ai/worker.rs:1180`, champ `quarrier`) : Quarrier.
 
-| Classe | Nombre | Lignes du tableau |
-| --- | ---: | --- |
-| portés (`for_job`) | 11 | absents du tableau, §1 |
-| en vol | 6 | Chef, Dyer, Crusher, Planter, ChickenHerder, Cowboy |
-| pret | 17 | Fletcher, Glassblower, Mechanic, StoneMason, Pupil, Researcher, Teacher, NetherWorker, Beekeeper, RabbitHerder, Shepherd, Stablemaster, Enchanter, Healer, Undertaker, Lumberjack, Miner |
-| partiel | 12 | Sawmill, Sifter, Smelter, StoneSmeltery, Knight, Ranger, Marksman, Huscarl, Druid, Cavalry, ArcherTraining, CombatTraining |
-| absent | 4 | ConcreteMixer, Quarrier, Student, Placeholder |
-| **lignes du tableau** | **39** | 6 + 17 + 12 + 4 |
+  Total de la liste : 3+2+3+3+3+3+2+3+3+3+4+2+3+2+2+1+1+1+1 = **45**.
+- **3 métiers n'ont pas de bras** (§2) : `at` propage l'`Err` de `for_job`,
+  il n'y a ni machine ni état à reprendre.
 
-Les deux identités que la porte peut rejouer :
+Identité de contrôle : **45 ignorés + 2 repris sur la machine de base
++ 3 sans bras = 50 variantes**.
 
-- `39 lignes + 11 branches portées = 50` variantes de `Job` ;
-- `33 à câbler + 6 en vol + 11 portés = 50` — le « en vol » n'est pas du travail à rouvrir.
+Écart avec les commentaires du code, écrit pour qu'il ne se reproduise
+pas : la doc de `at` annonce en toutes lettres « Thirty-nine trades
+ignore `state` » (`src/ai/worker.rs:899`) et énumère trente-neuf métiers
+(`src/ai/worker.rs:899-912`). La re-mesure structuelle ci-dessus donne
+**45** : les trente-neuf énumérés, plus six métiers que l'énumération
+oublie — `ArcherTraining`, `CombatTraining` (`start_training`,
+`src/ai/worker.rs:1077`), `StoneMason`, `StoneSmeltery` (`start_work05`,
+`src/ai/worker.rs:1104`), `Pupil` (`start_pupil`, `src/ai/worker.rs:1165`)
+et `Quarrier` (`start_quarrier`, `src/ai/worker.rs:1180`) — dont les
+`start_*` rangent eux aussi la machine dans un champ dédié. Un second
+commentaire, plus ancien, annonce « Vingt-trois métiers repartent encore
+de zéro » (`src/wire_tick/citizen.rs:468`) ; il est périmé de la même
+façon. Les deux comptes du code sont donc faux sur cet arbre, et le
+compte qui se rejoue est 45 (47 bras − 2 enregistrés sur `ai.machine`).
 
-## 4. Les six lots « pret » sont mécaniques, dans cet ordre
+## 4. Ce qui n'a pas pu être mesuré
 
-Le même geste pour `ai_work_03`, `06`, `07`, `10`, `12` et `ai_gather` : un champ
-dans `JobAi` (`:485`), un `start_*` copié sur `start_work` (`:688`), une passe dans
-`tick` (`:817`), une branche `for_job` (`:628`). Rien dans `wire_tick/citizen.rs` : sa
-branche `Ok` (`:467`) tique déjà le `JobAi` qu'on lui rend. C'est pour cela que ces
-17 lignes sont « pret » et non « partiel ».
-
-`ai_work_05` est scindé pour la même raison : `StoneMason` et `Pupil` ont leur machine
-(`crafting_shop.rs:800`, `pupil.rs:626`) et restent « pret » ; `StoneSmeltery` ne l'a
-pas (`machine()` → `None`, `crafting_shop.rs:801`) et passe « partiel ».
-
-## 5. Ce qui n'a pas pu être mesuré, et les réserves lues
-
-- **Aucune compilation, aucun test lancé** : le ticket l'interdit et `src/_audit` n'est pas
-  déclaré dans `src/lib.rs`. Les `grep -c '#[test]'` comptent des attributs, pas des tests
-  qui passent.
-- **`Stablemaster`** : la surcharge `EntityAIWorkStablemaster.tick()` (`:120-136`) n'est
-  pas portée (`src/ai_work_10/MANQUANT.md:191`). Elle ne bloque pas le câblage (aucun état
-  rendu), mais sans elle la laisse d'une monture survit à une sortie de
-  `HERDER_GATHER_MOUNTS` : c'est une réserve du métier, pas du câblage.
-- **T-0069 / T-0071 en vol** : je n'ai pas lu leur diff, seulement constaté à `c33a06c1f71b`
-  que `src/ai/worker.rs` ne contient aucune des six branches (`grep` → 0 sur les six noms).
-- **T-0066 (reprise d'état)** n'est pas mesuré : il ne change pas la liste des métiers.
-- **`Druid`** : le partage entre `AbstractEntityAIGuard` (porté) et les 84 lignes
-  d'`EntityAIDruid` est **DEDUIT** de trois `@Override` lus, pas d'une exécution.
-- `AGENTS.md` était déjà modifié (ligne de base) avant mon premier commit : ce n'est pas
-  mon diff de code, il ne doit pas compter comme « fichier de code touché ».
+- **Aucune compilation, aucun test lancé** : ticket d'audit, lecture
+  seule ; `src/_audit/` n'est pas compilé. Les `fichier:ligne` sont des
+  lectures, la porte reste le juge du reste.
+- **L'état des tickets de câblage en vol** n'est pas mesuré hors de cet
+  arbre : pour `Cavalry` et `Druid`, seule l'absence de bras au commit
+  `3c3e8ed5` est affirmée (preuves au §2), pas l'état d'une branche
+  ailleurs.
+- **`JobPlaceholder.java:29-31`** est lu dans l'arbre Java en lecture
+  seule, pas dans ce dépôt ; c'est la seule citation externe de la page.
+- Le commit `9cff416c..bureau/integration` a bougé pendant la mesure
+  (intégration d'un autre ticket, fichiers hors périmètre) ; seuls les
+  trois fichiers mesurés ont été revérifiés inchangés (commande en
+  en-tête). Si `src/jobs/job.rs` ou `src/ai/worker.rs` bougent, cette
+  page est à re-mesurer.
