@@ -128,8 +128,8 @@ impl SlowStep {
     /// **Nommer un module ne prouve pas un appelant.** Qui appelle quoi dans le
     /// chemin lent est dit au §6 du MANQUANT : `tick_slow` ne dispatch aujourd'hui
     /// que taverne/caserne/tombes (`slow.rs:362`/`:371`/`:380`). `ChildTime` est le
-    /// cas mesuré à zéro appelant en production (grep dans MANQUANT.md §6) : la
-    /// chaîne inchangée ci-dessous nomme la règle portée, pas un appel en jeu.
+    /// cas mesuré à zéro appelant en production (grep dans MANQUANT.md §6) : sa
+    /// chaîne ci-dessous nomme la règle portée, pas un appel en jeu.
     pub fn module(self) -> &'static str {
         match self {
             Self::CleanUpBuildings => {
@@ -149,9 +149,9 @@ impl SlowStep {
             Self::OfflineTime => {
                 "absent : horloge murale (System.currentTimeMillis, :499) — aucun wall_clock dans le SDK (MANQUANT.md §6)"
             }
-            // Règle portée, aucun appelant en production (MANQUANT.md §6) :
-            // chaîne verrouillée par tests.rs, le doc ci-dessus porte le reste.
-            Self::ChildTime => "wire_tick::child_time::update_child_time",
+            Self::ChildTime => {
+                "règle portée, aucun appelant : wire_tick::child_time::update_child_time"
+            }
             Self::ChunkLoadTimer => {
                 "absent dans le port : tickets SDK non utilisés (chunk_set_mod_forced, host/levels.rs:924) (MANQUANT.md §6)"
             }

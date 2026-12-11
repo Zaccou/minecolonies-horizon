@@ -106,7 +106,7 @@ Quatre manquent encore, chacun avec son API bloquante revérifiée le 11/12/2026
 | `cleanUpBuildings` | `RegisteredStructureManager.java:338-369`, appelé `Colony.java:488` | aucun dans `tick_slow` | Le slot de boucle ne lit aucun état de bloc : le balayage exige `WorldUtil.isBlockLoaded` + `getBlockState(loc).getBlock()` contre `isMatchingBlock` (`:348`), les extensions (`:355`) et les sites de loisir sans `TileEntityDecorationController` (`:363`). Le port a `manager_05::registry::Registry::remove`, pas la boucle. |
 | `updateAttackingPlayers` | `Colony.java:492` ; corps `:660-679` | aucun dans `tick_slow` | `visitingPlayers` (`Colony.java:272`), la liste des joueurs visiteurs, n'est portée nulle part : grep `visiting` dans `src/colony/` à zéro, aucun champ. La règle `combat_threat::AttackingPlayers::update_attacking_players` (`registry.rs:416`) prend les visiteurs et les abonnés proches (`:666` chez Java) en arguments — il manque le champ et son écrivain, pas la règle. |
 | `processOfflineTime` | `Colony.java:499-511` | aucun dans `tick_slow` | `System.currentTimeMillis()` (`:499`) : une horloge murale absente du SDK. `host/levels.rs:425` (`level_game_time`) et `:432` (`level_day_time`) donnent des ticks de jeu ; le seul millis est `host/client_input.rs:80`, côté client ; aucun `wall_clock` dans `horizon-mod-vocab` (grep à zéro). |
-| `updateChunkLoadTimer` | `Colony.java:514` ; corps `:531-570` | aucun dans `tick_slow` | Les tickets existent côté SDK — `host/levels.rs:924` `chunk_set_mod_forced`, `:941` `chunk_set_transient_forced` — et le port ne s'en sert pas (aucun appel `chunk_set_`/`level_tickets` dans `src/` ; seuls ce fichier et le libellé `mod.rs:155` les nomment). Il manque le câblage port : `checkChunkAndRegisterTicket`, `pendingToUnloadChunks`, `forceLoadTimer`. |
+| `updateChunkLoadTimer` | `Colony.java:514` ; corps `:531-570` | aucun dans `tick_slow` | Les tickets existent côté SDK — `host/levels.rs:924` `chunk_set_mod_forced`, `:941` `chunk_set_transient_forced` — et le port ne s'en sert pas (aucun appel `chunk_set_`/`level_tickets` dans `src/` ; seuls ce fichier et le libellé `mod.rs:156` les nomment). Il manque le câblage port : `checkChunkAndRegisterTicket`, `pendingToUnloadChunks`, `forceLoadTimer`. |
 
 **`updateChildTime` — retiré des manques, règle portée, aucun appelant.** L'ancien «
 `additionalChildTime` non porté » était faux : le champ est
@@ -114,10 +114,10 @@ Quatre manquent encore, chacun avec son API bloquante revérifiée le 11/12/2026
 est `src/wire_tick/child_time.rs:43` (`update_child_time`, Java `Colony.java:513` puis
 `:616-620`). Ce qui manque est l'appelant, mesuré à zéro en production :
 `grep -rn update_child_time src`, hors ce fichier, rend la déclaration (`child_time.rs:43`), le réexport
-(`mod.rs:52`), le nom de pas (`mod.rs:154`) et les tests (`tests.rs:374,388,390,398,406`) —
+(`mod.rs:52`), le nom de pas (`mod.rs:153`) et les tests (`tests.rs:374,388,390,398,406`) —
 aucun site de production, ni depuis le pas lent ni depuis `worldTickUnloaded`
-(`Colony.java:608`). La table `SlowStep::module()` le dit désormais dans sa documentation
-(`mod.rs`, `module()`) : nommer `wire_tick::child_time::update_child_time` ne prouve pas un appel.
+(`Colony.java:608`). La table `SlowStep::module()` le dit désormais dans sa
+chaîne : « règle portée, aucun appelant : `wire_tick::child_time::update_child_time` ».
 
 ## 7. Le contenu des panneaux
 
