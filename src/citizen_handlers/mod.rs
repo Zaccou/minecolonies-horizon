@@ -20,6 +20,11 @@
 //! | [`mourn`] | who died, and is it in mourning? | this file |
 //! | [`skill`] | what does XP do to a skill, and how high may it go? | this file + `jobs::experience` |
 //! | [`sleep`] | when does it walk to bed, and what happens there? | this file + `citizens::needs` |
+//! | [`speech`] | what does an idle citizen sound like, and how often may it? | this file (`SoundUtils`/`EventType`) |
+//!
+//! The `speech` row is not an eleventh handler: it ports `SoundUtils` and
+//! `EventType`, which no handler interface declares — [`Handler`] below stays
+//! at Java's ten.
 //!
 //! **Two of the ten were already ported, and this module wires them instead of
 //! copying them.** `CitizenDiseaseHandler` and `CitizenHappinessHandler` are the
@@ -61,6 +66,7 @@ pub mod job;
 pub mod mourn;
 pub mod skill;
 pub mod sleep;
+pub mod speech;
 
 pub use colony::{Accessor, Client, Join, Outcome, Refusal as ColonyRefusal, Registration};
 pub use disease::{CONTRACT as DISEASE_CONTRACT, hurt};
