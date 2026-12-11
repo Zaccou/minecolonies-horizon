@@ -35,6 +35,8 @@ use std::cell::Cell;
 use mod_api::{Compound, Tag};
 
 use crate::colony_requests::Token;
+use crate::crafting_api::factory::{self as storage_factory, Arg};
+use crate::network::common::{self, ItemStack};
 
 use super::key::{self, Hierarchy, TypeName};
 use super::{Controller, Refusal};
@@ -645,6 +647,338 @@ impl Override for TypeTokenSubTypeOverrideHandler {
     }
 }
 
+/// One entry of a storage factory's `Object... context`, owned until the
+/// typed [`Arg`]s can borrow from the whole vec at once.
+enum OwnedArg {
+    Stack(ItemStack),
+    Size(i32),
+    Flag(bool),
+    Other(&'static str),
+}
+
+/// The class a context entry stands for in this encoding: a compound tag is
+/// the stack, an `Int` tag the `Integer`, a `Byte` tag (what
+/// `common::boolean` writes) a Boolean candidate.
+fn context_kind(tag: &Tag) -> &'static str {
+    match tag {
+        Tag::End => "End",
+        Tag::Byte(_) => "Byte",
+        Tag::Short(_) => "Short",
+        Tag::Int(_) => "Integer",
+        Tag::Long(_) => "Long",
+        Tag::Float(_) => "Float",
+        Tag::Double(_) => "Double",
+        Tag::ByteArray(_) => "ByteArray",
+        Tag::String(_) => "String",
+        Tag::List(_) => "List",
+        Tag::Compound(_) => "ItemStack",
+        Tag::IntArray(_) => "IntArray",
+        Tag::LongArray(_) => "LongArray",
+    }
+}
+
+fn storage_refusal(factory: &'static str, cause: storage_factory::Refusal) -> Refusal {
+    Refusal::NotAStorage { factory, cause }
+}
+
+/// `context` as owned entries, in Java's order
+/// (`IItemStorageFactory.java:20-48`, `IImmutableItemStorageFactory.java:20-37`):
+/// entry 0 the stack compound, entry 1 the size ([`key::integer_of`] — the
+/// widths a save can hold included), entries 2 and 3 the flags as `Byte`s.
+/// A stack compound the network reader cannot parse is refused here,
+/// wrapped as `crafting_api` wraps it, because it cannot become an
+/// [`Arg::Stack`] at all; every other wrong class is handed to
+/// `build_from_context` as [`Arg::Other`] so its refusal stays Java's.
+fn owned_context(context: &[Tag], factory: &'static str) -> Result<Vec<OwnedArg>, Refusal> {
+    let mut owned = Vec::with_capacity(context.len());
+    for (position, tag) in context.iter().enumerate() {
+        owned.push(match position {
+            0 => match tag {
+                Tag::Compound(_) => OwnedArg::Stack(
+                    common::stack_in(tag)
+                        .map_err(|found| storage_refusal(factory, found.into()))?,
+                ),
+                other => OwnedArg::Other(context_kind(other)),
+            },
+            1 => match key::integer_of(tag) {
+                Some(size) => OwnedArg::Size(size),
+                None => OwnedArg::Other(context_kind(tag)),
+            },
+            2 | 3 => match tag {
+                Tag::Byte(flag) => OwnedArg::Flag(*flag != 0),
+                other => OwnedArg::Other(context_kind(other)),
+            },
+            _ => OwnedArg::Other(context_kind(tag)),
+        });
+    }
+    Ok(owned)
+}
+
+fn storage_args(owned: &[OwnedArg]) -> Vec<Arg<'_>> {
+    owned
+        .iter()
+        .map(|arg| match arg {
+            OwnedArg::Stack(stack) => Arg::Stack(stack),
+            OwnedArg::Size(size) => Arg::Size(*size),
+            OwnedArg::Flag(flag) => Arg::Flag(*flag),
+            OwnedArg::Other(found) => Arg::Other(found),
+        })
+        .collect()
+}
+
+/// The class Java's `instanceof` saw, for a
+/// [`storage_factory::Refusal::WrongParameter`] — the same names
+/// `crafting_api::factory::arg_kind` gives an [`Arg`].
+fn owned_kind(arg: &OwnedArg) -> &'static str {
+    match arg {
+        OwnedArg::Stack(_) => "ItemStack",
+        OwnedArg::Size(_) => "Integer",
+        OwnedArg::Flag(_) => "Boolean",
+        OwnedArg::Other(found) => found,
+    }
+}
+
+/// `serialize` of `ItemStorageFactory` (`ItemStorageFactory.java:63-73`)
+/// through `crafting_api`: parse the crossed compound, write it back —
+/// which is also where a stored stack count becomes the forced `1`.
+fn item_storage_compound(value: &Tag, factory: &'static str) -> Result<Compound, Refusal> {
+    let Tag::Compound(data) = value else {
+        return Err(Refusal::NotACompound { key: key::DATA });
+    };
+    let storage =
+        storage_factory::from_compound(data).map_err(|cause| storage_refusal(factory, cause))?;
+    Ok(storage_factory::to_compound(&storage))
+}
+
+/// `deserialize` (`ItemStorageFactory.java:77-84`): the amount is `size`
+/// and the stack's stored count is forced to `1` (`:80`), which the
+/// crossed compound says by carrying the forced count back out.
+fn item_storage_tag(data: &Compound, factory: &'static str) -> Result<Tag, Refusal> {
+    let storage =
+        storage_factory::from_compound(data).map_err(|cause| storage_refusal(factory, cause))?;
+    Ok(Tag::Compound(storage_factory::to_compound(&storage)))
+}
+
+/// The immutable `serialize` (`ImmutableItemStorageFactory.java:44-49`):
+/// Java copies to a mutable and runs the mutable serialize, so the bytes
+/// are the mutable's — `to_compound_immutable` says the same thing.
+fn immutable_storage_compound(value: &Tag, factory: &'static str) -> Result<Compound, Refusal> {
+    let Tag::Compound(data) = value else {
+        return Err(Refusal::NotACompound { key: key::DATA });
+    };
+    let storage = storage_factory::from_compound_immutable(data)
+        .map_err(|cause| storage_refusal(factory, cause))?;
+    Ok(storage_factory::to_compound_immutable(&storage))
+}
+
+/// The immutable `deserialize` (`ImmutableItemStorageFactory.java:52-56`):
+/// read as a mutable, then made immutable.
+fn immutable_storage_tag(data: &Compound, factory: &'static str) -> Result<Tag, Refusal> {
+    let storage = storage_factory::from_compound_immutable(data)
+        .map_err(|cause| storage_refusal(factory, cause))?;
+    Ok(Tag::Compound(
+        storage_factory::to_compound_immutable(&storage),
+    ))
+}
+
+/// `ItemStorageFactory` (`core/colony/crafting/ItemStorageFactory.java`):
+/// a mutable storage built from a stack, a size and two flags in the
+/// context (`IItemStorageFactory.java:18-50`).
+///
+/// The value crosses as `Tag::Compound` of the four-key compound
+/// `crate::crafting_api::factory` already writes — the same shape a token
+/// crosses as — and the stack count inside it is the forced `1`
+/// (`ItemStorageFactory.java:80`): a stored count is never the amount,
+/// `size` is.
+pub struct ItemStorageFactory {
+    input: TypeName,
+    output: TypeName,
+}
+
+impl ItemStorageFactory {
+    /// Built with the two names `TypeConstants` gives it: input
+    /// `FACTORYVOIDINPUT` (`ItemStorageFactory.java:49-52`,
+    /// `TypeConstants.java:34`), output `ITEMSTORAGE` (`:42-45`,
+    /// `TypeConstants.java:41`).
+    pub fn new() -> Self {
+        Self {
+            input: TypeName::new(key::FACTORY_VOID_INPUT).expect("a constant type name"),
+            output: TypeName::new(key::ITEM_STORAGE).expect("a constant type name"),
+        }
+    }
+}
+
+impl Default for ItemStorageFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Factory for ItemStorageFactory {
+    fn name(&self) -> &'static str {
+        "ItemStorageFactory"
+    }
+
+    fn input(&self) -> &TypeName {
+        &self.input
+    }
+
+    fn output(&self) -> &TypeName {
+        &self.output
+    }
+
+    fn serialization_id(&self) -> i16 {
+        key::ITEM_STORAGE_ID
+    }
+
+    /// The default `getNewInstance(controller, token, context...)`
+    /// (`IItemStorageFactory.java:18-50`) through
+    /// [`storage_factory::build_from_context`]: the `FactoryVoidInput`
+    /// token is the sentinel and is ignored, the context carries the stack
+    /// compound, the size and the two optional flags.
+    fn new_instance(
+        &self,
+        _controller: &Controller,
+        _input: Option<&Tag>,
+        context: &[Tag],
+    ) -> Result<Tag, Refusal> {
+        let owned = owned_context(context, self.name())?;
+        let storage = storage_factory::build_from_context(&storage_args(&owned))
+            .map_err(|cause| storage_refusal(self.name(), cause))?;
+        Ok(Tag::Compound(storage_factory::to_compound(&storage)))
+    }
+
+    fn write(&self, _controller: &Controller, value: &Tag) -> Result<Compound, Refusal> {
+        item_storage_compound(value, self.name())
+    }
+
+    fn read(&self, _controller: &Controller, data: &Compound) -> Result<Tag, Refusal> {
+        item_storage_tag(data, self.name())
+    }
+}
+
+/// `ImmutableItemStorageFactory`
+/// (`core/colony/crafting/ImmutableItemStorageFactory.java`): the immutable
+/// twin, built from a stack and a size only
+/// (`IImmutableItemStorageFactory.java:18-37`).
+///
+/// It crosses exactly as its mutable twin does — `serialize` copies to a
+/// mutable (`:44-49`), `deserialize` reads a mutable and makes it immutable
+/// (`:52-56`) — so the compound is the same four keys.
+pub struct ImmutableItemStorageFactory {
+    input: TypeName,
+    output: TypeName,
+}
+
+impl ImmutableItemStorageFactory {
+    /// Built with the two names `TypeConstants` gives it: input
+    /// `FACTORYVOIDINPUT` (`ImmutableItemStorageFactory.java:32-35`,
+    /// `TypeConstants.java:34`), output `IMMUTABLEITEMSTORAGE` (`:25-28`,
+    /// `TypeConstants.java:43`).
+    pub fn new() -> Self {
+        Self {
+            input: TypeName::new(key::FACTORY_VOID_INPUT).expect("a constant type name"),
+            output: TypeName::new(key::IMMUTABLE_ITEM_STORAGE).expect("a constant type name"),
+        }
+    }
+}
+
+impl Default for ImmutableItemStorageFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Factory for ImmutableItemStorageFactory {
+    fn name(&self) -> &'static str {
+        "ImmutableItemStorageFactory"
+    }
+
+    fn input(&self) -> &TypeName {
+        &self.input
+    }
+
+    fn output(&self) -> &TypeName {
+        &self.output
+    }
+
+    fn serialization_id(&self) -> i16 {
+        key::IMMUTABLE_ITEM_STORAGE_ID
+    }
+
+    /// The default `getNewInstance(controller, token, context...)`
+    /// (`IImmutableItemStorageFactory.java:18-37`) narrowed to its two
+    /// entries, then [`storage_factory::build_immutable`]: arity, stack
+    /// class and size class are Java's checks in Java's order, with
+    /// `crafting_api`'s own refusal words; anything past the size is
+    /// ignored, as the Java default ignores it.
+    fn new_instance(
+        &self,
+        _controller: &Controller,
+        _input: Option<&Tag>,
+        context: &[Tag],
+    ) -> Result<Tag, Refusal> {
+        let owned = owned_context(context, self.name())?;
+        if owned.len() < 2 {
+            return Err(storage_refusal(
+                self.name(),
+                storage_factory::Refusal::TooFewParameters { got: owned.len() },
+            ));
+        }
+        let stack = match owned.first() {
+            Some(OwnedArg::Stack(stack)) => stack,
+            Some(other) => {
+                return Err(storage_refusal(
+                    self.name(),
+                    storage_factory::Refusal::WrongParameter {
+                        position: 0,
+                        expected: "ItemStack",
+                        found: owned_kind(other),
+                    },
+                ));
+            }
+            None => {
+                return Err(storage_refusal(
+                    self.name(),
+                    storage_factory::Refusal::TooFewParameters { got: owned.len() },
+                ));
+            }
+        };
+        let size = match owned.get(1) {
+            Some(OwnedArg::Size(size)) => *size,
+            Some(other) => {
+                return Err(storage_refusal(
+                    self.name(),
+                    storage_factory::Refusal::WrongParameter {
+                        position: 1,
+                        expected: "Integer",
+                        found: owned_kind(other),
+                    },
+                ));
+            }
+            None => {
+                return Err(storage_refusal(
+                    self.name(),
+                    storage_factory::Refusal::TooFewParameters { got: owned.len() },
+                ));
+            }
+        };
+        let storage = storage_factory::build_immutable(stack, size)
+            .map_err(|cause| storage_refusal(self.name(), cause))?;
+        Ok(Tag::Compound(
+            storage_factory::to_compound_immutable(&storage),
+        ))
+    }
+
+    fn write(&self, _controller: &Controller, value: &Tag) -> Result<Compound, Refusal> {
+        immutable_storage_compound(value, self.name())
+    }
+
+    fn read(&self, _controller: &Controller, data: &Compound) -> Result<Tag, Refusal> {
+        immutable_storage_tag(data, self.name())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -929,6 +1263,148 @@ mod tests {
         );
     }
 
+    fn stack_tag(name: &str, count: i32) -> Tag {
+        common::stack(&ItemStack::new(name, count).expect("a literal stack name parses"))
+    }
+
+    #[test]
+    fn the_two_storage_factories_declare_java_s_io_types_and_ids() {
+        let mutable = ItemStorageFactory::new();
+        assert_eq!(mutable.input().as_str(), key::FACTORY_VOID_INPUT);
+        assert_eq!(mutable.output().as_str(), key::ITEM_STORAGE);
+        assert_eq!(mutable.serialization_id(), 27);
+        assert_eq!(
+            mutable.serialization_id(),
+            crate::rs_factory::verified_id("ItemStorageFactory").expect("measured")
+        );
+
+        let immutable = ImmutableItemStorageFactory::new();
+        assert_eq!(immutable.input().as_str(), key::FACTORY_VOID_INPUT);
+        assert_eq!(immutable.output().as_str(), key::IMMUTABLE_ITEM_STORAGE);
+        assert_eq!(immutable.serialization_id(), 45);
+        assert_eq!(
+            immutable.serialization_id(),
+            crate::rs_factory::verified_id("ImmutableItemStorageFactory").expect("measured")
+        );
+    }
+
+    #[test]
+    fn a_mutable_storage_written_and_read_back_keeps_its_amount_and_forces_the_count_to_one() {
+        let mut controller = Controller::new(Hierarchy::new());
+        controller
+            .register(Box::new(ItemStorageFactory::new()))
+            .expect("registers");
+        let factory = ItemStorageFactory::new();
+        // A stack of 64 in, an amount of 12 asked: the count is not the amount.
+        let built = factory
+            .new_instance(
+                &controller,
+                None,
+                &[
+                    stack_tag("minecraft:stone", 64),
+                    Tag::Int(12),
+                    Tag::Byte(1),
+                    Tag::Byte(0),
+                ],
+            )
+            .expect("built");
+        let written = factory.write(&controller, &built).expect("written");
+        let stored_stack =
+            common::stack_of(&written, storage_factory::STACK).expect("a written stack");
+        assert_eq!(stored_stack.count, 1);
+        assert_eq!(stored_stack.item.as_str(), "minecraft:stone");
+        assert_eq!(
+            written.get(&storage_factory::SIZE.into()),
+            Some(&Tag::Int(12))
+        );
+        assert_eq!(
+            written.get(&storage_factory::IGNORE_DAMAGE.into()),
+            Some(&Tag::Byte(1))
+        );
+        assert_eq!(
+            written.get(&storage_factory::IGNORE_NBT.into()),
+            Some(&Tag::Byte(0))
+        );
+        assert_eq!(factory.read(&controller, &written).expect("read"), built);
+
+        // The read side forces the count, as `deserialize` does (`:79-80`):
+        // a hand-written compound whose stack still says 64 reads back at 1.
+        let hand = Compound::from([
+            (storage_factory::STACK.into(), stack_tag("minecraft:stone", 64)),
+            (storage_factory::SIZE.into(), Tag::Int(12)),
+            (storage_factory::IGNORE_DAMAGE.into(), Tag::Byte(1)),
+            (storage_factory::IGNORE_NBT.into(), Tag::Byte(0)),
+        ]);
+        assert_eq!(factory.read(&controller, &hand).expect("read"), built);
+
+        // And through the controller envelope, under id 27.
+        let output = TypeName::new(key::ITEM_STORAGE).expect("a name");
+        let envelope = controller.write(&output, &built).expect("written");
+        assert_eq!(
+            envelope.get(&key::NEW_TYPE.into()),
+            Some(&Tag::Short(27))
+        );
+        assert_eq!(controller.read(&envelope).expect("read"), built);
+    }
+
+    #[test]
+    fn an_immutable_storage_written_and_read_back_keeps_the_same_item() {
+        let mut controller = Controller::new(Hierarchy::new());
+        controller
+            .register(Box::new(ImmutableItemStorageFactory::new()))
+            .expect("registers");
+        let factory = ImmutableItemStorageFactory::new();
+        let built = factory
+            .new_instance(
+                &controller,
+                None,
+                &[stack_tag("minecraft:stone", 64), Tag::Int(12)],
+            )
+            .expect("built");
+        let written = factory.write(&controller, &built).expect("written");
+        let stored_stack =
+            common::stack_of(&written, storage_factory::STACK).expect("a written stack");
+        assert_eq!(stored_stack.count, 1);
+        assert_eq!(stored_stack.item.as_str(), "minecraft:stone");
+        assert_eq!(
+            written.get(&storage_factory::SIZE.into()),
+            Some(&Tag::Int(12))
+        );
+        assert_eq!(factory.read(&controller, &written).expect("read"), built);
+
+        // And through the controller envelope, under id 45.
+        let output = TypeName::new(key::IMMUTABLE_ITEM_STORAGE).expect("a name");
+        let envelope = controller.write(&output, &built).expect("written");
+        assert_eq!(
+            envelope.get(&key::NEW_TYPE.into()),
+            Some(&Tag::Short(45))
+        );
+        assert_eq!(controller.read(&envelope).expect("read"), built);
+    }
+
+    #[test]
+    fn a_broken_storage_is_refused_in_crafting_api_s_own_terms() {
+        let controller = controller();
+        assert_eq!(
+            ItemStorageFactory::new().read(&controller, &Compound::new()),
+            Err(Refusal::NotAStorage {
+                factory: "ItemStorageFactory",
+                cause: storage_factory::Refusal::MissingStack,
+            })
+        );
+        assert_eq!(
+            ImmutableItemStorageFactory::new().new_instance(&controller, None, &[]),
+            Err(Refusal::NotAStorage {
+                factory: "ImmutableItemStorageFactory",
+                cause: storage_factory::Refusal::TooFewParameters { got: 0 },
+            })
+        );
+        assert_eq!(
+            ItemStorageFactory::new().write(&controller, &Tag::Int(1)),
+            Err(Refusal::NotACompound { key: key::DATA })
+        );
+    }
+
     #[test]
     fn every_factory_and_handler_names_itself_after_its_java_class() {
         assert_eq!(IntegerFactory::new().name(), "IntegerFactory");
@@ -945,6 +1421,11 @@ mod tests {
         assert_eq!(
             TypeTokenSubTypeOverrideHandler::new().name(),
             "TypeTokenFactory.TypeTokenSubTypeOverrideHandler"
+        );
+        assert_eq!(ItemStorageFactory::new().name(), "ItemStorageFactory");
+        assert_eq!(
+            ImmutableItemStorageFactory::new().name(),
+            "ImmutableItemStorageFactory"
         );
     }
 }

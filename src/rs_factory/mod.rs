@@ -5,8 +5,11 @@
 //! `api/colony/requestsystem/factory/standard/` — **2 files, 177 lines** — and
 //! `core/colony/requestsystem/init/` — **2 files, 132 lines** — and, for the
 //! three token factories this module also installs, the four files of
-//! `api/colony/requestsystem/token/` it ports — **189 lines**. Measured on the
-//! tree this slice was cut from, not counted from the brief:
+//! `api/colony/requestsystem/token/` it ports — **189 lines** — and, for the
+//! two storage factories, `core/colony/crafting/ItemStorageFactory.java`
+//! (**111 lines**) and `ImmutableItemStorageFactory.java` (**79 lines**),
+//! whose compound reading already lives in `crate::crafting_api::factory`.
+//! Measured on the tree this slice was cut from, not counted from the brief:
 //!
 //! | Java file | Lines | Here |
 //! | --- | --- | --- |
@@ -22,7 +25,9 @@
 //! | `token/InitializedTokenFactory.java` | 33 | [`InitializedTokenFactory`] |
 //! | `token/RandomSeededTokenFactory.java` | 33 | [`RandomSeededTokenFactory`] |
 //! | `token/AbstractTokenFactory.java` | 82 | the `{Id_MSB, Id_LSB}` serialization the three share |
-//! | **12 files** | **879** | **12 entries** |
+//! | `crafting/ItemStorageFactory.java` | 111 | [`ItemStorageFactory`] |
+//! | `crafting/ImmutableItemStorageFactory.java` | 79 | [`ImmutableItemStorageFactory`] |
+//! | **14 files** | **1069** | **14 entries** |
 //!
 //! **The brief said three files in `factory/`; there are four.** The 381 lines
 //! are right — 91 + 254 + 21 + 15 — but they are spread over `IFactory`,
@@ -31,7 +36,7 @@
 //! neither is optional: `FactoryVoidInput` is the input type `IntegerFactory`
 //! declares (`IntegerFactory.java:25-28`) and `ITypeOverrideHandler` is what
 //! `TypeTokenFactory` installs at startup (`TypeTokenFactory.java:64-78`). Every
-//! one of the twelve files has an entry above, so `RAPPORT.md` has no "why this
+//! one of the fourteen files has an entry above, so `RAPPORT.md` has no "why this
 //! one has none" row to write.
 //!
 //! **The hard part is the type key.** Java keys every factory by a Guava
@@ -73,7 +78,7 @@
 //! ports *resolver* factories — the table of which resolver answers which request
 //! type — and cites `StandardFactoryController` in passing. That module decides
 //! **which** factory is worth building; this one is the register those factories
-//! are registered *in*, and holds the five factories that are not resolvers at
+//! are registered *in*, and holds the seven factories that are not resolvers at
 //! all. `building_settings_api` already decodes this module's envelope by hand
 //! (`NType`/`Data`, `module.rs:319`): [`Controller::write`] is the canonical
 //! writer that module can be rewired to.
@@ -85,18 +90,19 @@ mod key;
 
 pub use controller::Controller;
 pub use factory::{
-    Factory, FactoryVoidInput, InitializedTokenFactory, IntegerFactory, Override,
-    RandomSeededTokenFactory, StandardTokenFactory, TypeNameFactory,
-    TypeTokenSubTypeOverrideHandler,
+    Factory, FactoryVoidInput, ImmutableItemStorageFactory, InitializedTokenFactory,
+    IntegerFactory, ItemStorageFactory, Override, RandomSeededTokenFactory, StandardTokenFactory,
+    TypeNameFactory, TypeTokenSubTypeOverrideHandler,
 };
 pub use init::{
     DECLARED, OVERRIDE, OWNED, Report, Requestables, STANDARD, VERIFIED_IDS, install_in_scope,
     requestable_named, verified_id,
 };
 pub use key::{
-    CLASS, DATA, FACTORY_VOID_INPUT, Hierarchy, INITIALIZED_TOKEN_ID, INTEGER, INTEGER_FACTORY_ID,
-    LEGACY, LIST, MODERN, NEW_TYPE, RANDOM_SEED_TOKEN_ID, STANDARD_TOKEN, STANDARD_TOKEN_ID,
-    TOKEN_LSB, TOKEN_MSB, TYPE, TYPE_TOKEN, TYPE_TOKEN_ID, TypeName, UUID, VALUE,
+    CLASS, DATA, FACTORY_VOID_INPUT, Hierarchy, IMMUTABLE_ITEM_STORAGE, IMMUTABLE_ITEM_STORAGE_ID,
+    INITIALIZED_TOKEN_ID, INTEGER, INTEGER_FACTORY_ID, ITEM_STORAGE, ITEM_STORAGE_ID, LEGACY, LIST,
+    MODERN, NEW_TYPE, RANDOM_SEED_TOKEN_ID, STANDARD_TOKEN, STANDARD_TOKEN_ID, TOKEN_LSB,
+    TOKEN_MSB, TYPE, TYPE_TOKEN, TYPE_TOKEN_ID, TypeName, UUID, VALUE,
 };
 
 /// Why the factory controller refused an operation, named.
@@ -134,6 +140,19 @@ pub enum Refusal {
     /// (`:59-60`), so a corrupt save reads as the all-zero token; the port
     /// refuses instead, as it does for [`Self::NotAnInteger`].
     NotAToken { factory: &'static str },
+    /// A value, context or compound the two storage factories refused, in
+    /// `crafting_api::factory`'s own terms. **Measured necessity, not a
+    /// convenience variant:** that refusal set
+    /// (`src/crafting_api/factory.rs:85-107`) holds `WrongParameter` for a
+    /// *Boolean* entry, `NegativeSize` and a wrapped compound refusal
+    /// (missing/mistyped `size`, a flag of the wrong kind, an item name the
+    /// engine cannot parse), none of which an existing variant names without
+    /// lying — `NotACompound` for a Boolean, `NotAnInteger` for a negative
+    /// amount. The cause is kept whole so no reason is lost in translation.
+    NotAStorage {
+        factory: &'static str,
+        cause: crate::crafting_api::factory::Refusal,
+    },
     /// A key that should hold a compound holds something else —
     /// `compound.getCompound(...)` answered air in Java
     /// (`StandardFactoryController.java:305`).
@@ -216,6 +235,7 @@ impl Refusal {
             Self::MissingValue { .. } => "rs.factory.refusal.missing_value",
             Self::NotAnInteger { .. } => "rs.factory.refusal.not_an_integer",
             Self::NotAToken { .. } => "rs.factory.refusal.not_a_token",
+            Self::NotAStorage { .. } => "rs.factory.refusal.not_a_storage",
             Self::NotACompound { .. } => "rs.factory.refusal.not_a_compound",
             Self::TypeNotAShort { .. } => "rs.factory.refusal.type_not_a_short",
             Self::NoTypeInCompound => "rs.factory.refusal.no_type_in_compound",
@@ -270,6 +290,10 @@ mod tests {
             },
             Refusal::NotAToken {
                 factory: "StandardTokenFactory",
+            },
+            Refusal::NotAStorage {
+                factory: "ItemStorageFactory",
+                cause: crate::crafting_api::factory::Refusal::MissingStack,
             },
             Refusal::NotACompound { key: DATA },
             Refusal::TypeNotAShort { key: NEW_TYPE },
@@ -334,9 +358,9 @@ mod tests {
             );
             assert_eq!(refusal.to_string(), name);
         }
-        // 22 variants, 22 distinct names: the count is asserted so a new variant
+        // 23 variants, 23 distinct names: the count is asserted so a new variant
         // that forgets its arm cannot slip through.
-        assert_eq!(all.len(), 22);
+        assert_eq!(all.len(), 23);
     }
 
     #[test]
@@ -344,7 +368,7 @@ mod tests {
         // One test through the public surface only: install, write, read, build.
         let mut controller = Controller::new(Hierarchy::new());
         let report = install_in_scope(&mut controller).expect("installs");
-        assert_eq!(report.registered.len(), 5);
+        assert_eq!(report.registered.len(), 7);
 
         let integer = TypeName::new(INTEGER).expect("a name");
         let envelope = controller.write(&integer, &Tag::Int(7)).expect("written");
@@ -387,6 +411,16 @@ mod tests {
         assert_eq!(
             RandomSeededTokenFactory::new().serialization_id(),
             RANDOM_SEED_TOKEN_ID
+        );
+        assert_eq!(ITEM_STORAGE_ID, 27);
+        assert_eq!(IMMUTABLE_ITEM_STORAGE_ID, 45);
+        assert_eq!(
+            ItemStorageFactory::new().serialization_id(),
+            ITEM_STORAGE_ID
+        );
+        assert_eq!(
+            ImmutableItemStorageFactory::new().serialization_id(),
+            IMMUTABLE_ITEM_STORAGE_ID
         );
     }
 }

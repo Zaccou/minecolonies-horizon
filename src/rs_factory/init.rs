@@ -9,12 +9,13 @@
 //! return the first match, so the order is the tie-break
 //! (`colony_requests/factories/mod.rs` relies on the same fact for resolvers).
 //! It is also a list that spans most of the mod — tokens, locations, requestables,
-//! resolvers, data stores, settings, two standard factories. Only **five** of the
-//! 59 belong to this module: the three token factories (`:37-39`),
-//! `IntegerFactory` (`:70`) and `TypeTokenFactory` (`:71`). [`DECLARED`] keeps
+//! resolvers, data stores, settings, two standard factories. Only **seven** of the
+//! 59 belong to this module: the three token factories (`:37-39`), the two
+//! storage factories (`:66-67`), `IntegerFactory` (`:70`) and
+//! `TypeTokenFactory` (`:71`). [`DECLARED`] keeps
 //! all 59 in Java's order so a later module can see where its own row sits and
 //! [`Report::absent`] can say what the port still lacks, **by name** — a
-//! controller that is 54 factories short must say so, not answer `null` when a
+//! controller that is 52 factories short must say so, not answer `null` when a
 //! save asks for one.
 //!
 //! **`RequestSystemInitializer.onPostInit`** (`RequestSystemInitializer.java:16-31`)
@@ -35,8 +36,9 @@
 
 use super::key::TypeName;
 use super::{
-    Controller, InitializedTokenFactory, IntegerFactory, RandomSeededTokenFactory, Refusal,
-    StandardTokenFactory, TypeNameFactory, TypeTokenSubTypeOverrideHandler,
+    Controller, ImmutableItemStorageFactory, InitializedTokenFactory, IntegerFactory,
+    ItemStorageFactory, RandomSeededTokenFactory, Refusal, StandardTokenFactory, TypeNameFactory,
+    TypeTokenSubTypeOverrideHandler,
 };
 
 /// The 59 factories `StandardFactoryControllerInitializer.onPreInit` registers,
@@ -122,10 +124,12 @@ pub const OVERRIDE: &str = "TypeTokenFactory.TypeTokenSubTypeOverrideHandler";
 
 /// The factories in [`DECLARED`] this module installs, in Java's registration
 /// order, with the serialization id each one reports.
-pub const OWNED: [(&str, i16); 5] = [
+pub const OWNED: [(&str, i16); 7] = [
     ("StandardTokenFactory", 0),
     ("InitializedTokenFactory", 1),
     ("RandomSeededTokenFactory", 2),
+    ("ItemStorageFactory", 27),
+    ("ImmutableItemStorageFactory", 45),
     ("IntegerFactory", 30),
     ("TypeTokenFactory", 31),
 ];
@@ -218,7 +222,7 @@ pub struct Report {
     /// The override handler this module registered.
     pub handler: Option<&'static str>,
     /// Declared rows the controller does not hold, in [`DECLARED`] order.
-    /// **54 of 59 until the other modules land** — that number is the point of
+    /// **52 of 59 until the other modules land** — that number is the point of
     /// this field.
     pub absent: Vec<&'static str>,
 }
@@ -230,10 +234,11 @@ impl Report {
     }
 }
 
-/// Register what this module owns: the three token factories, the two standard
-/// factories and the `TypeToken` override handler
-/// (`StandardFactoryControllerInitializer.java:37-39`, `:70`, `:71`, `:98`), in
-/// Java's order.
+/// Register what this module owns: the three token factories, the two storage
+/// factories, the two standard factories and the `TypeToken` override handler
+/// (`StandardFactoryControllerInitializer.java:37-39`, `:66-67`, `:70`, `:71`,
+/// `:98`), in Java's order. `RecipeStorageFactory` (`:65`) is not among them:
+/// `crate::crafting_api::recipes` has no compound round-trip for it yet.
 ///
 /// **The override handler goes last, as in Java** (`:98`): the controller takes
 /// the first matching handler (`StandardFactoryController.java:181-191`), so a
@@ -246,6 +251,8 @@ pub fn install_in_scope(controller: &mut Controller) -> Result<Report, Refusal> 
     controller.register(Box::new(StandardTokenFactory::new()))?;
     controller.register(Box::new(InitializedTokenFactory::new()))?;
     controller.register(Box::new(RandomSeededTokenFactory::new()))?;
+    controller.register(Box::new(ItemStorageFactory::new()))?;
+    controller.register(Box::new(ImmutableItemStorageFactory::new()))?;
     controller.register(Box::new(IntegerFactory::new()))?;
     controller.register(Box::new(TypeNameFactory::new()))?;
     controller.register_override(Box::new(TypeTokenSubTypeOverrideHandler::new()))?;
@@ -266,6 +273,8 @@ pub fn install_in_scope(controller: &mut Controller) -> Result<Report, Refusal> 
             "StandardTokenFactory",
             "InitializedTokenFactory",
             "RandomSeededTokenFactory",
+            "ItemStorageFactory",
+            "ImmutableItemStorageFactory",
             "IntegerFactory",
             "TypeTokenFactory",
         ],
@@ -462,9 +471,11 @@ mod tests {
         assert_eq!(DECLARED.len(), 59);
         assert_eq!(DECLARED[0], "StandardTokenFactory");
         assert_eq!(DECLARED[58], "SettingsFactories.RecipeSettingFactory");
-        // The five this module owns sit where Java puts them.
+        // The seven this module owns sit where Java puts them.
         assert_eq!(DECLARED[1], "InitializedTokenFactory");
         assert_eq!(DECLARED[2], "RandomSeededTokenFactory");
+        assert_eq!(DECLARED[29], "ItemStorageFactory");
+        assert_eq!(DECLARED[30], "ImmutableItemStorageFactory");
         assert_eq!(DECLARED[33], "IntegerFactory");
         assert_eq!(DECLARED[34], "TypeTokenFactory");
     }
@@ -505,24 +516,33 @@ mod tests {
                 assert_ne!(id, other_id, "{name} and {other} share id {id}");
             }
         }
-        // The five this module owns, from the factories themselves
+        // The seven this module owns, from the factories themselves
         // (`getSerializationId` in each factory; the token ids are
-        // `SerializationIdentifierConstants.java:8-10`).
+        // `SerializationIdentifierConstants.java:8-10`, the storage ids
+        // `:35` and `:53`).
         assert_eq!(verified_id("StandardTokenFactory"), Some(0));
         assert_eq!(verified_id("InitializedTokenFactory"), Some(1));
         assert_eq!(verified_id("RandomSeededTokenFactory"), Some(2));
+        assert_eq!(verified_id("ItemStorageFactory"), Some(27));
+        assert_eq!(verified_id("ImmutableItemStorageFactory"), Some(45));
         assert_eq!(verified_id("IntegerFactory"), Some(30));
         assert_eq!(verified_id("TypeTokenFactory"), Some(31));
-        // OWNED is those five, in Java's registration order.
+        // OWNED is those seven, in Java's registration order.
         assert_eq!(
             OWNED.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
             vec![
                 "StandardTokenFactory",
                 "InitializedTokenFactory",
                 "RandomSeededTokenFactory",
+                "ItemStorageFactory",
+                "ImmutableItemStorageFactory",
                 "IntegerFactory",
                 "TypeTokenFactory",
             ]
+        );
+        assert_eq!(
+            OWNED.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
+            vec![0, 1, 2, 27, 45, 30, 31]
         );
     }
 
@@ -538,36 +558,41 @@ mod tests {
     }
 
     #[test]
-    fn installing_this_module_registers_five_factories_and_the_handler() {
+    fn installing_this_module_registers_seven_factories_and_the_handler() {
         let mut controller = Controller::new(Hierarchy::new());
         let report = install_in_scope(&mut controller).expect("installs");
 
-        // Java's order (`:37-39`, then `:70-71`): the tokens come first.
+        // Java's order (`:37-39`, then `:66-67`, then `:70-71`): the tokens
+        // come first, the storage factories before the two standard ones.
         assert_eq!(
             report.registered,
             vec![
                 "StandardTokenFactory",
                 "InitializedTokenFactory",
                 "RandomSeededTokenFactory",
+                "ItemStorageFactory",
+                "ImmutableItemStorageFactory",
                 "IntegerFactory",
                 "TypeTokenFactory",
             ]
         );
         assert_eq!(report.handler, Some(OVERRIDE));
-        assert_eq!(controller.len(), 5);
+        assert_eq!(controller.len(), 7);
         assert_eq!(
             controller.ledger(),
             vec![
                 ("StandardTokenFactory", 0),
                 ("InitializedTokenFactory", 1),
                 ("RandomSeededTokenFactory", 2),
+                ("ItemStorageFactory", 27),
+                ("ImmutableItemStorageFactory", 45),
                 ("IntegerFactory", 30),
                 ("TypeTokenFactory", 31),
             ]
         );
         assert_eq!(controller.override_ledger(), vec![OVERRIDE]);
-        assert!(!report.complete(), "54 rows are still missing");
-        assert_eq!(report.absent.len(), 54);
+        assert!(!report.complete(), "52 rows are still missing");
+        assert_eq!(report.absent.len(), 52);
     }
 
     #[test]
@@ -580,6 +605,11 @@ mod tests {
             assert!(!report.absent.contains(&owned), "{owned} is installed");
         }
         assert!(report.absent.contains(&"StandardRequestFactories.ItemStackRequestFactory"));
+        // `RecipeStorageFactory` (id 26) stays absent: no compound
+        // round-trip for it in `crafting_api::recipes` yet.
+        assert!(report.absent.contains(&"RecipeStorageFactory"));
+        assert!(!report.absent.contains(&"ItemStorageFactory"));
+        assert!(!report.absent.contains(&"ImmutableItemStorageFactory"));
         // Java's order survives the filter.
         let positions: Vec<usize> = report
             .absent
