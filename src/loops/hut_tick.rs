@@ -21,6 +21,12 @@ pub struct HutTick {
     /// qu'aucune caserne n'a été vue ; ses faits (raid en cours, or du rack)
     /// restent au neutre faute de lecteur dans le compound de la caserne.
     barracks: Option<ported_minecolonies::ui_window_08::spies::State>,
+    /// L'état des raids du tick lent : les événements en cours de
+    /// l'`EventManager` ne vivent dans aucun compound en Java, donc le slot
+    /// garde le `Lifecycle` d'un tick lent à l'autre et le repasse au tick
+    /// suivant. `None` tant qu'aucune mairie n'a été vue ; un slot neuf
+    /// (rechargement) repart vide, comme la caserne.
+    raids: Option<ported_minecolonies::events::raid::Lifecycle>,
 }
 
 impl BlockEntityTickSlot for HutTick {
@@ -135,10 +141,11 @@ impl BlockEntityTickSlot for HutTick {
             // seule : `tile_entities::slow::tick_slow` avance la tranche de
             // `game_time` (sa garde anti-double est rangée dans le compound de
             // la mairie, donc une hutte visitée ensuite dans le même tick ne
-            // rejoue rien) puis fait tourner taverne, caserne et tombes sur
-            // les tranches dues. Le slot ramasse les compounds concernés dans
-            // le monde — comme le magasin et le record ci-dessus —, appelle,
-            // et recopie les compounds rendus dans les block entities.
+            // rejoue rien) puis fait avancer les raids et tourner taverne,
+            // caserne et tombes sur les tranches dues. Le slot ramasse les
+            // compounds concernés dans le monde — comme le magasin et le
+            // record ci-dessus —, appelle, et recopie les compounds rendus
+            // dans les block entities.
             {
                 let mut town_hall = None;
                 let mut graves = Vec::new();
@@ -190,6 +197,19 @@ impl BlockEntityTickSlot for HutTick {
                     } else {
                         None
                     };
+                    // Les raids vivent chez la mairie comme la caserne vit
+                    // chez la sienne : la mairie vue suffit à ouvrir un
+                    // `Lifecycle` vide, gardé ensuite d'un tick à l'autre.
+                    let raids_state = Some(
+                        self.raids
+                            .take()
+                            .unwrap_or_else(ported_minecolonies::events::raid::Lifecycle::new),
+                    );
+                    // Copie de secours : sur un refus de la taverne, rien
+                    // n'est réputé écrit (ci-dessous), donc l'état repris
+                    // doit être celui d'avant les tranches dues — les mêmes
+                    // tranches rejoueront au passage suivant.
+                    let raids_backup = raids_state.clone();
                     // Citoyens et plafond lus du record de la mairie
                     // (`loops::tavern_facts_of`, la dérivation que `cargo
                     // test` voit). Visiteurs vivants et or du rack restent
@@ -222,6 +242,7 @@ impl BlockEntityTickSlot for HutTick {
                         &grave_compounds,
                         tavern.as_ref().map(|(_, compound)| compound),
                         barracks_state,
+                        raids_state,
                         citizens,
                         cap,
                         &|_| true,
@@ -232,6 +253,7 @@ impl BlockEntityTickSlot for HutTick {
                     // au passage suivant.
                     if let Ok(written) = written {
                         self.barracks = written.barracks;
+                        self.raids = written.raids;
                         let mut writes = Vec::new();
                         if *town_hall_at == at {
                             data = written.town_hall.clone();
@@ -274,6 +296,8 @@ impl BlockEntityTickSlot for HutTick {
                         for changed_pos in changed {
                             tick.game.container_changed(changed_pos);
                         }
+                    } else {
+                        self.raids = raids_backup;
                     }
                 }
             }

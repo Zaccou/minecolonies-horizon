@@ -27,19 +27,23 @@
 //! règle que le ticket fixe, et sa période est celle de `Step::Slow` — un test
 //! soude les deux nombres.
 //!
-//! **Trois dispatchers, aucune règle nouvelle.** [`tick_grave`] appelle
+//! **Quatre dispatchers, aucune règle nouvelle.** `Lifecycle::tick`
+//! (`EventManager.onColonyTick`, `Colony.java:493`) une fois par tranche due
+//! sur l'état des raids passé en mémoire ; [`tick_grave`] appelle
 //! `Grave::on_colony_tick(500.0)` une fois par tranche due (troncature de Java
 //! comprise, dans `grave.rs`) ; [`tick_tavern`] appelle `Tavern::tick` une
 //! fois par tranche (le compte à rebours d'arrivée perd 500 à chaque appel) ;
 //! [`tick_barracks`] appelle `spies::State::tick` une fois par tranche (la
 //! caserne paie ses espions depuis le rack). Les règles de `tavern.rs` et
 //! `spies.rs` ne changent pas : elles sont seulement appelées, ce qu'elles
-//! n'étaient pas avant ce fichier (zéro appelant pour les trois).
+//! n'étaient pas avant ce fichier (zéro appelant pour les trois premiers,
+//! et `Lifecycle::tick` n'avait aucun appelant de production).
 //!
 //! **Le slot appelle [`tick_slow`].** Le slot de boucle
 //! (`src/loops/hut_tick.rs`) ramasse les compounds de la mairie, des tombes
-//! et de la taverne dans le monde, les lui remet avec l'état de caserne
-//! qu'il porte, et recopie les compounds rendus dans les block entities.
+//! et de la taverne dans le monde, les lui remet avec les états de caserne
+//! et de raids qu'il porte, et recopie les compounds rendus dans les block
+//! entities.
 //! `advance_town_hall` y garde sa garde anti-double : une hutte visitée
 //! après la mairie dans le même tick retrouve une tranche à zéro et ne
 //! rejoue aucun dispatcher.
@@ -50,6 +54,8 @@ use super::grave::{Grave, Tick as GraveTick};
 use super::nbt;
 use crate::colony::Colony;
 use crate::colony::colonie::KEY_CHILD_TIME;
+use crate::events::raid::{Lifecycle, RaidStep};
+use crate::events::trace::Trace;
 use crate::ui_window_08::spies::{State as BarracksState, Transition as BarracksTransition};
 use crate::visitors::tavern::{Refusal as TavernRefusal, Step as TavernStep, Tavern, reschedule};
 use crate::wire_tick::child_time::update_child_time;
@@ -380,8 +386,12 @@ const KEY_VISITOR: &str = "visitor";
 /// même nombre) ; `tavern` est le compound réécrit de la taverne quand une
 /// taverne était passée, sinon `None`. L'état de caserne rentre par
 /// [`SlowWritten::barracks`] — c'est lui qui a été tické, pas un compound.
-#[derive(Clone, Debug, PartialEq, Eq)]
-// exhaustif : les trois compounds écrits et les trois issues
+/// Les raids rentrent de même par [`SlowWritten::raids`] : `EventManager`
+/// ne sérialise pas ses événements en cours en Java, donc aucun compound
+/// ne les porte et l'appelant garde l'état d'un passage à l'autre.
+#[derive(Clone, Debug)]
+// exhaustif : les trois compounds écrits, les issues et les deux états en
+// mémoire. Ni `PartialEq` ni `Eq` : `Lifecycle` ne les porte pas.
 pub struct SlowWritten {
     /// Le compound de la mairie après [`advance_town_hall`] (garde et
     /// tranche `slowTick` rangées dedans, T-0117).
@@ -406,16 +416,24 @@ pub struct SlowWritten {
     pub barracks: Option<BarracksState>,
     /// Une transition par tranche due de la caserne, dans l'ordre.
     pub barracks_transitions: Vec<BarracksTransition>,
+    /// L'état des raids après ses ticks, à garder par l'appelant : les
+    /// événements en cours n'ont pas de compound en Java (`EventManager`
+    /// ne les sérialise pas) ni dans le port, donc aucun compound ne les rend.
+    pub raids: Option<Lifecycle>,
+    /// Un pas par raid tické, dans l'ordre des tranches dues et, dans une
+    /// tranche, de `Lifecycle::tick` ; vide sans raids ou sans tranche due.
+    pub raid_steps: Vec<RaidStep>,
 }
 
 /// **Le tick lent complet, pour le slot.** Avance la tranche de 500 par
 /// [`advance_town_hall`] sur le compound de la mairie, puis appelle les
-/// trois dispatchers sur les tranches dues, dans l'ordre de Java
-/// (`Colony.java:494-495` : les bâtiments — taverne et caserne — puis les
-/// tombes) : [`tick_tavern`] sur le compound de la taverne reconstruit par
-/// [`tavern_from_compound`] et réécrit par [`tavern_merge`],
-/// [`tick_barracks`] sur l'état passé, [`tick_grave`] sur chaque compound
-/// de tombe relu et refusionné.
+/// dispatchers sur les tranches dues, dans l'ordre de Java
+/// (`Colony.java:493-495` : les raids, puis les bâtiments — taverne et
+/// caserne —, puis les tombes) : `Lifecycle::tick` une fois par tranche
+/// due sur l'état des raids passé, [`tick_tavern`] sur le compound de la
+/// taverne reconstruit par [`tavern_from_compound`] et réécrit par
+/// [`tavern_merge`], [`tick_barracks`] sur l'état passé, [`tick_grave`] sur
+/// chaque compound de tombe relu et refusionné.
 ///
 /// Les faits que seul le monde connaît (nombre de citoyens et plafond pour
 /// le délai de la taverne, visiteurs vivants, tirage) restent des
@@ -434,6 +452,7 @@ pub fn tick_slow_with(
     graves: &[Compound],
     tavern: Option<&Compound>,
     barracks: Option<BarracksState>,
+    raids: Option<Lifecycle>,
     citizens: i32,
     cap: i32,
     alive: &dyn Fn(i32) -> bool,
@@ -441,7 +460,20 @@ pub fn tick_slow_with(
 ) -> Result<SlowWritten, TavernRefusal> {
     let (town_hall, dues) = advance_town_hall_with(town_hall, game_time, watch);
 
-    // Les bâtiments d'abord (`Colony.java:494`) : la taverne, puis la caserne.
+    // Les raids d'abord (`Colony.java:493`) : une passe de
+    // `EventManager.onColonyTick` par tranche due, les pas dans l'ordre.
+    let mut raids_state = raids;
+    let mut raid_steps = Vec::new();
+    if let Some(lifecycle) = raids_state.as_mut() {
+        if dues > 0 {
+            let mut trace = Trace::default();
+            for _ in 0..dues {
+                raid_steps.extend(lifecycle.tick(&mut trace));
+            }
+        }
+    }
+
+    // Puis les bâtiments (`Colony.java:494`) : la taverne, puis la caserne.
     let mut tavern_written = tavern.cloned();
     let mut tavern_steps = Vec::new();
     if let Some(compound) = tavern {
@@ -484,6 +516,8 @@ pub fn tick_slow_with(
         tavern_steps,
         barracks: barracks_state,
         barracks_transitions,
+        raids: raids_state,
+        raid_steps,
     })
 }
 
@@ -494,14 +528,15 @@ pub fn tick_slow(
     graves: &[Compound],
     tavern: Option<&Compound>,
     barracks: Option<BarracksState>,
+    raids: Option<Lifecycle>,
     citizens: i32,
     cap: i32,
     alive: &dyn Fn(i32) -> bool,
     draw: &mut dyn FnMut() -> i32,
 ) -> Result<SlowWritten, TavernRefusal> {
     tick_slow_with(
-        town_hall, game_time, &Watch::none(), graves, tavern, barracks, citizens, cap, alive,
-        draw,
+        town_hall, game_time, &Watch::none(), graves, tavern, barracks, raids, citizens, cap,
+        alive, draw,
     )
 }
 
@@ -546,6 +581,7 @@ fn tavern_merge(tavern: &Tavern) -> Compound {
 mod tests {
     use super::*;
     use crate::colony::Citizen;
+    use crate::events::raid::{Raid, Status as RaidStatus};
     use crate::tile_entities::grave::{KEY_DECAY_TIMER, Tick};
     use crate::wire_tick::Step;
 
@@ -949,6 +985,7 @@ mod tests {
             &graves,
             Some(&tavern),
             Some(barracks),
+            None,
             10,
             20,
             &everyone,
@@ -978,6 +1015,7 @@ mod tests {
             &graves,
             Some(&tavern),
             Some(barracks),
+            None,
             10,
             20,
             &everyone,
@@ -1018,6 +1056,7 @@ mod tests {
             &graves,
             Some(&tavern),
             Some(barracks),
+            None,
             10,
             20,
             &everyone,
@@ -1060,6 +1099,7 @@ mod tests {
                 &graves,
                 Some(&tavern),
                 Some(barracks),
+                None,
                 0,
                 20,
                 &everyone,
@@ -1101,6 +1141,7 @@ mod tests {
             &graves,
             Some(&tavern),
             Some(barracks),
+            None,
             0,
             20,
             &everyone,
@@ -1148,6 +1189,7 @@ mod tests {
             &graves,
             Some(&tavern),
             Some(barracks),
+            None,
             10,
             20,
             &alive,
@@ -1202,14 +1244,18 @@ mod tests {
             &graves,
             Some(&tavern),
             Some(barracks),
+            None,
             10,
             0,
             &everyone,
             &mut draw,
         );
+        // `unwrap_err` plutôt que comparer le `Result` entier : `SlowWritten`
+        // n'est plus `PartialEq` depuis que `Lifecycle` y est entré (:392-394),
+        // et seule la variante d'erreur est l'attente ici.
         assert_eq!(
-            refused,
-            Err(TavernRefusal::NoCitizenCap { cap: 0 }),
+            refused.unwrap_err(),
+            TavernRefusal::NoCitizenCap { cap: 0 },
             "aucun compound réputé écrit quand la taverne refuse"
         );
     }
@@ -1219,11 +1265,135 @@ mod tests {
         let (hall, graves, _, _) = slow_scene();
         let mut draw = || 0;
         let written =
-            tick_slow(&hall, 500, &graves, None, None, 0, 20, &everyone, &mut draw).unwrap();
+            tick_slow(&hall, 500, &graves, None, None, None, 0, 20, &everyone, &mut draw).unwrap();
         assert_eq!(written.dues, 1);
         assert_eq!(written.tavern, None);
         assert_eq!(written.barracks, None);
+        assert!(written.raids.is_none());
         assert!(written.tavern_steps.is_empty());
         assert!(written.barracks_transitions.is_empty());
+        assert!(written.raid_steps.is_empty());
+    }
+
+    fn raids_with(status: RaidStatus) -> (Lifecycle, i32) {
+        let mut lifecycle = Lifecycle::new();
+        let id = lifecycle.take_id();
+        lifecycle
+            .add(Raid::new(id, "minecolonies:pirate_raid"))
+            .unwrap();
+        lifecycle.set_status(id, status).unwrap();
+        (lifecycle, id)
+    }
+
+    #[test]
+    fn tick_slow_raids_done_disparait_a_la_premiere_tranche_et_ne_revient_pas() {
+        let (hall, graves, _, _) = slow_scene();
+        let (raids, id) = raids_with(RaidStatus::Done);
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            1_000,
+            &graves,
+            None,
+            None,
+            Some(raids),
+            0,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 2, "deux tranches dues");
+        assert_eq!(
+            written.raid_steps,
+            vec![RaidStep::Finished { raid: id }],
+            "fini à la première tranche, absent à la seconde"
+        );
+        let lifecycle = written.raids.unwrap();
+        assert_eq!(lifecycle.status(id), None);
+        assert!(lifecycle.is_empty());
+    }
+
+    #[test]
+    fn tick_slow_raids_starting_reste_et_est_rendu_une_fois_par_tranche() {
+        let (hall, graves, _, _) = slow_scene();
+        let (raids, id) = raids_with(RaidStatus::Starting);
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            1_000,
+            &graves,
+            None,
+            None,
+            Some(raids),
+            0,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 2);
+        assert_eq!(
+            written.raid_steps,
+            vec![
+                RaidStep::Started { raid: id },
+                RaidStep::Started { raid: id }
+            ],
+            "un pas par tranche due pour ce raid, dans l'ordre"
+        );
+        assert_eq!(
+            written.raids.unwrap().status(id),
+            Some(RaidStatus::Starting),
+            "STARTING reste dans le Lifecycle"
+        );
+    }
+
+    #[test]
+    fn tick_slow_raids_zero_tranche_ne_touche_pas_le_lifecycle() {
+        let (hall, graves, _, _) = slow_scene();
+        let (raids, id) = raids_with(RaidStatus::Done);
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            499,
+            &graves,
+            None,
+            None,
+            Some(raids),
+            0,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 0, "avant 500 : aucune tranche due");
+        assert!(written.raid_steps.is_empty(), "aucun pas sans tranche due");
+        assert_eq!(
+            written.raids.unwrap().status(id),
+            Some(RaidStatus::Done),
+            "un DONE non tické n'est ni fini ni retiré"
+        );
+    }
+
+    #[test]
+    fn tick_slow_raids_none_ne_rend_aucun_pas() {
+        let (hall, graves, _, _) = slow_scene();
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            500,
+            &graves,
+            None,
+            None,
+            None,
+            0,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 1, "la tranche est due, mais sans raids");
+        assert!(written.raids.is_none());
+        assert!(written.raid_steps.is_empty());
     }
 }
