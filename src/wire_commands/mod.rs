@@ -156,7 +156,7 @@ mod tests {
         assert!(answer.success);
         let lines = text(&answer.lines);
         assert_eq!(lines[0], "ID: 7 Name: Bridgewater");
-        assert_eq!(lines[2], "Citizens: 1/1");
+        assert_eq!(lines[2], "Citizens: 1");
         assert_eq!(
             access.here().map(|(colony, _)| colony.id),
             Ok(ID),

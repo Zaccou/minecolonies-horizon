@@ -640,7 +640,7 @@ mod tests {
             [
                 "ID: 7 Name: Bridgewater",
                 "Mayor: Ada",
-                "Citizens: 2/1",
+                "Citizens: 2",
                 "Coordinates: x=0 y=70 z=0",
                 "Members:",
                 "Owner: Ada",
