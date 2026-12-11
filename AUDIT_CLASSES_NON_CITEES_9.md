@@ -89,7 +89,7 @@ comprises. Le rang 200 (`package-info`) n'est pas une classe : une ligne.
 
 | Verdict | Preuve |
 |---|---|
-| `a porter` | Java : `getWorkStations` (`IJobWithExternalWorkStations.java:17`), corps chez `JobQuarrier.java:96` ; `onColonyFlagChanged` (`IJobWithColonyFlag.java:11`), corps chez `JobKnight.java:104`. Rust : les deux noms ont **0** occurrence (`/tmp/verif.txt`) ; `work_station`/`getWorkStations` : **0** occurrence Rust ; le motif du drapeau sur le bouclier du chevalier est dit « **non portée** » (`src/entity_ai/MANQUANT.md:292`). Reste : la liste des stations externes du carriers/quarrier et le crochet de changement de drapeau. |
+| `a porter` | Java : `getWorkStations` (`IJobWithExternalWorkStations.java:17`), corps chez `JobQuarrier.java:96` ; `onColonyFlagChanged` (`IJobWithColonyFlag.java:11`), corps chez `JobKnight.java:104`. Rust : les deux noms ont **0** occurrence (`/tmp/verif.txt`) ; `work_station`/`getWorkStations` : **0** occurrence Rust ; le motif du drapeau sur le bouclier du chevalier est dit « **non portée** » (`src/entity_ai/MANQUANT.md:292`). Reste : la liste des stations externes (`JobQuarrier`) et le crochet de changement de drapeau. |
 
 ### Travaux de pathfinding — `core/entity/pathfinding/pathjobs` (2 classes, 27 lig.)
 
@@ -156,7 +156,7 @@ comprises. Le rang 200 (`package-info`) n'est pas une classe : une ligne.
   (`browse_click`, n°167) et les chaînes du debug screen (n°164) vivent
   dans `src/game_events/client_event_handler.rs` ; il ne reste aucun
   renderer ni GUI dans les rangs 161-201.
-- Pourquoi quatre `classe morte` d'un coup : c'est le sol de la tranche —
+- Pourquoi quatre `classe morte` d'un coup : c'est la queue de la tranche —
   un enum sans aucun citant (n°189), une interface sans implémenteur ni
   usage (n°192), une classe au corps vide (n°196) et un `package-info`
   (n°200). Les tranches précédentes n'en comptaient qu'une (n°134 du `_8`,
