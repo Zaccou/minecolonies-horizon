@@ -199,10 +199,26 @@ impl BlockEntityTickSlot for HutTick {
                     // attendent leur source.
                     let (citizens, cap) =
                         ported_minecolonies::loops::tavern_facts_of(town_hall_data);
+                    // Le regard de la colonie : `gate::watch_of` relève les
+                    // joueurs en ligne du niveau que le record nomme et les
+                    // classe (proches = dans le territoire du centre, rayon
+                    // par défaut faute de rayon dans le record ;
+                    // importants = gestionnaires, où qu'ils soient).
+                    // Record absent : `Watch::none()` — même repli que la
+                    // taverne et les citoyens ci-dessus.
+                    let watch = match ported_minecolonies::wire_tick::hut::record_in(
+                        town_hall_data,
+                    ) {
+                        Some(record) => ported_minecolonies::wire_tick::gate::watch_of(
+                            record, tick.game,
+                        ),
+                        None => ported_minecolonies::wire_tick::Watch::none(),
+                    };
                     let mut draw = || 0;
-                    let written = ported_minecolonies::tile_entities::slow::tick_slow(
+                    let written = ported_minecolonies::tile_entities::slow::tick_slow_with(
                         town_hall_data,
                         time,
+                        &watch,
                         &grave_compounds,
                         tavern.as_ref().map(|(_, compound)| compound),
                         barracks_state,
