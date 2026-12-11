@@ -50,9 +50,14 @@ faire hors de ce module, et n'est pas tenté ici.
   MOUNTS_READIED / ROUNDUPS_COMPLETED, 1)` : deux sont des `HerdAct`
   (`RoundupDone`, `Readied { ready }`), les autres sont l'affaire de `crate::colony` et
   n'ont pas d'effet sur un état.
-- **Expérience et saturation** — `addExperience(XP_PER_ACTION)` (`:103`),
-  `decreaseSaturationForContinuousAction()` : la constante est exportée
-  (`shepherd::experience_per_action`), l'écriture appartient à `crate::citizens`.
+- **Expérience et saturation** — `addExperience(XP_PER_ACTION)`
+  (`AbstractEntityAIHerder.java:103`) est porté : `HerdScene.experience`
+  reçoit 0,5 aux cinq sites (tonte `EntityAIWorkShepherd.java:155` ;
+  conversion, dressage de santé, entretien et rentrée de
+  `EntityAIWorkStablemaster.java:289`, `:368`, `:390`, `:600`), via
+  `shepherd::experience_per_action`. Restent dehors : le crédit de ce
+  montant au citoyen, qui reste à l'appelant (`crate::citizens`), et
+  `decreaseSaturationForContinuousAction()`, que rien ne décrémente ici.
 - **L'endommagement de l'outil** — `CitizenItemUtils.damageItemInHand(worker,
   MAIN_HAND, 1)` (`EntityAIWorkShepherd.java:153`, `AbstractEntityAIHerder.java:797`).
   La durabilité vit dans l'inventaire du citoyen, donc dans
