@@ -854,14 +854,14 @@ mod tests {
 
     #[test]
     fn a_citizen_keeps_whether_it_is_a_child() {
-        let mut colony = colony();
-        colony
+        let mut with_child = colony();
+        with_child
             .citizens
             .push(Citizen::new(1, "Ada").with_child(true));
-        colony.citizens.push(Citizen::new(2, "Bram"));
+        with_child.citizens.push(Citizen::new(2, "Bram"));
 
-        let read = Colony::from_compound(&colony.to_compound());
-        assert_eq!(read, colony, "the child flag round-trips (`CitizenData.java:1327`, `:1430`)");
+        let read = Colony::from_compound(&with_child.to_compound());
+        assert_eq!(read, with_child, "the child flag round-trips (`CitizenData.java:1327`, `:1430`)");
         assert!(read.citizens[0].child);
         assert!(!read.citizens[1].child);
         assert!(read.has_children(), "one child citizen suffices (`Colony.java:1846-1857`)");
