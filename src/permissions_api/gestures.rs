@@ -19,8 +19,9 @@
 //!
 //! # Ce que le module ne calcule pas
 //!
-//! - **Le réglage** : `Config::default()`, comme [`super::explosions::detonate`] —
-//!   le fichier de configuration n'est pas branché (`MANQUANT.md` §11).
+//! - **Le réglage** : [`crate::server_config::current`], lu à chaque décision —
+//!   les quatre valeurs du fichier du serveur (`ServerConfiguration.java:182-188`),
+//!   à leurs défauts du Java quand aucun fichier n'a été lu.
 //! - **L'abandon** : `false`. Le port n'a pas de nom de propriétaire
 //!   (`MANQUANT.md` §2), donc `fully_abandoned` ne se calcule pas depuis le record.
 //! - **La guerre** : `pvp_mode` vaut `false` dans le défaut, donc `Rules::cancel`
@@ -55,7 +56,7 @@
 use mod_api::{BreakBlockEvent, EntityPlaceEvent, Flow, PlayerRef, ServerHost};
 
 use super::explosions::colonies_of;
-use super::policy::{Attempt, Config, Decision, Rules};
+use super::policy::{Attempt, Decision, Rules};
 
 /// Le nom du bloc de `BlockDecorationController` (`BlockDecorationController.java:61`,
 /// `BLOCK_NAME = "decorationcontroller"`). Java teste la classe (`:257`) ; le port
@@ -154,7 +155,7 @@ pub(super) fn decide(
         .iter()
         .find_map(|manager| manager.record_at(dimension, at).ok())?;
     let attempt = attempt_of(host, player);
-    let rules = Rules::new(colony, Config::default(), false);
+    let rules = Rules::new(colony, crate::server_config::current(), false);
     Some(match gesture {
         // `:222-268`, dans l'ordre du Java : la hutte, le contrôleur de décoration,
         // puis le bloc ordinaire.
@@ -205,5 +206,180 @@ fn verdict(decision: Option<Decision>) -> Flow {
     match decision {
         Some(decision) if decision.is_denied() => Flow::Cancel,
         _ => Flow::Continue,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
+    use mod_api::prelude::*;
+    use mod_api::{
+        AttachmentStore, Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityRef,
+        Commands, Compound, EntityRef, Host, LevelRef, Levels, Players, Tag,
+    };
+
+    use crate::colony::Colony;
+    use crate::colony::permissions::{Action, Rank};
+    use crate::harness::FakeHost;
+    use crate::manager::Manager;
+    use crate::wire_founding::{KEY_STORE, OVERWORLD};
+    use crate::wiring::colony_claims;
+
+    use super::super::policy::{Allowance, Denial};
+    use super::*;
+
+    const OWNER: u128 = 1;
+    /// Ni membre ni opérateur : `Neutral`, sans `BREAK_BLOCKS`.
+    const STRANGER: u128 = 3;
+    const ID: i32 = 3;
+    /// La mairie, et le claim de quatre chunks qu'elle pose.
+    const MAIN: [i32; 3] = [100, 64, 100];
+    /// Un bloc du claim de [`MAIN`].
+    const INSIDE: [i32; 3] = [101, 64, 100];
+
+    /// `FakeHost` plus les deux réponses que `decide` demande en plus de
+    /// celles du faux hôte : l'UUID de l'entité du joueur, et son mode de
+    /// jeu (jamais créatif ici). Le store d'attachements est celui du faux
+    /// hôte, où l'index des colonies vit.
+    struct GateHost {
+        host: FakeHost,
+        uuid: u128,
+    }
+
+    impl GateHost {
+        fn new(uuid: u128) -> GateHost {
+            let mut host = FakeHost::new();
+            host.join(uuid);
+            GateHost { host, uuid }
+        }
+
+        fn acting(&self) -> Option<PlayerRef> {
+            self.host.players().acting_player()
+        }
+
+        /// Une colonie sans membre à [`MAIN`], dont la mairie garde le
+        /// manager et l'index l'entrée.
+        fn found(&mut self) {
+            let mut manager = Manager::new();
+            let colony = Colony::new(ID, "Bridgewater", OVERWORLD, MAIN, OWNER);
+            manager.insert(colony).expect("a free id");
+            manager
+                .claim_ground(OVERWORLD, MAIN, 4, ID)
+                .expect("a known colony");
+            self.host.level.put_data(
+                MAIN,
+                Compound::from([(
+                    KEY_STORE.into(),
+                    Tag::Compound(crate::manager::persist::write(&manager)),
+                )]),
+            );
+            assert!(colony_claims::remember(self.host.attachments(), MAIN, ID));
+        }
+    }
+
+    impl Host for GateHost {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(<BackendRef<'_> as BackendRefOf<'_>>::of(self))
+        }
+    }
+
+    impl Backend for GateHost {}
+    impl BackendMut for GateHost {}
+
+    impl ServerHost for GateHost {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(<BackendMutRef<'_> as BackendMutRefOf<'_>>::of(self))
+        }
+    }
+
+    impl ModStateHost for GateHost {
+        fn attachments(&mut self) -> &mut dyn AttachmentStore {
+            self.host.attachments()
+        }
+    }
+
+    impl ServicesServerHost for GateHost {
+        fn commands(&mut self) -> &mut dyn Commands {
+            self.host.commands()
+        }
+        fn levels(&self) -> &dyn Levels {
+            self.host.levels()
+        }
+        fn players(&self) -> &dyn Players {
+            self.host.players()
+        }
+    }
+
+    impl BlockEntitiesHost for GateHost {
+        fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
+            self.host.block_entity(level, pos)
+        }
+    }
+
+    impl BlockEntitiesBackend for GateHost {
+        fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
+            self.host.block_entity_data(entity)
+        }
+    }
+
+    impl EntitiesBackendMut for GateHost {
+        /// Un joueur a un UUID ; une entité que ce fixture n'a pas posée
+        /// n'en a pas.
+        fn entity_uuid(&mut self, entity: EntityRef) -> Option<u128> {
+            (self.acting()?.entity() == entity).then_some(self.uuid)
+        }
+    }
+
+    impl PlayersHost for GateHost {
+        fn player(&self, uuid: u128) -> Option<PlayerRef> {
+            (uuid == self.uuid).then(|| self.acting()).flatten()
+        }
+    }
+
+    impl PlayersBackend for GateHost {
+        fn player_level(&self, player: PlayerRef) -> Option<LevelRef> {
+            (Some(player) == self.acting()).then(|| self.host.level.level())
+        }
+        fn player_is_creative(&self, player: PlayerRef) -> Option<bool> {
+            (Some(player) == self.acting()).then_some(false)
+        }
+        fn player_permission_level(&self, player: PlayerRef) -> Option<u8> {
+            (Some(player) == self.acting()).then_some(0)
+        }
+    }
+
+    /// Empty: no client read is reachable from a server hook, as on `FakeHost`.
+    impl PlayersClientBackend for GateHost {}
+
+    mod_api::impl_host_areas!(
+        GateHost,
+        except(block_entities, mod_state, players)
+    );
+    mod_api::impl_server_host_areas!(GateHost, except(services));
+    mod_api::impl_backend_areas!(GateHost, except(block_entities, players));
+    mod_api::impl_backend_mut_areas!(GateHost, except(entities));
+
+    #[test]
+    fn protection_read_from_the_server_config_governs_the_break_gate() {
+        // `enableColonyProtection` au fichier (`ServerConfiguration.java:186`) :
+        // à `false`, le même cassage que le rang refusait passe ; revenu au
+        // défaut, il est refusé de nouveau. C'est la valeur lue par `decide`
+        // qui gouverne, pas seulement celle que `current()` rend.
+        let mut host = GateHost::new(STRANGER);
+        host.found();
+        let stranger = host.acting().expect("the acting stranger");
+        crate::server_config::load_text("");
+        let denied = decide(&mut host, stranger, INSIDE, Gesture::Break(Broken::Block));
+        crate::server_config::load_text("enablecolonyprotection = false\n");
+        let allowed = decide(&mut host, stranger, INSIDE, Gesture::Break(Broken::Block));
+        crate::server_config::load_text("");
+        let denied_again = decide(&mut host, stranger, INSIDE, Gesture::Break(Broken::Block));
+        let refusal = Some(Decision::Deny(Denial::Lacks {
+            rank: Rank::Neutral,
+            action: Action::BreakBlocks,
+        }));
+        assert_eq!(denied, refusal);
+        assert_eq!(allowed, Some(Decision::Allow(Allowance::ProtectionOff)));
+        assert_eq!(denied_again, refusal);
     }
 }

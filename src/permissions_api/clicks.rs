@@ -54,8 +54,9 @@
 //!
 //! # Ce que le module ne calcule pas
 //!
-//! - **Le réglage** : `Config::default()`, comme [`super::gestures`] — le
-//!   fichier de configuration n'est pas branché (`MANQUANT.md` §11).
+//! - **Le réglage** : [`crate::server_config::current`], lu à chaque décision —
+//!   les quatre valeurs du fichier du serveur (`ServerConfiguration.java:182-188`),
+//!   à leurs défauts du Java quand aucun fichier n'a été lu.
 //! - **L'abandon** : `false`, même raison (`MANQUANT.md` §2).
 //! - **La guerre** : `pvp_mode` vaut `false` dans le défaut, donc `cancel`
 //!   ne lit jamais `Attempt::war` ; le fait vaut `false`.
@@ -65,7 +66,7 @@ use std::collections::BTreeMap;
 use mod_api::{FillBucketEvent, Flow, Host, ItemStack, PlayerRef, RightClickBlockEvent, ServerHost};
 
 use super::explosions::colonies_of;
-use super::policy::{Attempt, Config, Decision, Held, Rules, Touch};
+use super::policy::{Attempt, Decision, Held, Rules, Touch};
 
 /// Le geste que le hook a entendu, et le fait que la règle demande en plus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,7 +189,7 @@ pub(super) fn decide(
         .iter()
         .find_map(|manager| manager.record_at(dimension, at).ok())?;
     let attempt = attempt_of(host, player);
-    let rules = Rules::new(colony, Config::default(), false);
+    let rules = Rules::new(colony, crate::server_config::current(), false);
     Some(match gesture {
         // `:339-408`, dans l'ordre du Java (déjà celui de `touch_block`).
         Gesture::Touch(touch) => rules.touch_block(&attempt, &touch),
