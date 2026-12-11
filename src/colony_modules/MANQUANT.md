@@ -4,6 +4,12 @@ Aucun manque n'est contourné : chaque entrée dit ce que je voulais faire, ce q
 changement exact qui débloquerait. Rien n'a été ajouté à `.horizon/sdk/api/crates/` — cette tranche
 n'appelle **aucune** primitive de l'hôte.
 
+> **Garde (re-mesurée le 11/12/2026 sur `3faccba6`)** : trois pistes déjà fermées hors de ce fichier,
+> ne pas les rouvrir — les deux fabriques de jetons sont portées (`src/rs_factory/factory.rs:458-466`
+> `InitializedTokenFactory`, `src/rs_factory/factory.rs:538` `RandomSeededTokenFactory`) ;
+> `src/colony_modules/minimum_stock.rs:82`, `:100` et `:110` portent déjà `add`/`remove`/`is_stocked` ;
+> `src/tile_entities/colony_sign.rs:159` et `src/tile_entities/composted_dirt.rs:61` existent.
+
 ## 1. Un objet « handler », et non une clé
 
 **Ce que je voulais porter** : `Function<ICitizen, IInteractionResponseHandler>` — le producteur que
@@ -21,24 +27,38 @@ objet vivant avec huit méthodes (`IInteractionResponseHandler`: `getInquiry`, `
 `Registry::create_from` s'arrête donc à l'entrée : un appelant qui a la fiche et le tag sait *quoi*
 construire, pas *comment*.
 
+**Preuve (re-mesurée sur `3faccba6`)** : `src/colony_modules/interaction.rs:140` `Entry` ne porte que
+clé, classe (`Handler`, `src/colony_modules/interaction.rs:70`, un enum `Copy`) et réponses ;
+`create_from` (`src/colony_modules/interaction.rs:256`) rend `&Entry`. La fiche
+`src/colony/colonie.rs:124-132` est un enregistrement (`id`, `name`, `entity: Option<u32>`), pas
+l'entité vivante que les huit méthodes de Java lisent.
+
 ## 2. Un type de texte, pour `getInquiry` / `getPossibleResponses`
 
 **Ce que je voulais faire** : `Entry::inquiry() -> Text` et `possible_responses() -> [Text]`, qui sont
 les deux choses qu'une interaction montre.
 
-**Ce qui existe** : `crate::ui::field::Value::Text` est un **genre de champ**, pas un texte — il dit
-« cet emplacement contient du texte construit par l'écran ». Il n'y a aucun type de texte dans le
-port, et `crate::channel` porte des enveloppes de messages, pas du chat de citoyen. `crate::ui` n'a
-d'ailleurs **aucun écran de citoyen** : ses treize écrans sont des écrans de hutte
-(`crate::ui::screen::SCREENS`).
+**Ce qui existe** : `crate::ui::field::Value::Text` (`src/ui/field.rs:49`) est un **genre de
+champ**, pas un texte — il dit « cet emplacement contient du texte construit par l'écran ». Dans
+cette tranche, aucun type de texte n'est rendu : les libellés d'`Entry` sont des `&'static str`
+(`src/colony_modules/interaction.rs:159`), et `crate::channel` porte des enveloppes de messages,
+pas du chat de citoyen. `crate::ui` n'a d'ailleurs **aucun écran de citoyen** : ses treize écrans
+sont des écrans de hutte (`crate::ui::screen::SCREENS`, `src/ui/screen.rs:504`).
 
 **Ce que j'ai fait** : les libellés des quatre réponses standard sont des `&'static str` de clés de
 traduction (`com.minecolonies.coremod.gui.chat.okay` …), exactement comme Java les garde avant de les
-traduire. `getInquiry` n'est pas porté : sans type de texte, il n'y a rien à rendre.
+traduire. `getInquiry` n'est pas porté : sans type de texte rendu dans cette tranche, il n'y a
+rien à rendre.
 
-**Ce qui débloquerait** : un type de texte dans le SDK (ou dans `crate::ui`) et un écran de citoyen.
-Sans lui, le registre reste une table — ce qui est déjà la moitié utile, parce que la clé et les
-réponses sont ce qui se sauvegarde.
+**Ce qui débloquerait dans cette tranche** : rendre `inquiry()` / `possible_responses()` avec le
+type de texte qui existe hors tranche (`mod_api::Text`, utilisé par exemple à
+`src/interaction_registry/dispatch.rs:50`), et un écran de citoyen dans `crate::ui`. Sans lui, le
+registre reste une table — ce qui est déjà la moitié utile, parce que la clé et les réponses sont
+ce qui se sauvegarde.
+
+**Preuve (re-mesurée sur `3faccba6`)** : aucune méthode `inquiry` dans
+`src/colony_modules/interaction.rs` ; `possible_responses` y rend `&'static [&'static str]`
+(`:159-161`) et `src/ui/screen.rs:678` compte treize écrans (`SCREENS.len() == 13`).
 
 ## 3. `IStat<N extends Number>` : le port n'a que `i32`
 
@@ -50,6 +70,10 @@ type sur chaque appelant pour rien.
 
 **Ce qui débloquerait** : un troisième producteur avec un autre `N` (`IStat<Double>` pour un
 pourcentage, par exemple). Il n'en existe pas.
+
+**Preuve (re-mesurée sur `3faccba6`)** : `src/colony_modules/stat.rs:35`
+`apply(self, previous: i32, level: i32) -> i32`, `Rooms(i32)` à `:30`, et `STATS` (`:61-74`) ne
+contient que les deux producteurs `home` et `tavern_visitor`, tous deux `IStat<Integer>`.
 
 ## 4. Les vues de module (40 fichiers) ne sont pas dans cette tranche
 
@@ -63,34 +87,54 @@ d'un panneau et recevoir une mise à jour du serveur.
 `building_container::Producer` n'a que `has_server_module` — le `viewProducer != null` de
 `BuildingEntry.java:252-256` n'a pas de port, parce que la moitié cliente n'existe pas.
 
-## 5. L'événement à usage unique n'est pas branché sur la machine
+**Preuve (re-mesurée sur `3faccba6`)** : `src/colony_modules/building_container.rs:28-32`
+`Producer { key, id, has_server_module }` — aucun champ de vue ; `Entry`
+(`src/colony_modules/interaction.rs:140-147`) n'a pas de `has_view` non plus.
+`crate::ui::table` joint bien hutte et écran (`src/ui/table.rs:124`), mais pas de vue par module
+dans `crate::ui`.
 
-`transition::Removal` porte la **décision** (`shouldRemove()` et l'ordre de
-`BasicStateMachine.transitionToNext:207-216`), pas l'effet. `crate::ai::state::Machine` ne sait pas
-retirer une transition : `Machine::add` pousse dans une `Vec` et les listes de passe gardent des
-**index**, donc un retrait décalerait tous les index suivants.
+## 5. L'événement à usage unique est retiré par la machine — pas encore exercé par une IA portée
 
-**Ce qu'il faudrait, précisément** : `Machine::tick` rendrait `Fired<S>` **et** un `Removal` ; les
-listes de passe passeraient d'index à identifiants stables, ou `Machine::remove(index)` réécrirait
-toutes les listes. Le fichier à changer est `src/ai/state.rs`, qui n'est pas dans mon dossier.
+**Preuve (re-mesurée sur `3faccba6`) — ce qui est vrai** : la machine retire bien la transition après l'avoir
+tirée. `Transition` porte `remove_after: bool` (`src/ai/state.rs:362`, documenté `:359-361` —
+« the machine removes this transition right after it fires »), `Transition::one_time()` pose
+`remove_after = true` (`src/ai/state.rs:414-415`), le tick lit le drapeau (`src/ai/state.rs:797`)
+puis, s'il est posé, retire (`src/ai/state.rs:830`, `:835`). `Machine::remove`
+(`src/ai/state.rs:629`) réécrit chaque liste — index retiré filtré, index supérieurs décrémentés
+(`src/ai/state.rs:634-647`), `executed` avec elles (`src/ai/state.rs:648-652`). Deux tests le
+prouvent : `a_one_time_event_fires_once_even_into_its_own_state` (`src/ai/state.rs:1230`) et
+`transitions_registered_after_two_removed_one_time_ones_still_fire` (`src/ai/state.rs:1313`). La
+documentation de `Blocking` le dit aussi (`src/ai/state.rs:73-76`).
 
-**Ce que ça coûte aujourd'hui** : une IA portée qui enregistrerait un événement à usage unique le
-verrait tirer à chaque tick, indéfiniment. Aucune IA portée ne le fait (`crate::ai::worker`,
-`crate::ai_work_*` n'enregistrent que des `Transition::target` et `Transition::event`), donc le coût
-est nul — mais la règle n'est pas exécutable.
+**Ce qui reste à faire, précisément** : brancher la décision de cette tranche sur ce mécanisme, et
+porter sa forme conditionnelle. `transition::Removal` (`src/colony_modules/transition.rs:97`)
+calcule encore la décision seule (`should_remove`, `:108` ; `after`, `:118`) : `Removal::Always` /
+`When` n'appellent jamais `Transition::one_time()` hors leurs propres tests
+(`src/colony_modules/transition.rs:273-286`), et `.one_time()` n'apparaît dans `src/` qu'aux tests
+de `src/ai/state.rs:1243`, `:1276`, `:1320`, `:1330` — aucune IA portée n'enregistre d'événement à
+usage unique en production. De plus, le retrait conditionnel (`Removal::When(fn() -> bool)`,
+`src/colony_modules/transition.rs:104`) n'a pas d'équivalent machine : `remove_after` est un
+`bool` posé à l'enregistrement (`src/ai/state.rs:362`, `:415`), jamais réévalué au tir, alors que
+`shouldRemove()` de Java l'est (`BasicStateMachine.java:215-217`).
 
-**Et une prémisse fausse, mesurée** : la documentation de `crate::ai::Blocking` dit que le port « drops
-the self-consumption (`AIOneTimeEventTarget`), which no worker AI in `core/entity/ai/workers/`
-registers ». Deux IA de métier en enregistrent (`AbstractEntityAIGuard.java:633`, `:795`), plus quatre
-sites hors des métiers (`transition::ONE_TIME_CALLERS`). Le retrait n'est donc pas une option qu'on
-peut laisser de côté : c'est une règle de Java qu'une IA de garde utilise.
+**Ce que ça coûte aujourd'hui** : rien pour une IA déjà portée — aucune n'enregistre de `one_time`
+en production (preuve ci-dessus) — mais une IA de garde qui le voudrait devrait poser le drapeau à
+la main, sans passer par `Removal`. Les six sites Java mesurés restent
+`transition::ONE_TIME_CALLERS` (`src/colony_modules/transition.rs:158-165`), dont les deux de garde
+`AbstractEntityAIGuard.java:633` et `:795` (`src/colony_modules/transition.rs:159-160`).
 
 ## 6. `getName()` rend un `Component` coloré, construit par réflexion
 
 `BasicTransition.getMethodName` (`:160-176`) passe par `writeReplace` et `SerializedLambda` pour
-deviner le nom de la lambda, puis fabrique un `Component` à trois couleurs. Le port n'a ni réflexion ni
-texte riche : le nom est `&'static str`, écrit à la construction, et il **ne peut pas** changer
-(`withName`, `:149-155`, est donc sans équivalent). Un log qui veut la couleur de Java ne l'aura pas.
+deviner le nom de la lambda, puis fabrique un `Component` à trois couleurs. Cette tranche n'a ni
+réflexion (`SerializedLambda`) ni ce texte riche : le nom est `&'static str`, écrit à la
+construction, et il **ne peut pas** changer (`withName`, `:149-155`, est donc sans équivalent). Un
+log qui veut la couleur de Java ne l'aura pas.
+
+**Preuve (re-mesurée sur `3faccba6`)** : `src/colony_modules/transition.rs:91-93` `name_of` rend
+`transition.rule` en `&'static str` — « la règle, pas le `Component` » (`:90`) — et le champ est
+`pub rule: &'static str` (`src/ai/state.rs:348`) ; le module le dit sans détour
+(`src/colony_modules/transition.rs:14-18`).
 
 ## 7. Le registre général des extensions de bâtiment (208 lignes)
 
@@ -100,12 +144,21 @@ d'extensions — les champs d'une plantation, nommés par leur culture — donc
 `container::Extension` est un tag et non un objet. Une seconde famille d'extensions (un futur mod)
 demanderait le registre complet.
 
+**Preuve (re-mesurée sur `3faccba6`)** : `src/colony_modules/container.rs:95-97`
+`pub struct Extension { pub tag: &'static str }`, construit uniquement par `of_field`
+(`src/colony_modules/container.rs:100-102`) ; aucun registre d'extensions dans
+`src/colony_modules/`.
+
 ## 8. `createFrom` a besoin du citoyen et du `CompoundTag`
 
 `IInteractionResponseHandlerDataManager.createFrom(citizen, compound)` prend les deux ; le port n'a
 ni l'un ni l'autre dans cette tranche (`crate::persistence` porte des compounds, `crate::colony` une
 fiche de citoyen, mais les relier est un autre sujet). `Registry::create_from` prend donc le **tag**
 et rien d'autre, ce qui est exactement la décision que Java prend avant d'appeler le producteur.
+
+**Preuve (re-mesurée sur `3faccba6`)** : `src/colony_modules/interaction.rs:256`
+`create_from(&self, tag: Option<&str>) -> Result<&Entry, Refusal>` — ni citoyen, ni compound ;
+`src/colony/colonie.rs:124-132` reste une fiche (voir §1).
 
 ## 9. `ChatPriority` : hors dossier, et une lecture qui lève
 
@@ -118,13 +171,19 @@ dont `getPriority()` rend l'`ordinal()` (`:26-29`), et la relecture d'une sauveg
 `ChatPriority.values()[compound.getInt(TAG_PRIORITY)]`
 (`AbstractInteractionResponseHandler.java:139`). Un entier négatif ou supérieur à 4 dans un fichier
 lève donc une `ArrayIndexOutOfBoundsException` — une entrée de sauvegarde corrompue fait tomber le
-chargement du citoyen, sans refus nommé. Quand la priorité sera portée, elle doit se relire par une
-fonction qui rend un `Option` (comme `TypeKey::from_path`), pas par un index.
+chargement du citoyen, sans refus nommé. Portée hors tranche, elle ne doit donc pas se relire par
+un index : `priority_at` rend un `Result` nommé (`src/misc_api/book.rs:277-284`), comme
+`TypeKey::from_path` rend un `Option` (`src/colony_modules/interaction.rs:41`).
 
 Deux autres écarts mesurés dans les fichiers voisins, pour la même raison (hors dossier) :
 `AbstractInteractionResponseHandler.serializeNBT` écrit `TAG_PRIORITY` en entier et `TAG_PRIMARY` en
 booléen, et `getResponseResult` (`:78-82`) ne distingue pas « réponse absente » de « réponse sans
 suite » — le second est porté, les deux premiers ne le sont pas.
+
+**Preuve (re-mesurée sur `3faccba6`)** : aucun `ChatPriority` dans `src/colony_modules/*.rs` et
+`Entry` sans champ de priorité (`src/colony_modules/interaction.rs:140-147`) ; le « second » est
+`next_inquiry`, qui rend le `Option` de Java (`src/colony_modules/interaction.rs:154-157`), et
+`TAG_PRIORITY` / `TAG_PRIMARY` n'apparaissent pas dans `src/colony_modules/*.rs`.
 
 ## 10. Le module `min_stock` n'a pas de persistance : aucun contrat de module
 
@@ -146,3 +205,10 @@ et une hutte reconstruite repart d'une liste vide.
 compound, qui le rend), puis une entrée par objet gardé — quantité comprise, celle que Java range
 à côté de l'objet (`Map<ItemStorage, Integer>`, `MinimumStockModule.java:49`) et que
 `minimum_stock` ne tient pas encore.
+
+**Preuve (re-mesurée sur `3faccba6`)** : la liste reste `Vec<ItemName>` sans quantité
+(`src/colony_modules/minimum_stock.rs:36-39`, dit sans détour à `:11-15`) ; `grep -rn 'nbt\|serial'
+src/colony_modules/*.rs` rend toujours 0 (mesuré le 11/12/2026) et `Family::Persistent`
+(`src/colony_modules/container.rs:54`) n'a aucun objet qui implémente ses deux méthodes dans ce
+dossier. `add`/`remove`/`is_stocked` existent, eux (`src/colony_modules/minimum_stock.rs:82`,
+`:100`, `:110`) — voir la garde en tête de fichier.
