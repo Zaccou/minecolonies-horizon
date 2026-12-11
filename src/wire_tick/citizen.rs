@@ -352,9 +352,22 @@ pub const KEY_WORKER: &str = "worker";
 /// compound est plat. La valeur est `minecolonies:builder`, la clé de registre
 /// que `AbstractJob.serializeNBT` écrit (`jobs/nbt.rs:158`).
 pub const KEY_JOB_TYPE: &str = "jobType";
+/// La hutte qui a embauché le citoyen, par sa position : le sous-compound
+/// `{x, y, z}` que `hut::position` écrit (`BlockPosUtil`, comme `hut::KEY_MAIN`),
+/// sous une clé plate de ce compound. Java ne la garde pas sur le citoyen : il
+/// résout `CitizenData.getWorkBuilding()` par la colonie ; le port n'a pas ce
+/// record sur l'entité, donc la position vit dans l'attachement, relue à chaque
+/// tick sans traverser la colonie.
+/// Absente quand le citoyen n'a pas de hutte (ou sur un compound d'avant ce ticket).
+pub const KEY_HUT: &str = "hut";
+/// Le niveau de cette hutte au moment de l'embauche, lu dans son compound par
+/// `hut::state_of` (`level`, clampé 1..=5 par `hut::level_of`) et écrit sur le
+/// citoyen : Java lit `building.getBuildingLevel()`.
+pub const KEY_HUT_LEVEL: &str = "hutLevel";
 
 /// Les deux champs de [`Citizen`], les trois compteurs de [`CitizenCadence`], le
-/// métier et l'état de son IA, tels qu'ils sont relus et réécrits à chaque tick.
+/// métier, la hutte qui l'a embauché et l'état de son IA, tels qu'ils sont relus
+/// et réécrits à chaque tick.
 ///
 /// C'est la valeur de [`CITIZEN`] : un `Copy` de données pures, donc rien qu'un
 /// test ne puisse relire sans monde.
@@ -370,6 +383,17 @@ pub struct Saved {
     /// le tient dans le `Job` du citoyen (`CitizenAI.java:92-104` lit
     /// `citizen.getJob()`), le port n'a pas ce record sur l'entité.
     pub job: Option<Job>,
+    /// La position de la hutte qui a embauché ce citoyen, persistée sous
+    /// [`KEY_HUT`] : c'est `building.getPosition()` que l'IA du métier lit
+    /// (`BuildingFacts.position`, `ai/facts.rs:411`), écrite par `hire` qui la
+    /// tient de la commande. `None` pour un citoyen sans hutte — ou d'avant ce
+    /// ticket, dont le compound ne porte pas la clé.
+    pub hut_pos: Option<[i32; 3]>,
+    /// Le niveau de cette hutte à l'embauche, persisté sous [`KEY_HUT_LEVEL`] :
+    /// `building.getBuildingLevel()`, lu par `hire` dans le compound de la hutte
+    /// (`hut::state_of`, déjà clampé 1..=5). `None` dans les mêmes cas que
+    /// [`Saved::hut_pos`].
+    pub hut_level: Option<i32>,
     /// L'état auquel le dernier [`JobAi::tick`] a laissé la table du métier,
     /// persisté sous [`KEY_WORKER`] : un rechargement de chunk le relit au lieu de
     /// repartir de `INIT`. `INIT` est l'état d'entrée de toute table
@@ -395,6 +419,8 @@ impl Saved {
             last: CitizenState::Idle,
             cadence: CitizenCadence::first_of_each(),
             job: None,
+            hut_pos: None,
+            hut_level: None,
             worker: WorkerState::Init,
             unported: None,
         }
@@ -405,6 +431,21 @@ impl Saved {
     pub fn with_job(job: Job) -> Saved {
         Saved {
             job: Some(job),
+            ..Saved::new()
+        }
+    }
+
+    /// Le citoyen qu'une hutte vient d'embaucher : sa machine neuve, son métier,
+    /// et cette hutte — position `pos` et niveau `level` lus dans son compound
+    /// par `hire` (`hut::state_of`, `src/hire.rs:161`, niveau déjà utilisé pour
+    /// la capacité au `:178`). Le niveau est reclampé 1..=5 (`hut::clamp_level`) :
+    /// l'état écrit est celui que le compound de la hutte porte, jamais un
+    /// niveau inventé par l'appelant.
+    pub fn with_hut(job: Job, pos: [i32; 3], level: i32) -> Saved {
+        Saved {
+            job: Some(job),
+            hut_pos: Some(pos),
+            hut_level: Some(crate::hut::clamp_level(level)),
             ..Saved::new()
         }
     }
@@ -516,6 +557,32 @@ impl Saved {
         self.job_ai_reporting(job, WorldFacts::default()).0
     }
 
+    /// La scène telle que le tick la rend au métier, hutte comprise : la
+    /// position que ce citoyen porte ([`Saved::hut_pos`]) va dans
+    /// `BuildingFacts.position` (`building.getPosition()`, là où `walkToBuilding`
+    /// marche), et le niveau ([`Saved::hut_level`]) dans le seul champ de la
+    /// scène qui en dérive, `building.max_equipment_level` —
+    /// `building.getMaxEquipmentLevel()` (`IBuilding.java:447-458`), calculé par
+    /// `jobs::tool::max_equipment_level` contre le plafond des huttes
+    /// (`MAX_BUILDING_LEVEL`). Ce plafond est un `u8` dans la scène : au niveau
+    /// maximal il vaut `i32::MAX` chez Java (« tout outil accepté »), saturé ici
+    /// à `u8::MAX`.
+    ///
+    /// Sans hutte, rien ne change : les défauts de la scène restent (position à
+    /// l'origine, plafond 1), comme avant ce ticket. C'est l'absence rendue, pas
+    /// une hutte devinée.
+    fn hut_facts(&self, mut facts: WorldFacts) -> WorldFacts {
+        if let Some(pos) = self.hut_pos {
+            facts.building.position = crate::ai::Pos::new(pos[0], pos[1], pos[2]);
+        }
+        if let Some(level) = self.hut_level {
+            let ceiling =
+                crate::jobs::tool::max_equipment_level(level, crate::building::MAX_BUILDING_LEVEL);
+            facts.building.max_equipment_level = u8::try_from(ceiling).unwrap_or(u8::MAX);
+        }
+        facts
+    }
+
     /// [`Saved::job_ai`], plus l'[`Outcome`] quand la table a tiqué : c'est ce que
     /// `Saved::advance_reporting` rend pour nommer la règle tirée. La variante
     /// publique [`JobAiStep::Ticked`] ne garde que l'état.
@@ -536,7 +603,7 @@ impl Saved {
                 (JobAiStep::Unported(job), None)
             }
             Ok(mut ai) => {
-                let mut scene = ai.scene(facts);
+                let mut scene = ai.scene(self.hut_facts(facts));
                 let outcome = ai.tick(&mut scene);
                 self.worker = outcome.state;
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
@@ -565,11 +632,13 @@ pub static CITIZEN: AttachmentType<Saved> = AttachmentType {
 };
 
 /// La forme sauvegardée : les deux états par leur nom de Java, les trois
-/// compteurs entiers, l'état de l'IA du métier sous [`KEY_WORKER`], et le métier
-/// sous [`KEY_JOB_TYPE`] quand il y en a un.
+/// compteurs entiers, l'état de l'IA du métier sous [`KEY_WORKER`], le métier
+/// sous [`KEY_JOB_TYPE`] quand il y en a un, et la hutte qui l'a embauché sous
+/// [`KEY_HUT`] / [`KEY_HUT_LEVEL`] quand elle est là.
 ///
-/// Un citoyen sans métier n'écrit pas la clé : un compound sans elle se relit
-/// sans métier ([`from_compound`]), ce qui est le citoyen d'avant ce ticket.
+/// Un citoyen sans métier n'écrit pas la clé du métier, un citoyen sans hutte
+/// n'écrit pas celles de la hutte : un compound sans elles se relit sans métier
+/// et sans hutte ([`from_compound`]), ce qui est le citoyen d'avant ce ticket.
 pub fn to_compound(saved: &Saved) -> Compound {
     let mut data = Compound::from([
         (
@@ -597,6 +666,12 @@ pub fn to_compound(saved: &Saved) -> Compound {
             Tag::String(key_of(job).as_str().into()),
         );
     }
+    if let Some(pos) = saved.hut_pos {
+        data.insert(KEY_HUT.into(), crate::hut::position(pos));
+    }
+    if let Some(level) = saved.hut_level {
+        data.insert(KEY_HUT_LEVEL.into(), Tag::Int(level));
+    }
     data
 }
 
@@ -613,6 +688,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// chaque `CitizenStep::JobAi` ([`Saved::job_ai`]), donc son refus est re-marqué
 /// une fois après un chargement. `worker`, lui, s'y relit : sans [`KEY_WORKER`]
 /// (ou avec un nom inconnu) la machine repart à `INIT`.
+///
+/// La hutte se relit de même : sans [`KEY_HUT`] ou sans [`KEY_HUT_LEVEL`] (ou
+/// illisibles), le champ est `None` — un citoyen d'avant ce ticket se relit
+/// comme avant, sans hutte devinée.
 pub fn from_compound(data: &Compound) -> Saved {
     let job = match data.get(&KEY_JOB_TYPE.into()) {
         Some(Tag::String(key)) => Job::from_saved_key(&key.to_string_lossy()),
@@ -627,6 +706,8 @@ pub fn from_compound(data: &Compound) -> Saved {
             job: int(data, KEY_JOB).unwrap_or(0),
         },
         job,
+        hut_pos: crate::hut::position_in(data, KEY_HUT),
+        hut_level: int(data, KEY_HUT_LEVEL),
         worker: worker_of(data, KEY_WORKER).unwrap_or(WorkerState::Init),
         unported: None,
     }
@@ -707,6 +788,9 @@ pub fn enrol(host: &mut dyn ServerHost, entity: u32, kind: &str) -> bool {
 /// Le métier passé à [`Saved::advance`] est celui que la hutte a écrit
 /// ([`Saved::job`]) : c'est lui qui décide de la branche
 /// (`CitizenAI.java:246-262`) **et** de la table d'IA qui tique à `:92-104`.
+/// La hutte que `Saved` porte ([`Saved::hut_pos`], [`Saved::hut_level`]) est
+/// rendue à la scène de cette table par [`Saved::job_ai_reporting`] (`hut_facts`) :
+/// le tick ne va pas la chercher dans la colonie.
 pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
     if !is_citizen(event.kind) {
         return;
@@ -1189,6 +1273,164 @@ mod tests {
             let data = Compound::from([(KEY_JOB_TYPE.into(), Tag::String(name.into()))]);
             assert_eq!(from_compound(&data).job, None, "{name}");
         }
+    }
+
+    /// **La hutte d'un citoyen embauché survit au compound, et l'ancien save
+    /// garde son sens.** `Saved::with_hut` écrit la position sous [`KEY_HUT`]
+    /// (le sous-compound `{x, y, z}` de `hut::position`) et le niveau sous
+    /// [`KEY_HUT_LEVEL`] ; un compound sans ces clés se relit sans hutte, comme
+    /// le citoyen d'avant ce ticket — jamais un refus, jamais une hutte devinée.
+    #[test]
+    fn la_hutte_survit_a_une_relecture_du_compound() {
+        let saved = Saved::with_hut(Job::Builder, [10, 64, -10], 3);
+        let data = to_compound(&saved);
+        assert_eq!(
+            data.get(&KEY_HUT.into()),
+            Some(&crate::hut::position([10, 64, -10])),
+            "la position, dans le format `BlockPosUtil` des autres liens du port"
+        );
+        assert_eq!(
+            data.get(&KEY_HUT_LEVEL.into()),
+            Some(&Tag::Int(3)),
+            "le niveau lu dans le compound de la hutte à l'embauche"
+        );
+        assert_eq!(from_compound(&data), saved, "même hutte, même machine");
+
+        // Un citoyen d'avant ce ticket : aucune des deux clés.
+        let old = Compound::from([(KEY_STATE.into(), Tag::String("IDLE".into()))]);
+        let back = from_compound(&old);
+        assert_eq!(back.hut_pos, None, "pas de clé, pas de hutte");
+        assert_eq!(back.hut_level, None);
+        let back = from_compound(&Compound::default());
+        assert_eq!((back.hut_pos, back.hut_level), (None, None));
+
+        // Des valeurs illisibles rendent l'absence, pas une panique.
+        let broken = Compound::from([
+            (KEY_HUT.into(), Tag::compound([("x", Tag::Int(10))])),
+            (KEY_HUT_LEVEL.into(), Tag::String("trois".into())),
+        ]);
+        let back = from_compound(&broken);
+        assert_eq!((back.hut_pos, back.hut_level), (None, None));
+    }
+
+    /// **L'embauche retient sa hutte, et le tick la rend au métier.** Une vraie
+    /// embauche (`Scenario::hire`, le chemin de `src/hire.rs`) sur une hutte à
+    /// `[10, 64, -10]` de niveau 3 : le `Saved` écrit sur le citoyen porte la
+    /// position et le niveau, et la scène que le tick passe à l'IA du métier
+    /// (`hut_facts`, via `job_ai_reporting`) les porte — position dans
+    /// `building.position`, niveau dans le plafond d'équipement qu'il dérive.
+    #[test]
+    fn un_citoyen_embauche_rend_sa_hutte_a_la_scene_du_metier() {
+        use mod_api::Flow;
+        use mod_api::prelude::ModStateHost;
+
+        const HUT3: [i32; 3] = [10, 64, -10];
+        let mut world = crate::harness::Scenario::place(HUT3, "north").with_player(7);
+        assert!(
+            world.host.level.merge_at(
+                HUT3,
+                Compound::from([(crate::hut::KEY_LEVEL.into(), Tag::Int(3))]),
+            ),
+            "le niveau 3 est écrit dans le compound de la hutte avant l'embauche"
+        );
+        assert_eq!(world.hire(), Flow::Cancel);
+        let saved = CITIZEN
+            .get_existing(world.host.attachments(), Holder::Entity(1))
+            .expect("le store répond")
+            .expect("le citoyen embauché porte sa machine");
+        assert_eq!(saved.job, Some(Job::Builder));
+        assert_eq!(
+            saved.hut_pos,
+            Some(HUT3),
+            "la hutte qui l'a embauché, écrite par `hire`"
+        );
+        assert_eq!(saved.hut_level, Some(3), "son niveau, lu à l'embauche");
+
+        let facts = saved.hut_facts(WorldFacts::default());
+        assert_eq!(
+            facts.building.position,
+            crate::ai::Pos::new(10, 64, -10),
+            "la scène du métier sait où est la hutte"
+        );
+        assert_eq!(
+            facts.building.max_equipment_level, 3,
+            "le niveau rendu : plafond d'équipement d'une hutte de niveau 3"
+        );
+    }
+
+    /// **Sans hutte, le tick rend l'absence et ne panique pas.** Un citoyen
+    /// embauché avant ce ticket (`with_job`, aucune hutte) : la scène reste
+    /// celle des défauts, et un tick du hook le laisse sans hutte — l'état
+    /// qu'il réécrit ne gagne pas une hutte devinée.
+    #[test]
+    fn un_citoyen_sans_hutte_rend_l_absence_sans_panique() {
+        use mod_api::prelude::ModStateHost;
+
+        let saved = Saved::with_job(Job::Builder);
+        assert_eq!(
+            saved.hut_facts(WorldFacts::default()),
+            WorldFacts::default(),
+            "aucune hutte à rendre : la scène garde ses défauts"
+        );
+
+        let mut host = crate::harness::FakeHost::new();
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        assert!(enrol(&mut host, 7, crate::citizen::KIND));
+        let mut saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("enrol a écrit l'état par défaut");
+        saved.job = Some(Job::Builder);
+        let _ = CITIZEN.set(host.attachments(), Holder::Entity(7), saved);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        entity_tick(&mut host, &event);
+        let saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("l'état reste sur l'entité après le tick");
+        assert_eq!(
+            (saved.hut_pos, saved.hut_level),
+            (None, None),
+            "le tick n'invente pas une hutte à un citoyen qui n'en a pas"
+        );
+    }
+
+    /// **Le tick du hook ne perd pas la hutte.** `entity_tick` lit le `Saved`,
+    /// tique, le réécrit sur l'entité : la hutte y est toujours, position et
+    /// niveau — c'est elle que le tick suivant rendra à la scène.
+    #[test]
+    fn le_tick_du_hook_conserve_la_hutte_du_citoyen() {
+        use mod_api::prelude::ModStateHost;
+
+        let mut host = crate::harness::FakeHost::new();
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        assert!(enrol(&mut host, 7, crate::citizen::KIND));
+        let mut saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("enrol a écrit l'état par défaut");
+        saved.job = Some(Job::Builder);
+        saved.hut_pos = Some([10, 64, -10]);
+        saved.hut_level = Some(3);
+        let _ = CITIZEN.set(host.attachments(), Holder::Entity(7), saved);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        entity_tick(&mut host, &event);
+        let saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("l'état reste sur l'entité après le tick");
+        assert_eq!(saved.hut_pos, Some([10, 64, -10]));
+        assert_eq!(saved.hut_level, Some(3));
     }
 
     /// **L'état de l'IA du métier traverse un compound.** `to_compound` l'écrit

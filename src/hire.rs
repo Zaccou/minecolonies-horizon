@@ -194,12 +194,14 @@ fn hire(host: &mut dyn ServerHost, pos: [i32; 3]) -> Result<i32, Refusal> {
     // Le métier est écrit sur le citoyen **avant** le record de colonie : c'est
     // l'état que `entity_tick_pre` relit à chaque tick
     // (`src/wire_tick/citizen.rs:614-631`), et sans lui la décision est celle
-    // d'un sans-métier et l'IA du métier ne tique jamais.
+    // d'un sans-métier et l'IA du métier ne tique jamais. La hutte qui embauche
+    // est écrite avec lui (`pos`, et `state.level` déjà lu pour la capacité) :
+    // son tick la rendra à la scène du métier sans relire la colonie.
     CITIZEN
         .set(
             host.attachments(),
             Holder::Entity(spawned.id()),
-            Saved::with_job(job),
+            Saved::with_hut(job, pos, state.level),
         )
         .map_err(|_| Refusal::WriteFailed)?;
     let hired = match colony {
@@ -320,8 +322,8 @@ mod tests {
             .expect("the hired citizen carries its machine");
         assert_eq!(
             saved,
-            Saved::with_job(HIRED_JOB),
-            "the hut's job is written before the colony record (`src/hire.rs`)"
+            Saved::with_hut(HIRED_JOB, HUT, 1),
+            "the hut's job and hut are written before the colony record (`src/hire.rs`)"
         );
         assert_eq!(saved.job, Some(Job::Builder), "blockhutbuilder -> Job::Builder");
     }
