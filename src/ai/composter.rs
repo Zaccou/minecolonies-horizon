@@ -630,6 +630,8 @@ mod tests {
         // No `currentTarget`: fill (`:322`) and harvest (`:354`) refuse `NoBarrel`
         // before any XP is posted.
         let mut fill_scene = Scene::with_profile(WorldFacts::new(), PROFILE);
+        fill_scene.facts.inventory.empty_main_hand = false;
+        fill_scene.facts.inventory.compostable = 1;
         assert_eq!(
             fill_barrels(&mut fill_scene, WorkerState::ComposterFill),
             Some(WorkerState::GetMaterials)
