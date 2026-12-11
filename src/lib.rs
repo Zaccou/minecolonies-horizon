@@ -204,14 +204,15 @@ mod tests;
 use std::sync::{Arc, Mutex};
 
 use mod_api::{
-    AddServerReloadListenersEvent, AttackEntityEvent, AttributeTooltip, BlockEntityEvent,
-    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityTicksEvent, BlockPart,
-    BreakBlockEvent, Compound, ContainerLootFilledEvent, EntityInteractEvent,
-    EntityInteractSpecificEvent, EntityJoinLevelEvent, EntityPlaceEvent, EntityTickListenedEvent,
-    EntityTickPreEvent, ExplosionDetonateEvent, FillBucketEvent, FinalizeSpawnEvent, Flow, Host,
-    Hooks, HostSide, InteractionResult, ItemPickedUpEvent, ItemTossEvent, LevelHost, LevelSide,
-    LootConditionEvent, RegisterCommandsEvent, RegistrationContext, Registrar,
-    RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost, Tag,
+    AddServerReloadListenersEvent, ArrowLooseEvent, AttackEntityEvent, AttributeTooltip,
+    BlockEntityEvent, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef,
+    BlockEntityTicksEvent, BlockPart, BreakBlockEvent, Compound, ContainerLootFilledEvent,
+    EntityInteractEvent, EntityInteractSpecificEvent, EntityJoinLevelEvent, EntityPlaceEvent,
+    EntityTickListenedEvent, EntityTickPreEvent, ExplosionDetonateEvent, ExplosionStartEvent,
+    FillBucketEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, InteractionResult,
+    ItemPickedUpEvent, ItemTossEvent, LevelHost, LevelRandomHost, LevelSide,
+    LivingDamagePreEvent, LootConditionEvent, RegisterCommandsEvent, RegistrationContext,
+    Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost, Tag,
 };
 
 use crate::compat_mods::{Installation, ThirdParty};
@@ -638,6 +639,47 @@ impl Hooks for Mod {
         event: &mut ExplosionDetonateEvent<'_>,
     ) {
         permissions_api::explosions::detonate(host, event);
+    }
+
+    /// A bow about to loose (`ArrowLooseEvent`): a player the colony does not
+    /// allow to shoot arrows there looses nothing
+    /// (`ColonyPermissionEventHandler.java:562-565`), judged at the shooter's
+    /// position (`:564`). The rule is
+    /// [`permissions_api::policy::Rules::shoot_arrow`]; this method is the
+    /// subscription and nothing else.
+    fn arrow_loose(&self, host: &mut dyn ServerHost, event: &mut ArrowLooseEvent<'_>) -> Flow {
+        permissions_api::damage::arrow_loose(host, event)
+    }
+
+    /// A blast about to start (`ExplosionEvent.Start`): under
+    /// `DAMAGE_NOTHING` with colony protection on, an origin inside a colony
+    /// stops it before anything happens
+    /// (`ColonyPermissionEventHandler.java:321-329`). The rule is
+    /// [`permissions_api::explosions::stops_explosion`]; the setting is still
+    /// `Config::default()` — `DAMAGE_ENTITIES`, so this refuses nothing until
+    /// the config file is wired (`permissions_api/MANQUANT.md` §10-§11).
+    fn explosion_start(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut ExplosionStartEvent<'_>,
+    ) -> Flow {
+        permissions_api::damage::explosion_start(host, event)
+    }
+
+    /// A living entity about to take damage (`LivingDamageEvent.Pre`): a
+    /// citizen of a raided colony must not hurt a non-hostile player of it
+    /// (`ColonyPermissionEventHandler.java:576-586`). The rule is
+    /// [`permissions_api::policy::citizen_hurts_player`]. This hook's host is a
+    /// level host, which cannot read the victim's rank or the raid state, so
+    /// the refusal is wired but inert for now
+    /// (`permissions_api/MANQUANT.md` §10); this method is the subscription
+    /// and nothing else.
+    fn living_damage_pre(
+        &self,
+        level: &mut dyn LevelRandomHost,
+        event: &mut LivingDamagePreEvent<'_>,
+    ) {
+        permissions_api::damage::living_damage_pre(level, event)
     }
 
     /// The data load: the third-party mods this install has, read once.

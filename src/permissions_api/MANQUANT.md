@@ -153,7 +153,7 @@ sait pas répondre doit passer `valid_break: true` hors pvp, et `false` en pvp t
 compteur n'est pas porté, sinon n'importe qui casse l'hôtel de ville et supprime la
 colonie (`:252-255`).
 
-## 10. Dix hooks sont câblés, trois ne le sont pas
+## 10. Les treize hooks sont câblés, deux sont inertes en l'état
 
 Chacun des treize événements que `ColonyPermissionEventHandler` écoute a son hook dans
 `crates/horizon-mod-vocab/src/hooks/` : `entity_place`, `break_block`, `explosion_detonate`,
@@ -183,6 +183,14 @@ entité d'une colonie — `Fail` pour le clic simple (contrat `replace`, pas `ca
 annulation pour le clic précis, qui ne teste jamais le tag libre (`:438` absent de
 `:491-507`) ; un joueur sans `ATTACK_CITIZEN` ni `ATTACK_ENTITY` ne frappe plus un
 citoyen ni une bête de la colonie, un monstre restant frappable par tous (`:598`).
+Et depuis T-0170, `arrow_loose`, `explosion_start` et `living_damage_pre`
+(`damage.rs`) : un joueur sans `SHOOT_ARROW` ne tire plus de flèche dans une
+colonie, jugé à sa position (`:564`) ; une explosion qui démarre au centre d'une
+colonie protégée sous `DAMAGE_NOTHING` est annulée avant de partir (`:321-329`,
+[`stops_explosion`](explosions.rs)) ; et le coup d'un citoyen sur un joueur est
+lu pour être mis à zéro quand la colonie est raidée et que le rang du joueur
+n'est pas hostile (`:576-586`, [`policy::citizen_hurts_player`](policy.rs)) —
+en l'état, ce dernier refus ne se déclenche jamais, voir ci-dessous.
 La décision est celle de [`policy::Rules`]; le hook ne décide rien.
 
 **Ce que le câblage ne fait pas, et ce que ça coûte.**
@@ -217,6 +225,38 @@ La décision est celle de [`policy::Rules`]; le hook ne décide rien.
 - Un jet refusé dont la pile est illisible (`item.stack(host)` rend `None`) n'a rien
   à rendre : le module ne devine pas de pile, et le contrat du hook perd alors
   l'objet — le seul cas où le retour de `:513` ne peut pas avoir lieu.
+- **`explosion_start` est inerte sous le réglage par défaut** (§11) :
+  `Config::default()` vaut `DAMAGE_ENTITIES`, la seule valeur du réglage qui ne
+  soit pas `DAMAGE_NOTHING`, donc [`stops_explosion`](explosions.rs) rend toujours
+  `false` tant que le fichier de configuration n'est pas branché. Le câblage est
+  complet — origine ramenée à son bloc (`:325`), appartenance par `owner_at` —
+  et `explosion_start_with` prouve le refus de bout en bout sous `DAMAGE_NOTHING`
+  et l'autorisation sous le défaut (`damage_hook.rs`).
+- **`living_damage_pre` est inerte faute de faits lisibles sur son hôte.** Le hook
+  reçoit un `LevelRandomHost`, pas un `ServerHost` : il ne sait ni lister les
+  joueurs, ni résoudre une entité par son id, ni nommer une dimension, ni obtenir
+  le block entity d'une position. Deux conjoints du Java se lisent quand même —
+  la victime est un joueur (`event.kind`, `:578`) et l'attaquant est un citoyen
+  de ce port (l'attachement `CITIZEN` que `entity_join_level` pose, lu par
+  `has` sur `Holder::Entity(source.causing)`, `:579`). Les autres ne se lisent
+  pas : le port ne relie pas une entité citoyenne à sa colonie (aucun champ de
+  colonie dans `Saved`, `wire_tick/citizen.rs:362`), donc ni la colonie du
+  citoyen (`:580`), ni le rang de la victime dans cette colonie (`:581-582`,
+  son id `event.entity` ne se résout en aucun UUID), ni l'état de raid (`:581` :
+  `manager_03::raid::Manager::is_raided(now, events)` demande une horloge et un
+  `Lifecycle`, et le record `Colony` ne porte aucun `RaidManager`). Le hook passe
+  donc `rank: None` et `raided: false` à `decide_citizen_hurt` : le dégât n'est
+  jamais mis à zéro (le `setCanceled(true)` du Java devient `set_new_damage(0.0)`
+  le jour où les faits seront lisibles). **La règle est complète et testée** —
+  refus en raid sur un rang non hostile, autorisation sinon, faits illisibles
+  compris (`damage_hook.rs`, et `policy.rs:1321`) — **le câblage est inerte**,
+  et c'est la vérité du SDK actuel, pas un oubli.
+- **La flèche suppose le joueur qui agit installé.** `arrow_loose` ne porte ni
+  joueur ni position ; `damage::arrow_loose` lit `acting_player()`, comme
+  `attack_entity`, et la position du tireur par `entity().block_position`. Le
+  SDK ne nomme pas ce hook dans la liste de `host/services.rs:245` : si le jeu
+  ne pose pas le joueur qui agit pour ce hook, la flèche passe toujours — le
+  câblage suit le patron des autres hooks d'action d'un joueur, faute de mieux.
 
 **Conséquence.** Les trois autres hooks (`explosion_start`, `arrow_loose`,
 `living_damage_pre`) ne sont pas câblés, et leurs règles restent testées et **inertes** —
