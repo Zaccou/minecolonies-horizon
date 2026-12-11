@@ -187,6 +187,7 @@ pub mod cavalry;
 pub mod goal_selector;
 pub mod graves;
 pub mod permissions_api;
+pub mod server_config;
 pub mod quests_api;
 pub mod items_scrolls;
 pub mod decisions;
@@ -206,12 +207,14 @@ use std::sync::{Arc, Mutex};
 use mod_api::{
     AddServerReloadListenersEvent, ArrowLooseEvent, AttackEntityEvent, AttributeTooltip,
     BlockEntityEvent, BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef,
-    BlockEntityTicksEvent, BlockPart, BreakBlockEvent, Compound, ContainerLootFilledEvent,
+    BlockEntityTicksEvent, BlockPart, BreakBlockEvent, Compound, ConfigLoadingEvent,
+    ContainerLootFilledEvent,
     EntityInteractEvent, EntityInteractSpecificEvent, EntityJoinLevelEvent, EntityPlaceEvent,
     EntityTickListenedEvent, EntityTickPreEvent, ExplosionDetonateEvent, ExplosionStartEvent,
     FillBucketEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide, InteractionResult,
     ItemPickedUpEvent, ItemTossEvent, LevelHost, LevelRandomHost, LevelSide,
-    LivingDamagePreEvent, LootConditionEvent, RegisterCommandsEvent, RegistrationContext,
+    LivingDamagePreEvent, LootConditionEvent, RegisterCommandsEvent, RegisterConfigsEvent,
+    RegistrationContext,
     Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost, Tag,
 };
 
@@ -710,6 +713,24 @@ impl Hooks for Mod {
         *COMPAT_INSTALLATION
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = installation;
+    }
+
+    /// The server config file this mod keeps (`minecolonies-server.toml`,
+    /// `ServerConfiguration.java:182-188`): declared here, decoded by
+    /// [`Hooks::config_loading`] into `server_config`, which
+    /// [`server_config::current`] hands to whoever asks. This method is the
+    /// subscription and nothing else.
+    fn register_configs(&self, _host: HostSide, event: &mut RegisterConfigsEvent<'_>) {
+        server_config::register_configs(event.configs);
+    }
+
+    /// Our server config file was read: its text is decoded into
+    /// `server_config`'s current values, the Java defaults
+    /// (`ServerConfiguration.java:182-188`) standing in for any key the file
+    /// lacks or writes unreadably. The other mods' files are ignored
+    /// there; this method is the subscription and nothing else.
+    fn config_loading(&self, _host: HostSide, event: &mut ConfigLoadingEvent<'_>) {
+        server_config::config_loading(event.config);
     }
 
     /// A container that has just been filled: `SupplyLoot.doApply`'s gate.
