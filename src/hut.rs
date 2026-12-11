@@ -209,13 +209,19 @@ pub fn jobs_of_block(block: &str) -> Vec<Job> {
         .collect()
 }
 
-/// The job this port hires from a hut block: the first of its [`jobs_of_block`]
-/// whose AI `JobAi::for_job` already ticks, else its first worker job. The
-/// first-ticking rule is what reaches the stablemaster: the stable's first
-/// module is cavalry, whose AI is refused, and its second is the
-/// stablemaster, whose AI ticks. `None` when the block hires nobody.
+/// The job this port hires from a hut block: the stablemaster for the stable, otherwise
+/// the first of its [`jobs_of_block`] whose AI `JobAi::for_job` already ticks, else its
+/// first worker job. `None` when the block hires nobody.
 pub fn job_of_block(block: &str) -> Option<Job> {
     let jobs = jobs_of_block(block);
+    // `BuildingStable.java:33-37, :98` : le module `cavalry_stable_work` attache des unités
+    // de cavalerie, mais le métier embauché par l'écurie est `Stablemaster` (HerdingModule).
+    // Les deux IA savent désormais tiquer ; « la première qui tique » choisirait donc le
+    // cavalry et perdrait le stablemaster. La règle nomme le métier du bâtiment, pas l'ordre
+    // de ses modules.
+    if jobs.contains(&Job::Cavalry) && jobs.contains(&Job::Stablemaster) {
+        return Some(Job::Stablemaster);
+    }
     jobs.iter()
         .copied()
         .find(|job| crate::ai::worker::JobAi::for_job(*job).is_ok())
