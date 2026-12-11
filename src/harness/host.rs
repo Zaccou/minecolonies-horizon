@@ -148,6 +148,22 @@ impl EntitiesHost for FakeHost {
             .mob(id)
             .map(|_| EntityRef::new(WorldEpoch::new(EPOCH), id))
     }
+
+    /// The fake's one level, under its own dimension id; `None` for another
+    /// dimension, as a level the server has not loaded reads.
+    fn level(&self, dimension: &str) -> Option<LevelRef> {
+        self.record(Call::Level(dimension.to_owned()));
+        (dimension == self.level.dimension()).then(|| self.level.level())
+    }
+}
+
+impl EntitiesBackend for FakeHost {
+    /// The block the mob stands in; `None` for an entity this level does not
+    /// have, as a stale handle reads.
+    fn entity_block_position(&self, entity: EntityRef) -> Option<[i32; 3]> {
+        self.record(Call::BlockPosition(entity.id()));
+        self.level.mob(entity.id()).map(|mob| mob.at)
+    }
 }
 
 impl MobsHost for FakeHost {
@@ -237,6 +253,20 @@ impl LevelsBackend for FakeHost {
                 .map(|id| EntityRef::new(WorldEpoch::new(EPOCH), id))
                 .collect()
         })
+    }
+
+    /// The fake level's hour; `None` for a level this host does not have, as a
+    /// stale handle reads.
+    fn level_day_time(&self, level: LevelRef) -> Option<i64> {
+        self.record(Call::DayTime);
+        (level == self.level.level()).then(|| self.level.day_time())
+    }
+
+    /// Whether it rains in the fake level, at the asked position; `None` for a
+    /// level this host does not have, as a stale handle reads.
+    fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+        self.record(Call::IsRainingAt(pos));
+        (level == self.level.level()).then(|| self.level.raining())
     }
 }
 
@@ -407,7 +437,7 @@ mod_api::impl_host_areas!(
     except(block_entities, entities, keys, mobs, mod_state)
 );
 mod_api::impl_server_host_areas!(FakeHost, except(services));
-mod_api::impl_backend_areas!(FakeHost, except(block_entities, levels, mobs, players));
+mod_api::impl_backend_areas!(FakeHost, except(block_entities, entities, levels, mobs, players));
 mod_api::impl_backend_mut_areas!(
     FakeHost,
     except(block_entities, entities, levels, mobs, players)

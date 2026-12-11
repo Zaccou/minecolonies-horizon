@@ -72,6 +72,8 @@ pub struct FakeMob {
     /// Where `move_to` sent it, and how fast.
     pub path: Option<([f64; 3], f64)>,
     pub name: Option<Text>,
+    /// The block the mob stands in: what `entity_block_position` answers.
+    pub at: [i32; 3],
 }
 
 /// The overworld, empty.
@@ -81,6 +83,10 @@ pub struct FakeLevel {
     blocks: BTreeMap<[i32; 3], FakeBlock>,
     data: BTreeMap<[i32; 3], Compound>,
     mobs: BTreeMap<u32, FakeMob>,
+    /// `level_day_time`: the level's day time in ticks, `0` in a new world.
+    day_time: i64,
+    /// `level_is_raining_at`: whether it rains in this level, dry at first.
+    raining: bool,
 }
 
 impl Default for FakeLevel {
@@ -99,6 +105,8 @@ impl FakeLevel {
             blocks: BTreeMap::new(),
             data: BTreeMap::new(),
             mobs: BTreeMap::new(),
+            day_time: 0,
+            raining: false,
         }
     }
 
@@ -110,6 +118,27 @@ impl FakeLevel {
     /// The dimension's id, as `entity_join_level` is told it.
     pub fn dimension(&self) -> &'static str {
         self.dimension
+    }
+
+    /// Sets the hour of the level: what `LevelRef::day_time` answers.
+    pub fn set_day_time(&mut self, day_time: i64) {
+        self.day_time = day_time;
+    }
+
+    /// The hour of the level in ticks, as `level_day_time` reads it.
+    pub fn day_time(&self) -> i64 {
+        self.day_time
+    }
+
+    /// Sets the weather of the level: what `LevelRef::is_raining_at` answers.
+    pub fn set_raining(&mut self, raining: bool) {
+        self.raining = raining;
+    }
+
+    /// Whether it rains in this level, at any position: `level_is_raining_at`
+    /// reads it the same everywhere in the fake, as a level-wide rain does.
+    pub fn raining(&self) -> bool {
+        self.raining
     }
 
     /// Puts block `name` at `pos`, with its `facing` property when it has one.
@@ -169,6 +198,7 @@ impl FakeLevel {
             persistent: false,
             path: None,
             name: None,
+            at: [0, 64, 0],
         })
     }
 
