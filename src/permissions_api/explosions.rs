@@ -26,8 +26,6 @@ use crate::manager::{self, Manager};
 use crate::wire_founding::{KEY_STORE, OVERWORLD};
 use crate::wiring::colony_claims;
 
-use super::policy::Config;
-
 /// `api/colony/permissions/Explosions.java:3-9`, valeur pour valeur, dans l'ordre de
 /// déclaration (l'ordinal est ce que la configuration enregistre).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -150,10 +148,10 @@ pub fn spares(setting: Explosions, victim: Victim, inside: bool) -> bool {
 /// ainsi écartées est rendu à l'appelant, qui n'a pas de journal où l'écrire
 /// (`MANQUANT.md` §11).
 pub fn detonate(host: &mut dyn ServerHost, event: &mut ExplosionDetonateEvent<'_>) {
-    // Le fichier de configuration du serveur n'est pas encore branché
-    // (`settings_factories` est lui aussi invisible) : `Config::default()` est la
-    // seule valeur lisible, et elle active la règle en `DAMAGE_ENTITIES`.
-    let _ = detonate_with(host, event, Config::default().explosions);
+    // Le réglage `turnOffExplosionsInColonies` lu dans le fichier du serveur
+    // ([`crate::server_config::current`]) : à son défaut `DAMAGE_ENTITIES`
+    // (`ServerConfiguration.java:187`), la règle épargne les blocs.
+    let _ = detonate_with(host, event, crate::server_config::current().explosions);
 }
 
 /// [`detonate`] sur un réglage donné, et le nombre de colonies sautées faute de

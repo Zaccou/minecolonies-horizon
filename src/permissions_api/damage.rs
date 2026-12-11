@@ -36,12 +36,11 @@
 //!
 //! [`super::explosions::stops_explosion`] est la condition du Java (`:321-329`) :
 //! protection active, réglage exactement `DAMAGE_NOTHING`, origine dans la colonie.
-//! Mais [`Config::default`] vaut `DAMAGE_ENTITIES` (`ServerConfiguration.java:187`),
-//! tant que le fichier de configuration n'est pas branché (`MANQUANT.md` §11) :
-//! [`explosion_start`] ne refuse donc **jamais** en l'état. C'est le même trou que
-//! [`super::explosions::detonate`] — le câblage est complet, la valeur lue est le
-//! défaut. [`explosion_start_with`] existe pour que le test prouve les deux valeurs
-//! du réglage de bout en bout, comme `detonate_with` le fait pour les listes.
+//! [`explosion_start`] lit [`crate::server_config::current`] : sous le défaut
+//! `DAMAGE_ENTITIES` (`ServerConfiguration.java:187`) il ne refuse jamais, et un
+//! fichier qui dit `DAMAGE_NOTHING` le rend actif. [`explosion_start_with`]
+//! existe pour que le test prouve les deux valeurs du réglage de bout en bout,
+//! comme `detonate_with` le fait pour les listes.
 //!
 //! # Le citoyen qui blesse : une règle en attente de ses faits
 //!
@@ -69,8 +68,9 @@
 //!
 //! # Ce que le module ne calcule pas
 //!
-//! - **Le réglage** : `Config::default()`, comme [`super::gestures`] — le fichier de
-//!   configuration n'est pas branché (`MANQUANT.md` §11).
+//! - **Le réglage** : [`crate::server_config::current`], lu à chaque décision —
+//!   les quatre valeurs du fichier du serveur (`ServerConfiguration.java:182-188`),
+//!   à leurs défauts du Java quand aucun fichier n'a été lu.
 //! - **L'abandon** : `false`, même raison (`MANQUANT.md` §2).
 //! - **La guerre** : `pvp_mode` vaut `false` dans le défaut, donc `cancel` ne lit
 //!   jamais `Attempt::war` ; le fait vaut `false`.
@@ -120,7 +120,7 @@ pub(super) fn decide(
         .iter()
         .find_map(|manager| manager.record_at(dimension, at).ok())?;
     let attempt = attempt_of(host, player);
-    let rules = Rules::new(colony, Config::default(), false);
+    let rules = Rules::new(colony, crate::server_config::current(), false);
     // `:562-565` : `checkEventCancelation(SHOOT_ARROW, …)`.
     Some(rules.shoot_arrow(&attempt))
 }
@@ -150,10 +150,11 @@ fn verdict(decision: Option<Decision>) -> Flow {
     }
 }
 
-/// Le hook `explosion_start` sur le réglage par défaut : voir le piège dans la doc
-/// du module — sous `Config::default()` (`DAMAGE_ENTITIES`), il ne refuse jamais.
+/// Le hook `explosion_start` sur le réglage du fichier du serveur
+/// ([`crate::server_config::current`]) : sous le défaut `DAMAGE_ENTITIES` il ne
+/// refuse jamais ; `DAMAGE_NOTHING` au fichier le rend actif (`:321-329`).
 pub fn explosion_start(host: &mut dyn ServerHost, event: &mut ExplosionStartEvent<'_>) -> Flow {
-    explosion_start_with(host, event, Config::default())
+    explosion_start_with(host, event, crate::server_config::current())
 }
 
 /// [`explosion_start`] sur un réglage donné, comme `detonate_with` le fait pour
@@ -253,4 +254,93 @@ pub(super) fn attacker_is_citizen(level: &mut dyn LevelRandomHost, causing: i32)
         crate::wire_tick::citizen::CITIZEN.has(level.attachments(), Holder::Entity(id)),
         Ok(true)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use mod_api::prelude::*;
+    use mod_api::{BlockInteraction, Compound, ExplosionStartEvent, Flow, Tag};
+
+    use crate::colony::Colony;
+    use crate::harness::FakeHost;
+    use crate::manager::Manager;
+    use crate::wire_founding::{KEY_STORE, OVERWORLD, TOWN_HALL_BLOCK};
+    use crate::wiring::colony_claims;
+
+    use super::super::explosions::Explosions;
+    use super::super::policy::Config;
+    use super::explosion_start_with;
+
+    const OWNER: u128 = 1;
+    const ID: i32 = 3;
+    /// La mairie, et le claim de quatre chunks qu'elle pose.
+    const MAIN: [i32; 3] = [100, 64, 100];
+    /// Un bloc du claim de [`MAIN`] : le centre de l'explosion du fixture.
+    const INSIDE: [i32; 3] = [101, 64, 100];
+
+    /// Une colonie à [`MAIN`] sur le faux hôte, comme `damage_hook.rs` la
+    /// monte : la mairie garde le manager, l'index du niveau garde l'entrée.
+    fn found(host: &mut FakeHost) {
+        let mut manager = Manager::new();
+        let colony = Colony::new(ID, "Bridgewater", OVERWORLD, MAIN, OWNER);
+        manager.insert(colony).expect("a free id");
+        manager
+            .claim_ground(OVERWORLD, MAIN, 4, ID)
+            .expect("a known colony");
+        host.level.put_block(MAIN, TOWN_HALL_BLOCK, None);
+        host.level.put_data(
+            MAIN,
+            Compound::from([(
+                KEY_STORE.into(),
+                Tag::Compound(crate::manager::persist::write(&manager)),
+            )]),
+        );
+        assert!(colony_claims::remember(host.attachments(), MAIN, ID));
+    }
+
+    /// Le hook `explosion_start` sur le réglage `config`, d'une explosion
+    /// centrée sur le bloc [`INSIDE`]. `explosion_start` passe
+    /// `server_config::current()` à `explosion_start_with`.
+    fn start_inside(host: &mut FakeHost, config: Config) -> Flow {
+        let explosion: mod_api::ExplosionStart<'static> =
+            mod_api::__private::built::ExplosionStart {
+                dimension: OVERWORLD,
+                center: [f64::from(INSIDE[0]), f64::from(INSIDE[1]), f64::from(INSIDE[2])],
+                radius: 4.0,
+                fire: false,
+                interaction: BlockInteraction::Destroy,
+                damage_type: "minecraft:explosion",
+                source: None,
+                owner: None,
+            }
+            .into();
+        let mut event = ExplosionStartEvent {
+            explosion: &explosion,
+            cancelled: false,
+        };
+        explosion_start_with(host, &mut event, config)
+    }
+
+    #[test]
+    fn explosion_start_with_damage_nothing_refuses_inside_the_colony() {
+        // `:321-329` : sous le défaut `DAMAGE_ENTITIES` le hook laisse
+        // partir ; `DAMAGE_NOTHING` annule une explosion dont l'origine est
+        // dans la colonie. Le réglage est nommé ici, sans basculer le global
+        // `server_config::current()` que les tests parallèles lisent aussi —
+        // `explosion_start` y passe `current()` en production.
+        let mut host = FakeHost::new();
+        found(&mut host);
+        let nothing = Config {
+            explosions: Explosions::DamageNothing,
+            ..Config::default()
+        };
+        let started = start_inside(&mut host, Config::default());
+        let stopped = start_inside(&mut host, nothing);
+        assert_eq!(started, Flow::Continue, "the default setting lets it start");
+        assert_eq!(
+            stopped,
+            Flow::Cancel,
+            "DAMAGE_NOTHING stops an explosion starting inside"
+        );
+    }
 }
