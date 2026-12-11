@@ -464,13 +464,13 @@ fn write_saved(
 /// rechargement ou un autre `game_time` après un changement de dimension la
 /// continuent au lieu de la remettre à zéro.
 ///
-/// **`Watch::none()`.** Ni `game_time` ni le compound ne portent les abonnés
-/// proches ni les chunks forcés que [`gate::update_state`] lit : faute de ces
-/// faits, la colonie est vue par personne et reste `INACTIVE`
-/// (`Colony.java:439`) jusqu'à ce qu'un appelant qui a le monde injecte un
-/// vrai [`Watch`]. Le niveau, lui, est présent : c'est le tick de la mairie
-/// qui nous appelle.
-pub fn tick_town_hall(data: &Compound, game_time: u64) -> (Compound, Plan) {
+/// **`watch`** porte les abonnés proches ni les chunks forcés que
+/// [`gate::update_state`] lit : ni `game_time` ni le compound ne les
+/// contiennent, donc seul un appelant qui a le monde peut les injecter
+/// ([`Watch::none()`] rend une colonie vue par personne, `INACTIVE`,
+/// `Colony.java:439`). Le niveau, lui, est présent : c'est le tick de la
+/// mairie qui nous appelle.
+pub fn tick_town_hall_with(data: &Compound, game_time: u64, watch: &Watch) -> (Compound, Plan) {
     if hut::store_in(data).is_none() {
         return (data.clone(), Plan::default());
     }
@@ -483,7 +483,7 @@ pub fn tick_town_hall(data: &Compound, game_time: u64) -> (Compound, Plan) {
         clock: saved.clock,
         state: saved.state,
         level_present: true,
-        watch: Watch::none(),
+        watch: *watch,
         away: &mut away,
         cadence: saved.cadence,
     };
@@ -491,6 +491,13 @@ pub fn tick_town_hall(data: &Compound, game_time: u64) -> (Compound, Plan) {
     let (clock, state, cadence) = (colony.clock, colony.state, colony.cadence);
     let updated = write_saved(data, clock, game_time, state, &cadence, &away);
     (updated, plan)
+}
+
+/// [`tick_town_hall_with`] sans aucun regard : [`Watch::none()`], donc une
+/// colonie qui reste `INACTIVE` (`Colony.java:439`) tant qu'aucun appelant
+/// qui a le monde n'injecte un vrai [`Watch`].
+pub fn tick_town_hall(data: &Compound, game_time: u64) -> (Compound, Plan) {
+    tick_town_hall_with(data, game_time, &Watch::none())
 }
 
 #[cfg(test)]

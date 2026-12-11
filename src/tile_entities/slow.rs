@@ -54,7 +54,7 @@ use crate::ui_window_08::spies::{State as BarracksState, Transition as BarracksT
 use crate::visitors::tavern::{Refusal as TavernRefusal, Step as TavernStep, Tavern, reschedule};
 use crate::wire_tick::child_time::update_child_time;
 use crate::wire_tick::hut::store_in;
-use crate::wire_tick::tick_town_hall;
+use crate::wire_tick::{Watch, tick_town_hall_with};
 
 /// La période du tick lent, en ticks de jeu : `MAX_TICKRATE`
 /// (`TickRateConstants.java:11`), déjà porté sous le nom `COLONY_TICK` par
@@ -183,7 +183,7 @@ fn number(data: &Compound, key: &str) -> Option<u64> {
 }
 
 /// **La porte, portée par la mairie** (T-0117) : avance d'abord la machine de
-/// la colonie par `wire_tick::tick_town_hall` — compound sans `colonyStore`
+/// la colonie par `wire_tick::tick_town_hall_with` — compound sans `colonyStore`
 /// inchangé et zéro tranche due, même `game_time` deux fois de suite tiré
 /// une seule fois — puis avance notre tranche de `game_time` dans le
 /// compound rendu.
@@ -199,11 +199,15 @@ fn number(data: &Compound, key: &str) -> Option<u64> {
 /// direct de deux tranches l'applique donc deux fois, dépassement du plafond
 /// compris — et réécrit `childTime` dans le compound rendu. Zéro tranche due,
 /// ou le même `game_time` rejoué (garde de T-0117), ne touche à rien.
-pub fn advance_town_hall(data: &Compound, game_time: u64) -> (Compound, u64) {
+pub fn advance_town_hall_with(
+    data: &Compound,
+    game_time: u64,
+    watch: &Watch,
+) -> (Compound, u64) {
     if store_in(data).is_none() {
         return (data.clone(), 0);
     }
-    let (mut updated, _plan) = tick_town_hall(data, game_time);
+    let (mut updated, _plan) = tick_town_hall_with(data, game_time, watch);
     let mut gate = gate_in(&updated).unwrap_or_else(|| SlowGate::at(game_time));
     let due = gate.advance(game_time);
     for (key, tag) in gate.merge() {
@@ -213,6 +217,11 @@ pub fn advance_town_hall(data: &Compound, game_time: u64) -> (Compound, u64) {
         advance_child_time(&mut updated, due);
     }
     (updated, due)
+}
+
+/// [`advance_town_hall_with`] sans aucun regard ([`Watch::none()`]).
+pub fn advance_town_hall(data: &Compound, game_time: u64) -> (Compound, u64) {
+    advance_town_hall_with(data, game_time, &Watch::none())
 }
 
 /// Le pas `ChildTime` (`Colony.java:616-626`) sur le record du `colonyStore` :
@@ -418,9 +427,10 @@ pub struct SlowWritten {
 /// Le seul refus possible est celui de la taverne ([`TavernRefusal`]) : il
 /// remonte tel quel et aucun compound n'est réputé écrit, donc l'appelant
 /// qui saute l'écriture rejoue les mêmes tranches au passage suivant.
-pub fn tick_slow(
+pub fn tick_slow_with(
     town_hall: &Compound,
     game_time: u64,
+    watch: &Watch,
     graves: &[Compound],
     tavern: Option<&Compound>,
     barracks: Option<BarracksState>,
@@ -429,7 +439,7 @@ pub fn tick_slow(
     alive: &dyn Fn(i32) -> bool,
     draw: &mut dyn FnMut() -> i32,
 ) -> Result<SlowWritten, TavernRefusal> {
-    let (town_hall, dues) = advance_town_hall(town_hall, game_time);
+    let (town_hall, dues) = advance_town_hall_with(town_hall, game_time, watch);
 
     // Les bâtiments d'abord (`Colony.java:494`) : la taverne, puis la caserne.
     let mut tavern_written = tavern.cloned();
@@ -475,6 +485,24 @@ pub fn tick_slow(
         barracks: barracks_state,
         barracks_transitions,
     })
+}
+
+/// [`tick_slow_with`] sans aucun regard ([`Watch::none()`]).
+pub fn tick_slow(
+    town_hall: &Compound,
+    game_time: u64,
+    graves: &[Compound],
+    tavern: Option<&Compound>,
+    barracks: Option<BarracksState>,
+    citizens: i32,
+    cap: i32,
+    alive: &dyn Fn(i32) -> bool,
+    draw: &mut dyn FnMut() -> i32,
+) -> Result<SlowWritten, TavernRefusal> {
+    tick_slow_with(
+        town_hall, game_time, &Watch::none(), graves, tavern, barracks, citizens, cap, alive,
+        draw,
+    )
 }
 
 /// La taverne relue dans son compound : le niveau est celui de la hutte
