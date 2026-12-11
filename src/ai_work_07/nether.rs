@@ -29,9 +29,10 @@
 //!
 //! **The fight is not a state.** `stayInNether`'s per-round loop (`:409-474`) needs a
 //! `LivingEntity`, a `DamageSource` and two `worker.getRandom().nextBoolean()` per round;
-//! it is the caller's, and this module gives it the four numbers the loop computes:
+//! it is the caller's, and this module gives it the numbers the loop computes:
 //! [`incoming_damage`] (`:406-407`), [`attack_damage`] (`:414-432`), [`check_heal`]
-//! (`:955-980`) and [`heal_saturation_cost`] (`:460-465`). What *is* ported is the queue
+//! (`:955-980`), [`heal_saturation_cost`] (`:460-465`) and the odd rounds' meal
+//! ([`attempt_to_eat`], `:469-471`, `:829-839`). What *is* ported is the queue
 //! accounting around it ([`stay_in_nether`]), which is the part that decides where the
 //! AI goes next.
 //!
@@ -115,6 +116,11 @@ pub const FULL_SATURATION: f64 = 60.0;
 
 /// `CitizenConstants.LOW_SATURATION` (`:48`): below this, no healing at all (`:967-970`).
 pub const LOW_SATURATION: f64 = 6.0;
+
+/// `CitizenConstants.AVERAGE_SATURATION` (`api/util/constant/CitizenConstants.java:43`):
+/// below this, the worker eats on the fight's odd rounds (`:469`). The comparison is
+/// strict — at exactly ten it does not eat.
+pub const AVERAGE_SATURATION: f64 = 10.0;
 
 /// `Mesh` of the five armour tiers `EntityAIWorkNether`'s constructor builds
 /// (`:110-114`), from `GuardGearBuilder.buildGearForLevel(min, max, levelRange,
@@ -678,6 +684,43 @@ pub fn check_heal(nether: &NetherFacts) -> f32 {
 /// The saturation one heal costs (`:460-465`): `healAmount * 0.25`.
 pub fn heal_saturation_cost(heal: f32) -> f64 {
     (heal as f64) * HEAL_SATURATION_FACTOR
+}
+
+/// What an odd fight round's meal answered (`:469-471`, `:829-839`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: the three exits of the odd-round branch
+pub enum EatOutcome {
+    /// Below [`AVERAGE_SATURATION`] with an edible at hand: one food is consumed
+    /// (`:469-471`, `:837-838`).
+    Ate,
+    /// At or above the threshold: Java's `<` is strict, so 10.0 does not eat (`:469`).
+    NotHungry,
+    /// Below the threshold but no edible in hand: the slot search fails and nothing
+    /// happens (`:835-838`).
+    NoFood,
+}
+
+/// One odd fight round's meal: `attemptToEat` (`:829-839`), called from the `else`
+/// of the even-round heal branch (`:457-473`) — even rounds are [`check_heal`]'s.
+///
+/// Below [`AVERAGE_SATURATION`] (strictly, `:469`) and with an edible to hand, one
+/// food leaves `food_in_inventory` (`:838`); at ten or above nothing happens, and
+/// below the threshold with no food nothing happens either (`:835`).
+///
+/// **The saturation gain is not raised here.** In Java it is
+/// `ItemStackUtils.consumeFood(stack, worker, null)`'s (`:838`) — the nutrition of
+/// the specific edible — and the SDK exposes no such table for a citizen's edibles
+/// (`MANQUANT.md` §9). Inventing a gain would be inventing the table, so this port
+/// models the decision and the consumption count; the world applies the nutrition.
+pub fn attempt_to_eat(nether: &mut NetherFacts) -> EatOutcome {
+    if nether.saturation >= AVERAGE_SATURATION {
+        return EatOutcome::NotHungry; // :469 — `<`, so 10.0 does not eat
+    }
+    if nether.food_in_inventory == 0 {
+        return EatOutcome::NoFood; // :835-838 — no slot `> -1`
+    }
+    nether.food_in_inventory -= 1; // :838 — `consumeFood` takes the stack
+    EatOutcome::Ate
 }
 
 /// How long the vault keeps the citizen away: `craftedResults.size() * 400` ticks
@@ -1353,6 +1396,42 @@ mod tests {
         );
         // The eat that pays for it: `healAmount * 0.25` (`:460-465`).
         assert_eq!(heal_saturation_cost(2.0), 0.5);
+    }
+
+    #[test]
+    fn the_odd_round_eat_decision_is_strict_below_average_saturation_and_needs_food() {
+        // `:469-471`, `:829-839`: odd rounds eat below AVERAGE_SATURATION, strictly.
+        let mut hungry = NetherFacts {
+            saturation: 9.9,
+            food_in_inventory: 1,
+            ..NetherFacts::default()
+        };
+        assert_eq!(attempt_to_eat(&mut hungry), EatOutcome::Ate, "9.9 eats");
+        assert_eq!(hungry.food_in_inventory, 0, "one edible was consumed");
+
+        let mut at_average = NetherFacts {
+            saturation: 10.0,
+            food_in_inventory: 1,
+            ..NetherFacts::default()
+        };
+        assert_eq!(
+            attempt_to_eat(&mut at_average),
+            EatOutcome::NotHungry,
+            "10.0 does not eat: Java is `<`"
+        );
+        assert_eq!(at_average.food_in_inventory, 1, "nothing was consumed");
+
+        let mut no_food = NetherFacts {
+            saturation: 9.9,
+            food_in_inventory: 0,
+            ..NetherFacts::default()
+        };
+        assert_eq!(
+            attempt_to_eat(&mut no_food),
+            EatOutcome::NoFood,
+            "9.9 without food does not eat"
+        );
+        assert_eq!(no_food.food_in_inventory, 0);
     }
 
     #[test]
