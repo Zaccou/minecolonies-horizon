@@ -13,6 +13,7 @@
 //! | `job` | which jobs exist, what each is called, what tool each states |
 //! | `employment` | which hut hires which job, with which skills, how many heads |
 //! | `experience` | what one skill level costs, and what a grant does to it |
+//! | `external` | the station outside its hut that a job declares, if any |
 //! | `tool` | which tool types exist, and the level a hut accepts |
 //! | `nbt` | what a job saves: `type`, `asyncRequests`, `actionsDone`, `workPos` |
 //!
@@ -62,6 +63,7 @@
 pub mod employment;
 pub mod kinds;
 pub mod experience;
+pub mod external;
 pub mod job;
 pub mod nbt;
 pub mod tool;
@@ -73,6 +75,7 @@ pub use experience::{
     LEVELS_PER_HOME_LEVEL, MAX_CITIZEN_LEVEL, Progress, gain, lose, skill_cap, total_xp_for_level,
     xp_needed_for_next_level,
 };
+pub use external::{IJobWithExternalWorkStations, external_work_stations};
 pub use job::Job;
 pub use nbt::{NbtRefusal, SavedJob, read as read_saved_job, write as write_saved_job};
 pub use tool::{
