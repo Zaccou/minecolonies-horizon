@@ -40,10 +40,12 @@
 //!   module reçoit leur verdict en [`policy::Attempt::war`] et l'utilise là où Java
 //!   l'utilise (`ColonyPermissionEventHandler.java:471`).
 //! - **Il n'appelle aucune API du SDK pour décider** : `policy` ne lit que des faits
-//!   reçus. Les trois points qui touchent le monde sont [`gestures`], le corps des hooks
+//!   reçus. Les points qui touchent le monde sont [`gestures`], le corps des hooks
 //!   `break_block` et `entity_place` (le joueur qui agit, le claim du chunk, le mode de
 //!   jeu), [`clicks`], celui de `right_click_block` et `fill_bucket` (le joueur du clic,
-//!   le bloc cliqué lu au niveau, la main tenue), et [`explosions::detonate`], le corps
+//!   le bloc cliqué lu au niveau, la main tenue), [`items`], celui de `item_toss` et
+//!   `item_picked_up` (le joueur en UUID, sa position, la pile et le lanceur de
+//!   l'entité-objet), et [`explosions::detonate`], le corps
 //!   du hook `explosion_detonate` : il lit
 //!   l'index du niveau ([`crate::wiring::colony_claims`]) et le manager que garde chaque
 //!   mairie, puis appelle [`spares`](explosions::spares) sur chaque position. Les manques
@@ -56,6 +58,7 @@
 //! | [`policy`] | ce geste est-il annulé, et sinon par quelle branche est-il permis ? | `ColonyPermissionEventHandler` 632 |
 //! | [`gestures`] | qui casse, qui pose, dans quelle colonie, et avec quel droit ? | `:95-149`, `:222-268` |
 //! | [`clicks`] | un clic droit sur un bloc, un seau rempli : quel bloc, quelle main, quel droit ? | `:338-428`, `:541-552` |
+//! | [`items`] | un objet jeté, un objet ramassé : quel joueur, quelle position, est-ce le sien ? | `:509-530` |
 //! | [`explosions`] | ce que le réglage de la colonie épargne, et quand une explosion ne démarre pas | `Explosions` 9, `:276-329` |
 //! | [`actions`] | les 27 actions × les 5 rangs, valeur par valeur | `Permissions.java:173-219` |
 //! | `MANQUANT.md` | ce que le SDK ne peut pas exprimer, et ce que ça coûte | — |
@@ -64,6 +67,7 @@
 pub mod clicks;
 pub mod explosions;
 pub mod gestures;
+pub mod items;
 pub mod policy;
 
 #[cfg(test)]
@@ -74,6 +78,8 @@ mod click_hook;
 mod explosion_hook;
 #[cfg(test)]
 mod gesture_hook;
+#[cfg(test)]
+mod item_hook;
 
 pub use explosions::{stops_explosion, Explosions, Victim};
 pub use policy::{Allowance, Attempt, Config, Decision, Denial, Grant, Held, Prey, Rules, Touch};

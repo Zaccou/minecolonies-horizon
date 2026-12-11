@@ -208,8 +208,8 @@ use mod_api::{
     BlockEntityPart, BlockEntityRef, BlockEntityTicksEvent, BlockPart, BreakBlockEvent, Compound,
     ContainerLootFilledEvent, EntityJoinLevelEvent, EntityPlaceEvent, EntityTickListenedEvent,
     EntityTickPreEvent, ExplosionDetonateEvent, FillBucketEvent, FinalizeSpawnEvent, Flow, Host,
-    Hooks, HostSide,
-    LevelHost, LevelSide, LootConditionEvent, RegisterCommandsEvent, RegistrationContext,
+    Hooks, HostSide, ItemPickedUpEvent, ItemTossEvent, LevelHost, LevelSide, LootConditionEvent,
+    RegisterCommandsEvent, RegistrationContext,
     Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost, Tag,
 };
 
@@ -476,6 +476,25 @@ impl Hooks for Mod {
     /// subscription and nothing else.
     fn fill_bucket(&self, host: &mut dyn ServerHost, event: &mut FillBucketEvent<'_>) -> Flow {
         permissions_api::clicks::fill_bucket(host, event)
+    }
+
+    /// An item about to be tossed (`ItemTossEvent`): a player the colony does
+    /// not allow to toss items there tosses nothing — and the stack is given
+    /// back to them (`ColonyPermissionEventHandler.java:509-515`), because the
+    /// hook's contract loses a cancelled toss's items. The rule is
+    /// [`permissions_api::policy::Rules::toss_item`]; this method is the
+    /// subscription and nothing else.
+    fn item_toss(&self, host: &mut dyn ServerHost, event: &mut ItemTossEvent) -> Flow {
+        permissions_api::items::item_toss(host, event)
+    }
+
+    /// A ground item a player touches (`EntityItemPickupEvent`): where the
+    /// colony does not allow pickup, `can_pickup` is set `False` — except
+    /// the player's own thrown item, always allowed
+    /// (`ColonyPermissionEventHandler.java:525-530`). The rule is
+    /// [`permissions_api::policy::Rules::pickup_item`].
+    fn item_picked_up(&self, host: &mut dyn ServerHost, event: &mut ItemPickedUpEvent<'_>) {
+        permissions_api::items::item_picked_up(host, event)
     }
 
     /// `/mcproto hire <pos>` and `/colony …`: the two roots this slice answers
