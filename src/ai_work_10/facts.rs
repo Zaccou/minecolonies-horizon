@@ -173,6 +173,11 @@ pub struct PenAnimal {
     pub health: f32,
     /// `horse.getMaxHealth()` (`:378`, `:412`, `:525`).
     pub max_health: f32,
+    /// `horse.getTemper()` (`EntityAIWorkStablemaster.java:537`) : le tempérament
+    /// courant de la bête. `feedHorse` le relève de trois points par
+    /// `horse.setTemper(horse.getTemper() + temper)` (`:535-537`), même à pleine
+    /// santé ; le port dépose ce delta dans [`HerdAct::Fed`] pour l'appelant.
+    pub temper: i32,
     /// `horse.getCombatCooldown()` (`:383`, `:412`) — `CavalryHorseEntity.java:983-988`.
     pub combat_cooldown: f32,
     /// `cav.needsHealthTraining()` (`:363`, `:412`) —
@@ -207,6 +212,7 @@ impl PenAnimal {
             in_stable: false,
             health: 20.0,
             max_health: 20.0,
+            temper: 0,
             // `CavalryHorseEntity.createFromVanilla` pose le compte à rebours de combat
             // à la santé maximale (`CavalryHorseEntity.java:752`), donc une monture
             // fraîche n'est jamais prête (`:970-975`, seuil `.66`).
@@ -596,6 +602,11 @@ pub enum HerdAct {
         /// `horse.getHealth() < maxHealth` : Java n'applique le soin que dans ce cas
         /// (`:529-533`).
         healed: bool,
+        /// Les points de tempérament accordés (`temper = 3`, `:524`) : Java les
+        /// applique par `setTemper(getTemper() + temper)` (`:537`) **même à pleine
+        /// santé** — `temper != 0` (`:535`) est une constante, pas une conséquence
+        /// du soin (`healed`).
+        temper: u32,
     },
     /// `prepareForCombat(recovery)` ou `setCombatCooldown(0)` (`:482`, `:487`).
     Readied {

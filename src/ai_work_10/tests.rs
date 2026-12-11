@@ -886,12 +886,59 @@ fn feeding_takes_the_item_from_the_hut_when_the_worker_has_none() {
         scene.memory.act,
         Some(HerdAct::Fed {
             id: 8,
-            healed: true
+            healed: true,
+            temper: 3
         })
     );
     assert_eq!(scene.memory.hand, Hand::Feed);
     assert_eq!(scene.facts.inventory.actions_done, 1);
     assert_eq!(scene.memory.to_get_ready, None);
+}
+
+#[test]
+fn a_fed_mount_gains_three_temper_whether_injured_or_at_full_health() {
+    // `feedHorse` (`EntityAIWorkStablemaster.java:519-546`) : le soin de 20 % n'a
+    // lieu que si la bête est blessée (`:529-533`), mais les trois points de
+    // tempérament (`temper = 3`, `:524`) sont appliqués par
+    // `setTemper(getTemper() + temper)` (`:537`) dans tous les cas —
+    // `temper != 0` (`:535`) est une constante.
+    //
+    // Cas blessé, par le pas de production (`readyMountForCombat` `:376-392`
+    // appelle `readyMount(FEEDING)` qui appelle `feedHorse`, `:470`).
+    let (_, mut scene) = calm_stable();
+    scene.job = HerdJob::Stable(StableFacts {
+        feed_in_inventory: 1,
+        ..StableFacts::default()
+    });
+    scene.pen.animals.push(PenAnimal::cavalry(8, Pos::new(1, 64, 0)));
+    scene.pen.animals[0].health = 10.0;
+    scene.pen.animals[0].temper = 4;
+    scene.pen.animals[0].combat_cooldown = 0.0; // seule la faim reste
+    scene.memory.to_get_ready = Some(8);
+    stablemaster::ready_mount_for_combat(&mut scene, HerdState::HerderReadyForCombat);
+    assert_eq!(
+        scene.memory.act,
+        Some(HerdAct::Fed {
+            id: 8,
+            healed: true,
+            temper: 3
+        })
+    );
+    // `setTemper(getTemper() + temper)` (`:537`) : 4 + 3 = 7 pour l'appelant.
+    let Some(HerdAct::Fed { temper, .. }) = scene.memory.act else {
+        panic!("le pas de production aurait dû nourrir la monture blessée");
+    };
+    assert_eq!(scene.pen.animals[0].temper + temper as i32, 7);
+
+    // Cas à pleine santé : le pas de production ne nourrit pas une monture non
+    // blessée (`:378`), mais `feedHorse` elle-même accorde quand même les trois
+    // points — c'est la règle de `:535-537`.
+    let mut healthy = PenAnimal::cavalry(9, Pos::new(1, 64, 0));
+    healthy.temper = 4;
+    let fed = stablemaster::feed_horse(healthy);
+    assert!(!fed.healed);
+    assert_eq!(fed.temper, 3);
+    assert_eq!(healthy.temper + fed.temper as i32, 7);
 }
 
 #[test]
@@ -1563,6 +1610,7 @@ fn every_act_names_its_java_line_and_its_animal() {
         HerdAct::Fed {
             id: 4,
             healed: true,
+            temper: 3,
         },
         HerdAct::Readied {
             id: 5,

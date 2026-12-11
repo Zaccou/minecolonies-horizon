@@ -522,12 +522,17 @@ fn ready_mount(
     match task {
         MountMaintenance::Feeding => {
             // `:468-474` — `feedHorse(horse)`, la statistique, `shrink(1)`, les effets.
-            let healed = scene
-                .pen
-                .by_id(horse)
-                .map(|mount| mount.health < mount.max_health)
-                .unwrap_or(false);
-            scene.memory.act = Some(HerdAct::Fed { id: horse, healed });
+            // `feed_horse` rend le soin (`:529-533`) et les trois points de
+            // tempérament (`:524`), appliqués même à pleine santé (`:537`).
+            // Monture absente : `feedHorse(null)` rend faux (`:521`), donc rien.
+            let fed = scene.pen.by_id(horse).map(feed_horse);
+            let healed = fed.map(|fed| fed.healed).unwrap_or(false);
+            let temper = fed.map(|fed| fed.temper).unwrap_or(0);
+            scene.memory.act = Some(HerdAct::Fed {
+                id: horse,
+                healed,
+                temper,
+            });
         }
         MountMaintenance::Readying => {
             // `:476-499` — soit l'armure de cuir qui remet le compte à rebours à zéro,
@@ -570,8 +575,9 @@ pub struct FedHorse {
 /// `feedHorse(horse)` (`:519-546`) : soigne 20 % de la santé maximale si la bête est
 /// blessée, et donne trois points de tempérament dans tous les cas.
 ///
-/// Rend le soin et le tempérament accordés ; aucun état de monture du port ne
-/// reçoit le second ici, la valeur rendue est la seule trace de la règle.
+/// Rend le soin et le tempérament accordés. Le pas de production (`:470`)
+/// dépose les deux dans [`super::facts::HerdAct::Fed`] : l'appelant applique
+/// `setTemper(getTemper() + temper)` (`:537`) comme Java.
 pub fn feed_horse(mount: PenAnimal) -> FedHorse {
     FedHorse {
         healed: mount.health < mount.max_health,
