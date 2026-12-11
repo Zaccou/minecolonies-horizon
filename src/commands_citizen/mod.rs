@@ -57,6 +57,7 @@ use crate::commands::citizen_admin;
 use crate::commands::rules;
 
 pub use crate::commands::citizen_admin::target::Sheet;
+pub use crate::commands::rules::SourceKind;
 pub use crate::commands::syntax::ColonyRef;
 pub use crate::commands::{Actor, Fleet};
 
@@ -83,9 +84,9 @@ pub enum Refusal {
     /// An `IMCOPCommand` run by a player who is not an operator
     /// (`IMCOPCommand.java:33-37`, `trackPathType` only).
     NotOperator,
-    /// `modify` from a player who is not in creative mode
-    /// (`CommandCitizenModify.java:111-119`): the console is allowed, a
-    /// survival-mode player is not.
+    /// `modify` from a source Java's `else` catches
+    /// (`CommandCitizenModify.java:111-119`): a survival-mode player, a
+    /// command block or its minecart. The console is allowed.
     RequiresCreative,
     /// `walk` or `walk stop` from a source with no entity. Java does not answer
     /// this rule: it evaluates `UUID.fromString("unknown")`
@@ -699,6 +700,12 @@ pub struct Session {
     active: bool,
     /// `getPlayer().isCreative()` (`CommandCitizenModify.java:111`).
     creative: BTreeSet<u128>,
+    /// What kind of source ran the command (`CommandCitizenModify.java:107`):
+    /// [`Actor`] cannot tell the console from a command block at permission
+    /// level 4, so the caller records it here like the other facts above.
+    /// `Player` by default — the shape every caller that does not record it
+    /// already behaved as.
+    source: SourceKind,
 }
 
 impl Session {
@@ -711,6 +718,7 @@ impl Session {
             game_time: 0,
             active: true,
             creative: BTreeSet::new(),
+            source: SourceKind::Player,
         }
     }
 
@@ -723,6 +731,7 @@ impl Session {
             game_time,
             active,
             creative,
+            source,
         } = self;
         Session {
             inner: inner.with_online(player),
@@ -731,6 +740,7 @@ impl Session {
             game_time,
             active,
             creative,
+            source,
         }
     }
 
@@ -743,6 +753,7 @@ impl Session {
             game_time,
             active,
             creative,
+            source,
         } = self;
         Session {
             inner: inner.with_sheet(colony, sheet),
@@ -751,6 +762,7 @@ impl Session {
             game_time,
             active,
             creative,
+            source,
         }
     }
 
@@ -785,6 +797,14 @@ impl Session {
         self
     }
 
+    /// Records what kind of source ran the command — the caller's
+    /// `CommandSource` read as a [`SourceKind`] (`crate::wiring::source_kind`
+    /// does that mapping), which a command block needs to reach `modify`.
+    pub fn with_source(mut self, source: SourceKind) -> Session {
+        self.source = source;
+        self
+    }
+
     /// The sibling's session, for the sheets and the dimension.
     pub fn inner(&self) -> &citizen_admin::Session {
         &self.inner
@@ -808,6 +828,11 @@ impl Session {
     /// Whether the player stands in creative mode.
     pub fn is_creative(&self, player: u128) -> bool {
         self.creative.contains(&player)
+    }
+
+    /// What kind of source ran the command.
+    pub fn source(&self) -> SourceKind {
+        self.source
     }
 
     /// A citizen's saturation, when the caller recorded one.
@@ -884,6 +909,18 @@ fn execute(
             adjust,
         } => {
             let colony = officer_gate(session, actor, colony)?;
+            // `CommandCitizenModify.java:107-119`: the console passes, a player
+            // must be creative, and the `else` catches a command block or a
+            // minecart — which are the same `Actor` as the console, so the
+            // source kind is the only thing that can refuse them here. The
+            // order is Java's: a non-player that passed `officer_gate` holds
+            // permission level 4, so the switch at `:101-105` is already
+            // bypassed exactly as `modify::execute` bypasses it, and the
+            // creative check is next. A function carries no caller, so it is
+            // not refused here (`MANQUANT.md` §2).
+            if session.source().is_command_block() {
+                return Err(Refusal::RequiresCreative);
+            }
             modify::execute(session, actor, config, colony, *citizen, *adjust)
         }
         Command::Track { colony, citizen } => {
@@ -1371,6 +1408,74 @@ mod tests {
                 &["trackPath", "7", "1"]
             ),
             Answer::refused(&Refusal::Tree(commands::Refusal::NotAPlayer))
+        );
+    }
+
+    #[test]
+    fn modify_from_a_command_block_or_its_minecart_requires_creative() {
+        // `CommandCitizenModify.java:115-117`: the `else` after the console
+        // (`:107`) and the creative player (`:111`). A block at level 4 is
+        // the console's `Actor`, so only the recorded source refuses it.
+        for source in [SourceKind::CommandBlock, SourceKind::CommandBlockMinecart] {
+            assert_eq!(
+                run(
+                    &session().with_source(source),
+                    Actor::console(),
+                    Config::all_enabled(),
+                    &["modify", "7", "1", "saturation", "=", "10"],
+                ),
+                Answer::refused(&Refusal::RequiresCreative),
+                "{source:?} falls into Java's else"
+            );
+        }
+    }
+
+    #[test]
+    fn modify_from_the_console_still_passes() {
+        // `:107-110`: `source instanceof MinecraftServer` is allowed outright.
+        let answer = run(
+            &session().with_source(SourceKind::Console),
+            Actor::console(),
+            Config::all_enabled(),
+            &["modify", "7", "1", "saturation", "=", "10"],
+        );
+        assert!(answer.success);
+        assert_eq!(
+            answer.effect,
+            Effect::SetSaturation {
+                colony: 7,
+                citizen: 1,
+                saturation: 10.0,
+            }
+        );
+    }
+
+    #[test]
+    fn modify_from_a_function_keeps_todays_behaviour() {
+        // A `Function` source carries no caller (`command/mod.rs:39-45`), so
+        // it is not refused in a command block's place: today's answer stands
+        // until the SDK names who called it (`MANQUANT.md` §2).
+        let answer = run(
+            &session().with_source(SourceKind::Function),
+            Actor::console(),
+            Config::all_enabled(),
+            &["modify", "7", "1", "saturation", "=", "10"],
+        );
+        assert!(answer.success);
+    }
+
+    #[test]
+    fn modify_from_a_survival_player_still_requires_creative() {
+        // `:111-119`, through `modify::execute`: an operator skips the rank
+        // and the switch, never the creative clause.
+        assert_eq!(
+            run(
+                &session(),
+                Actor::operator(STRANGER),
+                Config::all_enabled(),
+                &["modify", "7", "1", "saturation", "=", "10"],
+            ),
+            Answer::refused(&Refusal::RequiresCreative)
         );
     }
 

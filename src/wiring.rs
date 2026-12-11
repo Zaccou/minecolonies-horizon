@@ -56,6 +56,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::colony::permissions::uuid;
 use crate::colony::Colony;
 use crate::colony_commands;
+use crate::commands::rules::SourceKind;
 use crate::commands::{self, Actor, ColonyCommand, ColonyRef, Config, Effect, Fleet};
 use crate::commands_general::Players;
 use crate::hut;
@@ -387,6 +388,22 @@ pub fn actor(source: &CommandSource) -> Actor {
             player: None,
             op: false,
         }
+    }
+}
+
+/// The shape of a command source, for the one caller that reads more than
+/// Java's two facts: `citizens modify` allows the console and a creative
+/// player, and refuses everything else (`CommandCitizenModify.java:107-119`)
+/// — a distinction [`actor`] cannot carry, since a command block at level 4
+/// is the same actor as the console. A `Function` keeps its own shape: the
+/// SDK carries no caller for it, so nothing here invents one.
+pub fn source_kind(source: &CommandSource) -> SourceKind {
+    match source {
+        CommandSource::Player { .. } => SourceKind::Player,
+        CommandSource::Console { .. } => SourceKind::Console,
+        CommandSource::CommandBlock { .. } => SourceKind::CommandBlock,
+        CommandSource::CommandBlockMinecart { .. } => SourceKind::CommandBlockMinecart,
+        CommandSource::Function { .. } => SourceKind::Function,
     }
 }
 
@@ -1168,6 +1185,57 @@ mod tests {
             },
             "the console at level 0 is nobody"
         );
+    }
+
+    #[test]
+    fn the_source_kind_keeps_the_command_block_apart_from_the_console() {
+        // `CommandCitizenModify.java:107-119`: same actor at level 4, opposite
+        // answers — the kind is the fact that tells them apart.
+        let owner = mod_api::__private::game::player_ref(
+            mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), 100),
+            OWNER,
+        );
+        let cart = mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), 101);
+        assert_eq!(
+            source_kind(&CommandSource::Player {
+                player: owner,
+                permission: PermissionLevel::All
+            }),
+            SourceKind::Player
+        );
+        assert_eq!(
+            source_kind(&CommandSource::Console {
+                permission: PermissionLevel::Owners
+            }),
+            SourceKind::Console
+        );
+        assert_eq!(
+            source_kind(&CommandSource::CommandBlock {
+                position: [0, 64, 0],
+                level: DimensionKey::OVERWORLD,
+                permission: PermissionLevel::Owners
+            }),
+            SourceKind::CommandBlock
+        );
+        assert_eq!(
+            source_kind(&CommandSource::CommandBlockMinecart {
+                entity: cart,
+                permission: PermissionLevel::Owners
+            }),
+            SourceKind::CommandBlockMinecart
+        );
+        assert_eq!(
+            source_kind(&CommandSource::Function {
+                id: mod_api::Identifier::parse("minecolonies:test").expect("a literal id parses"),
+                permission: PermissionLevel::Owners
+            }),
+            SourceKind::Function,
+            "a function carries no caller to refuse in its place"
+        );
+        assert!(SourceKind::CommandBlock.is_command_block());
+        assert!(SourceKind::CommandBlockMinecart.is_command_block());
+        assert!(!SourceKind::Console.is_command_block());
+        assert!(!SourceKind::Function.is_command_block());
     }
 
     #[test]

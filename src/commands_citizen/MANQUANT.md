@@ -41,22 +41,35 @@ appelant remplit `Loaded::with_uuid`.
 
 ---
 
-## 2. `Actor` ne distingue pas la console d'un bloc de commande
+## 2. La source d'un `modify` : bloc et wagonnet réglés, fonction ouverte
 
-`CommandCitizenModify.java:107-119` teste **trois** sources :
+`CommandCitizenModify.java:107-119` teste la console (`:107`, `instanceof MinecraftServer`), le
+joueur en créatif (`:111`), et refuse tout le reste (`:115-117`) :
 
 | Source | Java (`:107-119`) | Port |
 | --- | --- | --- |
-| `MinecraftServer` (console, RCON) | autorisée | `actor.player == None` → autorisée |
+| `MinecraftServer` (console, RCON) | autorisée | autorisée (`Actor::console`) |
 | joueur en créatif | autorisée | `Session::is_creative` |
-| **bloc de commande** | refusée (`COMMAND_REQUIRES_CREATIVE`) | **autorisée** — `player == None` |
+| joueur en survie | refusée (`COMMAND_REQUIRES_CREATIVE`) | `RequiresCreative` (`modify::execute`) |
+| **bloc de commande** | refusée (`:115-117`) | **`RequiresCreative`** |
+| **wagonnet à bloc de commande** | refusée (`:115-117`) | **`RequiresCreative`** |
+| fonction | refusée par le même `else` | comportement actuel conservé — ouvert, ci-dessous |
 
-`Actor` (`src/commands/rules.rs:35-44`) n'a que `player: Option<u128>` et `op: bool` : un bloc de
-commande et la console sont le même `Actor`. Le port est donc **plus permissif que Java** sur une
-source que personne n'utilise pour cette commande, et le documente plutôt que d'inventer un champ.
+**Réglé (bloc, wagonnet).** `Actor` (`src/commands/rules.rs:35-44`) n'a que `player` et `op` : un
+bloc au niveau 4 y est le même acteur que la console, donc la sorte voyage à côté —
+`rules::SourceKind` (`Player` / `Console` / `CommandBlock` / `CommandBlockMinecart` / `Function`),
+lu depuis le `CommandSource` du SDK (`command/mod.rs:10-46`) par `wiring::source_kind`, porté par
+`Session::with_source` (défaut `Player`, le comportement des appelants qui ne le déclarent pas), et
+refusé dans la branche `Modify` de `commands_citizen/mod.rs` après `officer_gate` : Java lit la
+précondition, puis le switch (`:101-105`, contourné par le niveau 4 qu'un non-joueur apportant la
+preuve de l'avoir passé détient déjà), puis ce `else`. Pas de champ sur `Actor` : il casserait les
+littéraux des autres modules de commandes (`src/commands/mod.rs:846`, `src/loot_supply/reset.rs:314`,
+`src/colony_commands/mod.rs:1868,1925`).
 
-**Où le régler :** `src/commands/rules.rs`, en ajoutant une sorte de source (`Console` / `CommandBlock`
-/ `Player`) à `Actor`. Aucun des six autres modules de commandes n'aurait à changer son ordre.
+**Ouvert (fonction).** `CommandSource::Function` (`command/mod.rs:39-45`) ne porte que l'`id` et la
+permission, pas la source qui l'a appelée : refuser « la fonction » serait inventer ce fait. Le port
+garde donc le comportement d'aujourd'hui pour elle (jugée sur `Actor` seul, comme avant ce réglage),
+et c'est le jour où le SDK exposera l'appelant que `wiring::source_kind` le recopiera dans la sorte.
 
 ---
 
