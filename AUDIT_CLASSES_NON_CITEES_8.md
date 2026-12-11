@@ -74,7 +74,7 @@ les classes hors famille ont leur ligne propre, verdict et preuve comprises.
 
 | Verdict | Preuve |
 |---|---|
-| `a porter` | Java : `InitializedTokenFactory.getNewInstance` rend `new StandardToken()` (`:16-18`), `RandomSeededTokenFactory` tire un `UUID` de `new Random(input)` (`:14-18`). Rust : les deux noms ne sont qu'au catalogue déclaré (`src/rs_factory/init.rs:44-49`, doc « This is a list, not a claim » `:44-46`) ; `install_in_scope` n'enregistre que deux fabriques sur 59 (`init.rs:512-524`, 57 absentes) et le module le dit : « Ce n'est pas une API manquante, c'est du travail qui n'est pas fait » (`src/rs_factory/MANQUANT.md:72-77`, jetons nommés `:74`). Le jeton lui-même est porté (`Token`, `src/colony_requests/token.rs:33` ; source fraîche `Tokens::take` `:113`), pas l'étape fabrique — ni le jeton aléatoire, ni la graine `Random(seed)`. |
+| `a porter` | Java : `InitializedTokenFactory.getNewInstance` rend `new StandardToken()` (`:16-18`), `RandomSeededTokenFactory` tire un `UUID` de `new Random(input)` (`:14-18`). Rust : les deux noms ne sont qu'au catalogue déclaré (`src/rs_factory/init.rs:44-49`, doc « This is a list, not a claim » `:44-46`) ; `install_in_scope` n'enregistre que deux fabriques sur 59 (`init.rs:504-524`, 57 absentes) et le module le dit : « Ce n'est pas une API manquante, c'est du travail qui n'est pas fait » (`src/rs_factory/MANQUANT.md:72-77`, jetons nommés `:74`). Le jeton lui-même est porté (`Token`, `src/colony_requests/token.rs:33` ; source fraîche `Tokens::take` `:113`), pas l'étape fabrique — ni le jeton aléatoire, ni la graine `Random(seed)`. |
 
 ### Overlay d'item tenu en main — rendu + interface (2 classes, 62 lig.)
 
@@ -119,6 +119,81 @@ les classes hors famille ont leur ligne propre, verdict et preuve comprises.
 
 | Verdict | Preuve |
 |---|---|
-| `portee ailleurs` | Les six entrées sont contiguës dans la table des sujets (`src/events/topic.rs:157-171`, noms Java, paquet `…api.eventbus.events.colony`, famille `AbstractColonyModEvent`, bus `Mod` — `ColonyViewUpdated` notant la vue côté client `:168-171`), et les six variantes existent dans le payload (`src/events/payload.rs:205,208,211,214,226,230` : `ColonyCreated`, `ColonyDeleted`, `ColonyFlagChanged`, `ColonyNameChanged`, `ColonyTeamColorChanged`, `ColonyViewUpdated`, chacune `{ id, colony }`). Limites : `IColony` devient un `i32` d'identifiant ; les sites Java d'émission ne sont pas branchés (`ColonyDeletedModEvent` : « aucun destinataire au bus », `src/manager/MANQUANT.md:177-179` ; création : `src/wire_founding/MANQUANT.md:78`). |
+| `portee ailleurs` | Les six entrées sont contiguës dans la table des sujets (`src/events/topic.rs:156-171`, noms Java, paquet `…api.eventbus.events.colony`, famille `AbstractColonyModEvent`, bus `Mod` — `ColonyViewUpdated` notant la vue côté client `:168-171`), et les six variantes existent dans le payload (`src/events/payload.rs:205,208,211,214,226,230` : `ColonyCreated`, `ColonyDeleted`, `ColonyFlagChanged`, `ColonyNameChanged`, `ColonyTeamColorChanged`, `ColonyViewUpdated`, chacune `{ id, colony }`). Limites : `IColony` devient un `i32` d'identifiant ; les sites Java d'émission ne sont pas branchés (`ColonyDeletedModEvent` : « aucun destinataire au bus », `src/manager/MANQUANT.md:177-179` ; création : `src/wire_founding/MANQUANT.md:78`). |
 
-<!-- SUITE -->
+## Les classes isolées (19 classes)
+
+| Rang | Classe | Paquet | Lig. | Verdict | Preuve |
+|---|---|---|---|---|---|
+| 124 | ModRecipeTypesInitializer | apiimp/initializer | 32 | portee ailleurs | Java `:22-30` enregistre les deux `RecipeTypeEntry` (`Classic`, `MultiOutput`) dans un `DeferredRegister`. Rust : les deux entrées sont l'enum `StorageType` (`src/crafting/kinds.rs:463-474`, ids `minecolonies:classic`/`multi_output`) et la ligne du registre `recipetypeentries` (`src/api_impl/registries.rs:86`, défaut `Classic`). Limites : aucun `DeferredRegister`/`RegistryObject` — le producteur n'est pas stocké, le type se déduit des sorties de la recette (`kinds.rs:466-468`). |
+| 125 | StringSettingWithDesc | core/colony/buildings/modules/settings | 31 | portee ailleurs | Java : sous-classe vide, deux constructeurs qui délèguent à `super` (`:16-19,27-30`), Javadoc `:7` « not necessary anymore because `StringSetting` contains a description by default now ». Rust : le kind distinct existe (`SettingKind::StringWithDescription`, `src/building_settings_api/value.rs:62`, « same shape as `Self::String`, apart because its factory id is », `:60-61` ; id de sérialisation `:99`) sur la même valeur `Value::Choice { choices, index }` (`value.rs:262`). Limite : la description n'est pas un champ — seul l'id de fabrique survit, comme en Java. |
+| 131 | CollectorUtils | core/util | 30 | portee ailleurs | Java `:27-29` `toShuffledList()` = `Collectors.collectingAndThen(toCollection(ArrayList::new), shuffle)` (`:14-17`). Rust : les deux sites Java sont portés en `shuffle` direct au point d'appel — `draw.shuffle(&mut found)` sous le commentaire `CollectorUtils.toShuffledList()` (`src/ai_work_09/plantation_specific/family/treeside.rs:113-114`) et `draw.shuffle(&mut order)` (`src/ai_work_09/plantation_specific/family/percentage.rs:98-100`, Java `:132`). Limite : pas de collector générique (le port n'en a pas le paradigme) et le RNG du jeu ne tire pas les mêmes nombres que `Collections.shuffle` (`src/util/MANQUANT.md:220-225`). |
+| 132 | IJeiProxy | api/compatibility | 30 | API manquante | Java `:16` `isLoaded()` et `:26` `showRecipes(stacks)`, défauts vides d'un proxy « to intercept callouts to JEI when it is not running » (`:8`). Le primitif est nommé absent : « **rien** pour « ouvrir le panneau sur cet objet » ; `panel_items` + `PanelEvent::Clicked` en sont le plus proche » (`src/compatibility/MANQUANT.md:170`, §8 « Deux gestes de JEI… », `:161`). |
+| 133 | IFurnaceRecipes | api/compatibility | 30 | portee ailleurs | Java `:21` `getSmeltingResult`, `:29` `getFirstSmeltingRecipeByResult`. Rust : le doc du module revendique l'implémentation complète (« the whole of the `IFurnaceRecipes` implementation: a `loadRecipes` that fills two maps and two lookups », `src/util/furnace.rs:3-6`), struct `FurnaceRecipes` (`:60`), `smelting_result` (`:147`), `first_recipe_by_result` (`:160`). Limites écrites au doc : doublons tranchés par la dernière recette plutôt que l'ordre `HashMap`, clé générique au lieu de `ItemStorage` (`furnace.rs:10-35`). |
+| 134 | ColonyProgressType | api/colony | 30 | classe morte | Enum de jalons (`:8-29`, de `COLONY_FOUNDED` à `TAVERN_BUILT`) que **rien** ne cite : `grep -rnw ColonyProgressType minecolonies-src/src \| grep -v ColonyProgressType.java \| wc -l` = **0** (mesuré, sources et ressources) ; `rust_files=0` dans `/tmp/verif.txt` et aucune occurrence dans un `MANQUANT.md`. Porter cette classe produirait du code mort — le cas qui manquait aux tranches précédentes. |
+| 135 | ITickable | api/tileentities | 30 | a porter | Java `:18-20` `tick(level, state, pos)` délègue à `tick()` (`:26`) ; quatre implémenteurs (`TileEntityBarrel`, `TileEntityColonyBuilding`, `TileEntityColonySign`, `TileEntityCompostedDirt`, `src/tile_entities/RAPPORT_AUDIT.md:36`). Rust : pas de trait ; le dispatch `Rule` ne couvre que `Barrel` et `Hut` (`src/tile_entities/tick.rs:39-44`) et `rule_for` rend `None` — « le slot laisse alors le block entity au jeu » — pour les autres types (`tick.rs:46-50`). Le tick du panneau demande le `ConnectionManager` absent (`src/blocks/MANQUANT.md:52-55`) ; celui du compost n'a pas de règle. Reste : les corps sign/compost et un contrat commun. |
+| 137 | ICitizenJobMount | core/entity/other | 29 | API manquante | Java `:15` `configureMountedPathing` et `:25` `hadHorizontalCollision`, défauts vides. Le type est nommé absent : « Le type `ICitizenJobMount` n'existe pas » (`src/goal_selector/MANQUANT.md:91`), et la table des faits manquants le liste avec `Entity.hadHorizontalCollision` (`:50`). Les mentions Rust restantes sont des commentaires (`src/cavalry/mod.rs:5`, `src/navigation/ladder.rs:124`, `src/entity_ai/facts.rs:797`). |
+| 142 | ICitizenEventDescription | api/colony/colonyEvents/descriptions | 27 | portee ailleurs | Java `:13,20` `get/setCitizenName`, `:23-25` `toDisplayString` (`"%s %s at %d %d %d.%n"`). Rust : le nom est le champ `subject` du record porté (`pub struct Description`, `src/manager_04/events.rs:195`, `pub subject` `:198`, setter `with_subject` `:229`), écrit sous la clé citoyen (`is_citizen` + `KEY_CITIZEN_NAME`, `:150-157,264`). Limite : `toDisplayString` n'est pas repris — aucun `Display` pour `Description` (`grep Display events.rs` = `Skipped:383` seul) ; l'affichage passe par les clés de résumé traduites. |
+| 143 | ITickableBlockMinecolonies | api/blocks/interfaces | 27 | portee ailleurs | Java `:17-19` `getTicker` crée un ticker qui délègue à `ITickable.tick(level, state, pos)`. Rust : la déclaration équivalente existe pour les huttes — `block_entity_ticks` met `event.ticks = true` si le bloc est dans `BLOCK_IDS` (`src/hut.rs:167-171`, doc `:155-166` citant `EntityBlock.getTicker`), câblée en `src/lib.rs:795-796`, le tick étant routé par le slot (`src/loops/hut_tick.rs:18-42`). Limites : huttes seulement (`BLOCK_IDS`) ; `src/blocks/MANQUANT.md:42-47` (§2) dit encore « aucun tick de block entity » — contredit sur cet arbre par `hut.rs:167`, signalé ici plutôt que recopié. |
+| 144 | AbstractItemMinecolonies | core/items | 26 | portee ailleurs | Java `:8` `extends Item`, seul contenu le champ `name` (`:13`) et le constructeur (`:21-24`) — aucun getter dans le fichier (26 lignes). Rust : la taxonomie par super-classe le couvre — `Category::Tool` « `AbstractItemMinecolonies`… **17 items** » (`src/items/mod.rs:83-85`), dans l'enum des douze super-classes couvrant les 163 items (`:79-81`). Limites : le champ `name` est mort (privé, jamais lu) et il n'y a pas de classe de base Rust ; l'enregistrement des items est déclaratif (125 fichiers sous `data/minecolonies/horizon/item`, mesuré). |
+| 145 | ModArgumentTypes | core/commands/arguments | 26 | portee ailleurs | Java `:20-25` enregistre `colony_id` et `multi_colony_id` dans un `DeferredRegister<ArgumentTypeInfo>`. Rust : les deux types sont portés comme parsing — `colonyID` « is a **word**, never a number » répondant aux cinq options de `ColonyIdArgument` (`src/colony_commands/mod.rs:312-314`), les deux formes de `MultiColonyIdArgument` (« `@here`, `@mine`, an id, a uuid or a name », `:826-830`). Limite : `grep COMMAND_ARGUMENT_TYPE src` (*.rs) = **0** — aucun registre, les types vivent dans les définitions de commandes (`src/lib.rs:547-549`). |
+| 147 | JeiFakeLevel | core/compatibility/jei | 24 | client hors SPEC | Java `:10` `@OnlyIn(Dist.CLIENT)`, `:11` `extends SingleBlockFakeLevel`, `:20-22` `realLevel()` rend `Minecraft.getInstance().level` — le niveau factice de rendu JEI. Aucune occurrence Rust ni `MANQUANT.md` (comptes de `/tmp/verif.txt` : 0 et 0). Intégration client d'un autre mod : `projects/port-horizon/SPEC.md:28`. |
+| 148 | IHappinessSupplierWrapper | api/entity/citizen/happiness | 24 | portee ailleurs | Java `:10` `extends INBTSerializable`, `:17` `getValue(citizenData)`, `:23` `getLastCachedValue()`. Rust : les deux sous-classes Java (dynamique à clé, statique à double) sont fermées dans l'enum `Supplier` (`src/citizens/happiness/modifier.rs:211`, doc de la coupe `:204-206`), `value()` dispatchant vers les dix facteurs ou la constante (`:239-251`). Limites : la valeur cachée est abandonnée à dessein — « a cached value the port does not keep » (`src/citizens/happiness/factors.rs:287-289` ; « The cache is dropped on purpose », `src/citizens/happiness/mod.rs:55-58`) et le codec NBT du wrapper n'est pas porté (`mod.rs:55`). |
+| 149 | IHasDirty | api/util | 23 | a porter | Java `:11,17,22` `markDirty`/`checkDirty`/`clearDirty`. Le `MANQUANT.md` du module tranche : « `IHasDirty` n'a pas d'équivalent : le port ne marque rien de « sale », il **rend** le changement à son appelant » (`src/util_api/MANQUANT.md:84`) et « **Ce qu'il faudrait.** Rien pour `IHasDirty`. » (`:87`). Résiduel sans comportement, comme `Log` (n°116 du `_7`) : il n'y a rien à écrire, le verdict le dit. |
+| 151 | EmptyView | core/colony/buildings/views | 22 | client hors SPEC | Java `:10` `extends AbstractBuildingView`, `:18-20` seul constructeur — la vue-placeholder des bâtiments sans vue. Les vues sont du transport client (champs `FriendlyByteBuf` de 35 paquets « nulle part », `src/moduleviews/MANQUANT.md:7-13`) ; côté serveur l'objet est vide. GUI client : `projects/port-horizon/SPEC.md:28`. |
+| 152 | ModContainers | api/inventory | 22 | a porter | Java : sept champs `RegistryObject<MenuType<…>>` (`:9-21` : `craftingFurnace`, `buildingInv`, `citizenInv`, `rackInv`, `graveInv`, `craftingGrid`, `craftingBrewingstand`). Rust : `grep -rn MenuType src` (*.rs) = **0** occurrence ; la conséquence (le clic ouvre le menu) est portée par le moteur pour la hutte (`src/menu/mod.rs:3-10`), et le port juge l'enregistrement lui-même : « non porté et sans objet direct : enregistre des `MenuType` Forge ; `crate::menu` porte la conséquence…, pas l'enregistrement » (`src/api_impl/RAPPORT.md:129`). Résiduel d'enregistrement, pas un comportement à écrire. |
+| 153 | IRecipeStorageFactory | api/crafting | 21 | a porter | Java `:16-19` : le défaut **lève** `NotImplementedException` (« use `RecipeStorage.builder()` instead »). Rust : le builder existe (`pub fn builder()`, `src/crafting_api/recipes.rs:87`) et la fabrique de sérialisation est laissée de côté à dessein — « Ce que j'ai fait : rien, volontairement » (`src/crafting_api/MANQUANT.md:146-152`, §8). Résiduel transport sans règle propre, comme le provider vide du n°120 du `_7`. |
+| 155 | IAssignsJob | api/colony/buildings/modules | 21 | portee ailleurs | Java `:14` `hasAssignedCitizen()`, `:20` `getJobEntry()`. Rust : isolée de la famille modules car seule portée comme valeur — `Staffing { hut, job, level, assigned }` (`src/citizens/employment.rs:228-233`, `assigned` `:232`, soit `hasAssignedCitizen` ≡ `assigned > 0`) et le couple citoyen `Posting { job, hut }` (`:127-134`). Limites : pas de trait (clé seule au conteneur, `src/colony_modules/container.rs:44`) ; le licenciement qui demande `removeCitizen` à chaque module n'est pas dans ce fichier (`employment.rs:27-35`). |
+
+## Totaux par verdict (rangs 121-160)
+
+| Verdict | Classes | Lignes Java (`wc -l` mesurées) | Détail |
+|---|---|---|---|
+| `portee ailleurs` | 19 | 488 | familles blocs (3) et `*ModEvent` (6) ; isolées n° 124, 125, 131, 133, 142, 143, 144, 145, 148, 155 |
+| `API manquante` | 2 | 59 | n° 132 (30), 137 (29) |
+| `client hors SPEC` | 6 | 166 | familles overlay (2) et GUI (2) ; isolées n° 147 (24), 151 (22) |
+| `classe morte` | 1 | 30 | n° 134 |
+| `a porter` | 12 | 328 | familles modules (4), jetons (2), spawn (2) ; isolées n° 135, 149, 152, 153 |
+| **Total** | **40** | **1071** | |
+
+- Contrôle de somme : 19+2+6+1+12 = **40** classes ; familles (21 classes,
+  566 lignes) + isolées (19 classes, 505 lignes) = 40 classes, 1071 lignes ;
+  par verdict 488+59+166+30+328 = **1071**. L'écart avec les 1111 lignes de
+  la table du ticket est les 40 lignes de `wc -l` vues en `Mesure` — 1071 est
+  le total mesuré sur cet arbre, pas une recopie.
+- Pourquoi si peu d'`API manquante` : deux classes seulement sont bloquées
+  par un primitif nommé absent dans un `MANQUANT.md` (le geste JEI du
+  n°132, le type monture du n°137). Les autres manques nommés sont internes
+  au port (callbacks de modules, ticks sign/compost) ou explicitement « rien »
+  (`IHasDirty`, fabriques de jetons au passé : « pas une API manquante »,
+  `rs_factory/MANQUANT.md:76`) — ils restent donc en `a porter`.
+
+## Ce qui reste vraiment à porter
+
+Les douze `a porter`, en deux groupes. Le premier a un comportement écrit
+nulle part en Rust ; le second est formel — le fichier le dit ou la classe
+n'a pas de comportement propre, et il ne faut pas en faire un ticket.
+
+**Vrai reste** (8 classes, 241 lignes) :
+
+| Classe | Lig. | Manque, en une ligne |
+|---|---|---|
+| IMinimumStockModule (n°121) | 33 | la liste stockée et `add/remove/isStocked` — seul `STOCK_PER_LEVEL` est porté |
+| InitializedTokenFactory (n°122) | 33 | la fabrique de jeton aléatoire (le jeton, lui, est porté) |
+| RandomSeededTokenFactory (n°123) | 33 | le jeton déterministe depuis `Random(seed)` |
+| IBuildingEventsModule (n°129) | 31 | le dispatch des quatre callbacks aux modules |
+| ITickable (n°135) | 30 | les ticks `ColonySign` (gestionnaire de connexions) et `CompostedDirt` |
+| IColonyStructureSpawnEvent (n°136) | 30 | spawns de schéma, description de navire, `maxRaiderCount` sur l'événement |
+| IModuleWithExternalBlocks (n°140) | 28 | l'enregistrement des blocs externes et le callback de pose |
+| IColonySpawnEvent (n°150) | 23 | le point de spawn de colonie modifiable par l'événement |
+
+**Résiduels sans comportement** (4 classes, 87 lignes) : `IHasDirty`
+(n°149, « Rien » au `MANQUANT.md`), `ModContainers` (n°152, enregistrement
+`MenuType` sans objet en Rust), `IRecipeStorageFactory` (n°153, défaut qui
+lève — le builder est porté), `IPersistentModule` (n°154, défauts vides ;
+la sérialisation existe par module, sans contrat commun).
+
+**Hors `a porter`** : les deux `API manquante` (n°132 geste JEI d'ouverture
+de panneau, n°137 type monture) attendent le primitif nommé dans leur
+`MANQUANT.md` ; la `classe morte` (n°134) ne demande rien, en Java non plus.
+
