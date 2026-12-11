@@ -152,12 +152,8 @@ pub fn attack_entity(host: &mut dyn ServerHost, event: &AttackEntityEvent<'_>) -
         event.pos[1].floor() as i32,
         event.pos[2].floor() as i32,
     ];
-    verdict(decide(
-        host,
-        player,
-        at,
-        Gesture::Attack(prey_of(host, event)),
-    ))
+    let prey = prey_of(host, event);
+    verdict(decide(host, player, at, Gesture::Attack(prey)))
 }
 
 /// La position de bloc de l'entité `id`, relue par le host : c'est
