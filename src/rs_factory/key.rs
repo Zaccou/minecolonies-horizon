@@ -70,6 +70,16 @@ pub const INITIALIZED_TOKEN_ID: i16 = 1;
 /// (`SerializationIdentifierConstants.java:10`).
 pub const RANDOM_SEED_TOKEN_ID: i16 = 2;
 
+/// `SerializationIdentifierConstants.ITEM_STORAGE_ID`
+/// (`SerializationIdentifierConstants.java:35`) — the id `VERIFIED_IDS`
+/// measures for `ItemStorageFactory`.
+pub const ITEM_STORAGE_ID: i16 = 27;
+
+/// `SerializationIdentifierConstants.IMMUTABLE_ITEM_STORAGE_ID`
+/// (`SerializationIdentifierConstants.java:53`) — the id `VERIFIED_IDS`
+/// measures for `ImmutableItemStorageFactory`.
+pub const IMMUTABLE_ITEM_STORAGE_ID: i16 = 45;
+
 /// `AbstractTokenFactory.NBT_MSB` (`token/AbstractTokenFactory.java:18`): the
 /// most significant half of a token's `UUID`, as a `long`.
 pub const TOKEN_MSB: &str = "Id_MSB";
@@ -105,6 +115,18 @@ pub const UUID: &str = "java.util.UUID";
 /// (`TypeConstants.java:70`), the **output** type of the three token factories
 /// (`token/AbstractTokenFactory.java:24-27`).
 pub const STANDARD_TOKEN: &str = "com.minecolonies.api.colony.requestsystem.token.StandardToken";
+
+/// `TypeConstants.ITEMSTORAGE` — `TypeToken.of(ItemStorage.class)`
+/// (`TypeConstants.java:41`), the **output** type of `ItemStorageFactory`
+/// (`core/colony/crafting/ItemStorageFactory.java:42-45`).
+pub const ITEM_STORAGE: &str = "com.minecolonies.api.crafting.ItemStorage";
+
+/// `TypeConstants.IMMUTABLEITEMSTORAGE` —
+/// `TypeToken.of(ImmutableItemStorage.class)` (`TypeConstants.java:43`), the
+/// **output** type of `ImmutableItemStorageFactory`
+/// (`core/colony/crafting/ImmutableItemStorageFactory.java:25-28`).
+pub const IMMUTABLE_ITEM_STORAGE: &str =
+    "com.minecolonies.api.crafting.ImmutableItemStorage";
 
 /// The package fragment Java rewrites when reading a saved type name:
 /// `...coremod.X` became `...core.X` when the mod package was renamed. Both

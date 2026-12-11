@@ -69,12 +69,13 @@ qui chercherait `getTypes()` dans le port ne le trouvera pas.
 
 ## Ce qui n'est **pas** un manque d'API, et qui est nommé ailleurs
 
-- **Les 54 fabriques que ce module n'installe pas.** Elles existent en Java
+- **Les 52 fabriques que ce module n'installe pas.** Elles existent en Java
   (`DECLARED`) et appartiennent à des modules qui ne sont pas écrits :
   localisations, requestables, resolveurs, data stores, réglages.
-  `install_in_scope` les rend par leur nom dans `Report::absent` — 54 au dernier
+  `install_in_scope` les rend par leur nom dans `Report::absent` — 52 au dernier
   passage. Ce n'est pas une API manquante, c'est du travail qui n'est pas fait, et
-  le registre refuse de faire semblant.
+  le registre refuse de faire semblant. `RecipeStorageFactory` en fait partie :
+  `crafting_api::recipes` n'a aucun aller-retour de compound pour elle.
 - **Les ids.** Les 59 sont mesurés et distincts (`VERIFIED_IDS`) ; la méthode
   d'extraction et le piège qu'elle a révélé sont écrits au-dessus de la constante.
 - **Le journal.** Java écrit `Log.getLogger().error(...)` quand une
