@@ -37,14 +37,15 @@ use crate::ai_build::crafter::CraftFacts;
 
 use super::states::Refusal;
 
-/// The trade facts, the AI's memory, and the reason this tick could not go further:
-/// the three things one [`crate::ai::state::Machine`] tick reads and writes.
+/// The trade facts, the AI's memory, the experience its actions awarded, and the
+/// reason this tick could not go further: what one [`crate::ai::state::Machine`]
+/// tick reads and writes.
 ///
 /// This is this module's `Scene`. `crate::ai::worker::Scene` is the same triple for the
 /// base table, with `WorldFacts` in place of `F`; the two cannot be one type because
 /// `WorldFacts::job` (`crate::ai::facts::JobFacts`) has no variant for these trades and
 /// that file is not this agent's to edit — see `MANQUANT.md` §1.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Scene<F> {
     /// What the caller observed.
     pub facts: F,
@@ -54,17 +55,27 @@ pub struct Scene<F> {
     /// rather than re-declared; the fields this module does not touch are the base
     /// table's (`slot_at`, `kept`, `pickup_counter`, …).
     pub memory: Memory,
+    /// Experience awarded by the actions ticked on this scene, accumulated:
+    /// `worker.getCitizenExperienceHandler().addExperience(BASE_XP_GAIN)`
+    /// (`EntityAIWorkSmelter.java:144`), the smelter's 5 — not the parent furnace
+    /// user's 2 (`AbstractEntityAIUsesFurnace.java:55`). It lives on the scene, not
+    /// in [`SmelterFacts`]: the facts are caller observations, and an `f64` field
+    /// there would break the `Eq` derives of `JobFacts`/`WorldFacts`, which embed
+    /// `SmelterFacts` (`crate::ai::facts`). Paying it to the citizen is the caller's
+    /// — `citizen_handlers::experience::apply` has no caller in `src/` yet.
+    pub experience: f64,
     /// Why this tick did not move. Java keeps the reason implicit in the branch it
     /// took; the port records it so a player can be told and a test can assert on it.
     pub refusal: Option<Refusal>,
 }
 
 impl<F> Scene<F> {
-    /// A scene on `facts` with an empty memory and no refusal.
+    /// A scene on `facts` with an empty memory, no experience awarded, no refusal.
     pub fn new(facts: F) -> Scene<F> {
         Scene {
             facts,
             memory: Memory::default(),
+            experience: 0.0,
             refusal: None,
         }
     }

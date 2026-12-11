@@ -683,6 +683,10 @@ fn retrieve_product_action(
         }
         Retrieve::Extracted => {
             scene.memory.walk_to = None; // :408
+            // Java pays first, in the override (`EntityAIWorkSmelter.java:144`):
+            // `addExperience(BASE_XP_GAIN)` — the smelter's 5, not the parent's 2.
+            // The citizen handler itself is the caller's to pay (see `Scene::experience`).
+            scene.experience += BASE_XP_GAIN; // `EntityAIWorkSmelter.java:144`
             // Two increments, not one: `extractFromFurnace` (`:410`) is the smelter's
             // override, which calls `incrementActionsDoneAndDecSaturation` itself
             // (`EntityAIWorkSmelter.java:145`), and the generic method increments again
@@ -1350,6 +1354,60 @@ mod tests {
             extracted.next(SmeltState::RetrievingEndProductFromFurnace),
             SmeltState::StartWorking
         );
+    }
+
+    /// `EntityAIWorkSmelter.java:144`: an extraction awards the smelter's 5 XP —
+    /// not the parent furnace user's 2 (`AbstractEntityAIUsesFurnace.java:55`) —
+    /// before the two action increments (`:145`, then `:411`).
+    #[test]
+    fn extracting_bars_awards_five_experience_not_the_parents_two() {
+        let facts = SmelterFacts {
+            furnaces: vec![Furnace {
+                lit: false,
+                result: 4,
+                ..Furnace::empty(at(1))
+            }],
+            ..SmelterFacts::new()
+        };
+        let mut scene = Scene::new(facts);
+        scene.memory.walk_to = Some(at(1));
+        assert_eq!(
+            retrieve_product_action(&mut scene, SmeltState::RetrievingEndProductFromFurnace),
+            Some(SmeltState::StartWorking) // :412
+        );
+        assert_eq!(scene.experience, BASE_XP_GAIN, ":144");
+        assert_eq!(scene.experience, 5.0, "5, pas les 2 du parent");
+        assert_ne!(
+            scene.experience, 2.0,
+            "`AbstractEntityAIUsesFurnace.java:55`"
+        );
+        assert_eq!(scene.facts.actions_done, 2, ":145 puis :411");
+        assert_eq!(scene.memory.walk_to, None, ":408");
+        // A second extraction accumulates, it does not overwrite.
+        scene.memory.walk_to = Some(at(1));
+        assert_eq!(
+            retrieve_product_action(&mut scene, SmeltState::RetrievingEndProductFromFurnace),
+            Some(SmeltState::StartWorking)
+        );
+        assert_eq!(scene.experience, 10.0, ":144 à chaque extraction");
+        assert_eq!(scene.facts.actions_done, 4);
+    }
+
+    /// `:402`: an empty result slot is no extraction, so no experience and no
+    /// action increment — the award sits inside the `Extracted` branch only.
+    #[test]
+    fn an_empty_result_slot_awards_no_experience() {
+        let mut scene = Scene::new(SmelterFacts::new()); // one empty furnace at `at(1)`
+        scene.memory.walk_to = Some(at(1));
+        assert_eq!(
+            retrieve_product_action(&mut scene, SmeltState::RetrievingEndProductFromFurnace),
+            Some(SmeltState::StartWorking)
+        );
+        assert_eq!(
+            scene.experience, 0.0,
+            ":402 — rien à extraire, rien à payer"
+        );
+        assert_eq!(scene.facts.actions_done, 0);
     }
 
     #[test]
