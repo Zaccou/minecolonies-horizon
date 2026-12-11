@@ -1,7 +1,26 @@
 {
-  "check": "/home/zaccou/bin/hz-clone --path . test --lib -j 2 -- {module}",
-  "timeout_s": 3600,
-  "link": [".horizon"],
+  "check": "/home/zaccou/bin/hz-clone --path . test --lib -j 2 -- {test_filter}",
+  "timeout_s": 2700,
+  "link": [
+    ".horizon"
+  ],
   "worktrees": "/home/zaccou/opencode-server/workspace/bureau-wt",
-  "target_dir": ""
+  "checks": {
+    "port": "/home/zaccou/bin/hz-clone --path . test --lib -j 2 -- {module}",
+    "extension": "/home/zaccou/bin/hz-clone --path . test --lib -j 2 -- {module}",
+    "wiring": "/home/zaccou/bin/hz-clone --path . test --lib -j 2 -- {test_filter}",
+    "api-gap": "git diff --check",
+    "run": "/home/zaccou/bin/hz-clone --path . test --lib -j 2 -- {test_filter}",
+    "audit": "git diff --check"
+  },
+  "push": {
+    "remote": "horizon",
+    "branch": "main"
+  },
+  "verify": {
+    "cmd": "/home/zaccou/bin/hz-clone --path . test --lib -j 2",
+    "timeout_s": 3000,
+    "target_dir": "/home/zaccou/opencode-server/workspace/bureau-wt/_target-integration"
+  },
+  "isolate_targets": true
 }

@@ -1,14 +1,28 @@
-# Tu travailles dans un dossier isolé
+# Règles du port MineColonies → Horizon
 
-Ce dossier est un `git worktree` : une copie de travail à toi, sur ta branche. Personne
-d'autre n'écrit ici. En échange, tu n'écris **nulle part ailleurs**.
+Ta session doit démarrer dans le worktree du ticket, pas à la racine `/workspace`.
+`.bureau/TICKET.md` est l'autorité ; `.bureau/base.json` donne la base, le module et le dossier
+de cible. Si ces deux fichiers ne sont pas là, arrête et signale-le : tu es dans le mauvais dossier.
 
-- Ta base : le commit `77708fa85677`. Ton travail = les commits que tu ajoutes après.
-- Les fichiers autorisés sont listés dans `.bureau/TICKET.md`. Le reste est refusé.
-- Tu commites sur ta branche, tu ne pousses jamais.
-- Tu ne touches **jamais** au dossier `.git` (ni `.git/worktrees/`) : si git répond mal, tu l'écris
-  dans `.bureau/questions.md` et tu termines. Réparer git n'est pas ton travail.
-- La porte de vérification (`/home/zaccou/bin/hz-clone --path . test --lib -j 2 -- {module}`) tourne après toi : elle compile et lance les tests.
-  Tu n'as pas à la lancer, et tu ne peux pas la contourner.
-- Ton rapport va dans `.bureau/report.md`, tes questions dans `.bureau/questions.md`.
-- les ressources partagées (.horizon) sont des liens vers le dépôt principal : tu les lis, tu ne les modifies pas.
+## Vérifier
+
+- La commande exacte de ta porte est dans le ticket. Tu peux la lancer toi-même : son
+  `CARGO_TARGET_DIR` t'est réservé et ne doit pas être changé.
+- Un test rouge se tranche contre le Java ou la spec, jamais en réécrivant l'attente.
+- Écris `.bureau/report.md` tôt et mets-le à jour. Tu peux écrire `report.md` et `questions.md`,
+  jamais `TICKET.md`, `CARTE.md` ou `base.json`.
+
+## Périmètre
+
+- Tu ne modifies que les chemins listés dans « Ce que tu as le droit de toucher ».
+- `.horizon/` est un lien partagé vers le SDK : lecture seule, jamais écrire dedans.
+- La source Java de référence est `/workspace/minecolonies-src`, en lecture seule.
+- Tu commites sur ta branche, tu ne pousses pas, tu ne changes pas de branche.
+
+## État courant
+
+- La seule source de code fusionné est `~/opencode-server/workspace/bureau-wt/port-horizon/_integration`
+  (visible dans le conteneur sous `/workspace/bureau-wt/port-horizon/_integration`).
+- `master` et le README racine sont historiques : ne les mesure pas pour écrire un ticket.
+- `.bureau/CARTE.md` est la photo de ta base ; les vieux `ETAT.md` et `README.md` ne font pas foi.
+- Un module compilé n'est pas un module branché : une promesse de câblage exige un appelant réel.
