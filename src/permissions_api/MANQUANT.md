@@ -258,10 +258,11 @@ La décision est celle de [`policy::Rules`]; le hook ne décide rien.
   ne pose pas le joueur qui agit pour ce hook, la flèche passe toujours — le
   câblage suit le patron des autres hooks d'action d'un joueur, faute de mieux.
 
-**Conséquence.** Les trois autres hooks (`explosion_start`, `arrow_loose`,
-`living_damage_pre`) ne sont pas câblés, et leurs règles restent testées et **inertes** —
-un joueur peut encore tirer une flèche dans une colonie. Chaque hook restant est un
-ticket à part.
+**Conséquence.** Les treize hooks sont câblés ; deux restent **inertes** en l'état :
+`living_damage_pre`, faute de rang ni d'état de raid lisibles sur son hôte (§10) ; et
+`explosion_start`, sous le réglage par défaut `DAMAGE_ENTITIES` tant que le fichier de
+configuration n'est pas branché (§11). Leurs règles sont complètes et testées, mais ne
+se déclenchent pas sous ces défauts.
 
 ## 11. Le réglage d'explosion est le défaut, pas le fichier
 
