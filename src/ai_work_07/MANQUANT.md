@@ -217,3 +217,55 @@ compétence au-delà de 99, Java calcule `99 / skill - 1` = `-1` et pose **39**,
 
 Le second n'est pas un bug Java sur une partie normale ; c'est une `unwrap`-libre par
 prudence, et c'est écrit pour qu'on ne croie pas à une règle.
+
+---
+
+## 9. Le repas du tour impair décide, mais ne nourrit pas (T-0176)
+
+**Voulu.** Porter la branche impaire du combat du Nether
+(`EntityAIWorkNether.java:467-473`) : au tour impair, si
+`worker.getCitizenData().getSaturation() < AVERAGE_SATURATION` (`:469`,
+`CitizenConstants.java:43` — `10`, comparaison stricte), `attemptToEat()` (`:829-839`)
+consomme un aliment de la liste des comestibles du mineur
+(`ItemStackUtils.consumeFood(stack, worker, null)`, `:838`) et remonte la saturation
+de la valeur nutritionnelle de cet aliment. Sans aliment : rien (`:835`).
+
+**Ce qui existe.** La décision est portée dans `src/ai_work_07/nether.rs` :
+`AVERAGE_SATURATION = 10.0` (`:123`, source `CitizenConstants.java:43`),
+[`nether::attempt_to_eat`] (`:715`) et son `EatOutcome` (`Ate` / `NotHungry` / `NoFood`,
+`:692`). Sous le seuil avec un aliment, un item est retiré de `food_in_inventory` ;
+à 10.0 ou au-dessus, rien ; sous le seuil sans aliment, rien. Le test
+`the_odd_round_eat_decision_is_strict_below_average_saturation_and_needs_food`
+(`nether.rs:1402`) prouve les trois bornes (9.9 mange, 10.0 ne mange pas, 9.9 sans
+aliment ne mange pas, avec le compteur `food_in_inventory` à l'appui).
+
+**Ce qui manque, mesuré.** La table de nutrition qui donnerait le gain de saturation
+n'existe pas dans le SDK épinglé. Symboles cherchés dans `.horizon/sdk` (vérifié le
+11/12/2026, arbre du dossier de travail) :
+
+```sh
+grep -rn "consumeFood" .horizon/sdk --include="*.rs"     # 0 ligne
+grep -rn "FoodProperties" .horizon/sdk --include="*.rs"  # 0 ligne
+grep -rn "food_properties" .horizon/sdk --include="*.rs" # 0 ligne
+```
+
+Le SDK expose bien `player_feed` (`host/players.rs:1024`) et `PlayerFood`
+(`host/players.rs:477`), mais ce sont les hunger vanilla d'un `PlayerRef`
+(0–20), pas la saturation d'un citoyen du mod (seuils 6/10/60 de ce module) ni la
+nutrition d'un item de la liste `getEdiblesList()` du mineur. Les utiliser serait
+inventer la table.
+
+**Fait à la place.** On modélise la décision, pas le gain : `attempt_to_eat` retire
+l'aliment des faits et rend `EatOutcome::Ate` ; il ne touche pas à `saturation`.
+Aucun montant n'est inventé — la valeur que `consumeFood` ajouterait en Java reste
+à la charge de l'appelant, le jour où le SDK exposera la nutrition d'un comestible
+de citoyen.
+
+**Ce que la branche ne peut pas faire en jeu, et pourquoi.** Même portée, la
+décision ne tournera pas dans la scène de production tant que celle-ci part de
+`WorldFacts::default()` (`src/wire_tick/citizen.rs:518`) et que `situation()` rend
+`Situation::worker([0, 0, 0])` (`src/wire_tick/citizen.rs:721`) : le manque d'API
+est documenté en `src/wire_tick/citizen.rs:712-720` (le host d'un hook ne donne
+aucun fait de monde — ni saturation ni inventaire du citoyen). Câbler le monde
+est hors périmètre de ce ticket (`src/wire_tick/**` intouchable) et n'a pas été
+tenté.
