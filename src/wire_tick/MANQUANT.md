@@ -5,9 +5,10 @@ le code fait à la place**. Aucune de ces lignes n'est « pas eu le temps » : t
 absente du SDK, ou une souscription qui vit hors de `src/wire_tick/`.
 
 **Mesure du 11/12/2026** (arbre `bureau/integration` `e4a7487e`, revérifiée sur `e32c25ce`) :
-les §§2, 3 et 5 et la ligne `updateChildTime` du §6 affirmaient des manques fermés en jeu. Ils sont
+les §§2, 3, 4 et 5 et la ligne `updateChildTime` du §6 affirmaient des manques fermés en jeu. Ils sont
 retirés ci-dessous comme manques, chacun avec la ligne qui le ferme ; il reste quatre manques au
-§6, chacun avec son API bloquante, et `ChildTime` — règle portée, aucun appelant.
+§6, chacun avec son API bloquante, et `ChildTime` — règle portée avec appelant
+`tile_entities::slow::advance_child_time` (§6).
 
 L'inventaire lu est `.horizon/sdk/api/crates/` (la copie que ce dépôt compile,
 `.horizon/sdk/api/crates/horizon-mod-vocab/`).
@@ -64,16 +65,21 @@ Qui appelle quoi, dans cette chaîne : `advance_town_hall` jette le `Plan` rendu
 `:380`), voir §6. L'en-tête de `src/wire_tick/child_time.rs:21-23` dit encore l'inverse ; ce
 fichier est hors périmètre de ce ticket, la chaîne ci-dessus le supersède.
 
-## 4. Pas de tick par citoyen
+## 4. Le tick par citoyen tourne en jeu — manque retiré le 11/12/2026
 
-**Manque :** un hook qui donne **un** citoyen.
+**Fermé :** `src/lib.rs:589` implémente `entity_tick_listened` (le mod demande les ticks) et
+`:600` `entity_tick_pre`, qui filtre le type d'entité avant d'appeler `wire_tick::citizen::entity_tick`
+(`src/wire_tick/citizen.rs:794`, qui compare le type d'abord et ne touche que les citoyens) ;
+`src/lib.rs:16-19` le dit : la paire existe « for one entity type ».
 
-- `general_entity_tick` (`hooks/general_entity_tick.rs:5-25`) ne voit que les lignes d'entité
-  déclarées par un mod : « Told only for general entity types: vanilla families tick their own paths »
-  (`:19-21`). Le citoyen du port est un `minecraft:wandering_trader` (`src/lib.rs:31-33`).
-- `entity_tick_pre` (`hooks/entity_tick_pre.rs:7-26`) est global : il l'est pour **chaque** entité qui
-  tique, chaque tick (« so keep it cheap », `:19-23`), et il exige en plus
-  `entity_tick_listened` (`hooks/entity_tick_listened.rs:5-16`) pour être appelé du tout.
+**Reste vrai :** aucun hook ne donne directement **un** citoyen — `general_entity_tick`
+(`hooks/general_entity_tick.rs:5-25`) ne voit que les lignes d'entité déclarées par un mod (« Told
+only for general entity types: vanilla families tick their own paths », `:19-21`), et le citoyen du
+port est un `minecraft:wandering_trader` (`src/lib.rs:31-33`). `entity_tick_pre`
+(`hooks/entity_tick_pre.rs:7-26`) est global : il l'est pour **chaque** entité qui tique, chaque tick
+(« so keep it cheap », `:19-23`), et il exige en plus `entity_tick_listened`
+(`hooks/entity_tick_listened.rs:5-16`) pour être appelé du tout. C'est ce filtre, au `:600`, qui
+donne le tick par citoyen.
 
 **Ce que je voulais faire :** ticker les trois cadences de `CitizenAI` (`:65`, `:81-90`, `:92-104`)
 depuis le tick de l'entité, comme `EntityCitizen.java:284-287` le fait.
@@ -81,7 +87,7 @@ depuis le tick de l'entité, comme `EntityCitizen.java:284-287` le fait.
 **Ce que le code fait :** `src/wire_tick/citizen.rs` → `tick(&mut CitizenCadence, &mut Machine,
 &Situation, Option<Job>)`, qui applique les trois transitions à la machine déjà portée
 (`crate::citizens::state::Machine`) et dit lequel des trois pas a tiré. L'hôte l'appelle par citoyen,
-quand il veut.
+à chaque tick de l'entité, via `entity_tick` depuis `src/lib.rs:600`.
 
 ## 5. La boucle native route avec position et compound — manque retiré le 11/12/2026
 
@@ -92,7 +98,7 @@ l'application des ordres `AdoptColony`/`ResolveColony`, `:198` l'appel au tick l
 la réécriture `entity.nbt = data`. Le compteur existe toujours (`:49`
 `hut::note_mod_tick(self.dispatched)`), mais en plus du routage, pas à sa place.
 
-## 6. Les pas du tick lent qui manquent encore (quatre), et `ChildTime` sans appelant
+## 6. Les pas du tick lent qui manquent encore (quatre), et `ChildTime` avec appelant
 
 `worldTickSlow` (`Colony.java:486-516`) appelle treize choses, dans un ordre qui compte
 (`src/wire_tick/mod.rs`, `SlowStep`). Huit ont un module nommé par `SlowStep::module()` et porté
@@ -108,16 +114,18 @@ Quatre manquent encore, chacun avec son API bloquante revérifiée le 11/12/2026
 | `processOfflineTime` | `Colony.java:499-511` | aucun dans `tick_slow` | `System.currentTimeMillis()` (`:499`) : une horloge murale absente du SDK. `host/levels.rs:425` (`level_game_time`) et `:432` (`level_day_time`) donnent des ticks de jeu ; le seul millis est `host/client_input.rs:80`, côté client ; aucun `wall_clock` dans `horizon-mod-vocab` (grep à zéro). |
 | `updateChunkLoadTimer` | `Colony.java:514` ; corps `:531-570` | aucun dans `tick_slow` | Les tickets existent côté SDK — `host/levels.rs:924` `chunk_set_mod_forced`, `:941` `chunk_set_transient_forced` — et le port ne s'en sert pas (aucun appel `chunk_set_`/`level_tickets` dans `src/` ; seuls ce fichier et le libellé `mod.rs:156` les nomment). Il manque le câblage port : `checkChunkAndRegisterTicket`, `pendingToUnloadChunks`, `forceLoadTimer`. |
 
-**`updateChildTime` — retiré des manques, règle portée, aucun appelant.** L'ancien «
+**`updateChildTime` — retiré des manques, règle portée, avec appelant en production.** L'ancien «
 `additionalChildTime` non porté » était faux : le champ est
 `src/colony/colonie.rs:263` (`additional_child_time`, relu/écrit en NBT `:544`/`:485`), la règle
 est `src/wire_tick/child_time.rs:43` (`update_child_time`, Java `Colony.java:513` puis
-`:616-620`). Ce qui manque est l'appelant, mesuré à zéro en production :
-`grep -rn update_child_time src`, hors ce fichier, rend la déclaration (`child_time.rs:43`), le réexport
-(`mod.rs:52`), le nom de pas (`mod.rs:153`) et les tests (`tests.rs:374,388,390,398,406`) —
-aucun site de production, ni depuis le pas lent ni depuis `worldTickUnloaded`
-(`Colony.java:608`). La table `SlowStep::module()` le dit désormais dans sa
-chaîne : « règle portée, aucun appelant : `wire_tick::child_time::update_child_time` ».
+`:616-620`). L'appelant est `tile_entities::slow::advance_child_time` (déf.
+`src/tile_entities/slow.rs:230`, import `:55`) : `advance_town_hall` l'appelle à `slow.rs:213`
+quand une tranche est due, et `:249`/`:270` appellent `update_child_time` sur le record de
+colonie décodé (forme liste des records, puis forme plate). `tick_slow` (déf. `slow.rs:421`)
+appelle `advance_town_hall` à `slow.rs:432`, donc le pas `ChildTime` tourne dans le tick lent
+de la mairie. La table `SlowStep::module()` nomme cette chaîne dans sa chaîne :
+« `tile_entities::slow::advance_child_time` (tick_slow) →
+`wire_tick::child_time::update_child_time` ».
 
 ## 7. Le contenu des panneaux
 

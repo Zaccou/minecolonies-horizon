@@ -365,13 +365,14 @@ fn colony_with_child_time(time: i32) -> crate::colony::Colony {
     colony
 }
 
-/// Le pas lent des enfants dit « règle portée, aucun appelant » avant le
-/// nom de sa fonction (`Colony.java:513`), et les deux constantes sont celles de Java.
+/// Le pas lent des enfants nomme son appelant réel
+/// (`tile_entities::slow::advance_child_time`, via `tick_slow`) avant la règle
+/// (`Colony.java:513`), et les deux constantes sont celles de Java.
 #[test]
-fn le_pas_enfants_dit_regle_portee_sans_appelant_et_constantes_de_java() {
+fn le_pas_enfants_dit_son_appelant_et_constantes_de_java() {
     assert_eq!(
         SlowStep::ChildTime.module(),
-        "règle portée, aucun appelant : wire_tick::child_time::update_child_time"
+        "tile_entities::slow::advance_child_time (tick_slow) → wire_tick::child_time::update_child_time"
     );
     assert_eq!(SlowStep::ChildTime.source(), "Colony.java:513");
     assert_eq!(CHILD_TIME_STEP, 500, "MAX_TICKRATE, TickRateConstants.java:11");
