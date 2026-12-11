@@ -320,12 +320,43 @@ impl Needs {
                     self.decrease(advance);
                 }
             }
-            self.until_heal_check = self.until_heal_check.saturating_sub(1);
-            if self.until_heal_check == 0 {
-                self.until_heal_check = HEAL_CITIZENS_AFTER;
-                self.health = (self.health + self.heal_amount(advance)).min(MAX_HEALTH);
-            }
+            self.heal_step(advance);
         }
+    }
+
+    /// Advance the **heal check only** by `ticks` (`EntityCitizen.java:279`,
+    /// `:889-908`): every `HEAL_CITIZENS_AFTER` ticks, health grows by
+    /// [`Needs::heal_amount`] (0 at or above the cap — a third of maximum when
+    /// sick, the maximum otherwise — capped at the maximum here as
+    /// `checkHeal`'s `heal()` caps it on the entity).
+    ///
+    /// Saturation is **not** touched: the production tick has no meal chain to
+    /// feed it, so it stays at the value the caller reads (the host's default
+    /// full saturation in `wire_tick`). Returns the health actually gained
+    /// over the period, so the caller can write that delta back to the living
+    /// entity — Java heals the entity (`:897`, `:906`), it does not hold a
+    /// second copy of the number. At most one check fires per 100-tick period;
+    /// `ticks` beyond a multiple only counts down.
+    pub fn advance_heal(&mut self, ticks: u32, advance: &Advance) -> f32 {
+        let mut gained = 0.0;
+        for _ in 0..ticks {
+            gained += self.heal_step(advance);
+        }
+        gained
+    }
+
+    /// One tick of the heal countdown: on the 100th, apply one check and
+    /// reset. Returns what that tick added (0 on a non-check tick, or when
+    /// the cap already refuses any amount).
+    fn heal_step(&mut self, advance: &Advance) -> f32 {
+        self.until_heal_check = self.until_heal_check.saturating_sub(1);
+        if self.until_heal_check != 0 {
+            return 0.0;
+        }
+        self.until_heal_check = HEAL_CITIZENS_AFTER;
+        let before = self.health;
+        self.health = (self.health + self.heal_amount(advance)).min(MAX_HEALTH);
+        self.health - before
     }
 
     /// One `decreaseIdleSaturation` (`EntityCitizen.java:1975-1998`), in Java's
@@ -661,6 +692,29 @@ mod tests {
         close(needs.health as f64, 6.0);
         needs.advance(10_000, &Advance::at_level(3));
         assert_eq!(needs.health, MAX_HEALTH, "heal() clamps at the maximum");
+    }
+
+    #[test]
+    fn heal_only_advance_waits_a_hundred_ticks_and_never_touches_saturation() {
+        let advance = Advance::default();
+        let mut needs = Needs::new();
+        needs.health = 1.0;
+        needs.saturation = 30.0; // heal_amount = 1.0 in the middle branch
+        assert_eq!(needs.advance_heal(99, &advance), 0.0, "no check before the 100th tick");
+        assert_eq!(needs.health, 1.0);
+        assert_eq!(needs.until_heal_check, 1);
+        assert_eq!(needs.advance_heal(1, &advance), 1.0, "the delta the caller writes back");
+        assert_eq!(needs.health, 2.0);
+        assert_eq!(needs.until_heal_check, HEAL_CITIZENS_AFTER, "the counter restarts");
+        assert_eq!(needs.saturation, 30.0, "heal-only: no saturation decay (no meal chain yet)");
+        assert_eq!(needs.until_saturation_check, SATURATION_DECREASE_AFTER, "untouched too");
+
+        // The sick cap refuses everything from a third of the maximum up.
+        let mut sick = Needs::new();
+        sick.sick = true;
+        sick.health = MAX_HEALTH / 3.0;
+        assert_eq!(sick.advance_heal(100, &advance), 0.0);
+        assert_eq!(sick.health, MAX_HEALTH / 3.0);
     }
 
     #[test]
