@@ -69,6 +69,17 @@ pub const MIN_DISTANCE_TO_WAREHOUSE: i32 = 5;
 /// zéro (`:311`, `:454`, `:463`). Sans objet pour une décision, cité pour l'appelant.
 pub const SLOT_HAND: u32 = 0;
 
+/// `addExperience(0.05D)` par ramassage réussi (`EntityAIWorkDeliveryman.java:186`) :
+/// payé dès que `pickupFromBuilding` a réussi (`:178-196`), avant le test de priorité
+/// (`:188-194`) — donc aussi quand la priorité force le vidage du sac.
+pub const PICKUP_EXPERIENCE: f64 = 0.05;
+
+/// `addExperience(1.5D)` par livraison (`EntityAIWorkDeliveryman.java:461`) : placé
+/// avant `return success ? START_WORKING : DUMPING` (`:465`), après le seul retour
+/// anticipé de `!extracted` (`:454-459`). Un coffre plein (`success == false`,
+/// `:413-441`) paie donc quand même.
+pub const DELIVERY_EXPERIENCE: f64 = 1.5;
+
 /// `:117` — `new AITarget(IDLE, () -> START_WORKING, 1)`.
 fn idle_to_work(_scene: &mut Scene, _state: TradeState) -> Option<TradeState> {
     Some(TradeState::Courier(DeliveryState::StartWorking))
@@ -124,46 +135,78 @@ fn prepare_action(scene: &mut Scene, state: TradeState) -> Option<TradeState> {
 
 /// `:120` — `new AITarget(DELIVERY, this::deliver, STANDARD_DELAY)`.
 fn deliver_action(scene: &mut Scene, state: TradeState) -> Option<TradeState> {
-    let Scene { job, refusal, .. } = scene;
+    let Scene {
+        job,
+        refusal,
+        experience,
+        ..
+    } = scene;
     let TradeJob::Deliveryman(facts) = job else {
         *refusal = Some(Refusal::NoFactsForTrade);
         return Some(state);
     };
     match delivery::deliver(facts) {
         // `:334-341` : la tâche a changé, le sac est chargé pour rien : vider d'abord.
+        // Pas d'expérience : Java sort avant `:461`.
         Delivery::WrongTask => Some(TradeState::Courier(DeliveryState::Dumping)),
-        // `:345-350`, `:352-357`, `:449-459`, `:464-465` : retour au travail.
-        Delivery::Unreachable
-        | Delivery::TargetGone
-        | Delivery::NothingToDeliver
-        | Delivery::Delivered => Some(TradeState::Courier(DeliveryState::StartWorking)),
-        // `:359-363` : il marche encore.
+        // `:345-350`, `:352-357` : retour au travail, sans expérience (avant `:461`).
+        Delivery::Unreachable | Delivery::TargetGone => {
+            Some(TradeState::Courier(DeliveryState::StartWorking))
+        }
+        // `:449-459` : rien n'a été extrait du sac, le seul retour placé avant le
+        // paiement — pas d'expérience non plus.
+        Delivery::NothingToDeliver => Some(TradeState::Courier(DeliveryState::StartWorking)),
+        // `:461-465` : tout est entré, `addExperience(1.5D)` avant le retour.
+        Delivery::Delivered => {
+            *experience += DELIVERY_EXPERIENCE;
+            Some(TradeState::Courier(DeliveryState::StartWorking))
+        }
+        // `:359-363` : il marche encore, rien à payer.
         Delivery::Walking => Some(state),
-        // `:409-441` puis `:465` : le coffre a refusé, `success == false`.
-        Delivery::ChestFull => Some(TradeState::Courier(DeliveryState::Dumping)),
+        // `:409-441` puis `:465` : le coffre a refusé, `success == false`. Paie
+        // exprès : Java ajoute les 1,5 (`:461`) avant `success ? … : DUMPING`.
+        Delivery::ChestFull => {
+            *experience += DELIVERY_EXPERIENCE;
+            Some(TradeState::Courier(DeliveryState::Dumping))
+        }
     }
 }
 
 /// `:121` — `new AITarget(PICKUP, this::pickup, PICKUP_DELAY)`.
 fn pickup_action(scene: &mut Scene, state: TradeState) -> Option<TradeState> {
-    let Scene { job, refusal, .. } = scene;
+    let Scene {
+        job,
+        refusal,
+        experience,
+        ..
+    } = scene;
     let TradeJob::Deliveryman(facts) = job else {
         *refusal = Some(Refusal::NoFactsForTrade);
         return Some(state);
     };
     match delivery::pickup(facts) {
-        // `:150-154` : la tâche a changé.
+        // `:150-154` : la tâche a changé. Pas d'expérience : rien n'a été ramassé.
         Pickup::WrongTask => Some(TradeState::Courier(DeliveryState::StartWorking)),
-        // `:156-161` et `:188-202` : le sac est plein, ou la requête était prioritaire.
-        Pickup::ForcedDump | Pickup::PickedUpForcedDump => {
+        // `:156-161` : le sac est déjà plein avant le ramassage — pas d'expérience.
+        Pickup::ForcedDump => Some(TradeState::Courier(DeliveryState::Dumping)),
+        // `:166-171` : la hutte à vider a disparu — pas d'expérience.
+        Pickup::BuildingGone => Some(TradeState::Courier(DeliveryState::StartWorking)),
+        // `:173-176` : il marche encore — pas d'expérience.
+        Pickup::Walking => Some(state),
+        // `:178-196` : hutte vidée, `addExperience(0.05D)` (`:186`) payé avant le
+        // test de priorité. Les deux retours paient donc.
+        Pickup::PickedUpForcedDump => {
+            *experience += PICKUP_EXPERIENCE;
             Some(TradeState::Courier(DeliveryState::Dumping))
         }
-        // `:166-171` et `:194` : retour au travail.
-        Pickup::BuildingGone | Pickup::PickedUp => {
+        // `:194` : hutte vidée, les mêmes 0,05 (`:186`).
+        Pickup::PickedUp => {
+            *experience += PICKUP_EXPERIENCE;
             Some(TradeState::Courier(DeliveryState::StartWorking))
         }
-        // `:173-176` et `:204-206` : il marche, ou il reste des slots à vider.
-        Pickup::Walking | Pickup::More => Some(state),
+        // `:204-206` : un slot à la fois, il reste des slots — pas encore ramassé,
+        // pas d'expérience.
+        Pickup::More => Some(state),
     }
 }
 
@@ -395,5 +438,187 @@ mod tests {
         assert!(ai
             .machine()
             .can_leave(TradeState::Courier(DeliveryState::Dumping)));
+    }
+
+    // -- L'expérience du livreur (`EntityAIWorkDeliveryman.java:186`, `:461`) --
+
+    fn scene_of(facts: delivery::DeliveryFacts) -> Scene {
+        courier(facts).1
+    }
+
+    /// Un ramassage qui a vidé la hutte (`gathered`, `:178-196`).
+    fn emptied_pickup() -> delivery::DeliveryFacts {
+        let mut facts = delivery::DeliveryFacts::default();
+        facts.task = Task::Pickup;
+        facts.gathered = true;
+        facts
+    }
+
+    /// Une livraison arrivée jusqu'au coffre (`extracted`, `:366`, `:390`).
+    fn extracted_delivery() -> delivery::DeliveryFacts {
+        let mut facts = delivery::DeliveryFacts::default();
+        facts.task = Task::Delivery;
+        facts.extracted = true;
+        facts
+    }
+
+    fn run_pickup(scene: &mut Scene) -> Option<TradeState> {
+        pickup_action(scene, TradeState::Courier(DeliveryState::Pickup))
+    }
+
+    fn run_deliver(scene: &mut Scene) -> Option<TradeState> {
+        deliver_action(scene, TradeState::Courier(DeliveryState::Delivery))
+    }
+
+    #[test]
+    fn picked_up_awards_0_05_experience() {
+        // `:186` payé, puis `:194` : retour au travail.
+        let mut scene = scene_of(emptied_pickup());
+        let outcome = run_pickup(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::StartWorking)));
+        assert_eq!(scene.experience, 0.05);
+    }
+
+    #[test]
+    fn picked_up_forced_dump_awards_0_05_experience() {
+        // Le paiement `:186` précède le test de priorité (`:188-191`) : paie aussi.
+        let mut facts = emptied_pickup();
+        facts.request_priority = PRIORITY_FORCING_DUMP;
+        let mut scene = scene_of(facts);
+        let outcome = run_pickup(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::Dumping)));
+        assert_eq!(scene.experience, 0.05);
+    }
+
+    #[test]
+    fn delivered_awards_1_5_experience() {
+        // `:461-465`.
+        let mut scene = scene_of(extracted_delivery());
+        let outcome = run_deliver(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::StartWorking)));
+        assert_eq!(scene.experience, 1.5);
+    }
+
+    #[test]
+    fn chest_full_still_awards_1_5_experience() {
+        // Le piège : `success == false` (`:413-441`) mais les 1,5 de `:461` sont
+        // ajoutés avant `success ? START_WORKING : DUMPING` (`:465`).
+        let mut facts = extracted_delivery();
+        facts.chest_refused_same_stack = true;
+        let mut scene = scene_of(facts);
+        let outcome = run_deliver(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::Dumping)));
+        assert_eq!(scene.experience, 1.5);
+    }
+
+    #[test]
+    fn two_pickups_accumulate_0_1_on_the_same_scene() {
+        let mut scene = scene_of(emptied_pickup());
+        let _ = run_pickup(&mut scene);
+        let _ = run_pickup(&mut scene);
+        assert_eq!(scene.experience, 0.1);
+    }
+
+    #[test]
+    fn wrong_task_pickup_awards_no_experience() {
+        let mut facts = emptied_pickup();
+        facts.task = Task::Delivery;
+        let mut scene = scene_of(facts);
+        let outcome = run_pickup(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::StartWorking)));
+        assert_eq!(scene.experience, 0.0);
+    }
+
+    #[test]
+    fn forced_dump_pickup_awards_no_experience() {
+        // Sac plein avant le ramassage (`:156-161`) : rien n'a été pris.
+        let mut facts = emptied_pickup();
+        facts.stacks = 99;
+        let mut scene = scene_of(facts);
+        let outcome = run_pickup(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::Dumping)));
+        assert_eq!(scene.experience, 0.0);
+    }
+
+    #[test]
+    fn building_gone_pickup_awards_no_experience() {
+        let mut facts = emptied_pickup();
+        facts.target_exists = false;
+        let mut scene = scene_of(facts);
+        let outcome = run_pickup(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::StartWorking)));
+        assert_eq!(scene.experience, 0.0);
+    }
+
+    #[test]
+    fn walking_pickup_awards_no_experience() {
+        let mut facts = emptied_pickup();
+        facts.at_target = false;
+        let mut scene = scene_of(facts);
+        let outcome = run_pickup(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::Pickup)));
+        assert_eq!(scene.experience, 0.0);
+    }
+
+    #[test]
+    fn more_pickup_awards_no_experience() {
+        // Pas encore ramassé (`:204-206`) : un slot à la fois, rien à payer.
+        let mut facts = emptied_pickup();
+        facts.gathered = false;
+        let mut scene = scene_of(facts);
+        let outcome = run_pickup(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::Pickup)));
+        assert_eq!(scene.experience, 0.0);
+    }
+
+    #[test]
+    fn wrong_task_delivery_awards_no_experience() {
+        let mut facts = extracted_delivery();
+        facts.task = Task::Pickup;
+        let mut scene = scene_of(facts);
+        let outcome = run_deliver(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::Dumping)));
+        assert_eq!(scene.experience, 0.0);
+    }
+
+    #[test]
+    fn unreachable_delivery_awards_no_experience() {
+        let mut facts = extracted_delivery();
+        facts.unreachable = true;
+        let mut scene = scene_of(facts);
+        let outcome = run_deliver(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::StartWorking)));
+        assert_eq!(scene.experience, 0.0);
+    }
+
+    #[test]
+    fn target_gone_delivery_awards_no_experience() {
+        let mut facts = extracted_delivery();
+        facts.target_exists = false;
+        let mut scene = scene_of(facts);
+        let outcome = run_deliver(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::StartWorking)));
+        assert_eq!(scene.experience, 0.0);
+    }
+
+    #[test]
+    fn walking_delivery_awards_no_experience() {
+        let mut facts = extracted_delivery();
+        facts.at_target = false;
+        let mut scene = scene_of(facts);
+        let outcome = run_deliver(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::Delivery)));
+        assert_eq!(scene.experience, 0.0);
+    }
+
+    #[test]
+    fn nothing_to_deliver_awards_no_experience() {
+        // `!extracted` (`:454-459`) : le seul retour avant le paiement de `:461`.
+        let mut facts = extracted_delivery();
+        facts.extracted = false;
+        let mut scene = scene_of(facts);
+        let outcome = run_deliver(&mut scene);
+        assert_eq!(outcome, Some(TradeState::Courier(DeliveryState::StartWorking)));
+        assert_eq!(scene.experience, 0.0);
     }
 }
