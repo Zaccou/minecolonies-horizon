@@ -1315,7 +1315,7 @@ mod tests {
             assert!(
                 !row.iter().any(|choice| matches!(
                     choice,
-                    &Choice::Unported { serial: s, .. } if *s == serial
+                    &Choice::Unported { serial: s, .. } if s == serial
                 )),
                 "serial {serial} is no longer Unported"
             );
@@ -1330,7 +1330,7 @@ mod tests {
                 row.iter().any(|choice| matches!(
                     choice,
                     &Choice::Unported { serial: s, java: j, .. }
-                        if *s == serial && *j == java
+                        if s == serial && j == java
                 )),
                 "{java} (serial {serial}) stays Unported"
             );
