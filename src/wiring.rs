@@ -1510,7 +1510,7 @@ mod tests {
                 SEPARATOR.to_owned(),
                 format!("Mayor: {}", uuid::to_text(OWNER)),
                 SEPARATOR.to_owned(),
-                "Citizens: 1".to_owned(),
+                "Citizens: 1/1".to_owned(),
                 SEPARATOR.to_owned(),
                 format!("Coordinates: x={} y={} z={}", MAIN[0], MAIN[1], MAIN[2]),
                 SEPARATOR.to_owned(),
@@ -1871,13 +1871,13 @@ mod tests {
         let before: Vec<String> = vec![
             "ID: 7 Name: Bridgewater".to_owned(),
             format!("Mayor: {}", uuid::to_text(OWNER)),
-            "Citizens: 2".to_owned(),
+            "Citizens: 2/1".to_owned(),
             format!("Coordinates: x={} y={} z={}", MAIN[0], MAIN[1], MAIN[2]),
         ];
         assert_eq!(
             told[..4],
             before[..],
-            "the four lines `commands::reply::info` wrote before this change"
+            "the four lines `commands::reply::info` writes"
         );
         assert_eq!(
             told[6..9],
@@ -1894,7 +1894,7 @@ mod tests {
         );
         assert_eq!(
             told[2],
-            format!("Citizens: {}", facts.citizens),
+            format!("Citizens: {}/1", facts.citizens),
             "the citizens line and `Access::facts` are the same record"
         );
     }
