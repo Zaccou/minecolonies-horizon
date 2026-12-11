@@ -38,9 +38,21 @@ au lieu de cinq ; `src/commands/reply.rs` le déclare au-dessus de `info`.
 `getMaxCitizens()` = `max(1, min(maxCitizens, min(maxCitizensFromResearch(), config.maxCitizenPerColony)))`
 (`CitizenManager.java:503-506`).
 
-**Ce qui existe.** `Citizens: <count>` seul. Les deux autres termes — la recherche et
-`server.toml` — ne sont pas dans le record, et les inventer serait un chiffre faux
-(`reply.rs`, doc de `info`).
+**Ce qui existe.** `Citizens: <count>/<max>` : le plafond de logements est calculé sur
+`colony.buildings` (`colony_buildings::housing::calculate_max_citizens`), puis borné par
+`housing::max_citizens(housing, None, MAX_CITIZEN_PER_COLONY_DEFAULT)` — soit
+`max(1, min(housing, 250))`, le défaut de `ServerConfiguration.java:129` (`reply.rs`, doc de
+`citizen_max`).
+
+**Ce qui reste.** La recherche : le record ne porte pas l'effet `CITIZEN_CAP`, donc `None` est
+passé et la borne de recherche (`CitizenManager.java:515-519` :
+`min(max(25, strength), config)`) ne s'applique pas. Elle change la réponse dès qu'une colonie
+recherchée a un plafond de logements supérieur à cette borne — Java afficherait alors un maximum
+plus bas. La configuration réelle (`server.toml`) n'est pas lue non plus : c'est le défaut 250
+qui est appliqué et nommé dans la doc. Le record ne porte enfin ni le nombre de citoyens
+assignés par bâtiment ni son mode d'embauche : `CountedBuilding` reçoit `0` et `Default`
+(exact pour une résidence ou une taverne non verrouillée, pas pour les branches verrouillée ou
+« work at home » de `calculateMaxCitizens`).
 
 ## 3. L'annuaire des joueurs, et qui est connecté
 
