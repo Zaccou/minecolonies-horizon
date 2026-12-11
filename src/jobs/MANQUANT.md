@@ -65,3 +65,7 @@ module de plantation, ou `super` = 32 hors de l'état de champ) et pour le béto
 (`EntityAIConcreteMixer.java:183-186` : `getMaxConcretePlaced()` en récolte, `super` sinon). Le
 commentaire de chaque ligne donne les deux branches ; un `i32` unique aurait inventé une
 troisième valeur que Java n'a pas.
+
+## 5. Le consommateur des stations externes
+
+Le consommateur de `getWorkStations` (`core/colony/buildings/modules/BuildingResourcesModule.java:149`) n'est pas porté : `external_work_stations` offre la station sans être encore lue par personne — c'est écrit, pas maquillé en câblage.
