@@ -726,6 +726,18 @@ fn storage_args(owned: &[OwnedArg]) -> Vec<Arg<'_>> {
         .collect()
 }
 
+/// The class Java's `instanceof` saw, for a
+/// [`storage_factory::Refusal::WrongParameter`] — the same names
+/// `crafting_api::factory::arg_kind` gives an [`Arg`].
+fn owned_kind(arg: &OwnedArg) -> &'static str {
+    match arg {
+        OwnedArg::Stack(_) => "ItemStack",
+        OwnedArg::Size(_) => "Integer",
+        OwnedArg::Flag(_) => "Boolean",
+        OwnedArg::Other(found) => found,
+    }
+}
+
 /// `serialize` of `ItemStorageFactory` (`ItemStorageFactory.java:63-73`)
 /// through `crafting_api`: parse the crossed compound, write it back —
 /// which is also where a stored stack count becomes the forced `1`.
@@ -907,15 +919,21 @@ impl Factory for ImmutableItemStorageFactory {
         context: &[Tag],
     ) -> Result<Tag, Refusal> {
         let owned = owned_context(context, self.name())?;
+        if owned.len() < 2 {
+            return Err(storage_refusal(
+                self.name(),
+                storage_factory::Refusal::TooFewParameters { got: owned.len() },
+            ));
+        }
         let stack = match owned.first() {
             Some(OwnedArg::Stack(stack)) => stack,
-            Some(OwnedArg::Other(found)) => {
+            Some(other) => {
                 return Err(storage_refusal(
                     self.name(),
                     storage_factory::Refusal::WrongParameter {
                         position: 0,
                         expected: "ItemStack",
-                        found,
+                        found: owned_kind(other),
                     },
                 ));
             }
@@ -928,13 +946,13 @@ impl Factory for ImmutableItemStorageFactory {
         };
         let size = match owned.get(1) {
             Some(OwnedArg::Size(size)) => *size,
-            Some(OwnedArg::Other(found)) => {
+            Some(other) => {
                 return Err(storage_refusal(
                     self.name(),
                     storage_factory::Refusal::WrongParameter {
                         position: 1,
                         expected: "Integer",
-                        found,
+                        found: owned_kind(other),
                     },
                 ));
             }
