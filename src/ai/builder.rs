@@ -1309,9 +1309,9 @@ mod tests {
         let mut builder = ready(WorkOrder::new_build(Pos::new(1, 64, 1)));
         builder.placement = Some(Placement::MissingItems);
         let mut scene = builder_scene(builder);
-        let mut ai = ai();
-        ai.machine_mut().set_state(WorkerState::BuildingStep);
-        let outcome = ai.tick(&mut scene);
+        let mut ai1 = ai();
+        ai1.machine_mut().set_state(WorkerState::BuildingStep);
+        let outcome = ai1.tick(&mut scene);
         assert_eq!(outcome.state, WorkerState::NeedsItem);
         assert_eq!(outcome.refusal, Some(Refusal::MissingMaterials));
         assert_eq!(
