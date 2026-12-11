@@ -174,7 +174,6 @@ pub mod manager_views;
 pub mod settings_factories;
 pub mod research_factories;
 pub mod loot_supply;
-pub mod loot_conditions;
 pub mod buildings_api;
 pub mod advancements_api;
 pub mod path_results;
@@ -737,9 +736,7 @@ impl Hooks for Mod {
         }
     }
 
-    /// A loot condition of this port's kinds: `minecolonies:research_unlocked`
-    /// and `minecolonies:entity_in_biome_tag` (the two kinds
-    /// `ModLootConditions.java:25-26` registers).
+    /// A loot condition of this port's kind: `minecolonies:research_unlocked`.
     ///
     /// The kind is named, the JSON is parsed by the module, and `holds` is the
     /// module's answer. What the hook cannot read is the colony: the event has no
@@ -748,31 +745,17 @@ impl Hooks for Mod {
     /// (`research_unlocks/MANQUANT.md` §2), so `colonies::Absent` is the honest
     /// reader until one of the two exists. The rule and its test are the
     /// deliverable; the in-game answer is named in the report.
-    ///
-    /// Same shape for the biome tag: `ctx.biome` is carried, but the event's
-    /// `tags` (`world/tags.rs:24`: item/block/fluid reads only) cannot answer
-    /// `biome.is(tag)`, and the biome read (`Host::level_biome_in_tag`,
-    /// `host/levels.rs:173-179`) needs the `Host` the hook does not expose —
-    /// so `loot_conditions::Absent` answers the third branch until then. The
-    /// tag-absent and entity-absent branches already answer as Java does.
     fn loot_condition(&self, event: &mut LootConditionEvent<'_>) {
-        if event.kind == research_unlocks::KIND {
-            let Ok(condition) = research_unlocks::Condition::read(event.data) else {
-                return;
-            };
-            let parameters = research_unlocks::Parameters::of(event.ctx);
-            event.holds = condition
-                .evaluate(&parameters, &research_unlocks::colonies::Absent)
-                .value();
+        if event.kind != research_unlocks::KIND {
             return;
         }
-        if event.kind == loot_conditions::KIND {
-            let Ok(condition) = loot_conditions::Condition::read(event.data) else {
-                return;
-            };
-            let parameters = loot_conditions::Parameters::of(event.ctx);
-            event.holds = condition.holds(&parameters, &loot_conditions::Absent);
-        }
+        let Ok(condition) = research_unlocks::Condition::read(event.data) else {
+            return;
+        };
+        let parameters = research_unlocks::Parameters::of(event.ctx);
+        event.holds = condition
+            .evaluate(&parameters, &research_unlocks::colonies::Absent)
+            .value();
     }
 }
 
@@ -1258,51 +1241,6 @@ mod server_hook_tests {
             "the hook reached `Condition::read` and `Absent` answered no"
         );
     }
-
-    /// `minecolonies:entity_in_biome_tag` is claimed by the hook too: `any()`
-    /// (`EntityInBiomeTag.java:51-54`) holds even with no entity in the
-    /// context, and `holds` starts false so only the hook can have set it.
-    #[test]
-    fn loot_conditions_entity_in_biome_tag_any_holds_without_entity() {
-        struct NoTags;
-        impl mod_api::Tags for NoTags {}
-
-        let data = crate::loot_conditions::Condition::any().json();
-        let ctx = mod_api::LootContext::new(7);
-        let mut event = LootConditionEvent {
-            kind: crate::loot_conditions::KIND,
-            data: &data,
-            ctx: &ctx,
-            tags: &NoTags,
-            holds: false,
-        };
-        Mod.loot_condition(&mut event);
-        assert!(event.holds, "the hook claimed the kind and `any()` held");
-    }
-
-    /// With a tag, no entity answers false (`:56-62`). `holds` starts true,
-    /// so only the hook reaching `Condition::read` can have cleared it — an
-    /// unclaimed kind would have left the preset untouched.
-    #[test]
-    fn loot_conditions_entity_in_biome_tag_with_tag_needs_the_entity() {
-        struct NoTags;
-        impl mod_api::Tags for NoTags {}
-
-        let data = crate::loot_conditions::Condition::of("minecraft:is_ocean").json();
-        let ctx = mod_api::LootContext::new(7);
-        let mut event = LootConditionEvent {
-            kind: crate::loot_conditions::KIND,
-            data: &data,
-            ctx: &ctx,
-            tags: &NoTags,
-            holds: true,
-        };
-        Mod.loot_condition(&mut event);
-        assert!(
-            !event.holds,
-            "the hook reached `Condition::read` and no entity answered no"
-        );
-    }
 }
 
 /// Le hook de chargement de la mairie, exercé sans partie.
@@ -1530,3 +1468,4 @@ mod load_hook_tests {
 pub mod ai_work_13;
 pub mod ai_study;
 pub mod quarrier;
+pub mod loot_conditions;
