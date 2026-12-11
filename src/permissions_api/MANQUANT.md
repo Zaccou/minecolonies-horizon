@@ -153,13 +153,16 @@ sait pas répondre doit passer `valid_break: true` hors pvp, et `false` en pvp t
 compteur n'est pas porté, sinon n'importe qui casse l'hôtel de ville et supprime la
 colonie (`:252-255`).
 
-## 10. Cinq hooks sont câblés, dix ne le sont pas
+## 10. Sept hooks sont câblés, six ne le sont pas
 
-Chacun des quinze événements que `ColonyPermissionEventHandler` écoute a son hook dans
+Chacun des treize événements que `ColonyPermissionEventHandler` écoute a son hook dans
 `crates/horizon-mod-vocab/src/hooks/` : `entity_place`, `break_block`, `explosion_detonate`,
 `explosion_start`, `right_click_block`, `entity_interact`, `entity_interact_specific`,
-`item_toss`, `item_picked_up` / `player_pick_item`, `fill_bucket`, `arrow_loose`,
-`living_damage_pre`, `attack_entity`.
+`item_toss`, `item_picked_up`, `fill_bucket`, `arrow_loose`, `living_damage_pre`,
+`attack_entity`. (`player_pick_item` n'en fait pas partie : c'est le pick-block,
+NeoForge n'a pas cet événement — `hooks/player_pick_item.rs:3-12` — et le handler
+ne l'écoute pas ; l'apparailler à `item_picked_up` dans T-0162 était faux, il n'est
+donc **pas** câblé. Voir ci-dessous.)
 
 **Câblés.** `explosion_detonate` depuis T-0038 (`explosions.rs`), et depuis T-0068
 `break_block` et `entity_place` (`gestures.rs`) : un joueur sans `BREAK_BLOCKS` ne casse
@@ -169,7 +172,12 @@ pose plus. Et depuis T-0167, `right_click_block` et `fill_bucket` (`clicks.rs`) 
 joueur sans le droit du geste ne clique plus un bloc protégé de la colonie — hutte,
 conteneur, potion ou scan tool en main — et ne remplit plus de seau ; un clic autorisé
 continue d'ouvrir la hutte (`src/lib.rs` juge avant `menu::right_click_block`, côté
-serveur seulement). La décision est celle de [`policy::Rules`]; le hook ne décide rien.
+serveur seulement). Et depuis T-0168, `item_toss` et `item_picked_up` (`items.rs`) :
+un joueur sans `TOSS_ITEM` ne jette plus d'objet dans une colonie — et la pile lui
+est **rendue** (`give_stack`, `:513` de Java), parce que le contrat du hook perd
+les objets annulés ; un joueur sans `PICKUP_ITEM` ne ramasse plus d'objet d'autrui
+dans une colonie (`can_pickup = False`), son propre objet jeté restant toujours
+ramassable (`:527`). La décision est celle de [`policy::Rules`]; le hook ne décide rien.
 
 **Ce que le câblage ne fait pas, et ce que ça coûte.**
 
@@ -189,8 +197,13 @@ serveur seulement). La décision est celle de [`policy::Rules`]; le hook ne déc
 - Une colonie dont le compound de mairie est illisible est sautée par
   `explosions::colonies_of` : sa position ne lui appartient pas pour cette passe, et le
   geste passe.
+- `player_pick_item` (pick-block) n'est volontairement pas câblé : sans événement
+  NeoForge correspondant, il n'y a aucun geste Java à porter (`hooks/player_pick_item.rs:3-12`).
+- Un jet refusé dont la pile est illisible (`item.stack(host)` rend `None`) n'a rien
+  à rendre : le module ne devine pas de pile, et le contrat du hook perd alors
+  l'objet — le seul cas où le retour de `:513` ne peut pas avoir lieu.
 
-**Conséquence.** Les douze autres hooks ne sont pas câblés, et leurs règles restent
+**Conséquence.** Les six autres hooks ne sont pas câblés, et leurs règles restent
 testées et **inertes** — un joueur peut encore ouvrir un conteneur, tirer une flèche ou
 frapper un citoyen dans une colonie. Chaque hook restant est un ticket à part.
 
