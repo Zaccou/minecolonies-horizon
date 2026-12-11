@@ -3,7 +3,9 @@
 //!
 //! Java reference: `api/colony/requestsystem/factory/` — **4 files, 381 lines** —
 //! `api/colony/requestsystem/factory/standard/` — **2 files, 177 lines** — and
-//! `core/colony/requestsystem/init/` — **2 files, 132 lines**. Measured on the
+//! `core/colony/requestsystem/init/` — **2 files, 132 lines** — and, for the
+//! three token factories this module also installs, the four files of
+//! `api/colony/requestsystem/token/` it ports — **189 lines**. Measured on the
 //! tree this slice was cut from, not counted from the brief:
 //!
 //! | Java file | Lines | Here |
@@ -16,7 +18,11 @@
 //! | `factory/standard/TypeTokenFactory.java` | 104 | [`TypeNameFactory`], [`TypeTokenSubTypeOverrideHandler`] |
 //! | `init/StandardFactoryControllerInitializer.java` | 100 | [`DECLARED`], [`install_in_scope`] |
 //! | `init/RequestSystemInitializer.java` | 32 | [`Requestables`], [`STANDARD`] |
-//! | **8 files** | **690** | **8 entries** |
+//! | `token/StandardTokenFactory.java` | 41 | [`StandardTokenFactory`] |
+//! | `token/InitializedTokenFactory.java` | 33 | [`InitializedTokenFactory`] |
+//! | `token/RandomSeededTokenFactory.java` | 33 | [`RandomSeededTokenFactory`] |
+//! | `token/AbstractTokenFactory.java` | 82 | the `{Id_MSB, Id_LSB}` serialization the three share |
+//! | **12 files** | **879** | **12 entries** |
 //!
 //! **The brief said three files in `factory/`; there are four.** The 381 lines
 //! are right — 91 + 254 + 21 + 15 — but they are spread over `IFactory`,
@@ -25,7 +31,7 @@
 //! neither is optional: `FactoryVoidInput` is the input type `IntegerFactory`
 //! declares (`IntegerFactory.java:25-28`) and `ITypeOverrideHandler` is what
 //! `TypeTokenFactory` installs at startup (`TypeTokenFactory.java:64-78`). Every
-//! one of the eight files has an entry above, so `RAPPORT.md` has no "why this
+//! one of the twelve files has an entry above, so `RAPPORT.md` has no "why this
 //! one has none" row to write.
 //!
 //! **The hard part is the type key.** Java keys every factory by a Guava
@@ -67,7 +73,7 @@
 //! ports *resolver* factories — the table of which resolver answers which request
 //! type — and cites `StandardFactoryController` in passing. That module decides
 //! **which** factory is worth building; this one is the register those factories
-//! are registered *in*, and holds the two factories that are not resolvers at
+//! are registered *in*, and holds the five factories that are not resolvers at
 //! all. `building_settings_api` already decodes this module's envelope by hand
 //! (`NType`/`Data`, `module.rs:319`): [`Controller::write`] is the canonical
 //! writer that module can be rewired to.
@@ -79,7 +85,8 @@ mod key;
 
 pub use controller::Controller;
 pub use factory::{
-    Factory, FactoryVoidInput, IntegerFactory, Override, TypeNameFactory,
+    Factory, FactoryVoidInput, InitializedTokenFactory, IntegerFactory, Override,
+    RandomSeededTokenFactory, StandardTokenFactory, TypeNameFactory,
     TypeTokenSubTypeOverrideHandler,
 };
 pub use init::{
@@ -87,8 +94,9 @@ pub use init::{
     requestable_named, verified_id,
 };
 pub use key::{
-    CLASS, DATA, FACTORY_VOID_INPUT, Hierarchy, INTEGER, INTEGER_FACTORY_ID, LEGACY, LIST, MODERN,
-    NEW_TYPE, TYPE, TYPE_TOKEN, TYPE_TOKEN_ID, TypeName, VALUE,
+    CLASS, DATA, FACTORY_VOID_INPUT, Hierarchy, INITIALIZED_TOKEN_ID, INTEGER, INTEGER_FACTORY_ID,
+    LEGACY, LIST, MODERN, NEW_TYPE, RANDOM_SEED_TOKEN_ID, STANDARD_TOKEN, STANDARD_TOKEN_ID,
+    TOKEN_LSB, TOKEN_MSB, TYPE, TYPE_TOKEN, TYPE_TOKEN_ID, TypeName, UUID, VALUE,
 };
 
 /// Why the factory controller refused an operation, named.
@@ -120,6 +128,12 @@ pub enum Refusal {
     /// A `Value` that is not a number of any width NBT can hold
     /// (`IntegerFactory.java:44`, `:53`).
     NotAnInteger { factory: &'static str },
+    /// A value offered as a token is not the `{Id_MSB, Id_LSB}` pair of longs
+    /// `AbstractTokenFactory` writes (`token/AbstractTokenFactory.java:42-43`).
+    /// Java's `getLong` answers `0` for a missing or mistyped half
+    /// (`:59-60`), so a corrupt save reads as the all-zero token; the port
+    /// refuses instead, as it does for [`Self::NotAnInteger`].
+    NotAToken { factory: &'static str },
     /// A key that should hold a compound holds something else —
     /// `compound.getCompound(...)` answered air in Java
     /// (`StandardFactoryController.java:305`).
@@ -201,6 +215,7 @@ impl Refusal {
             Self::NotATypeName { .. } => "rs.factory.refusal.not_a_type_name",
             Self::MissingValue { .. } => "rs.factory.refusal.missing_value",
             Self::NotAnInteger { .. } => "rs.factory.refusal.not_an_integer",
+            Self::NotAToken { .. } => "rs.factory.refusal.not_a_token",
             Self::NotACompound { .. } => "rs.factory.refusal.not_a_compound",
             Self::TypeNotAShort { .. } => "rs.factory.refusal.type_not_a_short",
             Self::NoTypeInCompound => "rs.factory.refusal.no_type_in_compound",
@@ -252,6 +267,9 @@ mod tests {
             },
             Refusal::NotAnInteger {
                 factory: "IntegerFactory",
+            },
+            Refusal::NotAToken {
+                factory: "StandardTokenFactory",
             },
             Refusal::NotACompound { key: DATA },
             Refusal::TypeNotAShort { key: NEW_TYPE },
@@ -316,9 +334,9 @@ mod tests {
             );
             assert_eq!(refusal.to_string(), name);
         }
-        // 21 variants, 21 distinct names: the count is asserted so a new variant
+        // 22 variants, 22 distinct names: the count is asserted so a new variant
         // that forgets its arm cannot slip through.
-        assert_eq!(all.len(), 21);
+        assert_eq!(all.len(), 22);
     }
 
     #[test]
@@ -326,7 +344,7 @@ mod tests {
         // One test through the public surface only: install, write, read, build.
         let mut controller = Controller::new(Hierarchy::new());
         let report = install_in_scope(&mut controller).expect("installs");
-        assert_eq!(report.registered.len(), 2);
+        assert_eq!(report.registered.len(), 5);
 
         let integer = TypeName::new(INTEGER).expect("a name");
         let envelope = controller.write(&integer, &Tag::Int(7)).expect("written");
@@ -350,10 +368,25 @@ mod tests {
     }
 
     #[test]
-    fn the_two_constants_the_factories_announce_are_java_s() {
+    fn the_constants_the_factories_announce_are_java_s() {
         assert_eq!(INTEGER_FACTORY_ID, 30);
         assert_eq!(TYPE_TOKEN_ID, 31);
         assert_eq!(IntegerFactory::new().serialization_id(), INTEGER_FACTORY_ID);
         assert_eq!(TypeNameFactory::new().serialization_id(), TYPE_TOKEN_ID);
+        assert_eq!(STANDARD_TOKEN_ID, 0);
+        assert_eq!(INITIALIZED_TOKEN_ID, 1);
+        assert_eq!(RANDOM_SEED_TOKEN_ID, 2);
+        assert_eq!(
+            StandardTokenFactory::new().serialization_id(),
+            STANDARD_TOKEN_ID
+        );
+        assert_eq!(
+            InitializedTokenFactory::new().serialization_id(),
+            INITIALIZED_TOKEN_ID
+        );
+        assert_eq!(
+            RandomSeededTokenFactory::new().serialization_id(),
+            RANDOM_SEED_TOKEN_ID
+        );
     }
 }
