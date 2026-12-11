@@ -21,7 +21,7 @@
 use crate::ai::facts::Pos;
 use crate::ai::state::{Action, Machine, Transition, ENTITY_AI_TICKRATE};
 use super::facts::{CavalryFacts, Tuned};
-use super::goals::{CombatState, Rule, StableState, STABLE_TABLE};
+use super::goals::{CombatState, GuardGoal, Rule, StableState, STABLE_TABLE};
 
 /// `GUARD_MOUNT_INTERVAL` (`EntityAICavalry.java:52`).
 pub const GUARD_MOUNT_INTERVAL: Tuned = Tuned::new(50, "workers/guard/EntityAICavalry.java:52");
@@ -333,6 +333,56 @@ pub fn stable_machine() -> Machine<StableState, StableScene> {
         "cavalry/ReturnToStableGoal.java:108",
         LOOKUP_TICK_RATE.v() as u32,
         Action::Fixed(Some(StableState::Done)),
+    ));
+    machine
+}
+
+/// A combat state as the guard goal of the same name — the vocabulary
+/// [`decide`], [`find_mount`] and [`find_stable`] answer in is
+/// [`CombatState`]'s, the guard machine's is [`GuardGoal`]'s.
+pub fn guard_goal(state: CombatState) -> GuardGoal {
+    match state {
+        CombatState::NoTarget => GuardGoal::NoTarget,
+        CombatState::Attacking => GuardGoal::Attacking,
+        CombatState::FindMount => GuardGoal::FindMount,
+        CombatState::FindStable => GuardGoal::FindStable,
+    }
+}
+
+/// The cavalryman's machine: the guard's table ([`super::guard::machine`])
+/// plus the two targets `EntityAICavalry` registers on top of it
+/// (`EntityAICavalry.java:77-80`): `FIND_MOUNT` running [`find_mount`] and
+/// `FIND_STABLE` running [`find_stable`], both at [`GUARD_MOUNT_INTERVAL`].
+/// Neither rule is copied here — each transition only feeds it the scene
+/// [`super::guard::Scene::cavalry`] carries (its position synced from the
+/// guard's) and writes the updated scene back.
+pub fn cavalry_machine() -> Machine<GuardGoal, super::guard::Scene> {
+    let mut machine = super::guard::machine();
+    machine.add(Transition::target(
+        GuardGoal::FindMount,
+        "find_mount",
+        "EntityAICavalry.java:78",
+        GUARD_MOUNT_INTERVAL.v() as u32,
+        Action::Run(|scene: &mut super::guard::Scene, _: GuardGoal| {
+            let mut cavalry = scene.cavalry.clone().unwrap_or_default();
+            cavalry.facts.at = scene.facts.at;
+            let goal = guard_goal(find_mount(&mut cavalry).unwrap_or(CombatState::FindMount));
+            scene.cavalry = Some(cavalry);
+            Some(goal)
+        }),
+    ));
+    machine.add(Transition::target(
+        GuardGoal::FindStable,
+        "find_stable",
+        "EntityAICavalry.java:79",
+        GUARD_MOUNT_INTERVAL.v() as u32,
+        Action::Run(|scene: &mut super::guard::Scene, _: GuardGoal| {
+            let mut cavalry = scene.cavalry.clone().unwrap_or_default();
+            cavalry.facts.at = scene.facts.at;
+            let goal = guard_goal(find_stable(&mut cavalry).unwrap_or(CombatState::FindStable));
+            scene.cavalry = Some(cavalry);
+            Some(goal)
+        }),
     ));
     machine
 }
