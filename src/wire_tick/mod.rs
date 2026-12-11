@@ -41,12 +41,16 @@
 //! n'est parti quand rien n'était dû.
 
 pub mod cadence;
+pub mod child_time;
 pub mod citizen;
 pub mod gate;
 pub mod hook;
 pub mod hut;
 
 pub use cadence::{Cadence, STEPS, Step};
+pub use child_time::{
+    CHILD_TIME_STEP, MAX_ADDITIONAL_CHILD_TIME, update_child_time, use_additional_child_time,
+};
 pub use citizen::{
     Citizen, CitizenCadence, CitizenStep, DECIDE_TICKRATE, JOB_TICKRATE,
     START_WORKING_TICKRATE, tick as tick_citizen,
@@ -132,7 +136,7 @@ impl SlowStep {
             Self::Reproduction => "manager_06::reproduction::decide",
             Self::Quests => "manager_09::quests::QuestBook::tick",
             Self::OfflineTime => "absent : horloge murale (System.currentTimeMillis, :499)",
-            Self::ChildTime => "absent : additionalChildTime n'est pas porté (MANQUANT.md §3)",
+            Self::ChildTime => "wire_tick::child_time::update_child_time",
             Self::ChunkLoadTimer => "absent : les tickets de chunk du SDK (MANQUANT.md §3)",
         }
     }

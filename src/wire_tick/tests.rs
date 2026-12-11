@@ -356,3 +356,97 @@ fn le_tick_de_mairie_rejoue_tick_colony_a_l_identique() {
     assert_eq!(clock_in(&data), colony.clock);
     assert_eq!(state_in(&data), Some(colony.state));
 }
+
+/// Une colonie dont le compteur d'enfants est au montant donné.
+fn colony_with_child_time(time: i32) -> crate::colony::Colony {
+    let mut colony =
+        crate::colony::Colony::new(7, "Bridgewater", "minecraft:overworld", [0, 70, 0], 1);
+    colony.additional_child_time = time;
+    colony
+}
+
+/// Le pas lent des enfants nomme la fonction du port qui le fait, plus
+/// « absent » (`Colony.java:513`), et les deux constantes sont celles de Java.
+#[test]
+fn le_pas_enfants_nomme_sa_fonction_et_les_constantes_de_java() {
+    assert_eq!(
+        SlowStep::ChildTime.module(),
+        "wire_tick::child_time::update_child_time"
+    );
+    assert_eq!(SlowStep::ChildTime.source(), "Colony.java:513");
+    assert_eq!(CHILD_TIME_STEP, 500, "MAX_TICKRATE, TickRateConstants.java:11");
+    assert_eq!(
+        MAX_ADDITIONAL_CHILD_TIME, 70_000,
+        "maxAdditionalChildTime, Colony.java:314"
+    );
+}
+
+/// Enfants et sous le plafond : +500 (`Colony.java:618-620`).
+#[test]
+fn enfants_sous_le_plafond_le_compteur_avance_de_cinq_cents() {
+    let mut colony = colony_with_child_time(0);
+    update_child_time(&mut colony, true);
+    assert_eq!(colony.additional_child_time, 500, ":619-620");
+    update_child_time(&mut colony, true);
+    assert_eq!(colony.additional_child_time, 1_000);
+}
+
+/// Enfants et au plafond : remis à zéro, pas borné (`Colony.java:618-624`).
+#[test]
+fn enfants_au_plafond_le_compteur_retombe_a_zero() {
+    let mut colony = colony_with_child_time(MAX_ADDITIONAL_CHILD_TIME);
+    update_child_time(&mut colony, true);
+    assert_eq!(colony.additional_child_time, 0, ":624");
+}
+
+/// Pas d'enfant : remis à zéro, même sous le plafond (`Colony.java:618-624`).
+#[test]
+fn sans_enfant_le_compteur_retombe_a_zero() {
+    let mut colony = colony_with_child_time(5_000);
+    update_child_time(&mut colony, false);
+    assert_eq!(colony.additional_child_time, 0, ":624");
+}
+
+/// La dépense refuse quand le compteur est court, sans rien retirer
+/// (`Colony.java:1834-1836`).
+#[test]
+fn la_depense_refuse_quand_le_compteur_est_court() {
+    let mut colony = colony_with_child_time(400);
+    assert!(!use_additional_child_time(&mut colony, 500), ":1834-1835");
+    assert_eq!(colony.additional_child_time, 400, "rien n'est retiré");
+}
+
+/// La dépense retire le montant et accepte quand le compteur suffit
+/// (`Colony.java:1838-1841`) — montant égal compris.
+#[test]
+fn la_depense_retire_le_montant_quand_le_compteur_suffit() {
+    let mut colony = colony_with_child_time(1_200);
+    assert!(use_additional_child_time(&mut colony, 500), ":1838-1840");
+    assert_eq!(colony.additional_child_time, 700);
+    assert!(use_additional_child_time(&mut colony, 700), "égal : pas refusé");
+    assert_eq!(colony.additional_child_time, 0);
+}
+
+/// Le compteur survit à l'aller-retour NBT sous la clé de Java (`childTime`,
+/// `TAG_CHILD_TIME` lu `Colony.java:765`, écrit `:925`), et une colonie neuve
+/// part à zéro (`:309`).
+#[test]
+fn le_compteur_d_enfants_survit_a_l_aller_retour_nbt() {
+    let fresh =
+        crate::colony::Colony::new(7, "Bridgewater", "minecraft:overworld", [0, 70, 0], 1);
+    assert_eq!(fresh.additional_child_time, 0, "une colonie neuve part à 0");
+    let colony = colony_with_child_time(1_234);
+    let data = colony.to_compound();
+    assert_eq!(
+        data.get(&"childTime".into()),
+        Some(&Tag::Int(1_234)),
+        "la clé de TAG_CHILD_TIME (NbtTagConstants.java:83)"
+    );
+    let read = crate::colony::Colony::from_compound(&data);
+    assert_eq!(read.additional_child_time, 1_234, "relu tel quel (:765)");
+    assert_eq!(
+        crate::colony::Colony::from_compound(&Compound::from([])).additional_child_time,
+        0,
+        "clé absente : le getInt de Java rend 0"
+    );
+}

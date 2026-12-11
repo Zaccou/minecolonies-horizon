@@ -79,6 +79,10 @@ pub const KEY_CENTER: &str = "center";
 pub const KEY_CITIZENS: &str = "citizens";
 pub const KEY_BUILDINGS: &str = "buildings";
 pub const KEY_ORDERS: &str = "workOrders";
+/// `TAG_CHILD_TIME` (`NbtTagConstants.java:83`), written at `Colony.java:925`
+/// and read at `Colony.java:765`: the child's time banked while the colony is
+/// unloaded, spent by `useAdditionalChildTime` (`Colony.java:1832-1843`).
+pub const KEY_CHILD_TIME: &str = "childTime";
 
 /// One citizen's keys (`NbtTagConstants.java:8`, `:9`).
 pub const KEY_CITIZEN_ID: &str = "id";
@@ -252,6 +256,11 @@ pub struct Colony {
     /// `:308-312`). Never saved; a read recomputes it (`:274`).
     last_order_id: i32,
     pub members: Members,
+    /// `additionalChildTime` (`Colony.java:309`): the ticks banked for child
+    /// growth while the colony is unloaded, persisted under
+    /// [`KEY_CHILD_TIME`] (`:765`, `:925`). The slow step that advances and
+    /// spends it is `crate::wire_tick::child_time`, not this record.
+    pub additional_child_time: i32,
 }
 
 impl Colony {
@@ -269,6 +278,7 @@ impl Colony {
             orders: Vec::new(),
             last_order_id: 0,
             members: Members::with_owner(founder),
+            additional_child_time: 0,
         }
     }
 
@@ -472,6 +482,7 @@ impl Colony {
                         .collect(),
                 ),
             ),
+            (KEY_CHILD_TIME.into(), Tag::Int(self.additional_child_time)),
         ]);
         for (key, tag) in self.members.to_compound() {
             data.insert(key, tag);
@@ -528,6 +539,9 @@ impl Colony {
             last_order_id: orders.iter().map(|order| order.id).max().unwrap_or(0),
             orders,
             members: Members::from_compound(data),
+            // Java's `getInt` is 0 for an absent key (`:765`): a record saved
+            // before the counter existed reads back at zero, like a new colony.
+            additional_child_time: nbt::int(data, KEY_CHILD_TIME).unwrap_or(0),
         };
         colony.set_level(nbt::int(data, KEY_LEVEL).unwrap_or(LEVEL_MIN));
         colony.release_orphan_claims();
