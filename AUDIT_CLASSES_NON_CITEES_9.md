@@ -121,7 +121,7 @@ comprises. Le rang 200 (`package-info`) n'est pas une classe : une ligne.
 | 176 | IModEvent | api/eventbus | 16 | portee ailleurs | Java : seule méthode `getEventId` (`IModEvent.java:15`). Rust : `EventId(u64)` (`src/events/payload.rs:39`, `UNASSIGNED` `:43`) porté par chaque variante du payload (`id: EventId` dès `:195`). Limites nommées : l'id n'est plus un `UUID.randomUUID()` mais un compteur attribué au premier `post` (`src/events/MANQUANT.md:16-24` §1 ; même dette `src/building_events_api/MANQUANT.md:17`) — pas unique entre deux processus. |
 | 179 | ITokenHandler | api/colony/requestsystem/management | 16 | portee ailleurs | Java : `getManager` (`:8`) et `generateNewToken` (`:15`). Rust : `Tokens` est nommé « the port's `ITokenHandler` » (`src/rs_management/requester.rs:156`) et `generateNewToken` = `Tokens::take` (`src/colony_requests/token.rs:95,113`), consommé par `for_building` (`requester.rs:162-170`). Limite : `getManager` n'a pas d'équivalent — le manager est tenu par l'appelant, pas par le jeton. |
 | 180 | IGuardTypeDataManager | api/colony/guardtype/registry | 16 | portee ailleurs | Java : `getFrom(ResourceLocation)` (`IGuardTypeDataManager.java:15`) + proxy `getInstance` (`:10-13`). Rust : le lookup est porté tel quel, refus nommés compris (`get_from`, `src/manager_02/guard_type.rs:198-209`, en-tête `:1-9` citant les deux fichiers Java). Limite assumée : `getFrom` n'a aucun appelant en Java (« the guard type a building picks its guard from comes through the *job* », `guard_type.rs:23-27`) — le port ajoute `for_job` (`:215`) sans toucher l'original. |
-| 185 | IColonyCampFireRaidEvent | api/colony/colonyEvents | 14 | a porter | Java : `setCampFireTime` (`IColonyCampFireRaidEvent.java:13`), appelé au coup sur le raider (`Raider.java:453-457`). Rust : le drapeau de la règle existe (`Outcome::Lands.campfire`, doc `src/entity_mobs/damage.rs:316`) mais personne ne le consomme — « le port n'a **ni campfire ni phase de préparation** » (`src/entity_mobs/MANQUANT.md:494`, M-16 ; signature proposée `:503-506`). Reste : l'événement de feu de camp et sa remise à zéro. |
+| 185 | IColonyCampFireRaidEvent | api/colony/colonyEvents | 14 | a porter | Java : `setCampFireTime` (`IColonyCampFireRaidEvent.java:13`), appelé au coup sur le raider (`AbstractEntityMinecoloniesRaider.java:453-457`). Rust : le drapeau de la règle existe (`Outcome::Lands.campfire`, doc `src/entity_mobs/damage.rs:316`) mais personne ne le consomme — « le port n'a **ni campfire ni phase de préparation** » (`src/entity_mobs/MANQUANT.md:494`, M-16 ; signature proposée `:503-506`). Reste : l'événement de feu de camp et sa remise à zéro. |
 | 186 | IJsonSerializable | core/generation | 12 | API manquante | Java : `serialize`/`deserialize` (`IJsonSerializable.java:9,11`), seul implémenteur `SoundsJson.java:13`. Rust : **0** occurrence du nom. Le primitif bloquant est nommé : la génération datagen n'a pas d'équivalent cargo (`src/game_events/MANQUANT.md:187`, « une commande `cargo horizon-mod datagen` ») — le même primitif que pour son seul implémenteur `SoundsJson` (n°42 du `_2`, déjà `API manquante` au même titre). |
 | 188 | IJobRegistry | api/colony/jobs/registry | 12 | portee ailleurs | Java : `getInstance` rend le `IForgeRegistry<JobEntry>` (`IJobRegistry.java:8-11`). Rust : « **The registry is not duplicated here** » (`src/manager_03/jobdata.rs:10`) et le registre vit dans `crate::jobs::Job::from_path` (`src/jobs/job.rs:141` ; « Le registre n'est pas ici », `src/manager_03/MANQUANT.md:61`). Limite : pas de registre Forge typé — une résolution id→job. |
 | 189 | DesiredActivity | api/entity/ai | 12 | classe morte | Enum `SLEEP`/`IDLE`/`MOURN`/`WORK` (`DesiredActivity.java:8-11`) que **rien** ne cite : `grep -rnw DesiredActivity minecolonies-src/src/main/java | grep -v DesiredActivity.java` = **0** fichier (mesuré, sources) ; 0 occurrence Rust et 0 dans un `MANQUANT.md` (`/tmp/verif.txt`). Porter cette classe produirait du code mort. |
@@ -135,4 +135,139 @@ comprises. Le rang 200 (`package-info`) n'est pas une classe : une ligne.
 | 199 | IStateEventType | api/entity/ai/statemachine/states | 8 | portee ailleurs | Java : interface vide (`IStateEventType.java:6-8`), seul implémenteur `AIBlockingEventType` (`:6`, trois valeurs). Rust : l'implémenteur est porté tel quel — `EventType::{AiBlocking, StateBlocking, Event}` (`src/colony_modules/transition.rs:32-40`, « les trois, dans l'ordre Java » `:38`, `java_name` `:60`). Limite : pas de trait — l'enum fermé suffit, un seul implémenteur existe. |
 | 200 | package-info | core/items | 6 | classe morte | Pas une classe : le fichier ne déclare que le paquet (`package-info.java:1`, `package com.minecolonies.core.items;`). Le stem est commun à **35** fichiers `package-info.java` dans l'arbre Java (mesuré : `find … -name package-info.java | wc -l` = 35). Aucun comportement à porter, dans aucun des 35. |
 | 201 | IChiefSwordItem | api/items | 6 | portee ailleurs | Java : interface vide (`IChiefSwordItem.java:3-6`), seul site de test : l'aura du chef (`AbstractEntityMinecoloniesRaider.java:332`). Rust : l'item est catalogué (`chiefsword`, `src/items/mod.rs:424-426`) et le test est un booléen d'entrée (`chief_sword`, `src/entity_mobs/life.rs:282-284`, consommé par le test de l'aura `:994`). Limite : le booléen est fourni par l'appelant — pas de trait marqueur. |
+
+## Totaux par verdict (rangs 161-201)
+
+| Verdict | Classes | Lignes Java (`wc -l` mesurées) | Détail |
+|---|---|---|---|
+| `portee ailleurs` | 15 | 215 | famille objectifs (3) ; isolées n° 164, 167, 169, 175, 176, 179, 180, 188, 193, 195, 199, 201 |
+| `API manquante` | 1 | 12 | n° 186 |
+| `client hors SPEC` | 0 | 0 | — |
+| `classe morte` | 4 | 38 | n° 189, 192, 196, 200 |
+| `a porter` | 21 | 306 | familles sons (3), modules (4), jobs (2), pathjobs (2), états IA (3) ; isolées n° 168, 171, 172, 185, 191, 194, 197 |
+| **Total** | **41** | **571** | |
+
+- Contrôle de somme : 15+1+0+4+21 = **41** classes ; familles (17 classes,
+  265 lignes) + isolées (24 classes, 306 lignes) = 41 classes, 571 lignes ;
+  par verdict 215+12+0+38+306 = **571**. L'écart avec les 612 lignes de la
+  table du ticket est les 41 lignes de `wc -l` vues en `Mesure`.
+- Pourquoi zéro `client hors SPEC` : les deux candidates client de la
+  tranche sont déjà portées côté décision — le clic de navigation
+  (`browse_click`, n°167) et les chaînes du debug screen (n°164) vivent
+  dans `src/game_events/client_event_handler.rs` ; il ne reste aucun
+  renderer ni GUI dans les rangs 161-201.
+- Pourquoi quatre `classe morte` d'un coup : c'est le sol de la tranche —
+  un enum sans aucun citant (n°189), une interface sans implémenteur ni
+  usage (n°192), une classe au corps vide (n°196) et un `package-info`
+  (n°200). Les tranches précédentes n'en comptaient qu'une (n°134 du `_8`,
+  et encore après ajout du verdict) parce qu'elles classaient ces cas en
+  `a porter` : la queue du classement est faite de noms que Java lui-même
+  n'appelle plus.
+
+## Ce qui reste vraiment à porter (cette tranche)
+
+Les vingt et une `a porter`, en deux groupes. Le premier a un comportement
+écrit nulle part en Rust ; le second est formel — la classe est une
+déclaration ou un marqueur vide, et il ne faut pas en faire un ticket.
+
+**Vrai reste** (16 classes, 248 lignes) :
+
+| Classe | Lig. | Manque, en une ligne |
+|---|---|---|
+| RaidSounds (n°163) | 19 | 8 ids `raid.*` déclarés et joués aux alertes/victoires |
+| IJobWithExternalWorkStations (n°165) | 18 | `getWorkStations` des jobs à stations externes |
+| IAltersRequiredItems (n°166) | 18 | `alterItemsToBeKept` — la nourriture dit le manque (`colony_buildings/MANQUANT.md:136`) |
+| ICreatesResolversModule (n°170) | 17 | `createResolvers` dispatché à la création de colonie |
+| AssigningStrategy (n°171) | 17 | la branche `FASTEST_FIRST` de l'assignation des requêtes |
+| IWorldNameableModifiable (n°172) | 17 | `setName` du conteneur combiné et sa clé NBT |
+| IDestinationPathJob (n°173) | 16 | le membre destination du trait `PathJob` (13 jobs sans test de but) |
+| MercenarySounds (n°174) | 16 | 6 ids `mob.mercenary.*` sur les slots du mercenaire |
+| ITickingModule (n°177) | 16 | le dispatch `onColonyTick` aux modules de bâtiment |
+| IAltersBuildingFootprint (n°178) | 16 | `getAdditionalCorners` lu par le placement |
+| EntityState (n°181) | 16 | le cycle `INIT`→`ACTIVE_SERVER`/`ACTIVE_CLIENT`→`INACTIVE` |
+| TavernSounds (n°184) | 14 | le thème de la taverne déclaré et joué |
+| IColonyCampFireRaidEvent (n°185) | 14 | `setCampFireTime(0)` consommé au coup sur le raider |
+| IJobWithColonyFlag (n°187) | 12 | `onColonyFlagChanged` — le motif du bouclier du chevalier |
+| ISearchPathJob (n°190) | 11 | `getEndNodeScore` des cinq jobs de recherche |
+| IChatPriority (n°191) | 11 | l'ordre des interactions + relecture de sauvegarde sans crash |
+
+**Résiduels sans comportement** (5 classes, 58 lignes) : `ColonyConnectionModule`
+(n°168, `serializeToView` vide), `Status` (n°183, déclaration seule — `JobStatus`
+et `VisibleCitizenStatus` couvrent les usages), `IStateAI` (n°198, marqueur vide),
+`IScepter` (n°194, marqueur vide), `ProgressTranslationConstants` (n°197, une
+chaîne). **Aucun écart avec le `_8`** : tranches disjointes, aucune classe
+commune ; sur les deux points de méthode qui prolongent ses familles — les
+blocs déclaratifs (familles du `_8` n°130/138/139 → mon n°195, même verdict,
+même preuve) et les modules-clés (famille modules du `_8` → mes n°166/170/177/178,
+même verdict `a porter`) — je suis ses verdicts au même type de preuve.
+
+## Fin de série — les 81 classes des rangs 121 à 201
+
+Les neuf documents couvrent les rangs **1 à 201** (40+30+15+8+7+10+10+40+41
+classes) et **la série s'arrête ici**, parce que la liste est épuisée : les
+201 classes jamais citées mesurées sur `c99ad364` ont toutes un verdict. Ce
+qui suit ne lit que les rangs 121-201 (`_8` : 40 classes ; `_9` : 41).
+
+| Verdict | `_8` (121-160) | `_9` (161-201) | Rangs 121-201 |
+|---|---|---|---|
+| `portee ailleurs` | 19 | 15 | **34** |
+| `API manquante` | 2 | 1 | **3** |
+| `client hors SPEC` | 6 | 0 | **6** |
+| `classe morte` | 1 | 4 | **5** |
+| `a porter` | 12 | 21 | **33** |
+| **Total** | **40** | **41** | **81** |
+
+Contrôle : 34+3+6+5+33 = **81** classes ; lignes `wc -l` mesurées
+1642 = 1071 (`_8`) + 571 (`_9`), soit les **1723** lignes de la table du
+ticket (`_8` 1111 + `_9` 612) moins 81 — une ligne de `wc -l` par classe.
+
+**La réponse à la question de la série : sur les 81 classes des rangs
+121-201, 24 sont portables avec un comportement réel** — 33 `a porter` moins
+9 résiduels sans comportement (4 du `_8`, 5 du `_9`). Les 3 `API manquante`
+(n°132, 137 du `_8` ; n°186 du `_9`) ne sont pas comptées : elles attendent
+un primitif nommé. Les 24, avec le fichier Java et ce qui manque :
+
+| Classe (rang) | Fichier Java | Ce qui manque |
+|---|---|---|
+| IMinimumStockModule (121) | `api/colony/buildings/modules/IMinimumStockModule.java` | la liste stockée et `add/remove/isStocked` |
+| InitializedTokenFactory (122) | `api/colony/requestsystem/token/InitializedTokenFactory.java` | la fabrique de jeton aléatoire |
+| RandomSeededTokenFactory (123) | `api/colony/requestsystem/token/RandomSeededTokenFactory.java` | le jeton déterministe depuis `Random(seed)` |
+| IBuildingEventsModule (129) | `api/colony/buildings/modules/IBuildingEventsModule.java` | le dispatch des quatre callbacks aux modules |
+| ITickable (135) | `api/tileentities/ITickable.java` | les ticks `ColonySign` et `CompostedDirt` |
+| IColonyStructureSpawnEvent (136) | `api/colony/colonyEvents/IColonyStructureSpawnEvent.java` | spawns de schéma, description de navire, `maxRaiderCount` |
+| IModuleWithExternalBlocks (140) | `api/colony/buildings/modules/IModuleWithExternalBlocks.java` | l'enregistrement des blocs externes et le callback de pose |
+| IColonySpawnEvent (150) | `api/colony/colonyEvents/IColonySpawnEvent.java` | le point de spawn de colonie modifiable par l'événement |
+| RaidSounds (163) | `api/sounds/RaidSounds.java` | les 8 ids raid déclarés et joués |
+| IJobWithExternalWorkStations (165) | `api/colony/jobs/IJobWithExternalWorkStations.java` | `getWorkStations` |
+| IAltersRequiredItems (166) | `api/colony/buildings/modules/IAltersRequiredItems.java` | `alterItemsToBeKept` dispatché |
+| ICreatesResolversModule (170) | `api/colony/buildings/modules/ICreatesResolversModule.java` | `createResolvers` |
+| AssigningStrategy (171) | `api/colony/requestsystem/manager/AssigningStrategy.java` | la branche `FASTEST_FIRST` |
+| IWorldNameableModifiable (172) | `api/inventory/api/IWorldNameableModifiable.java` | `setName` du conteneur combiné |
+| IDestinationPathJob (173) | `core/entity/pathfinding/pathjobs/IDestinationPathJob.java` | le membre destination du trait de job |
+| MercenarySounds (174) | `api/sounds/MercenarySounds.java` | les 6 ids `mob.mercenary.*` |
+| ITickingModule (177) | `api/colony/buildings/modules/ITickingModule.java` | le dispatch `onColonyTick` |
+| IAltersBuildingFootprint (178) | `api/colony/buildings/modules/IAltersBuildingFootprint.java` | `getAdditionalCorners` |
+| EntityState (181) | `api/entity/ai/statemachine/states/EntityState.java` | le cycle de vie d'entité INIT→actif→INACTIVE |
+| TavernSounds (184) | `api/sounds/TavernSounds.java` | le thème de taverne |
+| IColonyCampFireRaidEvent (185) | `api/colony/colonyEvents/IColonyCampFireRaidEvent.java` | `setCampFireTime(0)` consommé |
+| IJobWithColonyFlag (187) | `api/colony/jobs/IJobWithColonyFlag.java` | `onColonyFlagChanged` (motif du bouclier) |
+| ISearchPathJob (190) | `core/entity/pathfinding/pathjobs/ISearchPathJob.java` | `getEndNodeScore` |
+| IChatPriority (191) | `api/colony/interactionhandling/IChatPriority.java` | l'ordre des interactions, sans le crash de relecture |
+
+**Le rendement, pour dire si la queue valait encore un ticket.** En
+`a porter` réels par classe de tranche : `_7` (rangs 111-120) 1 sur 10
+(`TickingOneTimeEvent`, un branchement de retrait) ; `_8` 8 sur 40 ;
+`_9` 16 sur 41. Le rendement ne s'effondre pas en queue de classement —
+il monte, parce que les rangs 161-201 sont faits d'interfaces à callback
+des sous-systèmes les moins branchés du port (modules de bâtiment,
+requêtes, pathfinding, sons). **La queue valait donc encore un ticket de
+mesure** — mais pas seize tickets de port : les 24 réels tiennent en six
+chantiers (dispatch des callbacks de modules : `_8` n°121/129/140 + `_9`
+n°166/170/177/178 ; requêtes et jetons : n°122/123/171 ; sons : n°163/174/184 ;
+pathfinding : n°173/190 ; événements de spawn et de campfire : n°136/150/185 ;
+ticks et cycles : n°135/172/181/187/191). Et la série s'arrête là pour la
+raison mesurée qui compte : il n'y a plus de classe jamais citée sans
+verdict — les 201 sont classées, dont **5 mortes** sur les rangs 121-201
+qui ne demanderont rien à personne, en Java non plus.
+
 
