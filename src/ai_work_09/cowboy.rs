@@ -157,6 +157,7 @@ pub fn milk_cows(
         // :183-187 — le compteur d'action et `INVENTORY_FULL`, qui vide l'inventaire
         // ensuite (`AbstractEntityAIBasic.afterDump`, `:1213-1222`).
         facts.inventory.actions_done += 1;
+        memory.experience += 1.0; // :186 — `addExperience(1.0)`
         return Decision::go(WorkState::Base(WorkerState::InventoryFull));
     }
     // :190 — `return getState()` : il marche encore, ou il n'a pas l'item en main.
@@ -194,6 +195,7 @@ pub fn milk_mooshrooms(
         // le fait [`CowboyFacts::stew_succeeded`] dit si c'est le cas. L'action est
         // comptée et `INVENTORY_FULL` rendu dans tous les cas (`:241-245`).
         facts.inventory.actions_done += 1;
+        memory.experience += 1.0; // :244 — `addExperience(1.0)`
         return Decision::go(WorkState::Base(WorkerState::InventoryFull));
     }
     // :248 — `return getState()`.
@@ -467,6 +469,43 @@ mod tests {
         assert_eq!(decision.next, None, "`:190` getState()");
         assert_eq!(decision.refusal, Some(WorkRefusal::NotAtAnimal));
         assert_eq!(facts.inventory.actions_done, 1, "la marche ne compte pas");
+    }
+
+    #[test]
+    fn a_successful_milking_pays_one_experience() {
+        // `EntityAIWorkCowboy.java:186` — `addExperience(1.0)` à la traite d'une vache.
+        let mut facts = world();
+        let mut memory = WorkMemory::default();
+        let decision = milk_cows(&mut facts, &cowboy(), &mut memory, WorkState::CowboyMilk);
+        assert_eq!(decision.next, Some(WorkState::Base(WorkerState::InventoryFull)));
+        assert_eq!(memory.experience, 1.0, "EntityAIWorkCowboy.java:186");
+    }
+
+    #[test]
+    fn a_refused_milking_pays_no_experience() {
+        // `EntityAIWorkCowboy.java:162-169` : aucune vache à traire, aucun XP —
+        // le refus `NoMilkableAnimal` ne paie pas.
+        let mut facts = world();
+        let mut memory = WorkMemory::default();
+        let cowless = CowboyFacts {
+            milkable_animal: None,
+            ..cowboy()
+        };
+        let decision = milk_cows(&mut facts, &cowless, &mut memory, WorkState::CowboyMilk);
+        assert_eq!(decision.refusal, Some(WorkRefusal::NoMilkableAnimal));
+        assert_eq!(memory.experience, 0.0, "EntityAIWorkCowboy.java:162-169");
+    }
+
+    #[test]
+    fn a_successful_mooshroom_milking_pays_one_experience() {
+        // `EntityAIWorkCowboy.java:244` — `addExperience(1.0)` à la traite d'une
+        // vache-champignon.
+        let mut facts = world();
+        let mut memory = WorkMemory::default();
+        let decision =
+            milk_mooshrooms(&mut facts, &cowboy(), &mut memory, WorkState::CowboyStew);
+        assert_eq!(decision.next, Some(WorkState::Base(WorkerState::InventoryFull)));
+        assert_eq!(memory.experience, 1.0, "EntityAIWorkCowboy.java:244");
     }
 
     #[test]
