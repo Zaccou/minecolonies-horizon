@@ -168,6 +168,15 @@ pub struct Scene {
     /// The guard's trade, when the caller knows it — what [`machine_for`] was built
     /// for. `None` in [`machine`]'s scene, which names no trade.
     pub trade: Option<Trade>,
+    /// The druid's own scene, carried so [`decide`] can call its
+    /// `guardMovement` override when the trade is [`Trade::Druid`]. `None` for
+    /// every other trade; the druid's facts `WorldFacts` does not carry
+    /// (potion count, draws) live here, not in [`GuardFacts`].
+    pub druid: Option<super::druid::Scene>,
+    /// The cavalryman's own scene, carried so `decide` and the mount targets
+    /// of [`super::cavalry::cavalry_machine`] can call [`super::cavalry`]'s rules
+    /// when the trade is [`Trade::Cavalry`]. `None` for every other trade.
+    pub cavalry: Option<super::cavalry::Scene>,
 }
 
 impl Scene {
@@ -391,6 +400,42 @@ pub fn guard_movement(scene: &mut Scene) -> Option<GuardGoal> {
     None
 }
 
+/// The druid's `guardMovement` override (`EntityAIDruid.java:67-83`), called in
+/// its place when the trade is [`Trade::Druid`] — the druid walks to its post
+/// one time in three, and to a random edge within 20 otherwise. The rule itself
+/// is [`super::druid::guard_movement`]'s, not copied here: this only feeds it
+/// the scene [`Scene::druid`] carries (position, post and research synced from
+/// the guard facts) and writes its walk back as this scene's `walked_to`
+/// (`walkToSafePos`'s default stop is 4, as in [`patrol`]).
+fn druid_guard_movement(scene: &mut Scene) -> Option<GuardGoal> {
+    let mut druid = scene.druid.clone().unwrap_or_default();
+    druid.at = scene.facts.at;
+    druid.guard_pos = scene.facts.guard_pos;
+    druid.research = scene.facts.research;
+    super::druid::guard_movement(&mut druid);
+    if druid.walked_to_safe_pos {
+        scene.walked_to = Some((scene.facts.guard_pos, 4));
+    }
+    if let Some((pos, radius)) = druid.random_edge {
+        scene.walked_to = Some((pos, radius));
+    }
+    scene.druid = Some(druid);
+    None
+}
+
+/// The cavalryman's `decide` override (`EntityAICavalry.java:102-112`): while
+/// unmounted — and allowed to ride — it goes to find a mount instead of the
+/// guard's own `decide`. The answer is [`super::cavalry::decide`]'s, mapped
+/// from its combat state to the guard goal of the same name; `None` is
+/// "the parent's `decide` runs", exactly as in Java.
+fn cavalry_decide(scene: &mut Scene) -> Option<GuardGoal> {
+    let mut cavalry = scene.cavalry.clone().unwrap_or_default();
+    cavalry.facts.at = scene.facts.at;
+    let goal = super::cavalry::decide(&mut cavalry).map(super::cavalry::guard_goal);
+    scene.cavalry = Some(cavalry);
+    goal
+}
+
 /// `follow` (`:438-448`).
 pub fn follow(scene: &mut Scene) -> Option<GuardGoal> {
     let position = match scene.facts.follow_pos {
@@ -473,8 +518,15 @@ pub fn patrol_mine(scene: &mut Scene) -> Option<GuardGoal> {
     None
 }
 
-/// `decide` (`:664-720`).
+/// `decide` (`:664-720`), with the cavalryman's override in front of it
+/// (`EntityAICavalry.java:102-112`): [`Trade::Cavalry`] unmounted goes to
+/// `FIND_MOUNT` before any of the guard's own deciding runs.
 pub fn decide(scene: &mut Scene) -> Option<GuardGoal> {
+    if scene.trade == Some(Trade::Cavalry) {
+        if let Some(goal) = cavalry_decide(scene) {
+            return Some(goal);
+        }
+    }
     // `:668` — `if (regularActionTimer++ > ACTION_INCREASE_INTERVAL)`: c'est la
     // valeur **avant** increment qui est comparee, donc on remet a zero au
     // douzieme passage, pas au onzieme.
@@ -506,6 +558,8 @@ pub fn decide(scene: &mut Scene) -> Option<GuardGoal> {
         return rally(scene);
     }
     match scene.facts.task {
+        // `EntityAIDruid.java:67-83` overrides this one branch.
+        GuardTask::Guard if scene.trade == Some(Trade::Druid) => druid_guard_movement(scene),
         GuardTask::Guard => guard_movement(scene),
         GuardTask::Patrol => patrol(scene),
         GuardTask::Follow => follow(scene),
@@ -640,9 +694,33 @@ impl GuardAi {
     }
 
     /// One tick, with the trade stamped on the scene first (`:771`).
+    ///
+    /// A druid ([`Trade::Druid`]) also runs its two non-transition overrides
+    /// here, on the scene [`Scene::druid`] carries: `atBuildingActions`
+    /// (`EntityAIDruid.java:47-64`, only once arrived at the building, as
+    /// Java calls it) and `updateRenderMetaData` (`:36-44`). Both are
+    /// [`super::druid`]'s rules, not copied here; the combat goals have no
+    /// `WorkerState`, so they count as `DECIDE` — anything but `IDLE` — for
+    /// the render mark.
     pub fn tick(&mut self, scene: &mut Scene) -> Option<Fired<GuardGoal>> {
         scene.trade = Some(self.trade);
-        self.machine.tick(scene)
+        let fired = self.machine.tick(scene);
+        if self.trade == Trade::Druid {
+            let mut druid = scene.druid.clone().unwrap_or_default();
+            druid.at = scene.facts.at;
+            druid.guard_pos = scene.facts.guard_pos;
+            druid.research = scene.facts.research;
+            druid.state = match self.machine.state() {
+                GuardGoal::Worker(state) => state,
+                _ => WorkerState::Decide,
+            };
+            if scene.facts.arrived_at_building {
+                super::druid::at_building_actions(&mut druid);
+            }
+            super::druid::update_render_meta_data(&mut druid);
+            scene.druid = Some(druid);
+        }
+        fired
     }
 }
 
@@ -655,12 +733,26 @@ impl GuardAi {
 /// The two training trades are **not** answered here: their machines are the
 /// academies' ([`super::training::machine_for`]), over a different goal and
 /// scene type, and a guard table ticked for a trainee would be a table nobody
-/// wrote. Callers pass this factory the four guard trades only.
+/// wrote. Callers pass this factory the guard trades only.
+///
+/// [`Trade::Cavalry`] is the one trade whose table is not plain [`machine`]:
+/// `EntityAICavalry.java:77` registers its two mount targets on top of the
+/// guard's, which is [`super::cavalry::cavalry_machine`]'s — this factory
+/// calls it without copying it. [`Trade::Druid`] keeps the plain table: its
+/// overrides are not transitions, they are called from [`decide`] and
+/// [`GuardAi::tick`].
 pub fn machine_for(trade: Trade) -> GuardAi {
-    GuardAi {
-        trade,
-        machine: machine(),
-    }
+    let machine = match trade {
+        Trade::Cavalry => super::cavalry::cavalry_machine(),
+        Trade::Knight
+        | Trade::Ranger
+        | Trade::Marksman
+        | Trade::Huscarl
+        | Trade::Druid
+        | Trade::ArcherTraining
+        | Trade::CombatTraining => machine(),
+    };
+    GuardAi { trade, machine }
 }
 
 /// The guard's machine: [`GUARD_TABLE`], then the two abort rules inserted in front
@@ -1308,6 +1400,80 @@ mod tests {
         assert_eq!(rules[rules.len() - 2], "busy_check_target");
         assert_eq!(rules[rules.len() - 1], "busy_search_target");
         assert_eq!(machine.state(), GuardGoal::Worker(WorkerState::Idle));
+    }
+
+    #[test]
+    fn machine_for_adds_the_mount_targets_for_the_cavalryman_only() {
+        // `EntityAICavalry.java:77-80` registers FIND_MOUNT and FIND_STABLE on
+        // top of the guard table; the druid's overrides are not transitions,
+        // so its machine stays the plain table.
+        let cavalry = machine_for(Trade::Cavalry);
+        assert_eq!(cavalry.trade(), Trade::Cavalry);
+        assert_eq!(
+            cavalry.machine().transitions().len(),
+            machine().transitions().len() + 2,
+            "le cavalier ne monte pas les deux cibles de cavalry.rs"
+        );
+        let druid = machine_for(Trade::Druid);
+        assert_eq!(druid.trade(), Trade::Druid);
+        assert_eq!(
+            druid.machine().transitions().len(),
+            machine().transitions().len()
+        );
+    }
+
+    #[test]
+    fn a_druid_on_guard_duty_walks_to_its_post_instead_of_shuffling() {
+        // `EntityAIDruid.java:67-83`: `nextInt(3) < 1` walks to the post.
+        let mut scene = guard().for_trade(Trade::Druid);
+        scene.facts.guard_pos = Pos::new(10, 64, 0);
+        scene.druid = Some(crate::entity_ai::druid::Scene {
+            roll: 0,
+            ..Default::default()
+        });
+        assert_eq!(decide(&mut scene), None);
+        assert_eq!(scene.walked_to, Some((Pos::new(10, 64, 0), 4)));
+    }
+
+    #[test]
+    fn an_unmounted_cavalryman_who_may_ride_is_sent_to_find_a_mount() {
+        // `EntityAICavalry.java:102-112`: unmounted -> FIND_MOUNT, mounted ->
+        // the parent's decide.
+        let mut scene = guard().for_trade(Trade::Cavalry);
+        scene.cavalry = Some(crate::entity_ai::cavalry::Scene {
+            facts: crate::entity_ai::facts::CavalryFacts {
+                may_ride: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(decide(&mut scene), Some(GuardGoal::FindMount));
+        scene.cavalry.as_mut().expect("scène cavalier").facts.mounted = true;
+        assert_eq!(decide(&mut scene), None);
+    }
+
+    #[test]
+    fn a_druid_at_its_hut_records_its_potion_transfer_and_request() {
+        // `EntityAIDruid.java:47-64`: 32 potions transferred, a request of
+        // 16 (minimum 8) below 8 carried.
+        let mut ai = machine_for(Trade::Druid);
+        let mut scene = guard().for_trade(Trade::Druid);
+        scene.facts.arrived_at_building = true;
+        scene.facts.research.druid_use_potions = 1.0;
+        scene.druid = Some(crate::entity_ai::druid::Scene {
+            magic_potions: 0,
+            ..Default::default()
+        });
+        let _ = ai.tick(&mut scene);
+        let druid = scene.druid.as_ref().expect("la scène du druide");
+        assert_eq!(druid.potions_to_transfer, 32);
+        assert_eq!(
+            druid.potion_request,
+            Some(crate::entity_ai::druid::PotionRequest {
+                amount: 16,
+                minimum: 8
+            })
+        );
     }
 
     #[test]

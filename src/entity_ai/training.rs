@@ -523,7 +523,7 @@ impl TrainingAi {
 /// The trainee's AI for `trade`: [`archer_machine`] or [`combat_machine`],
 /// plus the trade that reaches it.
 ///
-/// `None` for the four guard trades: their table is
+/// `None` for the six guard trades: their table is
 /// [`crate::entity_ai::guard::machine_for`]'s, and a trainee's machine ticked
 /// on a guard trade would be a table nobody asked for. The guard factory
 /// cannot answer for the trainees either — it returns a `GuardAi` over
@@ -533,7 +533,12 @@ pub fn machine_for(trade: Trade) -> Option<TrainingAi> {
     let machine = match trade {
         Trade::ArcherTraining => archer_machine(),
         Trade::CombatTraining => combat_machine(),
-        Trade::Knight | Trade::Ranger | Trade::Marksman | Trade::Huscarl => return None,
+        Trade::Knight
+        | Trade::Ranger
+        | Trade::Marksman
+        | Trade::Huscarl
+        | Trade::Druid
+        | Trade::Cavalry => return None,
     };
     Some(TrainingAi { trade, machine })
 }

@@ -512,10 +512,12 @@ pub struct Unported {
 /// in `herd` and report its base state. The nether miner and the beekeeper run on
 /// `crate::ai_work_07`, whose [`crate::ai_work_07::WorkState`] names the portal and
 /// harvest states; they keep their machine in `work07` and report its base state.
-/// The knight, the ranger, the marksman and the huscarl run on
-/// [`crate::entity_ai::guard`], whose [`crate::entity_ai::GuardGoal`] names the
-/// guard's own states; they keep their machine in `guard` and report the last goal
-/// [`WorkerState`] can name. The archer squire and the knight squire run on
+/// The knight, the ranger, the marksman, the huscarl, the druid and the
+/// cavalryman run on [`crate::entity_ai::guard`], whose
+/// [`crate::entity_ai::GuardGoal`] names the guard's own states; they keep
+/// their machine in `guard` and report the last goal [`WorkerState`] can name.
+/// The druid's and the cavalryman's own rules ride on that table
+/// ([`crate::entity_ai::guard::machine_for`]). The archer squire and the knight squire run on
 /// [`crate::entity_ai::training`], whose [`crate::entity_ai::TrainingGoal`] names
 /// the academies' own states; they keep their machine in `training` and report
 /// its base state. The sawmill, the sifter and the smelter run on
@@ -616,7 +618,7 @@ pub struct JobAi {
     /// counterpart, so after one of those this field keeps the base state the
     /// machine was in before it ([`crate::ai_work_07::WorkState::worker`]).
     work07_base: WorkerState,
-    /// The trade's own machine, for the four guard jobs `entity_ai::guard` carries.
+    /// The trade's own machine, for the six guard jobs `entity_ai::guard` carries.
     guard: Option<(crate::entity_ai::Trade, crate::entity_ai::guard::GuardAi)>,
     /// The last state of the guard machine that [`WorkerState`] can name.
     /// `GuardGoal::Worker(state)` gives it directly; the eight other goals
@@ -873,6 +875,8 @@ impl JobAi {
             Job::Ranger => ai.start_guard(crate::entity_ai::Trade::Ranger),
             Job::Marksman => ai.start_guard(crate::entity_ai::Trade::Marksman),
             Job::Huscarl => ai.start_guard(crate::entity_ai::Trade::Huscarl),
+            Job::Druid => ai.start_guard(crate::entity_ai::Trade::Druid),
+            Job::Cavalry => ai.start_guard(crate::entity_ai::Trade::Cavalry),
             Job::ArcherTraining => ai.start_training(crate::entity_ai::Trade::ArcherTraining),
             Job::CombatTraining => ai.start_training(crate::entity_ai::Trade::CombatTraining),
             Job::Sawmill => ai.start_work04(crate::ai_work_04::Trade::Sawmill),
@@ -1054,9 +1058,9 @@ impl JobAi {
         self.herd = Some((trade, ai));
     }
 
-    /// Build the guard machine of `trade` — the knight, the ranger, the marksman
-    /// and the huscarl, whose table lives in [`crate::entity_ai::guard`] and not in
-    /// [`JobAi::machine`].
+    /// Build the guard machine of `trade` — the knight, the ranger, the marksman,
+    /// the huscarl, the druid and the cavalryman, whose table lives in
+    /// [`crate::entity_ai::guard`] and not in [`JobAi::machine`].
     ///
     /// `machine_for` starts in `Worker(IDLE)` (`guard::machine`), which
     /// `WorkerState` names; the reported state still starts at `INIT`, like the
@@ -1215,7 +1219,7 @@ impl JobAi {
     /// The nether miner and the beekeeper answer the same way: their portal and
     /// harvest states have no [`WorkerState`], see
     /// [`crate::ai_work_07::WorkState`].
-    /// The four guards answer the same way: `NO_TARGET`, `ATTACKING` and the five
+    /// The six guards answer the same way: `NO_TARGET`, `ATTACKING` and the five
     /// `GUARD_*` goals have no [`WorkerState`], see [`JobAi::guard_state`]. The
     /// two trainees answer the same way: `TRAINING_WANDER`, `COMBAT_TRAINING`
     /// and the academies' own goals have no [`WorkerState`], see
@@ -1364,9 +1368,10 @@ impl JobAi {
         self.work07.as_ref().map(|(_, ai)| ai.state())
     }
 
-    /// The knight's, the ranger's, the marksman's and the huscarl's own state —
-    /// [`crate::entity_ai::GuardGoal`], which names `NO_TARGET`, `ATTACKING` and
-    /// the five `GUARD_*` goals. `None` for the other thirty-two jobs
+    /// The knight's, the ranger's, the marksman's, the huscarl's, the druid's
+    /// and the cavalryman's own state — [`crate::entity_ai::GuardGoal`], which
+    /// names `NO_TARGET`, `ATTACKING`, the five `GUARD_*` goals and the
+    /// cavalryman's `FIND_MOUNT`/`FIND_STABLE`. `None` for every other job
     /// ([`JobAi::state`]).
     pub fn guard_state(&self) -> Option<crate::entity_ai::GuardGoal> {
         self.guard.as_ref().map(|(_, ai)| ai.state())
@@ -3641,11 +3646,11 @@ mod tests {
 
     #[test]
     fn a_trade_that_is_not_ported_says_so_instead_of_guessing() {
-        // Most jobs have no trade table; forty-one do.
+        // Placeholder alone has no trade table; the other forty-nine do.
         assert!(JobAi::for_job(Job::Composter).is_ok());
         assert!(JobAi::for_job(Job::Builder).is_ok());
-        let refused = JobAi::for_job(Job::Druid).expect_err("druid is not ported");
-        assert_eq!(refused.job, Job::Druid);
+        let refused = JobAi::for_job(Job::Placeholder).expect_err("placeholder is not ported");
+        assert_eq!(refused.job, Job::Placeholder);
         assert_eq!(Refusal::TradeNotPorted.key(), "ai.refusal.trade_not_ported");
         // The base half still exists for every job.
         assert_eq!(JobAi::base(Job::Sawmill).machine().transitions().len(), 14);
@@ -3993,8 +3998,8 @@ mod tests {
                 "{job:?} part d'un état de métier"
             );
         }
-        let unported = JobAi::for_job(Job::Druid).expect_err("le druide n'a pas de table");
-        assert_eq!(unported.job, Job::Druid);
+        let unported = JobAi::for_job(Job::Placeholder).expect_err("placeholder n'a pas de table");
+        assert_eq!(unported.job, Job::Placeholder);
     }
 
     /// **Un tick sur la scène par défaut fait avancer la machine.** Le scénario est
@@ -4303,13 +4308,14 @@ mod tests {
         a_work07_trade_ticks(Job::Beekeeper, crate::ai_work_07::WorkTrade::Beekeeper);
     }
 
-    // ------------------------------------------------ les quatre métiers de garde
+    // ------------------------------------------------ les six métiers de garde
 
-    /// **Le chevalier, le ranger, le marksman et le huscarl ont maintenant leur
-    /// machine.** `for_job` rendait `Err(Unported)` ; il donne la table de
-    /// `crate::entity_ai::guard`, dont l'entrée est `Worker(IDLE)`. `guard_base` part
-    /// de `INIT` (l'état sauvegardé), donc le premier tick quitte l'entrée et le
-    /// rapporteur suit le but que `WorkerState` nomme.
+    /// **Le chevalier, le ranger, le marksman, le huscarl, le druide et le
+    /// cavalier ont maintenant leur machine.** `for_job` rendait
+    /// `Err(Unported)` ; il donne la table de `crate::entity_ai::guard`, dont
+    /// l'entrée est `Worker(IDLE)`. `guard_base` part de `INIT` (l'état
+    /// sauvegardé), donc le premier tick quitte l'entrée et le rapporteur suit
+    /// le but que `WorkerState` nomme.
     fn a_guard_trade_ticks(job: Job) {
         use crate::entity_ai::GuardGoal;
         let mut ai = JobAi::for_job(job).expect("porté par entity_ai::guard");
@@ -4359,6 +4365,16 @@ mod tests {
     #[test]
     fn a_huscarl_ticks_its_guard_machine() {
         a_guard_trade_ticks(Job::Huscarl);
+    }
+
+    #[test]
+    fn a_druid_ticks_its_guard_machine() {
+        a_guard_trade_ticks(Job::Druid);
+    }
+
+    #[test]
+    fn a_cavalryman_ticks_its_guard_machine() {
+        a_guard_trade_ticks(Job::Cavalry);
     }
 
     // ------------------------------------------------ les deux métiers d'entraînement
@@ -4735,11 +4751,5 @@ mod tests {
             ai.quarrier.as_ref().map(|quarrier| quarrier.state()),
             Some(QuarrierState::Base(WorkerState::StartWorking))
         );
-    }
-
-    #[test]
-    fn the_druid_is_still_refused() {
-        let refused = JobAi::for_job(Job::Druid).expect_err("druid is not ported");
-        assert_eq!(refused.job, Job::Druid);
     }
 }
