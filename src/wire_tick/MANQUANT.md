@@ -4,6 +4,11 @@ Chaque ligne : **ce qui manque**, **où je l'ai rencontré** (fichier et ligne c
 le code fait à la place**. Aucune de ces lignes n'est « pas eu le temps » : toutes sont une API
 absente du SDK, ou une souscription qui vit hors de `src/wire_tick/`.
 
+**Mesure du 11/12/2026** (arbre `bureau/integration` `e4a7487e`, revérifiée sur `e32c25ce`) :
+les §§2, 3 et 5 et la ligne `updateChildTime` du §6 affirmaient des manques fermés en jeu. Ils sont
+retirés ci-dessous comme manques, chacun avec la ligne qui le ferme ; il reste quatre manques au
+§6, chacun avec son API bloquante, et `ChildTime` — règle portée, aucun appelant.
+
 L'inventaire lu est `.horizon/sdk/api/crates/` (la copie que ce dépôt compile,
 `.horizon/sdk/api/crates/horizon-mod-vocab/`).
 
@@ -22,63 +27,42 @@ Les deux autres hooks utiles existent aussi : `block_entity_ticks`
 (`hooks/level_tick_pre.rs:6-13`). Le tableau complet et ce que chacun donne est dans
 `src/wire_tick/hook.rs`, variante `TickHook`.
 
-## 2. La Part de la hutte ne souscrit pas `block_entity_tick`
+## 2. La Part souscrit `block_entity_ticks` — manque retiré le 11/12/2026
 
-**Manque :** `src/hut.rs:104-114` n'implémente que `block_entity` (le compound initial). Le hook
-`block_entity_tick` n'est pas implémenté, et `block_entity_ticks` non plus.
+**Fermé :** `src/hut.rs:167` implémente `fn block_entity_ticks`, et `:168-170` pose
+`if BLOCK_IDS.contains(&event.block) { event.ticks = true; }`. L'ancien « `block_entity_ticks`
+non plus » était faux.
 
-**Ce que je voulais faire :** que `Hut::block_entity_tick` appelle
-`ported_minecolonies::wire_tick::hut::route(...)` avec `event.nbt` lu par
-`BuildingEntity::from_compound`, puis applique les ordres, et que `block_entity_ticks` réponde
-`event.ticks = true`.
+La Part n'implémente toujours pas `block_entity_tick` (singulier ; grep à zéro dans `src/hut.rs`
+hors le pluriel), mais ce n'est plus un manque du SDK : le **slot natif** route à sa place.
+`src/loops/hut_tick.rs:46` clone `entity.nbt`, `:71` appelle
+`ported_minecolonies::wire_tick::hut::route(...)`, `:107`/`:119` appliquent `AdoptColony` /
+`ResolveColony` dans le compound, réécrit dans l'entité à `:271` (`entity.nbt = data`).
 
-**Ce que le code fait à la place :** `src/wire_tick/hut.rs` porte le corps complet de ce hook —
-l'ordre des gestes, leur côté, la source de chacun — et se termine sur `Vec<Routed>`. La souscription
-`block_entity_tick` (`src/hut.rs`) n'est toujours pas écrite ; c'est le **slot natif**
-`src/loops/hut_tick.rs` qui appelle `route(...)` et applique `AdoptColony` / `ResolveColony` dans le
-compound, un seul chemin par tick (la Part ne déclare que `block_entity_ticks`).
+## 3. Pas de hook par colonie, mais `tick_colony` tourne en jeu — manque retiré le 11/12/2026
 
-**La ligne exacte à ajouter** (elle n'est pas posée ici parce qu'elle n'est pas dans mon dossier) :
+**Reste vrai :** aucun hook « la colonie X tique » n'existe — `server_tick`
+(`hooks/server_tick.rs:6-18`) est global et sans niveau (`:9-12`), `level_tick_pre`/`_post`
+(`hooks/level_tick_pre.rs:6-13`) donnent un niveau, pas une colonie, et rien dans
+`host/services.rs`, `host/levels.rs` ni `host/block_entities.rs` n'énumère les huttes d'une colonie.
 
-```rust
-#[mod_api::horizon_part]
-impl BlockEntityPart for Hut {
-    fn block_entity_ticks(&self, _: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
-        event.ticks = true;
-    }
+**Faux et retiré :** « donc `tick_colony` n'est appelée que dans ce dossier / à l'extérieur du
+jeu ». La chaîne en jeu est, de l'appelant au plus profond :
 
-    fn block_entity_tick(&self, host: &mut dyn ServerHost, event: &mut BlockEntityTickEvent<'_>) {
-        let entity = BuildingEntity::from_compound(&event.entity.data_nbt()); // lecture à adapter
-        for routed in wire_tick::route(&entity, host.level_game_time(), facts, Side::Server) {
-            // appliquer selon routed.order
-        }
-    }
-}
-```
+1. `src/loops/hut_tick.rs:198` appelle `tile_entities::slow::tick_slow(...)` ;
+2. `src/tile_entities/slow.rs:354`, dans `tick_slow` (déf. `:343`), appelle
+   `advance_town_hall(...)` (déf. `:192`) ;
+3. `src/tile_entities/slow.rs:196`, dans `advance_town_hall`, appelle
+   `wire_tick::tick_town_hall(...)` (déf. `src/wire_tick/mod.rs:470`) ;
+4. `src/wire_tick/mod.rs:487`, dans `tick_town_hall`, appelle `tick_colony(&mut colony, 1)`
+   (traduction de `Colony.java:1211`, une fois par tick de niveau).
 
-La lecture du compound dans l'événement est la seule inconnue : `BlockEntityTickEvent` porte
-`entity: ModBlockEntityView` (`generated/mod_api_generated.rs:9650-9654`) et c'est cette vue qui
-donne `nbt` / `items` / `data` ; je ne l'ai pas appelée depuis `src/wire_tick/` pour ne pas dépendre
-de `mod_api` dans un module de règles.
-
-## 3. Pas de tick par colonie, donc `tick_colony` est une fonction
-
-**Manque :** un hook « la colonie X tique ». Il n'y en a aucun.
-
-- `server_tick` (`hooks/server_tick.rs:6-18`) est global et **sans niveau** : « which level
-  `self.world` holds here is not defined » (`:9-12`).
-- `level_tick_pre` / `level_tick_post` (`hooks/level_tick_pre.rs:6-13`) donnent un niveau, pas une
-  colonie.
-- Rien dans `host/services.rs`, `host/levels.rs` ni `host/block_entities.rs` n'énumère « les block
-  entities d'une colonie ».
-
-**Ce que je voulais faire :** un hook par colonie, ou au moins une requête « les huttes de cette
-colonie » pour que la colonie puisse se ticker elle-même.
-
-**Ce que le code fait :** `src/wire_tick/mod.rs` → `tick_colony(&mut ColonyTick, delta)`, appelable
-par un hôte, qui avance l'horloge, fait tirer la cadence et rend un `Plan` (les pas qui ont tiré, le
-module à appeler pour chacun, et l'état final). C'est la traduction de
-`Colony.java:1211` (`colonyStateMachine.tick()`, une fois par tick de niveau).
+Qui appelle quoi, dans cette chaîne : `advance_town_hall` jette le `Plan` rendu (`_plan`,
+`slow.rs:196`) — l'horloge, l'état et la cadence sont rangés dans le compound de la mairie par
+`tick_town_hall`, mais les modules nommés par le `Plan` ne sont pas dispatchés par ce chemin ;
+`tick_slow` dispatch ensuite ses propres tranches dues (taverne `:362`, caserne `:371`, tombes
+`:380`), voir §6. L'en-tête de `src/wire_tick/child_time.rs:21-23` dit encore l'inverse ; ce
+fichier est hors périmètre de ce ticket, la chaîne ci-dessus le supersède.
 
 ## 4. Pas de tick par citoyen
 
@@ -99,31 +83,41 @@ depuis le tick de l'entité, comme `EntityCitizen.java:284-287` le fait.
 (`crate::citizens::state::Machine`) et dit lequel des trois pas a tiré. L'hôte l'appelle par citoyen,
 quand il veut.
 
-## 5. La boucle native ne donne pas la block entity
+## 5. La boucle native route avec position et compound — manque retiré le 11/12/2026
 
-**Manque :** `src/loops/hut_tick.rs:15-24` reçoit un `BlockEntityTick` mais n'en garde qu'un
-compteur (`hut::note_mod_tick(self.seen)`). Le slot ne dit ni la position ni le type.
+**Faux et retiré :** « la boucle ne garde qu'un compteur ». `src/loops/hut_tick.rs` reçoit un
+`BlockEntityTick` et route : `:32` `let pos = tick.pos;`, `:46` `(rule, entity.nbt.clone())`
+(la position et le compound sauvé), `:71` l'appel à `wire_tick::hut::route(...)`, `:107`/`:119`
+l'application des ordres `AdoptColony`/`ResolveColony`, `:198` l'appel au tick lent, puis `:271`
+la réécriture `entity.nbt = data`. Le compteur existe toujours (`:49`
+`hut::note_mod_tick(self.dispatched)`), mais en plus du routage, pas à sa place.
 
-**Ce que je voulais faire :** router dans le slot.
-
-**Ce que le code fait :** rien de plus ici — `src/loops/` n'est pas mon dossier. Mais ce n'est plus
-un manque du SDK : `block_entity_tick` (§1) donne la position et le compound, donc la boucle native
-n'a plus besoin de porter l'aiguillage. Le point 2 est la vraie action.
-
-## 6. Les huit pas du tick lent qui n'ont pas de module
+## 6. Les pas du tick lent qui manquent encore (quatre), et `ChildTime` sans appelant
 
 `worldTickSlow` (`Colony.java:486-516`) appelle treize choses, dans un ordre qui compte
-(`src/wire_tick/mod.rs`, `SlowStep`). Cinq n'ont pas de module dans le port :
+(`src/wire_tick/mod.rs`, `SlowStep`). Huit ont un module nommé par `SlowStep::module()` et porté
+comme règle (Citizens, Visitors, Animals, Events, Buildings, Graves, Reproduction, Quests) —
+dans le chemin lent d'aujourd'hui, `tick_slow` ne dispatch que trois d'entre eux, bâtiments d'abord
+(`slow.rs:362` taverne, `:371` caserne, `:380` tombes), après `advance_town_hall` (`:354`, §3).
+Quatre manquent encore, chacun avec son API bloquante revérifiée le 11/12/2026 :
 
-| Pas | Ligne | Ce qui manque |
-| --- | --- | --- |
-| `cleanUpBuildings` | `:488` | le balayage complet de `RegisteredStructureManager.cleanUpBuildings:338` (le port a `manager_05::registry::Registry::remove`, pas la boucle de nettoyage) |
-| `updateAttackingPlayers` | `:492` | `Colony.visitingPlayers` et `Colony.java:660-700` : la liste des joueurs visiteurs n'est portée nulle part |
-| `processOfflineTime` | `:499-511` | `System.currentTimeMillis()` : une horloge murale. Le port a `level_day_time` et rien d'autre ; le SDK ne donne pas l'heure de la machine (`host/levels.rs`, aucun `wall_clock`) |
-| `updateChildTime` | `:513` | `additionalChildTime` / `maxAdditionalChildTime` (`Colony.java:616-620`) ne sont pas portés |
-| `updateChunkLoadTimer` | `:514` | `checkChunkAndRegisterTicket` / `pendingToUnloadChunks` (`Colony.java:527-570`). Le SDK a des tickets (`host/players.rs:933-945`, `level_tickets`), le port ne les utilise pas encore |
+| Pas | Java | Appelant dans le port | API bloquante — ce qui manque |
+| --- | --- | --- | --- |
+| `cleanUpBuildings` | `RegisteredStructureManager.java:338-369`, appelé `Colony.java:488` | aucun dans `tick_slow` | Le slot de boucle ne lit aucun état de bloc : le balayage exige `WorldUtil.isBlockLoaded` + `getBlockState(loc).getBlock()` contre `isMatchingBlock` (`:348`), les extensions (`:355`) et les sites de loisir sans `TileEntityDecorationController` (`:363`). Le port a `manager_05::registry::Registry::remove`, pas la boucle. |
+| `updateAttackingPlayers` | `Colony.java:492` ; corps `:660-679` | aucun dans `tick_slow` | `visitingPlayers` (`Colony.java:272`), la liste des joueurs visiteurs, n'est portée nulle part : grep `visiting` dans `src/colony/` à zéro, aucun champ. La règle `combat_threat::AttackingPlayers::update_attacking_players` (`registry.rs:416`) prend les visiteurs et les abonnés proches (`:666` chez Java) en arguments — il manque le champ et son écrivain, pas la règle. |
+| `processOfflineTime` | `Colony.java:499-511` | aucun dans `tick_slow` | `System.currentTimeMillis()` (`:499`) : une horloge murale absente du SDK. `host/levels.rs:425` (`level_game_time`) et `:432` (`level_day_time`) donnent des ticks de jeu ; le seul millis est `host/client_input.rs:80`, côté client ; aucun `wall_clock` dans `horizon-mod-vocab` (grep à zéro). |
+| `updateChunkLoadTimer` | `Colony.java:514` ; corps `:531-570` | aucun dans `tick_slow` | Les tickets existent côté SDK — `host/levels.rs:924` `chunk_set_mod_forced`, `:941` `chunk_set_transient_forced` — et le port ne s'en sert pas (aucun appel `chunk_set_`/`level_tickets` dans `src/` ; seuls ce fichier et le libellé `mod.rs:156` les nomment). Il manque le câblage port : `checkChunkAndRegisterTicket`, `pendingToUnloadChunks`, `forceLoadTimer`. |
 
-Les huit autres ont un module, nommé par `SlowStep::module()`.
+**`updateChildTime` — retiré des manques, règle portée, aucun appelant.** L'ancien «
+`additionalChildTime` non porté » était faux : le champ est
+`src/colony/colonie.rs:263` (`additional_child_time`, relu/écrit en NBT `:544`/`:485`), la règle
+est `src/wire_tick/child_time.rs:43` (`update_child_time`, Java `Colony.java:513` puis
+`:616-620`). Ce qui manque est l'appelant, mesuré à zéro en production :
+`grep -rn update_child_time src`, hors ce fichier, rend la déclaration (`child_time.rs:43`), le réexport
+(`mod.rs:52`), le nom de pas (`mod.rs:153`) et les tests (`tests.rs:374,388,390,398,406`) —
+aucun site de production, ni depuis le pas lent ni depuis `worldTickUnloaded`
+(`Colony.java:608`). La table `SlowStep::module()` le dit désormais dans sa
+chaîne : « règle portée, aucun appelant : `wire_tick::child_time::update_child_time` ».
 
 ## 7. Le contenu des panneaux
 
