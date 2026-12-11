@@ -575,6 +575,10 @@ pub struct WorkMemory {
     pub herd: HerdMemory,
     /// Ce que le cow-boy retient.
     pub cowboy: CowboyMemory,
+    /// L'expérience accumulée par les actions payées : la récolte du planteur
+    /// (`EntityAIWorkPlanter.java:378`, `XP_PER_HARVEST` = 1.0) et chaque traite du
+    /// vacher (`EntityAIWorkCowboy.java:186` et `:244`, 1.0).
+    pub experience: f64,
 }
 
 /// La scène entière qu'une de ces décisions lit : les faits de base, les faits du

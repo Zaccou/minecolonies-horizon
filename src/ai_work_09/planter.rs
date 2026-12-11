@@ -283,6 +283,12 @@ pub fn work_field(
                 // l'IA sur son propre compte, pas une observation du monde.
                 facts.inventory.actions_done += 1;
             }
+            // :373-380 — `if (isHarvest) addExperience(XP_PER_HARVEST)` : seul
+            // `HARVEST` paie. `CLEAR` passe aussi par `handle_mining` mais ne paie
+            // pas, donc l'écriture est ici, où l'action est encore connue.
+            if matches!(result.action, PlantAction::Harvest) {
+                memory.experience += XP_PER_HARVEST;
+            }
             // :234-238 — une position de plus, ou le champ entier.
             let mut next = WorkState::PlantationWorkField;
             if result.should_reset_working_position() {
@@ -862,6 +868,48 @@ mod tests {
         assert_eq!(decision.next, Some(WorkState::PlantationWorkField));
         assert_eq!(memory.planter.current_field_action_count, 0);
         assert_eq!(facts.inventory.actions_done, 0);
+    }
+
+    #[test]
+    fn a_finished_harvest_pays_one_experience() {
+        // `EntityAIWorkPlanter.java:378` — `if (isHarvest) addExperience(XP_PER_HARVEST)`,
+        // et `:56` déclare `XP_PER_HARVEST = 1`.
+        assert_eq!(XP_PER_HARVEST, 1.0, "EntityAIWorkPlanter.java:56");
+        let mut facts = world_at_hut();
+        let mut memory = WorkMemory::default();
+        memory.planter.set_active_result(
+            FieldWork {
+                working_position: Pos::new(1, 65, 1),
+                action: PlantAction::Harvest,
+                action_position: Some(Pos::new(1, 66, 1)),
+                reset: super::super::facts::ResetState::Position,
+            },
+            5,
+        );
+        let decision = work_field(&mut facts, &planter(), &mut memory, WorkState::PlantationWorkField);
+        assert_eq!(decision.next, Some(WorkState::PlantationDecideFieldWork));
+        assert_eq!(memory.experience, XP_PER_HARVEST, "EntityAIWorkPlanter.java:378");
+        assert_eq!(memory.experience, 1.0, "EntityAIWorkPlanter.java:378");
+    }
+
+    #[test]
+    fn a_finished_clear_pays_no_experience() {
+        // `EntityAIWorkPlanter.java:373-380` : l'XP est dans le `if (isHarvest)` ;
+        // `CLEAR` passe par le même minage (`:220`) mais ne paie pas.
+        let mut facts = world_at_hut();
+        let mut memory = WorkMemory::default();
+        memory.planter.set_active_result(
+            FieldWork {
+                working_position: Pos::new(1, 65, 1),
+                action: PlantAction::Clear,
+                action_position: Some(Pos::new(1, 66, 1)),
+                reset: super::super::facts::ResetState::None,
+            },
+            5,
+        );
+        let decision = work_field(&mut facts, &planter(), &mut memory, WorkState::PlantationWorkField);
+        assert_eq!(decision.next, Some(WorkState::PlantationWorkField));
+        assert_eq!(memory.experience, 0.0, "EntityAIWorkPlanter.java:373-380");
     }
 
     #[test]
