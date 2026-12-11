@@ -15,6 +15,7 @@
 //! | which house can take a citizen | the first with a living module, unlocked, and a bed free | `:495-517` |
 //! | what a guard tower covers | the chunk box of its claim radius, tested on the target's **exact** position | `:684-712` |
 //! | which leisure sites there are | a list with no duplicates | `:428-452` |
+//! | which dead buildings, extensions and leisure sites a slow sweep takes down | [`CleanUp`] | `:338-377` |
 //!
 //! **What was already covered, and is therefore not duplicated here.**
 //! [`crate::building::Building`] is one building — its level, its stage, its
@@ -116,6 +117,26 @@ pub struct Removal {
     pub kind: Option<Kind>,
     /// The town-hall slot was cleared by this removal.
     pub cleared_town_hall: bool,
+}
+
+/// What one `cleanUpBuildings` sweep took down (`:338-377`) — the three
+/// families, so a caller can run the teardown Java runs for each (`destroy`
+/// for a building, `:376`) without re-reading the registry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// exhaustive: the three sweeps of `cleanUpBuildings`, plus its warning case
+pub struct CleanUp {
+    /// Buildings removed by [`Registry::clean_up`], as `(position, Removal)`
+    /// from [`Registry::remove`], ascending by position.
+    pub buildings: Vec<([i32; 3], Removal)>,
+    /// Extensions removed, as `(position, kind path)` — the key
+    /// [`Registry::add_extension`] and [`Registry::extension`] use.
+    pub extensions: Vec<([i32; 3], &'static str)>,
+    /// Leisure sites removed, in the order they were held.
+    pub leisure_sites: Vec<[i32; 3]>,
+    /// Every building went at once (`:369-374`): Java logs a warning saying
+    /// the colony data may be corrupt. The port writes no log; it returns
+    /// the flag instead.
+    pub removed_all_buildings: bool,
 }
 
 /// The chunk box the colony's buildings span (`:113-116`).
@@ -559,6 +580,98 @@ impl Registry {
         self.extensions.values()
     }
 
+    /// `cleanUpBuildings` (`:338-377`), which `Colony.worldTickSlow` calls
+    /// first (`Colony.java:488`). Three sweeps in one pass, in Java's order:
+    /// buildings are **collected** first but removed last (`destroy`, `:376`),
+    /// after the extension and leisure sweeps.
+    ///
+    /// The sweep takes what the world has seen, never a world: `block_at`
+    /// answers the block id at a position, or `None` when it was not loaded —
+    /// the fact behind every `WorldUtil.isBlockLoaded` guard (`:348`, `:355`,
+    /// `:363`). An unloaded position is always kept, whatever the other
+    /// answers say. The expected block of a building is read on its type,
+    /// [`crate::blocks::kind_of`] against the building's [`Kind`] — Java's
+    /// `isMatchingBlock` (`AbstractBuilding.java:322-325`:
+    /// `getBuildingType().getBuildingBlock() == block`). Whether a position
+    /// is in the colony and whether an extension is validly placed are the
+    /// caller's to answer (`isCoordInColony` reads the claims,
+    /// `isValidPlacement` reads the world), as is whether a block entity is a
+    /// decoration controller (`:363`). The order of the two extension
+    /// questions is Java's short-circuit (`:356`): outside the colony, the
+    /// placement is not asked.
+    ///
+    /// [`Registry::remove_extensions`] is called only when the sweep found
+    /// some, so the save follows `cleanUpBuildings` — dirty only when the
+    /// `removeIf` removed something (`:355-359`) — and not
+    /// `removeBuildingExtension`'s unconditional one (`:887-894`).
+    ///
+    /// Not wired to `tick_slow` here: that caller needs a block hook (the
+    /// `src/permissions_api/` shape), and this is the method it will call.
+    pub fn clean_up(
+        &mut self,
+        block_at: &dyn Fn([i32; 3]) -> Option<&str>,
+        in_colony: &dyn Fn([i32; 3]) -> bool,
+        valid_placement: &dyn Fn(&Extension) -> bool,
+        has_decoration_controller: &dyn Fn([i32; 3]) -> bool,
+    ) -> CleanUp {
+        // `:342-353`: a snapshot, because a removal may enter while a
+        // building is added in the real world. `None` is the unloaded guard.
+        let dead_buildings: Vec<[i32; 3]> = self
+            .buildings
+            .iter()
+            .filter(|(at, building)| match block_at(**at) {
+                Some(seen) => crate::blocks::kind_of(seen) != Ok(building.kind()),
+                None => false,
+            })
+            .map(|(at, _)| *at)
+            .collect();
+
+        // `:355-359`, with the same short-circuit order as Java's lambda.
+        let dead_extensions: Vec<([i32; 3], &'static str)> = self
+            .extensions
+            .values()
+            .filter(|extension| {
+                block_at(extension.at).is_some()
+                    && (!in_colony(extension.at) || !valid_placement(extension))
+            })
+            .map(|extension| (extension.at, extension.kind.path))
+            .collect();
+        if !dead_extensions.is_empty() {
+            self.remove_extensions(|extension| {
+                dead_extensions.contains(&(extension.at, extension.kind.path))
+            });
+        }
+
+        // `:361-367`: snapshot first — `remove_leisure_site` rewrites the list.
+        let dead_leisure: Vec<[i32; 3]> = self
+            .leisure_sites
+            .iter()
+            .copied()
+            .filter(|at| block_at(*at).is_some() && !has_decoration_controller(*at))
+            .collect();
+        for at in &dead_leisure {
+            self.remove_leisure_site(*at);
+        }
+
+        // `:369-374`, judged against the map as it still stands, before the
+        // `destroy` calls below — Java's warning, returned and not logged.
+        let removed_all_buildings =
+            !dead_buildings.is_empty() && dead_buildings.len() >= self.buildings.len();
+
+        // `:376`: the removals themselves, through `removeBuilding`'s port.
+        let buildings = dead_buildings
+            .iter()
+            .map(|at| (*at, self.remove(*at)))
+            .collect();
+
+        CleanUp {
+            buildings,
+            extensions: dead_extensions,
+            leisure_sites: dead_leisure,
+            removed_all_buildings,
+        }
+    }
+
     /// `write` (`:249-275`): `buildings`, `building_extensions`, `leisureSites`.
     ///
     /// **It writes `fields` never** — the rename went one way: the read accepts
@@ -692,6 +805,17 @@ mod tests {
         let _ = building.set_level(level);
         let _ = building.complete(level);
         building
+    }
+
+    fn field(at: [i32; 3]) -> Extension {
+        use crate::manager_02::building_extension::{FarmField, Payload};
+        Extension {
+            kind: crate::manager_02::building_extension::Kind::from_path("farmfield")
+                .expect("the registry holds a farmfield"),
+            at,
+            owner: None,
+            payload: Payload::Farm(FarmField::default()),
+        }
     }
 
     fn housing(kind: Kind, at: [i32; 3], level: i32) -> Building {
@@ -956,5 +1080,170 @@ mod tests {
         )]);
         let read = Registry::read(&saved, [0, 64, 0]);
         assert_eq!(read.registry.leisure_sites(), &[[1, 64, 1], [2, 64, 2]], ":177-190");
+    }
+
+    #[test]
+    fn clean_up_keeps_a_building_whose_block_is_still_its_own() {
+        let mut registry = Registry::new();
+        assert_eq!(registry.add(hut(Kind::Residence, [0, 64, 0], 1)), Ok(()));
+        assert_eq!(registry.add(hut(Kind::Builder, [64, 64, 0], 1)), Ok(()));
+        let writes = registry.writes();
+
+        let swept = registry.clean_up(
+            &|at| match at {
+                [0, 64, 0] => Some("minecolonies:blockhutcitizen"),
+                _ => Some("minecolonies:blockhutbuilder"),
+            },
+            &|_| true,
+            &|_| true,
+            &|_| true,
+        );
+        assert_eq!(
+            swept,
+            CleanUp {
+                buildings: vec![],
+                extensions: vec![],
+                leisure_sites: vec![],
+                removed_all_buildings: false,
+            },
+            ":348 `isMatchingBlock` — the block is still the building's own"
+        );
+        assert_eq!(registry.positions(), vec![[0, 64, 0], [64, 64, 0]]);
+        assert_eq!(registry.writes(), writes, "nothing removed, no save forced");
+    }
+
+    #[test]
+    fn clean_up_removes_a_building_whose_block_changed_and_keeps_an_unloaded_one() {
+        let mut registry = Registry::new();
+        assert_eq!(registry.add(hut(Kind::Builder, [0, 64, 0], 1)), Ok(()));
+        assert_eq!(registry.add(hut(Kind::Residence, [64, 64, 0], 1)), Ok(()));
+        assert_eq!(registry.add(hut(Kind::TownHall, [128, 64, 0], 1)), Ok(()));
+
+        let swept = registry.clean_up(
+            &|at| match at {
+                [0, 64, 0] => Some("minecraft:air"),
+                [64, 64, 0] => Some("minecolonies:blockhutbuilder"),
+                _ => None,
+            },
+            &|_| true,
+            &|_| true,
+            &|_| true,
+        );
+        assert_eq!(
+            swept.buildings,
+            vec![
+                (
+                    [0, 64, 0],
+                    Removal {
+                        was_registered: true,
+                        kind: Some(Kind::Builder),
+                        cleared_town_hall: false,
+                    },
+                ),
+                (
+                    [64, 64, 0],
+                    Removal {
+                        was_registered: true,
+                        kind: Some(Kind::Residence),
+                        cleared_town_hall: false,
+                    },
+                ),
+            ],
+            ":345-353 the air and the other hut both lose to the building's own block"
+        );
+        assert!(!swept.removed_all_buildings);
+        assert_eq!(
+            registry.positions(),
+            vec![[128, 64, 0]],
+            ":348 the unloaded town hall is never judged"
+        );
+        assert_eq!(registry.town_hall(), Some([128, 64, 0]));
+    }
+
+    #[test]
+    fn clean_up_removes_extensions_outside_the_colony_or_invalidly_placed() {
+        let mut registry = Registry::new();
+        for at in [[0, 64, 0], [64, 64, 0], [128, 64, 0], [192, 64, 0]] {
+            assert!(registry.add_extension(field(at)));
+        }
+        let writes = registry.writes();
+
+        let swept = registry.clean_up(
+            &|at| {
+                if at == [192, 64, 0] {
+                    None
+                } else {
+                    Some("minecolonies:blockhutfield")
+                }
+            },
+            &|at| at != [64, 64, 0] && at != [192, 64, 0],
+            &|extension| extension.at != [128, 64, 0] && extension.at != [192, 64, 0],
+            &|_| true,
+        );
+        assert_eq!(
+            swept.extensions,
+            vec![([64, 64, 0], "farmfield"), ([128, 64, 0], "farmfield")],
+            ":355-356 outside the colony, or not validly placed"
+        );
+        let kept: Vec<[i32; 3]> = registry.extensions().map(|extension| extension.at).collect();
+        assert_eq!(
+            kept,
+            vec![[0, 64, 0], [192, 64, 0]],
+            "the loaded valid field stays, and the unloaded one is never judged"
+        );
+        assert_eq!(
+            registry.writes(),
+            writes + 1,
+            ":358 the extensions are marked dirty because one went"
+        );
+    }
+
+    #[test]
+    fn clean_up_removes_a_leisure_site_with_no_decoration_controller() {
+        let mut registry = Registry::new();
+        for at in [[0, 64, 0], [64, 64, 0], [192, 64, 0]] {
+            assert!(registry.add_leisure_site(at));
+        }
+
+        let swept = registry.clean_up(
+            &|at| {
+                if at == [192, 64, 0] {
+                    None
+                } else {
+                    Some("minecolonies:decorationcontroller")
+                }
+            },
+            &|_| true,
+            &|_| true,
+            &|at| at != [64, 64, 0] && at != [192, 64, 0],
+        );
+        assert_eq!(
+            swept.leisure_sites,
+            vec![[64, 64, 0]],
+            ":361-367 loaded, and the block entity is no longer the controller"
+        );
+        assert_eq!(
+            registry.leisure_sites(),
+            &[[0, 64, 0], [192, 64, 0]],
+            "a live controller stays, and an unloaded site is never judged"
+        );
+    }
+
+    #[test]
+    fn clean_up_reports_when_every_building_goes_at_once() {
+        let mut registry = Registry::new();
+        assert_eq!(registry.add(hut(Kind::Builder, [0, 64, 0], 1)), Ok(()));
+        assert_eq!(registry.add(hut(Kind::Residence, [64, 64, 0], 1)), Ok(()));
+
+        let swept = registry.clean_up(&|_| Some("minecraft:air"), &|_| true, &|_| true, &|_| true);
+        assert_eq!(swept.buildings.len(), 2);
+        assert!(
+            swept.removed_all_buildings,
+            ":369-374 Java only warns here — the port returns the flag, no log"
+        );
+        assert!(registry.is_empty());
+
+        let again = registry.clean_up(&|_| Some("minecraft:air"), &|_| true, &|_| true, &|_| true);
+        assert!(!again.removed_all_buildings, "an empty sweep removed nothing");
     }
 }
