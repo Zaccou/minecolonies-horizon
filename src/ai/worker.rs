@@ -943,6 +943,33 @@ impl JobAi {
         Ok(ai)
     }
 
+    /// [`JobAi::at`] plus the transition countdowns of the previous passage
+    /// ([`JobAi::counters`], read off the machine this AI replaces): a cadenced
+    /// target of the base table keeps counting down across the rebuild instead
+    /// of firing again on its first look (`TickingTransition.java:118-121`).
+    ///
+    /// `counters` is indexed by transition, so a slice that is not this trade's
+    /// table length — another trade's save, or an empty slice from a caller
+    /// with nothing saved — is ignored whole and the table starts at zero, as
+    /// [`JobAi::at`] builds it ([`Machine::set_counters`]). Only [`JobAi::machine`]
+    /// is restored: the module machines (`ai_work_*`, `ai_gather`, `entity_ai`)
+    /// keep restarting at their entry state, as before.
+    pub fn at_with_counters(
+        job: Job,
+        state: WorkerState,
+        counters: &[i32],
+    ) -> Result<JobAi, Unported> {
+        let mut ai = JobAi::at(job, state)?;
+        ai.machine.set_counters(counters);
+        Ok(ai)
+    }
+
+    /// The countdown of every transition of [`JobAi::machine`], in registration
+    /// order — to hand to the next passage's [`JobAi::at_with_counters`].
+    pub fn counters(&self) -> impl Iterator<Item = i32> + '_ {
+        self.machine.counters()
+    }
+
     /// The trade this AI belongs to.
     pub fn job(&self) -> Job {
         self.job

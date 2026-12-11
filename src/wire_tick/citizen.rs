@@ -393,10 +393,97 @@ pub const KEY_UNTIL_HEAL_CHECK: &str = "untilHealCheck";
 /// (citoyen d'avant ce ticket) ou illisible, [`Skills::new()`] se relit :
 /// jamais un refus.
 pub const KEY_SKILLS: &str = "skills";
+/// Les compteurs de transition de la table de base ([`Saved::delays`]) : un
+/// `IntArray` par transition (`ticksToUpdate`, indexé dans l'ordre
+/// d'enregistrement), sous une clé propre à ce compound, comme [`KEY_MEMORY`].
+/// Java garde ces compteurs sur l'instance d'IA
+/// (`TickingTransition.java:118-121`) et ne les sauvegarde pas ; le port les
+/// doit au compound pour qu'une table reconstruite ne rejoue pas une cible
+/// cadencée à chaque passage. Absente (citoyen d'avant ce ticket), [`TransitionDelays`]
+/// repart vide — donc à zéro une fois la table reconstruite.
+pub const KEY_TRANSITION_DELAYS: &str = "transitionDelays";
+
+/// Le plus long tableau de base sauvegardable : la table du constructeur en
+/// compte 23 (`register_base`, 14 cibles, `ai/worker.rs`, + les 9 de
+/// `ai/builder.rs`), celle du composteur 20 (14 + 6, `ai/composter.rs`), les
+/// autres métiers 14 — leur machine de module n'est pas celle-ci. Trente-deux
+/// laisse une marge ; une table plus longue ne se sauvegarde pas (vide, donc
+/// ignorée à la relecture) plutôt que tronquée de travers.
+pub const MAX_TRANSITION_DELAYS: usize = 32;
+
+/// Les compteurs de transition de la table de base au dernier passage
+/// (`ticksToUpdate` par transition, dans l'ordre d'enregistrement) : un
+/// tableau borné et sa longueur, donc un `Copy` comme le reste de [`Saved`] —
+/// la longueur est celle de la table qui les a produits, et une longueur qui
+/// ne colle pas à la table reconstruite les fait ignorer entiers
+/// ([`JobAi::at_with_counters`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransitionDelays {
+    values: [i32; MAX_TRANSITION_DELAYS],
+    count: usize,
+}
+
+impl Default for TransitionDelays {
+    fn default() -> TransitionDelays {
+        TransitionDelays {
+            values: [0; MAX_TRANSITION_DELAYS],
+            count: 0,
+        }
+    }
+}
+
+impl TransitionDelays {
+    /// Les compteurs, dans l'ordre des transitions de la table qui les a
+    /// produits. Vide pour un citoyen neuf ou d'avant ce ticket.
+    pub fn as_slice(&self) -> &[i32] {
+        &self.values[..self.count]
+    }
+
+    /// Combien de compteurs sont portés : la longueur de la table d'origine.
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Aucun compteur porté : la table reconstruite repartira de zéro.
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Les compteurs d'un tableau déjà lu, s'il tient dans la borne — `None`
+    /// au-delà, jamais un préfixe tronqué.
+    pub fn from_slice(values: &[i32]) -> Option<TransitionDelays> {
+        if values.len() > MAX_TRANSITION_DELAYS {
+            return None;
+        }
+        Some(values.iter().copied().collect())
+    }
+
+    /// Les compteurs lus sur une table ([`JobAi::counters`]) : vide si la
+    /// table dépasse la borne, pour être ignoré à la relecture plutôt
+    /// qu'appliqué en partie.
+    fn from_counters(counters: impl Iterator<Item = i32>) -> TransitionDelays {
+        counters.collect()
+    }
+}
+
+impl FromIterator<i32> for TransitionDelays {
+    fn from_iter<T: IntoIterator<Item = i32>>(iter: T) -> TransitionDelays {
+        let mut delays = TransitionDelays::default();
+        for value in iter {
+            if delays.count == MAX_TRANSITION_DELAYS {
+                return TransitionDelays::default();
+            }
+            delays.values[delays.count] = value;
+            delays.count += 1;
+        }
+        delays
+    }
+}
 
 /// Les deux champs de [`Citizen`], les trois compteurs de [`CitizenCadence`], le
-/// métier, la hutte qui l'a embauché, l'état de son IA et la mémoire de sa scène,
-/// tels qu'ils sont relus et réécrits à chaque tick.
+/// métier, la hutte qui l'a embauché, l'état de son IA, la mémoire de sa scène
+/// et les compteurs de transition de sa table de base, tels qu'ils sont relus
+/// et réécrits à chaque tick.
 ///
 /// C'est la valeur de [`CITIZEN`] : un `Copy` de données pures, donc rien qu'un
 /// test ne puisse relire sans monde.
@@ -436,6 +523,15 @@ pub struct Saved {
     /// `None` à chaque recopie : il est propre au tick en cours, déjà rendu par
     /// [`Outcome::refusal`] — le rejouer ferait remonter un refus qui n'existe plus.
     pub memory: Memory,
+    /// Les compteurs de transition de la table de base au dernier passage
+    /// (`ticksToUpdate` par transition), persistés sous
+    /// [`KEY_TRANSITION_DELAYS`] : rendus à [`JobAi::at_with_counters`] avant
+    /// le tick et relus de la machine après ([`Saved::job_ai_reporting`]), pour
+    /// qu'une cible cadencée descende d'un passage à l'autre au lieu de tirer
+    /// à chaque reconstruction. Vide pour un citoyen neuf ou d'avant ce
+    /// ticket ; une longueur qui ne colle pas à la table reconstruite (métier
+    /// changé) est ignorée entière.
+    pub delays: TransitionDelays,
     /// Le métier dont [`JobAi::for_job`] a refusé la table : marqué au premier
     /// passage, jamais reconstruit ensuite.
     pub unported: Option<Job>,
@@ -479,6 +575,7 @@ impl Saved {
             hut_level: None,
             worker: WorkerState::Init,
             memory: Memory::default(),
+            delays: TransitionDelays::default(),
             unported: None,
             until_heal_check: HEAL_CITIZENS_AFTER,
             health: MAX_HEALTH,
@@ -589,12 +686,13 @@ impl Saved {
     /// ses règles d'entrée. `Scene::memory` (`delay`, `walk_to`, `need`, …) est
     /// recopiée depuis [`Saved::memory`] dans la scène avant le tick et recopiée
     /// vers [`Saved::memory`] après ([`Saved::job_ai_reporting`]) : un `delay`
-    /// posé au passage N est donc décompté au passage N+1, pas jeté. Ce qui ne
-    /// survit toujours pas, ce sont les compteurs de transition
-    /// (`Transition::ticks_to_update`, `ai/state.rs:390`) : la table étant neuve,
-    /// un `tick_rate` de 20 repart de son compte plein, donc une transition due
-    /// est rejouée au passage suivant au lieu d'attendre le reste de son délai.
-    /// C'est le coût que `ai/RAPPORT.md` §2 nomme, et le ticket suivant.
+    /// posé au passage N est donc décompté au passage N+1, pas jeté. Il en va
+    /// de même des compteurs de transition ([`Saved::delays`]) : rendus à la
+    /// table neuve avant le tick, relus après, une cible cadencée descend d'un
+    /// passage à l'autre et ne tire qu'à échéance, au lieu de repartir de son
+    /// compte plein à chaque reconstruction. Seuls les compteurs de la table
+    /// de base survivent ainsi — ceux des machines de module repartent de
+    /// zéro, comme l'état de ces machines (ci-dessous).
     ///
     /// **Vingt-trois métiers repartent encore de zéro.** Le fermier, le pêcheur, le
     /// fleuriste, l'éleveur de porcs, le cuisinier et le livreur portent leur état
@@ -678,7 +776,7 @@ impl Saved {
         if self.unported == Some(job) {
             return (JobAiStep::AlreadyUnported(job), None);
         }
-        match JobAi::at(job, self.worker) {
+        match JobAi::at_with_counters(job, self.worker, self.delays.as_slice()) {
             Err(Unported { job }) => {
                 self.unported = Some(job);
                 (JobAiStep::Unported(job), None)
@@ -690,6 +788,7 @@ impl Saved {
                 self.credit_scene_experience(Some(job), scene.experience, situation);
                 self.memory = scene.memory;
                 self.memory.refusal = None;
+                self.delays = TransitionDelays::from_counters(ai.counters());
                 self.worker = outcome.state;
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
             }
@@ -771,7 +870,9 @@ pub static CITIZEN: AttachmentType<Saved> = AttachmentType {
 
 /// La forme sauvegardée : les deux états par leur nom de Java, les trois
 /// compteurs entiers, l'état de l'IA du métier sous [`KEY_WORKER`], sa mémoire
-/// de scène sous [`KEY_MEMORY`], le métier sous [`KEY_JOB_TYPE`] quand il y en a
+/// de scène sous [`KEY_MEMORY`], les compteurs de transition de sa table de
+/// base sous [`KEY_TRANSITION_DELAYS`], le métier sous [`KEY_JOB_TYPE`] quand
+/// il y en a
 /// un, la hutte qui l'a embauché sous [`KEY_HUT`] / [`KEY_HUT_LEVEL`] quand elle
 /// est là, le compteur de soin sous [`KEY_UNTIL_HEAL_CHECK`] et les compétences
 /// sous [`KEY_SKILLS`], le `refusal` de la mémoire jamais écrit
@@ -825,6 +926,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
         KEY_MEMORY.into(),
         Tag::Compound(memory_compound(&saved.memory)),
     );
+    data.insert(
+        KEY_TRANSITION_DELAYS.into(),
+        Tag::IntArray(saved.delays.as_slice().to_vec()),
+    );
     data
 }
 
@@ -854,6 +959,11 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// illisible, [`Memory::default()`] — un citoyen d'avant ce ticket, sans
 /// panique. `refusal` n'y est jamais écrit et repart à `None` ([`Saved::memory`]).
 ///
+/// Les compteurs de transition se relisent sous [`KEY_TRANSITION_DELAYS`]
+/// ([`delays_of`]) : absents ou illisibles, vide — la table reconstruite repart
+/// de zéro, comme un citoyen d'avant ce ticket ; jamais un refus, jamais un
+/// préfixe appliqué à une table d'une autre longueur ([`Saved::delays`]).
+///
 /// Le compteur de soin se relit sous [`KEY_UNTIL_HEAL_CHECK`] : absent ou hors
 /// `1..=HEAL_CITIZENS_AFTER`, il repart à `HEAL_CITIZENS_AFTER` (cent ticks
 /// pleins — un citoyen d'avant ce ticket, pas un soin rejoué d'un coup).
@@ -877,6 +987,7 @@ pub fn from_compound(data: &Compound) -> Saved {
         hut_level: int(data, KEY_HUT_LEVEL),
         worker: worker_of(data, KEY_WORKER).unwrap_or(WorkerState::Init),
         memory: memory_of(data),
+        delays: delays_of(data),
         unported: None,
         until_heal_check: heal_counter_of(data),
         health: MAX_HEALTH,
@@ -888,6 +999,20 @@ pub fn from_compound(data: &Compound) -> Saved {
 /// (un ordinal que `Skill` n'a pas, une expérience négative — tout ce que
 /// [`Skills::from_compound`] refuse) ou d'une autre forme repart à
 /// [`Skills::new()`], comme une clé absente : la machine neuve, jamais un refus.
+/// Les compteurs de transition relus du compound ([`KEY_TRANSITION_DELAYS`]) :
+/// un `IntArray` tenu dans la borne ([`MAX_TRANSITION_DELAYS`]).
+/// Absente, d'une autre forme ou trop longue pour la borne :
+/// [`TransitionDelays::default()`] (vide) — un citoyen d'avant ce ticket,
+/// sans panique ; la table reconstruite repartira de zéro.
+fn delays_of(data: &Compound) -> TransitionDelays {
+    match data.get(&KEY_TRANSITION_DELAYS.into()) {
+        Some(Tag::IntArray(values)) => {
+            TransitionDelays::from_slice(values).unwrap_or_default()
+        }
+        _ => TransitionDelays::default(),
+    }
+}
+
 fn skills_of(data: &Compound) -> Skills {
     match data.get(&KEY_SKILLS.into()) {
         Some(Tag::Compound(inner)) => {
@@ -2225,6 +2350,145 @@ mod tests {
             JobAiStep::Unported(Job::Placeholder)
         );
         assert_eq!(saved.memory, before, "aucune recopie sans tick");
+    }
+
+    /// L'index, dans la table de `job`, de la cible cadencée de la table de
+    /// base (`updateVisualState`, taux 20, `ai/worker.rs`) — celle dont ces
+    /// tests suivent le compteur.
+    fn index_update_visual_state(job: Job) -> usize {
+        JobAi::for_job(job)
+            .expect("le métier a une table")
+            .machine()
+            .transitions()
+            .iter()
+            .position(|transition| transition.rule == "updateVisualState")
+            .expect("la table de base contient updateVisualState")
+    }
+
+    /// **Une cible cadencée ne se rejoue pas au passage suivant.** La table
+    /// est reconstruite à chaque passage, mais son compteur
+    /// (`ticksToUpdate`) est persisté ([`Saved::delays`]) : la cible de taux
+    /// 20 tire au premier passage (`waitingForSomething` arrête chaque
+    /// passage, `delay > 0`), descend ensuite de 5 (le `ENTITY_AI_TICKRATE`
+    /// de la machine) par passage, et ne tire à nouveau qu'à échéance —
+    /// 20, 15, 10, 5, 20 — au lieu de repartir de son compte plein à chaque
+    /// reconstruction.
+    #[test]
+    fn une_cible_cadencee_ne_se_rejoue_pas_au_passage_suivant() {
+        let index = index_update_visual_state(Job::Builder);
+        let table = JobAi::for_job(Job::Builder).expect("le constructeur a une table");
+        assert_eq!(
+            table.machine().transitions()[index].tick_rate, 20,
+            "la cible suivie est bien celle de AbstractEntityAIBasic.java:211"
+        );
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.worker = WorkerState::Idle;
+        saved.memory.delay = 100;
+
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            assert_eq!(
+                saved.job_ai(saved.job),
+                JobAiStep::Ticked(WorkerState::Idle),
+                "waitingForSomething arrête chaque passage"
+            );
+            seen.push(saved.delays.as_slice()[index]);
+        }
+        assert_eq!(
+            seen,
+            vec![20, 15, 10, 5, 20],
+            "tir au 1er passage, descente sans rejouer, nouveau tir à échéance"
+        );
+    }
+
+    /// **Les compteurs de transition survivent à un aller-retour dans le
+    /// compound.** `to_compound` les écrit sous [`KEY_TRANSITION_DELAYS`]
+    /// (un `IntArray` par transition), `from_compound` les relit à
+    /// l'identique.
+    #[test]
+    fn les_compteurs_de_transition_survivent_a_un_aller_retour_dans_le_compound() {
+        let mut saved = Saved::with_job(Job::Builder);
+        let values: Vec<i32> = (0..23).map(|i| i * 3 - 5).collect();
+        saved.delays =
+            TransitionDelays::from_slice(&values).expect("23 compteurs tiennent dans la borne");
+        assert_eq!(saved.delays.as_slice(), values.as_slice());
+
+        let data = to_compound(&saved);
+        assert_eq!(
+            data.get(&KEY_TRANSITION_DELAYS.into()),
+            Some(&Tag::IntArray(values.clone())),
+            "un IntArray, comme les positions"
+        );
+        let back = from_compound(&data);
+        assert_eq!(back.delays, saved.delays, "les compteurs reviennent à l'identique");
+        assert_eq!(back.delays.as_slice(), values.as_slice());
+    }
+
+    /// **Un compound d'avant ce ticket.** Sans [`KEY_TRANSITION_DELAYS`] — ou
+    /// avec une valeur d'une autre forme — les compteurs repartent vides
+    /// (donc à zéro une fois la table reconstruite), sans panique, et le
+    /// passage suivant tique normalement : la cible cadencée tire depuis
+    /// zéro, comme avant ce ticket.
+    #[test]
+    fn un_compound_sans_les_compteurs_rend_des_compteurs_vides_et_tique() {
+        let old = Compound::from([(KEY_STATE.into(), Tag::String("IDLE".into()))]);
+        let mut saved = from_compound(&old);
+        assert_eq!(saved.delays, TransitionDelays::default());
+        assert!(saved.delays.is_empty(), "aucun compteur porté : repartir de zéro");
+
+        let broken = Compound::from([(KEY_TRANSITION_DELAYS.into(), Tag::Int(3))]);
+        assert_eq!(
+            from_compound(&broken).delays,
+            TransitionDelays::default(),
+            "illisible, les compteurs repartent vides, jamais un refus"
+        );
+
+        let index = index_update_visual_state(Job::Builder);
+        saved.job = Some(Job::Builder);
+        saved.worker = WorkerState::Idle;
+        saved.memory.delay = 100;
+        assert_eq!(
+            saved.job_ai(saved.job),
+            JobAiStep::Ticked(WorkerState::Idle),
+            "le passage tique malgré l'absence de la clé"
+        );
+        assert_eq!(
+            saved.delays.as_slice()[index], 20,
+            "depuis zéro, la cible à 20 tire au premier passage"
+        );
+    }
+
+    /// **Un changement de métier ignore les compteurs d'une autre table.**
+    /// Les compteurs sont indexés par transition : ceux du constructeur
+    /// (23) ont une autre longueur que la table du composteur (20) — ils
+    /// sont ignorés entiers, jamais appliqués en préfixe, sans panique. La
+    /// cible cadencée du composteur repart donc de zéro (20 après le
+    /// passage), pas de 15 décompté à 10.
+    #[test]
+    fn un_changement_de_metier_ignore_les_compteurs_d_une_autre_table() {
+        let index_builder = index_update_visual_state(Job::Builder);
+        let index_composter = index_update_visual_state(Job::Composter);
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.worker = WorkerState::Idle;
+        saved.memory.delay = 100;
+        saved.job_ai(saved.job);
+        saved.job_ai(saved.job);
+        assert_eq!(saved.delays.len(), 23, "la table du constructeur : 14 + 9");
+        assert_eq!(
+            saved.delays.as_slice()[index_builder], 15,
+            "le compteur descendu par deux passages"
+        );
+
+        assert_eq!(
+            saved.job_ai(Some(Job::Composter)),
+            JobAiStep::Ticked(WorkerState::Idle),
+            "le nouveau métier tique, sans panique sur la longueur"
+        );
+        assert_eq!(saved.delays.len(), 20, "la table du composteur : 14 + 6");
+        assert_eq!(
+            saved.delays.as_slice()[index_composter], 20,
+            "ignorés entiers : la cible repart de zéro, pas du préfixe 15"
+        );
     }
 
     /// **Le chemin branché jusqu'à l'IA du métier.** Un citoyen `WORKING` et
