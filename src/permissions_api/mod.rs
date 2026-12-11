@@ -45,7 +45,9 @@
 //!   jeu), [`clicks`], celui de `right_click_block` et `fill_bucket` (le joueur du clic,
 //!   le bloc cliqué lu au niveau, la main tenue), [`items`], celui de `item_toss` et
 //!   `item_picked_up` (le joueur en UUID, sa position, la pile et le lanceur de
-//!   l'entité-objet), et [`explosions::detonate`], le corps
+//!   l'entité-objet), [`entities`], celui de `entity_interact`,
+//!   `entity_interact_specific` et `attack_entity` (le joueur qui agit, la
+//!   position et la sorte de la cible), et [`explosions::detonate`], le corps
 //!   du hook `explosion_detonate` : il lit
 //!   l'index du niveau ([`crate::wiring::colony_claims`]) et le manager que garde chaque
 //!   mairie, puis appelle [`spares`](explosions::spares) sur chaque position. Les manques
@@ -59,12 +61,14 @@
 //! | [`gestures`] | qui casse, qui pose, dans quelle colonie, et avec quel droit ? | `:95-149`, `:222-268` |
 //! | [`clicks`] | un clic droit sur un bloc, un seau rempli : quel bloc, quelle main, quel droit ? | `:338-428`, `:541-552` |
 //! | [`items`] | un objet jeté, un objet ramassé : quel joueur, quelle position, est-ce le sien ? | `:509-530` |
+//! | [`entities`] | un clic sur une entité, un coup porté : quelle cible, quelle sorte, quel droit ? | `:429-447`, `:491-507`, `:595-641` |
 //! | [`explosions`] | ce que le réglage de la colonie épargne, et quand une explosion ne démarre pas | `Explosions` 9, `:276-329` |
 //! | [`actions`] | les 27 actions × les 5 rangs, valeur par valeur | `Permissions.java:173-219` |
 //! | `MANQUANT.md` | ce que le SDK ne peut pas exprimer, et ce que ça coûte | — |
 //! | `RAPPORT.md` | ce que la source contient vraiment, et les prémisses fausses | — |
 
 pub mod clicks;
+pub mod entities;
 pub mod explosions;
 pub mod gestures;
 pub mod items;
@@ -74,6 +78,8 @@ pub mod policy;
 mod actions;
 #[cfg(test)]
 mod click_hook;
+#[cfg(test)]
+mod entity_hook;
 #[cfg(test)]
 mod explosion_hook;
 #[cfg(test)]

@@ -153,7 +153,7 @@ sait pas répondre doit passer `valid_break: true` hors pvp, et `false` en pvp t
 compteur n'est pas porté, sinon n'importe qui casse l'hôtel de ville et supprime la
 colonie (`:252-255`).
 
-## 10. Sept hooks sont câblés, six ne le sont pas
+## 10. Dix hooks sont câblés, trois ne le sont pas
 
 Chacun des treize événements que `ColonyPermissionEventHandler` écoute a son hook dans
 `crates/horizon-mod-vocab/src/hooks/` : `entity_place`, `break_block`, `explosion_detonate`,
@@ -177,7 +177,13 @@ un joueur sans `TOSS_ITEM` ne jette plus d'objet dans une colonie — et la pile
 est **rendue** (`give_stack`, `:513` de Java), parce que le contrat du hook perd
 les objets annulés ; un joueur sans `PICKUP_ITEM` ne ramasse plus d'objet d'autrui
 dans une colonie (`can_pickup = False`), son propre objet jeté restant toujours
-ramassable (`:527`). La décision est celle de [`policy::Rules`]; le hook ne décide rien.
+ramassable (`:527`). Et depuis T-0169, `entity_interact`, `entity_interact_specific` et
+`attack_entity` (`entities.rs`) : un joueur sans `RIGHTCLICK_ENTITY` ne clique plus une
+entité d'une colonie — `Fail` pour le clic simple (contrat `replace`, pas `cancel`),
+annulation pour le clic précis, qui ne teste jamais le tag libre (`:438` absent de
+`:491-507`) ; un joueur sans `ATTACK_CITIZEN` ni `ATTACK_ENTITY` ne frappe plus un
+citoyen ni une bête de la colonie, un monstre restant frappable par tous (`:598`).
+La décision est celle de [`policy::Rules`]; le hook ne décide rien.
 
 **Ce que le câblage ne fait pas, et ce que ça coûte.**
 
@@ -194,6 +200,15 @@ ramassable (`:527`). La décision est celle de [`policy::Rules`]; le hook ne dé
   hors pvp, `getValidBreak` répond `true` (`BlockHutTownHall.java:125-128`), donc l'hôtel de
   ville y est cassable par qui a `BREAK_HUTS` ; ce câblage le refuse à tous, propriétaire
   compris.
+- **Le garde attaqué n'est jamais reconnu** (`attack_entity`, `:612-615`) : `guard` vaut
+  `false`. Le métier d'un citoyen est un fait du port (`src/citizens/employment.rs`,
+  `is_guard`), pas une lecture du host pour une entité du niveau ; tant qu'aucune
+  lecture ne lie un id d'entité à son métier, un garde frappé par un rang hostile est
+  refusé comme un citoyen ordinaire (`ATTACK_CITIZEN`). Plus strict que Java.
+- **Le tag libre des entités est lu** (`entity_interact`, `:438`) :
+  `host.entity_type_in_tag(kind, "minecolonies:allowinteract")` répond — le host sait
+  tester un tag d'entité (`host/items.rs:51`). `free` reste `false` (§7), et le clic
+  précis ne teste pas le tag, comme son gestionnaire Java.
 - Une colonie dont le compound de mairie est illisible est sautée par
   `explosions::colonies_of` : sa position ne lui appartient pas pour cette passe, et le
   geste passe.
@@ -203,9 +218,10 @@ ramassable (`:527`). La décision est celle de [`policy::Rules`]; le hook ne dé
   à rendre : le module ne devine pas de pile, et le contrat du hook perd alors
   l'objet — le seul cas où le retour de `:513` ne peut pas avoir lieu.
 
-**Conséquence.** Les six autres hooks ne sont pas câblés, et leurs règles restent
-testées et **inertes** — un joueur peut encore ouvrir un conteneur, tirer une flèche ou
-frapper un citoyen dans une colonie. Chaque hook restant est un ticket à part.
+**Conséquence.** Les trois autres hooks (`explosion_start`, `arrow_loose`,
+`living_damage_pre`) ne sont pas câblés, et leurs règles restent testées et **inertes** —
+un joueur peut encore tirer une flèche dans une colonie. Chaque hook restant est un
+ticket à part.
 
 ## 11. Le réglage d'explosion est le défaut, pas le fichier
 

@@ -204,13 +204,14 @@ mod tests;
 use std::sync::{Arc, Mutex};
 
 use mod_api::{
-    AddServerReloadListenersEvent, AttributeTooltip, BlockEntityEvent, BlockEntityOnLoadEvent,
-    BlockEntityPart, BlockEntityRef, BlockEntityTicksEvent, BlockPart, BreakBlockEvent, Compound,
-    ContainerLootFilledEvent, EntityJoinLevelEvent, EntityPlaceEvent, EntityTickListenedEvent,
+    AddServerReloadListenersEvent, AttackEntityEvent, AttributeTooltip, BlockEntityEvent,
+    BlockEntityOnLoadEvent, BlockEntityPart, BlockEntityRef, BlockEntityTicksEvent, BlockPart,
+    BreakBlockEvent, Compound, ContainerLootFilledEvent, EntityInteractEvent,
+    EntityInteractSpecificEvent, EntityJoinLevelEvent, EntityPlaceEvent, EntityTickListenedEvent,
     EntityTickPreEvent, ExplosionDetonateEvent, FillBucketEvent, FinalizeSpawnEvent, Flow, Host,
-    Hooks, HostSide, ItemPickedUpEvent, ItemTossEvent, LevelHost, LevelSide, LootConditionEvent,
-    RegisterCommandsEvent, RegistrationContext,
-    Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost, Tag,
+    Hooks, HostSide, InteractionResult, ItemPickedUpEvent, ItemTossEvent, LevelHost, LevelSide,
+    LootConditionEvent, RegisterCommandsEvent, RegistrationContext, Registrar,
+    RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost, Tag,
 };
 
 use crate::compat_mods::{Installation, ThirdParty};
@@ -495,6 +496,47 @@ impl Hooks for Mod {
     /// [`permissions_api::policy::Rules::pickup_item`].
     fn item_picked_up(&self, host: &mut dyn ServerHost, event: &mut ItemPickedUpEvent<'_>) {
         permissions_api::items::item_picked_up(host, event)
+    }
+
+    /// An entity about to be right-clicked (`PlayerInteractEvent.EntityInteract`):
+    /// a player the colony does not allow to right-click entities there gets
+    /// `Fail` — the click ends (`ColonyPermissionEventHandler.java:429-447`),
+    /// because this hook's contract is `replace`, not `cancel`. The rule is
+    /// [`permissions_api::policy::Rules::touch_entity`]; the client side
+    /// judges nothing, as the Java handler is server-registered.
+    fn entity_interact(
+        &self,
+        mut host: HostSide<'_>,
+        event: &mut EntityInteractEvent<'_>,
+    ) -> Option<InteractionResult> {
+        if let HostSide::Server(server) = &mut host {
+            return permissions_api::entities::entity_interact(&mut **server, event);
+        }
+        None
+    }
+
+    /// An entity about to be right-clicked at a point
+    /// (`PlayerInteractEvent.EntityInteractSpecific`): same refusal as
+    /// `entity_interact`, without the free-tag door (:491-507). The rule is
+    /// [`permissions_api::policy::Rules::touch_entity`]; this method is the
+    /// subscription and nothing else.
+    fn entity_interact_specific(
+        &self,
+        host: &mut dyn ServerHost,
+        event: &mut EntityInteractSpecificEvent<'_>,
+    ) -> Flow {
+        permissions_api::entities::entity_interact_specific(host, event)
+    }
+
+    /// An entity about to be attacked (`AttackEntityEvent`): a player the
+    /// colony does not allow to attack it there — a citizen without
+    /// `ATTACK_CITIZEN`, other prey without `ATTACK_ENTITY` — lands no blow
+    /// (`ColonyPermissionEventHandler.java:595-641`); a monster always
+    /// takes the hit. The rule is
+    /// [`permissions_api::policy::Rules::attack`]; this method is the
+    /// subscription and nothing else.
+    fn attack_entity(&self, host: &mut dyn ServerHost, event: &mut AttackEntityEvent<'_>) -> Flow {
+        permissions_api::entities::attack_entity(host, event)
     }
 
     /// `/mcproto hire <pos>` and `/colony …`: the two roots this slice answers
