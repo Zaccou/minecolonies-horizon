@@ -74,6 +74,7 @@
 pub mod avoid;
 pub mod cavalry;
 pub mod combat;
+pub mod druid;
 pub mod eat;
 pub mod facts;
 pub mod goals;
