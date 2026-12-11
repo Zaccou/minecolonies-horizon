@@ -91,7 +91,7 @@ const PLAYER_KIND: &str = "minecraft:player";
 
 /// Le hook `arrow_loose` : tirer une flèche dans une colonie où le joueur n'a pas
 /// `SHOOT_ARROW` annule le tir (`:562-565`).
-pub fn arrow_loose(host: &mut dyn ServerHost, event: &mut ArrowLooseEvent<'_>) -> Flow {
+pub fn arrow_loose(host: &mut dyn ServerHost, _event: &mut ArrowLooseEvent<'_>) -> Flow {
     // L'événement ne porte aucun joueur : celui qui agit est celui que le SDK
     // installe pour les hooks d'action d'un joueur. Sans lui, pas de fait à juger.
     let Some(player) = host.players().acting_player() else {
