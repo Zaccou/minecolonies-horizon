@@ -50,8 +50,12 @@
 //!   position et la sorte de la cible), et [`explosions::detonate`], le corps
 //!   du hook `explosion_detonate` : il lit
 //!   l'index du niveau ([`crate::wiring::colony_claims`]) et le manager que garde chaque
-//!   mairie, puis appelle [`spares`](explosions::spares) sur chaque position. Les manques
-//!   mesurés sont dans `MANQUANT.md`, les prémisses corrigées dans `RAPPORT.md`.
+//!   mairie, puis appelle [`spares`](explosions::spares) sur chaque position, et
+//!   [`damage`], les corps de `arrow_loose` et `explosion_start` — même lecture des
+//!   colonies, joueur qui agit et centre de l'explosion en plus — et de
+//!   `living_damage_pre`, dont l'hôte de niveau ne livre que deux des faits de la
+//!   règle. Les manques mesurés sont dans `MANQUANT.md`, les prémisses corrigées
+//!   dans `RAPPORT.md`.
 //!
 //! # Les fichiers
 //!
@@ -63,11 +67,13 @@
 //! | [`items`] | un objet jeté, un objet ramassé : quel joueur, quelle position, est-ce le sien ? | `:509-530` |
 //! | [`entities`] | un clic sur une entité, un coup porté : quelle cible, quelle sorte, quel droit ? | `:429-447`, `:491-507`, `:595-641` |
 //! | [`explosions`] | ce que le réglage de la colonie épargne, et quand une explosion ne démarre pas | `Explosions` 9, `:276-329` |
+//! | [`damage`] | une flèche tirée, un citoyen qui blesse, une explosion amorcée : les trois refus qui restent, et ce que leurs hôtes ne savent pas lire | `:321-329`, `:562-586` |
 //! | [`actions`] | les 27 actions × les 5 rangs, valeur par valeur | `Permissions.java:173-219` |
 //! | `MANQUANT.md` | ce que le SDK ne peut pas exprimer, et ce que ça coûte | — |
 //! | `RAPPORT.md` | ce que la source contient vraiment, et les prémisses fausses | — |
 
 pub mod clicks;
+pub mod damage;
 pub mod entities;
 pub mod explosions;
 pub mod gestures;
@@ -78,6 +84,8 @@ pub mod policy;
 mod actions;
 #[cfg(test)]
 mod click_hook;
+#[cfg(test)]
+mod damage_hook;
 #[cfg(test)]
 mod entity_hook;
 #[cfg(test)]
