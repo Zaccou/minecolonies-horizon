@@ -503,8 +503,14 @@ pub fn harvest_honey(
     }
     // :369-397 — the products, and which tool the next harvest will use.
     match harvest_products(shears, facts) {
-        HarvestProducts::Combs(_) => memory.beekeeper.last_harvested_bottle = false, // :382
-        HarvestProducts::Bottles(_) => memory.beekeeper.last_harvested_bottle = true, // :396
+        HarvestProducts::Combs(_) => {
+            memory.experience += EXP_PER_HARVEST; // :381
+            memory.beekeeper.last_harvested_bottle = false; // :382
+        }
+        HarvestProducts::Bottles(_) => {
+            memory.experience += EXP_PER_HARVEST; // :395
+            memory.beekeeper.last_harvested_bottle = true; // :396
+        }
         HarvestProducts::Nothing => {}
     }
     // :399-412 — the bees may come out angry: `bees_get_angry` decides, and the caller
@@ -905,6 +911,9 @@ mod tests {
         assert_eq!(decision.next, Some(WorkState::Base(WorkerState::Decide)));
         assert_eq!(scene.facts.inventory.actions_done, 1);
         assert_eq!(ACTIONS_UNTIL_DUMPING, 5);
+        // Breeding counts an action (`:303`) but never pays experience: Java calls
+        // `addExperience` only in `harvestHoney` (`:381`, `:395`).
+        assert_eq!(scene.memory.experience, 0.0);
 
         // The harvest counts one too.
         let mut scene = new_scene();
@@ -1010,6 +1019,65 @@ mod tests {
             !scene.memory.beekeeper.last_harvested_bottle,
             "shears this time"
         );
+    }
+
+    #[test]
+    fn a_harvest_in_combs_pays_five_experience() {
+        // `EntityAIWorkBeekeeper.java:381` — `addExperience(EXP_PER_HARVEST)` after the
+        // combs are transferred, with `EXP_PER_HARVEST = 5.0` (`:74`).
+        assert_eq!(EXP_PER_HARVEST, 5.0, "EntityAIWorkBeekeeper.java:74");
+        let mut scene = new_scene();
+        let decision = harvest(&mut scene);
+        assert_eq!(
+            decision.next,
+            Some(WorkState::Base(WorkerState::StartWorking))
+        );
+        assert!(
+            !scene.memory.beekeeper.last_harvested_bottle,
+            "combs this time"
+        );
+        assert_eq!(
+            scene.memory.experience, EXP_PER_HARVEST,
+            "EntityAIWorkBeekeeper.java:381"
+        );
+        assert_eq!(scene.memory.experience, 5.0, "EntityAIWorkBeekeeper.java:381");
+    }
+
+    #[test]
+    fn a_harvest_in_bottles_pays_five_experience() {
+        // `EntityAIWorkBeekeeper.java:395` — the same `addExperience(EXP_PER_HARVEST)`
+        // after the honey bottle is transferred.
+        let mut scene = new_scene();
+        beekeeper(&mut scene).harvest_type = HarvestType::Honey;
+        let decision = harvest(&mut scene);
+        assert_eq!(
+            decision.next,
+            Some(WorkState::Base(WorkerState::StartWorking))
+        );
+        assert!(
+            scene.memory.beekeeper.last_harvested_bottle,
+            "bottles this time"
+        );
+        assert_eq!(
+            scene.memory.experience, EXP_PER_HARVEST,
+            "EntityAIWorkBeekeeper.java:395"
+        );
+        assert_eq!(scene.memory.experience, 5.0, "EntityAIWorkBeekeeper.java:395");
+    }
+
+    #[test]
+    fn a_harvest_that_gains_nothing_pays_no_experience() {
+        // `HarvestProducts::Nothing` pays nothing: neither branch of `:371-397` runs, so
+        // neither `addExperience` (`:381`, `:395`) is reached. Through `harvest_honey`
+        // the empty hand is refused earlier (`:345-355`, back to `PREPARING`), which is
+        // why the `Nothing` verdict is asserted on `harvest_products` itself.
+        let mut scene = new_scene();
+        let facts = beekeeper(&mut scene);
+        facts.has_shears = false;
+        assert_eq!(harvest_products(true, facts), HarvestProducts::Nothing);
+        let decision = harvest(&mut scene);
+        assert_eq!(decision.next, Some(WorkState::Base(WorkerState::Preparing)));
+        assert_eq!(scene.memory.experience, 0.0);
     }
 
     #[test]

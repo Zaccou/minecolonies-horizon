@@ -749,6 +749,9 @@ pub struct WorkMemory {
     pub nether: NetherMemory,
     /// What the beekeeper keeps.
     pub beekeeper: BeekeeperMemory,
+    /// Experience paid by harvested hives: `addExperience(EXP_PER_HARVEST)` on both
+    /// harvest branches (`EntityAIWorkBeekeeper.java:74`, `:381` combs, `:395` bottles).
+    pub experience: f64,
 }
 
 /// The whole scene one work decision reads: the base facts, the trade's facts, and the
