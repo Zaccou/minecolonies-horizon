@@ -15,10 +15,10 @@
 //! **Pourquoi la colonie n'est pas dans un hook.** Elle n'est pas une entité du
 //! moteur : `server_tick` est global et sans niveau (`hooks/server_tick.rs:9-12`),
 //! `level_tick_pre` donne un niveau et pas une colonie, et rien ne donne « la
-//! colonie X ». [`tick_colony`] est donc une **fonction appelable par un hôte**,
-//! qui prend le nombre de ticks écoulés et rend ce qui a tiré — le Java de
-//! `Colony.java:1211` (`colonyStateMachine.tick()` une fois par tick de niveau) à
-//! l'extérieur du jeu.
+//! colonie X ». [`tick_colony`] reste une fonction, mais elle tourne en jeu :
+//! [`tick_town_hall`] l'appelle, via `advance_town_hall` (`src/tile_entities/
+//! slow.rs:196`, dans `tick_slow` `:354`), appelé par le slot (`src/loops/
+//! hut_tick.rs:198`) — voir MANQUANT.md §3 pour la chaîne complète.
 //!
 //! **La règle qui structure tout : un pas par tick.** La machine d'état de la
 //! colonie s'arrête au premier pas qui produit un état
@@ -98,7 +98,8 @@ pub enum SlowStep {
     /// Le temps hors ligne, `:499-511` : `System.currentTimeMillis()` et
     /// `ONE_HOUR_IN_MILLIS`. Une horloge murale, que le port n'a pas.
     OfflineTime,
-    /// `updateChildTime()` (`:513`).
+    /// `updateChildTime()` (`:513`). Règle portée (module `child_time`),
+    /// aucun appelant en production — voir MANQUANT.md §6.
     ChildTime,
     /// `updateChunkLoadTimer()` (`:514`).
     ChunkLoadTimer,
@@ -123,21 +124,37 @@ impl SlowStep {
     ];
 
     /// Le module du port qui répond, ou la raison nommée de son absence.
+    ///
+    /// **Nommer un module ne prouve pas un appelant.** Qui appelle quoi dans le
+    /// chemin lent est dit au §6 du MANQUANT : `tick_slow` ne dispatch aujourd'hui
+    /// que taverne/caserne/tombes (`slow.rs:362`/`:371`/`:380`). `ChildTime` est le
+    /// cas mesuré à zéro appelant en production (grep dans MANQUANT.md §6) : la
+    /// chaîne inchangée ci-dessous nomme la règle portée, pas un appel en jeu.
     pub fn module(self) -> &'static str {
         match self {
-            Self::CleanUpBuildings => "manager_05::registry (remove) — le balayage complet manque",
+            Self::CleanUpBuildings => {
+                "manager_05::registry (remove) — balayage complet absent : le slot ne lit aucun état de bloc (MANQUANT.md §6)"
+            }
             Self::Citizens => "manager_04::citizens::Manager::on_tick",
             Self::Visitors => "manager_07::visitors::Visitors::tick_plan",
             Self::Animals => "manager_03::animal — Java n'y fait rien (AnimalManager.java:361-364)",
-            Self::AttackingPlayers => "absent : visitingPlayers n'est pas porté (MANQUANT.md §3)",
+            Self::AttackingPlayers => {
+                "combat_threat::AttackingPlayers (règle, visiteurs en argument) — absent : visitingPlayers n'est pas porté (MANQUANT.md §6)"
+            }
             Self::Events => "manager_05::events::EventBook",
             Self::Buildings => "building::Building + modules (AbstractBuilding.java:735-739)",
             Self::Graves => "manager_05::graves::Graves::tick",
             Self::Reproduction => "manager_06::reproduction::decide",
             Self::Quests => "manager_09::quests::QuestBook::tick",
-            Self::OfflineTime => "absent : horloge murale (System.currentTimeMillis, :499)",
+            Self::OfflineTime => {
+                "absent : horloge murale (System.currentTimeMillis, :499) — aucun wall_clock dans le SDK (MANQUANT.md §6)"
+            }
+            // Règle portée, aucun appelant en production (MANQUANT.md §6) :
+            // chaîne verrouillée par tests.rs, le doc ci-dessus porte le reste.
             Self::ChildTime => "wire_tick::child_time::update_child_time",
-            Self::ChunkLoadTimer => "absent : les tickets de chunk du SDK (MANQUANT.md §3)",
+            Self::ChunkLoadTimer => {
+                "absent dans le port : tickets SDK non utilisés (chunk_set_mod_forced, host/levels.rs:924) (MANQUANT.md §6)"
+            }
         }
     }
 
