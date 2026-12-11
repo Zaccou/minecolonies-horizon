@@ -3,7 +3,7 @@
 Ce dossier est un `git worktree` : une copie de travail à toi, sur ta branche. Personne
 d'autre n'écrit ici. En échange, tu n'écris **nulle part ailleurs**.
 
-- Ta base : le commit `c99ad3646186`. Ton travail = les commits que tu ajoutes après.
+- Ta base : le commit `77708fa85677`. Ton travail = les commits que tu ajoutes après.
 - Les fichiers autorisés sont listés dans `.bureau/TICKET.md`. Le reste est refusé.
 - Tu commites sur ta branche, tu ne pousses jamais.
 - Tu ne touches **jamais** au dossier `.git` (ni `.git/worktrees/`) : si git répond mal, tu l'écris
