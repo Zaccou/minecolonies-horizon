@@ -268,6 +268,15 @@ impl LevelsBackend for FakeHost {
         self.record(Call::IsRainingAt(pos));
         (level == self.level.level()).then(|| self.level.raining())
     }
+
+    /// The fake level's online players: the one acting player, as the server
+    /// lists every connected player of the level once (`host/levels.rs:322`,
+    /// read through `LevelRef::online_players`). `None` for a level this host
+    /// does not have, as a stale handle reads. No `Call` variant names this
+    /// read, so nothing is recorded.
+    fn level_online_players(&self, level: LevelRef) -> Option<Vec<PlayerRef>> {
+        (level == self.level.level()).then(|| self.acting.into_iter().collect())
+    }
 }
 
 impl MobsBackend for FakeHost {

@@ -15,6 +15,10 @@
 //! valeurs et `is_active()` ; ce fichier n'ajoute que la **transition**, qui
 //! manquait, et le seuil de chunks qu'elle lit.
 
+use mod_api::{Compound, ServerHost};
+
+use crate::base::territory::Territory;
+use crate::colony::Colony;
 use crate::colony::permissions::Members;
 use crate::colony_world::State;
 use crate::manager::lifecycle::Attendance;
@@ -96,6 +100,41 @@ pub fn watch_from_players(
         }
     }
     watch
+}
+
+/// **Le regard d'une colonie, relevé sur le record et le jeu** — la dérivation
+/// que le slot de la mairie appelle (`src/loops/hut_tick.rs`) et que `cargo
+/// test` voit.
+///
+/// Le record donne la dimension, le centre et les membres
+/// ([`Colony::from_compound`]) ; le niveau se prend par son nom
+/// (`Host::level(&colony.dimension)`, `host/entities.rs:39`), ses joueurs en
+/// ligne par `LevelRef::online_players` (`host/levels.rs:322`, lu côté
+/// `Backend`). L'UUID d'un joueur est inhérent à son handle
+/// (`PlayerRef::uuid`, `entity/types.rs:1096`) ; sa position se lit en blocs
+/// sur son entité (`entity().block_position(host)`, le patron de
+/// `src/permissions_api/items.rs:87`), ce que le carré de chunks du
+/// territoire demande directement.
+///
+/// « Proche » = dans le territoire du centre : le record ne porte aucun
+/// rayon, donc [`Territory::with_default_radius`], seule réponse déjà
+/// portée. Niveau absent, liste absente ou record illisible (dimension
+/// vide, donc niveau introuvable) : [`Watch::none()`], sans panique — tout
+/// est `Option`.
+pub fn watch_of(record: &Compound, host: &dyn ServerHost) -> Watch {
+    let colony = Colony::from_compound(record);
+    let Some(level) = host.level(&colony.dimension) else {
+        return Watch::none();
+    };
+    let Some(online) = level.online_players(host) else {
+        return Watch::none();
+    };
+    let territory = Territory::with_default_radius(colony.center);
+    let players: Vec<(u128, Option<[i32; 3]>)> = online
+        .into_iter()
+        .map(|player| (player.uuid(), player.entity().block_position(host)))
+        .collect();
+    watch_from_players(&players, &colony.members, &|at| territory.contains(at))
 }
 
 /// **`updateState`, une ligne pour une ligne** (`:419-440`).
@@ -227,6 +266,56 @@ mod tests {
             Watch::none(),
             "aucun joueur en ligne : la colonie n'est regardée par personne"
         );
+    }
+
+    /// Le record d'une colonie fondée par le joueur 1 (`Colony::new`, relue par
+    /// `watch_of` via `Colony::from_compound`) et un `FakeHost` dont le seul
+    /// joueur en ligne est `uuid`, posé en `at` : le faux monde lit la
+    /// position d'une entité dans sa table de mobs
+    /// (`entity_block_position`, `src/harness/host.rs`), donc l'entité du
+    /// joueur factice y est spawnée à `at`, comme le citoyen des faits du
+    /// monde (`src/wire_tick/citizen.rs:1290`).
+    fn watch_of_setup(uuid: u128, at: [i32; 3]) -> Watch {
+        let colony = Colony::new(7, "Bridgewater", "minecraft:overworld", [8, 70, 8], 1);
+        let record = colony.to_compound();
+        let mut host = crate::harness::FakeHost::new();
+        host.join(uuid);
+        host.level
+            .spawn(crate::harness::PLAYER_ENTITY, "minecraft:player", Vec::new())
+            .at = at;
+        watch_of(&record, &host)
+    }
+
+    #[test]
+    fn watch_of_un_joueur_dans_le_territoire_compte_proche() {
+        // Le propriétaire (1), au centre : proche — et important, mais le
+        // ticket n'exige que le proche.
+        let watch = watch_of_setup(1, [8, 70, 8]);
+        assert_eq!(watch.close, 1, "dans le carré de chunks du centre");
+    }
+
+    #[test]
+    fn watch_of_un_joueur_hors_du_territoire_ne_compte_pas_proche() {
+        let watch = watch_of_setup(9, [1_000, 70, 8]);
+        assert_eq!(watch.close, 0, "hors du carré : aucun abonné proche");
+    }
+
+    #[test]
+    fn watch_of_un_gestionnaire_hors_du_territoire_compte_important() {
+        // Le propriétaire, loin : pas proche, mais inscrit à la connexion
+        // (`EventHandler.java:476`), donc important.
+        let watch = watch_of_setup(1, [1_000, 70, 8]);
+        assert_eq!(watch.important, 1);
+        assert_eq!(watch.close, 0);
+    }
+
+    #[test]
+    fn watch_of_un_neutre_dans_le_territoire_est_proche_sans_etre_important() {
+        // 9 n'est pas membre : l'entrée de chunk ne regarde pas les droits
+        // (`EventHandler.java:394`), la connexion si (`:476`).
+        let watch = watch_of_setup(9, [8, 70, 8]);
+        assert_eq!(watch.close, 1);
+        assert_eq!(watch.important, 0);
     }
 
     #[test]
