@@ -70,6 +70,15 @@ pub trait ModuleRef {
     fn key(&self) -> &'static str;
     /// Ce qui répond à `clazz.isInstance(module)`.
     fn family(&self) -> Family;
+    /// `IBuildingEventsModule.onWakeUp()` (`:24-25`) : corps vide par défaut, comme le
+    /// `default` de Java — dispatché par [`Container::on_wake_up`] aux seuls modules
+    /// [`Family::BuildingEvents`].
+    fn on_wake_up(&mut self) {}
+    /// `IBuildingEventsModule.onDestroyed()` (`:12-13`), même patron.
+    fn on_destroyed(&mut self) {}
+    /// `IBuildingEventsModule.onUpgradeComplete(int)` (`:18-19`) : `newLevel` est le
+    /// niveau atteint, un `i32` comme les niveaux du port.
+    fn on_upgrade_complete(&mut self, _new_level: i32) {}
 }
 
 /// Le filtre d'entités de garde, tel que `getModule(IEntityListModule.class)`
@@ -200,6 +209,35 @@ impl<T: ModuleRef> Container<T> {
         self.modules.iter().filter(|module| module.family() == family).collect()
     }
 
+    /// La forme mutable de [`Container::all_of`] : même filtre, même ordre
+    /// d'attachement, de quoi appeler un callback qui écrit dans le module.
+    pub fn all_of_mut(&mut self, family: Family) -> Vec<&mut T> {
+        self.modules.iter_mut().filter(|module| module.family() == family).collect()
+    }
+
+    /// `AbstractBuilding.onWakeUp` (`:254-257`) : `getModulesByType(IBuildingEventsModule
+    /// .class).forEach(IBuildingEventsModule::onWakeUp)`.
+    pub fn on_wake_up(&mut self) {
+        for module in self.all_of_mut(Family::BuildingEvents) {
+            module.on_wake_up();
+        }
+    }
+
+    /// `AbstractBuilding.onDestroyed` (`:418-433`, dispatch `:432`), même passe.
+    pub fn on_destroyed(&mut self) {
+        for module in self.all_of_mut(Family::BuildingEvents) {
+            module.on_destroyed();
+        }
+    }
+
+    /// `AbstractBuilding.onUpgradeComplete(Blueprint, int)` (`:940-968`, dispatch
+    /// `:968`) : seul `newLevel` atteint les modules, le plan ne les concerne pas.
+    pub fn on_upgrade_complete(&mut self, new_level: i32) {
+        for module in self.all_of_mut(Family::BuildingEvents) {
+            module.on_upgrade_complete(new_level);
+        }
+    }
+
     /// `getModules(Class, Predicate)` (`:66-81`).
     pub fn all_matching(&self, family: Family, predicate: impl Fn(&T) -> bool) -> Vec<&T> {
         self.modules
@@ -243,6 +281,8 @@ impl<T: ModuleRef> Container<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     #[derive(Debug, PartialEq, Eq)]
     struct Stub {
@@ -262,6 +302,50 @@ mod tests {
         }
         fn family(&self) -> Family {
             self.family
+        }
+    }
+
+    /// Un module qui note chaque callback dans un journal partagé — c'est l'ordre
+    /// entre deux modules que le journal peut prouver, pas deux compteurs séparés.
+    /// Il implémente les callbacks quelle que soit sa famille : si le dispatch le
+    /// filtrait mal, le journal le montrerait.
+    #[derive(Debug)]
+    struct Recording {
+        key: &'static str,
+        family: Family,
+        log: Rc<RefCell<Vec<String>>>,
+        upgraded_to: Option<i32>,
+    }
+
+    impl Recording {
+        fn new(key: &'static str, family: Family, log: Rc<RefCell<Vec<String>>>) -> Recording {
+            Recording { key, family, log, upgraded_to: None }
+        }
+
+        fn note(&self, entry: String) {
+            self.log.borrow_mut().push(entry);
+        }
+    }
+
+    impl ModuleRef for Recording {
+        fn key(&self) -> &'static str {
+            self.key
+        }
+        fn family(&self) -> Family {
+            self.family
+        }
+        fn on_wake_up(&mut self) {
+            let entry = format!("wake:{}", self.key);
+            self.note(entry);
+        }
+        fn on_destroyed(&mut self) {
+            let entry = format!("destroyed:{}", self.key);
+            self.note(entry);
+        }
+        fn on_upgrade_complete(&mut self, new_level: i32) {
+            self.upgraded_to = Some(new_level);
+            let entry = format!("upgrade:{}:{new_level}", self.key);
+            self.note(entry);
         }
     }
 
@@ -386,5 +470,95 @@ mod tests {
         tags.sort_unstable();
         tags.dedup();
         assert_eq!(tags.len(), 13);
+    }
+
+    #[test]
+    fn building_event_callbacks_reach_only_event_modules_in_attach_order_and_carry_the_level() {
+        // `AbstractBuilding.java:256,432,968` : `getModulesByType(IBuildingEventsModule
+        // .class)` puis le callback — les modules d'une autre famille ne sont jamais
+        // dans la liste, même s'ils implémentent les trois méthodes.
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut modules = Container::new(Family::Any);
+        for (key, family) in [
+            ("first_events", Family::BuildingEvents),
+            ("min_stock", Family::MinimumStock),
+            ("second_events", Family::BuildingEvents),
+        ] {
+            modules.register(Recording::new(key, family, log.clone())).expect("clé libre");
+        }
+
+        modules.on_wake_up();
+        modules.on_destroyed();
+        modules.on_upgrade_complete(3);
+
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                "wake:first_events",
+                "wake:second_events",
+                "destroyed:first_events",
+                "destroyed:second_events",
+                "upgrade:first_events:3",
+                "upgrade:second_events:3",
+            ],
+            "ordre d'attachement, famille filtrée, niveau transmis"
+        );
+        assert_eq!(
+            modules.by_key("first_events").map(|m| m.upgraded_to),
+            Ok(Some(3)),
+            "le module reçoit et garde le niveau passé à onUpgradeComplete"
+        );
+        assert_eq!(
+            modules.by_key("second_events").map(|m| m.upgraded_to),
+            Ok(Some(3))
+        );
+        assert_eq!(
+            modules.by_key("min_stock").map(|m| m.upgraded_to),
+            Ok(None),
+            "un module MinimumStock ne reçoit rien, pas même le niveau"
+        );
+    }
+
+    #[test]
+    fn all_of_mut_returns_only_that_family_in_attach_order() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut modules = Container::new(Family::Any);
+        for (key, family) in [
+            ("min_stock", Family::MinimumStock),
+            ("first_events", Family::BuildingEvents),
+            ("second_events", Family::BuildingEvents),
+        ] {
+            modules.register(Recording::new(key, family, log.clone())).expect("clé libre");
+        }
+
+        for module in modules.all_of_mut(Family::BuildingEvents) {
+            module.on_wake_up();
+        }
+
+        assert_eq!(
+            *log.borrow(),
+            vec!["wake:first_events", "wake:second_events"],
+            "même filtre et même ordre que all_of, en mutable"
+        );
+    }
+
+    #[test]
+    fn a_module_that_implements_no_callback_takes_the_empty_defaults() {
+        // Le `default` de Java : un module BuildingEvents qui n'écrit aucun des
+        // trois recevant le dispatch ne casse rien et ne change pas.
+        let mut modules = Container::new(Family::Any);
+        modules
+            .register(Stub::new("quiet_events", Family::BuildingEvents))
+            .expect("clé libre");
+
+        modules.on_wake_up();
+        modules.on_destroyed();
+        modules.on_upgrade_complete(2);
+
+        assert_eq!(modules.len(), 1);
+        assert_eq!(
+            modules.first(Family::BuildingEvents).map(|m| m.key),
+            Some("quiet_events")
+        );
     }
 }
