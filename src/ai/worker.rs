@@ -1701,6 +1701,7 @@ impl JobAi {
         if let Some((_, ai)) = self.herd.as_mut() {
             let mut herd_scene = ai.scene(scene.facts.clone());
             let outcome = ai.tick(&mut herd_scene);
+            scene.experience += herd_scene.experience;
             if let Some(base) = outcome.state.base() {
                 self.herd_base = base;
             }
@@ -1725,6 +1726,8 @@ impl JobAi {
         if let Some((_, ai)) = self.gather.as_mut() {
             let mut gather_scene = ai.scene(scene.facts.clone());
             let outcome = ai.tick(&mut gather_scene);
+            scene.experience += gather_scene.memory.lumberjack.experience;
+            scene.experience += gather_scene.memory.farmer.experience;
             if let Some(base) = outcome.state.worker() {
                 self.gather_base = base;
             }
@@ -1785,6 +1788,7 @@ impl JobAi {
         if let Some((_, ai)) = self.production.as_mut() {
             let mut production_scene = ai.scene(scene.facts.clone());
             let outcome = ai.tick(&mut production_scene);
+            scene.experience += production_scene.memory.experience;
             if let Some(base) = outcome.state.worker() {
                 self.production_base = base;
             }
@@ -1797,6 +1801,7 @@ impl JobAi {
         if let Some((trade, ai)) = self.craft.as_mut() {
             let mut craft_scene = crate::ai_work_02::Scene::new(trade.job_facts());
             let outcome = ai.tick(&mut craft_scene);
+            scene.experience += craft_scene.memory.experience;
             if let Some(base) = craft_base(outcome.state) {
                 self.craft_base = base;
             }
@@ -1821,6 +1826,7 @@ impl JobAi {
         if let Some((_, ai)) = self.work07.as_mut() {
             let mut work07_scene = ai.scene(scene.facts.clone());
             let outcome = ai.tick(&mut work07_scene);
+            scene.experience += work07_scene.memory.experience;
             if let Some(base) = outcome.state.worker() {
                 self.work07_base = base;
             }
@@ -1831,7 +1837,39 @@ impl JobAi {
             };
         }
         if let Some((_, ai)) = self.work04.as_mut() {
-            if let Some(base) = ai.tick(&scene.facts.job) {
+            // `TradeAi::tick` builds the sifter's and smelter's scene itself and
+            // drops it, experience included; ticking their machines on a scene
+            // owned here is what lets the amount climb to the common scene. The
+            // sawmill's machine reads `CraftFacts`, which carries no experience,
+            // so its door tick is kept as is.
+            match ai.trade() {
+                crate::ai_work_04::Trade::Sifter => {
+                    let sift = match &scene.facts.job {
+                        super::facts::JobFacts::Sifter(sift) => sift.clone(),
+                        _ => crate::ai_work_04::facts::SiftFacts::default(),
+                    };
+                    let mut work04_scene = crate::ai_work_04::facts::Scene::new(sift);
+                    if let Some(machine) = ai.sifter() {
+                        let _ = machine.tick(&mut work04_scene);
+                    }
+                    scene.experience += work04_scene.experience;
+                }
+                crate::ai_work_04::Trade::Smelter => {
+                    let smelt = match &scene.facts.job {
+                        super::facts::JobFacts::Smelter(smelt) => smelt.clone(),
+                        _ => crate::ai_work_04::facts::SmelterFacts::new(),
+                    };
+                    let mut work04_scene = crate::ai_work_04::facts::Scene::new(smelt);
+                    if let Some(machine) = ai.smelter() {
+                        let _ = machine.tick(&mut work04_scene);
+                    }
+                    scene.experience += work04_scene.experience;
+                }
+                crate::ai_work_04::Trade::Sawmill => {
+                    let _ = ai.tick(&scene.facts.job);
+                }
+            }
+            if let Some(base) = ai.state() {
                 self.work04_base = base;
             }
             return Outcome {
@@ -1853,6 +1891,7 @@ impl JobAi {
         if let Some((_, ai)) = self.guard.as_mut() {
             let mut guard_scene = ai.scene_from(&scene.facts);
             ai.tick(&mut guard_scene);
+            scene.experience += guard_scene.experience;
             if let crate::entity_ai::GuardGoal::Worker(base) = ai.state() {
                 self.guard_base = base;
             }
@@ -1865,6 +1904,7 @@ impl JobAi {
         if let Some((_, ai)) = self.training.as_mut() {
             let mut training_scene = ai.scene_from(&scene.facts);
             ai.tick(&mut training_scene);
+            scene.experience += training_scene.experience;
             if let crate::entity_ai::TrainingGoal::Worker(base) = ai.state() {
                 self.training_base = base;
             }
