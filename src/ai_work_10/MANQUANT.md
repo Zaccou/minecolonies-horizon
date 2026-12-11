@@ -16,7 +16,7 @@ un appel de l'API de mod : chacune est un champ de `facts.rs`, rempli par l'appe
 | `WorldUtil.getEntitiesWithinBuilding(world, ItemEntity.class, …)` | `:613` | `PenFacts::ground_items` |
 | `sheep.isSheared()`, `sheep.getColor()` | `EntityAIWorkShepherd.java:101`, `:145` | `PenAnimal::sheared`, `::dye` |
 | `cav.hasCavalryRider()`, `hasReservation()`, `isInStable()` | `EntityAIWorkStablemaster.java:352`, `:571`, `:752` | `PenAnimal::has_cavalry_rider`, `::has_reservation`, `::in_stable` |
-| `cav.needsHealthTraining()`, `getCombatCooldown()`, `getHealth()`, `getMaxHealth()` | `:363`, `:383`, `:378` | `PenAnimal::needs_health_training`, `::combat_cooldown`, `::health`, `::max_health` |
+| `cav.needsHealthTraining()`, `getCombatCooldown()`, `getHealth()`, `getMaxHealth()`, `getTemper()` | `:363`, `:383`, `:378`, `:537` | `PenAnimal::needs_health_training`, `::combat_cooldown`, `::health`, `::max_health`, `::temper` |
 | `CavalryHorseEntity.createFromVanilla(...) != null` | `:281` | `PenAnimal::convertible` |
 | `InventoryUtils.getItemCountInProvider`, `hasBuildingEnoughElseCount` | `:438`, `:440` | `StableFacts::feed_in_inventory`, `::feed_in_hut`, idem cuir |
 | `building.getNextStallPosition()` | `BuildingStable.java:124-141` | `StableFacts::stall` |
@@ -30,6 +30,15 @@ un appel de l'API de mod : chacune est un champ de `facts.rs`, rempli par l'appe
 `applyHealthTraining()`, `createFromVanilla(...)`. Le port rend un `HerdAct`
 (`facts.rs`) que l'appelant applique : c'est le seul partage qui rende une décision
 testable sans monde, et c'est le même choix que `crate::ai::worker::Refusal`.
+
+**La scène de production ne voit aucune monture réelle.** La scène de production part de
+`WorldFacts::default()` (`src/wire_tick/citizen.rs:518` :
+`ai.scene(WorldFacts::default())`), donc aucune monture réelle n'entre dans `scene.pen` en
+jeu aujourd'hui, et ni le soin ni les trois points de tempérament de `feedHorse`
+(`HerdAct::Fed { healed, temper }`) n'y atteignent une vraie monture. Le nourrissage
+n'est exercé que sur des scènes construites à la main dans les tests ; câbler le monde
+(remplir `PenFacts` depuis les entités, appliquer l'acte par `heal`/`setTemper`) reste à
+faire hors de ce module, et n'est pas tenté ici.
 
 **Ce qui n'est pas porté du tout, et pourquoi.**
 
@@ -177,8 +186,9 @@ savoir pour ne pas « corriger » en silence.
    portent ce calcul, avec un test.
 7. **`readyMount` compte une action même quand `feedHorse` n'a rien soigné** : `didWork =
    true` est à `:501`, hors du `if (task == FEEDING)`, et la valeur de retour de
-   `feedHorse` (`:470`) n'est pas lue. Le port rend `HerdAct::Fed { healed }` pour que
-   l'appelant sache les deux choses, et compte l'action comme Java.
+   `feedHorse` (`:470`) n'est pas lue. Le port rend `HerdAct::Fed { healed, temper }` pour
+   que l'appelant sache les deux choses — le soin absent n'empêche pas les trois points
+   de tempérament (`:535-537`) — et compte l'action comme Java.
 8. **La récupération de combat est nulle à l'habileté 0** : `:486` multiplie
    `4.0 * (primary / 20)`, donc `0.0` à zéro, et `prepareForCombat` soustrait zéro. Un
    palefrenier sans habileté peut brûler du cuir sans jamais préparer une monture.
