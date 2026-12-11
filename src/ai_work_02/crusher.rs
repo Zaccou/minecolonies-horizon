@@ -245,6 +245,9 @@ pub fn crush(scene: &mut Scene, from: WorkState) -> Decision {
                 scene.memory.needed = input.map(|key| Need {
                     item: NeedItem::Stack(key),
                     count: quantity.min(STACKSIZE),
+                    // `AbstractEntityAIBasic.java:1636` — `(…, amount, amount)` : le minimum
+                    // est le compte (`EntityAIWorkCrusher.java:157-164`), pas une valeur inventée.
+                    min_count: quantity.min(STACKSIZE),
                 });
                 return Decision::go(WorkState::base(CraftState::StartWorking));
             }
@@ -553,6 +556,7 @@ mod tests {
             Some(Need {
                 item: NeedItem::Stack(key("minecraft:cobblestone")),
                 count: 16, // (8 − 0) × 2
+                min_count: 16,
             }),
             ":157, :162-164"
         );
@@ -580,6 +584,7 @@ mod tests {
             Some(Need {
                 item: NeedItem::Input(0),
                 count: 8, // `:486` — `amount × max(maxCraftingCount, 1)`
+                min_count: 8,
             }),
             ":494 — `needsCurrently = new Tuple<>(predicate, remaining)`"
         );
