@@ -1,34 +1,43 @@
 # Ce que `src/commands_citizen/` ne peut pas faire — et où le faire
 
-Dix manques, chacun avec la ligne Java qui le prouve, ce que le port fait à la place, et le module
-qui devrait le combler. Rien ici n'est un `unwrap` déguisé : chaque manque est un refus nommé ou un
-effet que l'appelant doit exécuter.
+Dix points, chacun avec la ligne Java qui le prouve, ce que le port fait à la place, et le module
+qui devrait le combler (§1 est réglé côté données, il ne reste que son câblage). Rien ici n'est un
+`unwrap` déguisé : chaque manque est un refus nommé ou un effet que l'appelant doit exécuter.
 
 ---
 
-## 1. `Sheet` ne porte pas l'uuid de l'entité
+## 1. L'uuid de l'entité est là ; il manque encore le câblage de `/mc trackPath <entity>`
 
 `PathfindingUtils.trackingMap` (`PathfindingUtils.java:51`) est un `Map<UUID, UUID>` :
-**joueur → entité**, et `CommandCitizenTrack.java:66-76` compare `entityCitizen.getUUID()`.
+**joueur → entité**, et les deux toggles comparent des uuid d'entité
+(`CommandCitizenTrack.java:66`, `CommandEntityTrack.java:53`).
 
-`citizen_admin::target::Sheet` (`src/commands/citizen_admin/target.rs:234-259`) porte la position,
-la vie, la position de sommeil, le métier et la nourriture — **pas d'uuid**. Le port keye donc le
-suivi par `(colonie, citoyen)` (`Session::tracked`, `Effect::TrackCitizen`) :
+Réglé côté données : `citizen_admin::target::Loaded` porte
+`uuid: Option<u128>` (`src/commands/citizen_admin/target.rs`, `Loaded::with_uuid`), et le suivi
+est un [`TrackTarget`] — `Citizen { colony, citizen, uuid }` ou `Entity(u128)` pour n'importe
+quelle entité — porté par `Session::tracked` et `Effect::TrackCitizen`
+(`src/commands_citizen/mod.rs`). Le toggle est le même des deux côtés
+(`toggle_track`, `src/commands_citizen/track.rs`) : même uuid ⇒
+`Effect::UntrackCitizen` (la ligne, le retrait, et le `SyncPathMessage` vide de
+`CommandEntityTrack.java:56-58`) ; autre uuid ou aucune entrée ⇒ le `put` seul
+(`:63`), sans rien retirer. `execute_track_entity` est la moitié « hors
+citoyens » de ce toggle, testée sur les trois branches.
 
-```rust
-pub fn tracked(&self, player: u128) -> Option<(i32, i32)>
-```
+Ce qui reste, dit franchement :
 
-Conséquences, dites franchement :
+- **aucune route ne l'expose** : `/mc trackPath <entity>` est enregistré sur la racine
+  (`EntryPoint.java:104-105`), pas sous `citizens`, et `src/wiring.rs` ne route que
+  `commands::run` (§10). `execute_track_entity` reçoit l'entité déjà résolue — la collection
+  vide (`COMMAND_ENTITY_NOT_FOUND`, `CommandEntityTrack.java:45-52`) reste donc au futur
+  appelant qui lira `EntityArgument.getEntities`, comme le garde-fou de source sans joueur
+  (`:38-41`), que `execute_track_entity` prend pour prouvé ;
+- **`uuid: None` reste un repli** : un appelant qui n'a pas d'uuid d'entité à donner tombe sur
+  la comparaison de la paire `(colonie, citoyen)` (`TrackTarget::is_same_entity`), là où Java
+  compare toujours deux uuid — un suivi ainsi enregistré survit à un rechargement d'entité
+  (l'uuid réel a changé, la paire non), ce que la branche `Some` ne fait plus.
 
-- un suivi **survit** à un rechargement d'entité, là où celui de Java s'arrête en silence (l'uuid
-  change, la comparaison échoue) ;
-- un type d'entité qui n'est pas un citoyen (le `/mc trackPath` d'entité, `CommandEntityTrack.java:53`)
-  ne peut pas être suivi par ce module.
-
-**Où le régler :** `src/commands/citizen_admin/target.rs` (dossier d'un autre agent), en ajoutant
-`uuid: Option<u128>` à `Loaded`. Quand ce champ existera, `Effect::TrackCitizen` pourra porter
-l'uuid et le module n'aura qu'à changer une ligne.
+**Où le régler :** `src/wiring.rs` pour la route racine ; le repli disparaît le jour où tout
+appelant remplit `Loaded::with_uuid`.
 
 ---
 

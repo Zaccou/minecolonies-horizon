@@ -521,6 +521,66 @@ impl Answer {
     }
 }
 
+/// Who a player tracks (`PathfindingUtils.trackingMap`: player → entity).
+///
+/// Java's map holds uuids only, so the toggle in `CommandEntityTrack.java:53`
+/// and `CommandCitizenTrack.java:66` compares entity uuids — for a citizen
+/// that is `entityCitizen.getUUID()`, for any other entity simply its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: the two shapes a tracked entity can arrive in here
+pub enum TrackTarget {
+    /// A citizen of a colony, with its entity uuid when the caller reported
+    /// one (`target::Loaded::with_uuid`); `None` keeps the pair as the only
+    /// identity a caller without a uuid can give.
+    Citizen {
+        colony: i32,
+        citizen: i32,
+        uuid: Option<u128>,
+    },
+    /// Any entity that is not resolved through a colony record — the
+    /// `/mc trackPath <entity>` case (`CommandEntityTrack.java:35-64`), which
+    /// the pair key could not express.
+    Entity(u128),
+}
+
+impl TrackTarget {
+    /// The entity uuid, when this target carries one.
+    pub fn entity_uuid(self) -> Option<u128> {
+        match self {
+            TrackTarget::Citizen { uuid, .. } => uuid,
+            TrackTarget::Entity(uuid) => Some(uuid),
+        }
+    }
+
+    /// Whether two targets name the same entity, the way
+    /// `trackingMap.getOrDefault(player, random).equals(entity)` decides
+    /// (`CommandEntityTrack.java:53`): equal uuids are the same entity, and
+    /// a missing entry never equals anything. When either side has no uuid
+    /// the citizen pair is the fallback — the only identity such a caller
+    /// reported — so a pair recorded before its uuid was known still toggles
+    /// off instead of silently overwriting itself.
+    pub fn is_same_entity(self, other: TrackTarget) -> bool {
+        match (self.entity_uuid(), other.entity_uuid()) {
+            (Some(left), Some(right)) => left == right,
+            _ => matches!(
+                (self, other),
+                (
+                    TrackTarget::Citizen {
+                        colony: left_colony,
+                        citizen: left_citizen,
+                        ..
+                    },
+                    TrackTarget::Citizen {
+                        colony: right_colony,
+                        citizen: right_citizen,
+                        ..
+                    },
+                ) if left_colony == right_colony && left_citizen == right_citizen
+            ),
+        }
+    }
+}
+
 /// What the caller must still do. Every variant is an action this crate cannot
 /// perform: no host is called here.
 #[derive(Clone, Debug, PartialEq)]
@@ -542,11 +602,10 @@ pub enum Effect {
         saturation: f64,
     },
     /// `PathfindingUtils.trackingMap.put(player, entity)`
-    /// (`CommandCitizenTrack.java:76`). The port keys the map by the
-    /// **colony and citizen id**, not by the entity's uuid: `Sheet` carries no
-    /// uuid (`MANQUANT.md` §1), and a caller that has one can resolve it from the
-    /// pair.
-    TrackCitizen { player: u128, target: (i32, i32) },
+    /// (`CommandCitizenTrack.java:76`, `CommandEntityTrack.java:63`): the
+    /// target is a [`TrackTarget`], so a non-citizen entity is tracked by its
+    /// bare uuid exactly as Java's `Map<UUID, UUID>` holds it.
+    TrackCitizen { player: u128, target: TrackTarget },
     /// `trackingMap.remove(player)` **and** the empty `SyncPathMessage`
     /// (`CommandCitizenTrack.java:69-71`): stopping tracking also wipes the paths
     /// already drawn on that client, which is why the variant is not just a map
@@ -621,7 +680,7 @@ impl Config {
 /// holds the fleet, the source's dimension, the online list and one [`Sheet`] per
 /// citizen. This type adds the three answers the four commands here need and the
 /// record does not hold: a citizen's saturation (`CitizenData.saturation`), who
-/// tracks which citizen (`PathfindingUtils.trackingMap`), and three facts of the
+/// tracks which entity (`PathfindingUtils.trackingMap`), and three facts of the
 /// moment — the game time, the colony's activity, and who is in creative mode.
 #[derive(Clone, Debug)]
 // exhaustive: this port's own view of the manager plus the world's answers
@@ -629,9 +688,9 @@ pub struct Session {
     inner: citizen_admin::Session,
     /// `(colony, citizen)` → `citizenData.getSaturation()`.
     saturations: BTreeMap<(i32, i32), f64>,
-    /// `PathfindingUtils.trackingMap`, keyed by the port's own citizen identity
-    /// (see [`Effect::TrackCitizen`]).
-    tracked: BTreeMap<u128, (i32, i32)>,
+    /// `PathfindingUtils.trackingMap`, keyed by the port's own
+    /// [`TrackTarget`] (see [`Effect::TrackCitizen`]).
+    tracked: BTreeMap<u128, TrackTarget>,
     /// `level.getGameTime()`, which the walk event reads twice
     /// (`CommandCitizenTriggerWalkTo.java:79`, `:85`).
     game_time: u64,
@@ -701,9 +760,9 @@ impl Session {
         self
     }
 
-    /// Records who tracks which citizen, as `PathfindingUtils.trackingMap` holds
-    /// it — what a caller does with [`Effect::TrackCitizen`].
-    pub fn with_tracking(mut self, player: u128, target: (i32, i32)) -> Session {
+    /// Records who tracks which entity, as `PathfindingUtils.trackingMap`
+    /// holds it — what a caller does with [`Effect::TrackCitizen`].
+    pub fn with_tracking(mut self, player: u128, target: TrackTarget) -> Session {
         self.tracked.insert(player, target);
         self
     }
@@ -756,8 +815,8 @@ impl Session {
         self.saturations.get(&(colony, citizen)).copied()
     }
 
-    /// The citizen a player tracks, if any.
-    pub fn tracked(&self, player: u128) -> Option<(i32, i32)> {
+    /// The entity a player tracks, if any.
+    pub fn tracked(&self, player: u128) -> Option<TrackTarget> {
         self.tracked.get(&player).copied()
     }
 }
@@ -1013,7 +1072,8 @@ mod tests {
         Session::new(Fleet::new(vec![colony()]), "minecraft:overworld")
             .with_sheet(
                 7,
-                Sheet::new(1, [0, 64, 0]).with_entity(Loaded::new([1, 64, 1], 20.0, 20.0)),
+                Sheet::new(1, [0, 64, 0])
+                    .with_entity(Loaded::new([1, 64, 1], 20.0, 20.0).with_uuid(1001)),
             )
             .with_sheet(
                 7,
@@ -1327,7 +1387,11 @@ mod tests {
             answer.effect,
             Effect::TrackCitizen {
                 player: STRANGER,
-                target: (7, 1)
+                target: TrackTarget::Citizen {
+                    colony: 7,
+                    citizen: 1,
+                    uuid: Some(1001),
+                },
             }
         );
     }

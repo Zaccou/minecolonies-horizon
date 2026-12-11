@@ -8,9 +8,12 @@
 //! (`trackByType`: job class → player).
 //!
 //! **`trackPath` is a toggle, not a command with a flag.** Java asks whether the
-//! player already tracks **this** citizen (`:66`) and either stops or starts;
-//! tracking a *different* citizen is an overwrite, not a stop — the branch only
-//! disables when the two uuids are equal. Both halves have a test.
+//! player already tracks **this** entity (`:66`, compared by uuid) and either
+//! stops or starts; tracking a *different* entity is an overwrite, not a stop
+//! — the branch only disables when the two uuids are equal. The comparison is
+//! [`TrackTarget::is_same_entity`], so it is the same toggle
+//! `CommandEntityTrack.java:53-64` applies to any entity, citizen or not
+//! ([`execute_track_entity`]); every half has a test.
 //!
 //! **`walk` has two shapes and only one of them can crash.** A citizen with a
 //! colony job gets a one-time AI event that re-issues `walkToPos(…, 4, true)`
@@ -36,7 +39,7 @@
 
 use super::{
     citizen_id, colony_arg, only, position, required, Actor, Answer, Command, Effect, Refusal,
-    Session, Subcommand,
+    Session, Subcommand, TrackTarget,
 };
 use crate::colony::Colony;
 use crate::commands::citizen_admin;
@@ -147,37 +150,57 @@ pub fn execute_track(
     let target = target::citizen(colony, citizen).map_err(Refusal::Ported)?;
 
     // `:57-63` — `citizenData.getEntity()` must be present.
-    if !loaded(session, colony, target.id) {
+    let Some(entity) = loaded_entity(session, colony, target.id) else {
         return Err(Refusal::Ported(
             citizen_admin::Refusal::CitizenNotLoaded {
                 colony: colony.id,
                 id: target.id,
             },
         ));
-    }
+    };
 
     // `:66` — `trackingMap.getOrDefault(player, random).equals(entity)`; a random
     // uuid is never equal, which is how Java says "nothing tracked".
-    let pair = (colony.id, target.id);
-    if session.tracked(player) == Some(pair) {
-        // `:68-71` — the line, the removal, and the empty `SyncPathMessage` that
-        // wipes the paths already drawn.
-        Ok(Answer {
+    let target = TrackTarget::Citizen {
+        colony: colony.id,
+        citizen: target.id,
+        uuid: entity.uuid,
+    };
+    Ok(toggle_track(player, session.tracked(player), target))
+}
+
+/// The `trackPath` toggle itself (`CommandEntityTrack.java:53-64`,
+/// `CommandCitizenTrack.java:66-76`): the same entity untracks — the line, the
+/// removal and the empty `SyncPathMessage` that wipes the paths already drawn
+/// (`:69-71`) — and any other entity (or none tracked: the random-uuid default
+/// never equals) is a plain overwrite put (`:63`, `:75-76`), with **nothing
+/// removed** first.
+fn toggle_track(player: u128, tracked: Option<TrackTarget>, target: TrackTarget) -> Answer {
+    if tracked.is_some_and(|tracked| tracked.is_same_entity(target)) {
+        Answer {
             success: true,
             lines: vec![super::reply::track_disabled()],
             effect: Effect::UntrackCitizen { player },
-        })
+        }
     } else {
-        // `:75-76` — the line and the put. A different citizen overwrites.
-        Ok(Answer {
+        Answer {
             success: true,
             lines: vec![super::reply::track_enabled()],
-            effect: Effect::TrackCitizen {
-                player,
-                target: pair,
-            },
-        })
+            effect: Effect::TrackCitizen { player, target },
+        }
     }
+}
+
+/// `trackPath <entity>` (`CommandEntityTrack.java:35-64`) for **one** entity
+/// already resolved by the caller: `entities.iterator().next()` (`:52`) — an
+/// empty collection is the caller's `COMMAND_ENTITY_NOT_FOUND` (`:45-49`),
+/// which cannot happen once an entity is in hand. A source with no player
+/// answers 1 and says nothing (`:38-41`), so `player` arrives proven.
+///
+/// This is the half the citizen command cannot express: the entity need not
+/// belong to any colony record, because the target is its bare uuid.
+pub fn execute_track_entity(player: u128, tracked: Option<TrackTarget>, entity: u128) -> Answer {
+    toggle_track(player, tracked, TrackTarget::Entity(entity))
 }
 
 /// `walk <colony> <citizen> <location>` (`CommandCitizenTriggerWalkTo.java:48-111`).
@@ -300,14 +323,22 @@ pub fn execute_track_type(actor: Actor, name: &str) -> Result<Answer, Refusal> {
     }
 }
 
-/// `citizenData.getEntity().isPresent()` — the sibling's sheet, which carries the
-/// live entity or nothing.
-fn loaded(session: &Session, colony: &Colony, citizen: i32) -> bool {
+/// `citizenData.getEntity()` — the sibling's sheet, which carries the live
+/// entity or nothing.
+fn loaded_entity<'a>(
+    session: &'a Session,
+    colony: &Colony,
+    citizen: i32,
+) -> Option<&'a target::Loaded> {
     session
         .inner()
         .sheet(colony.id, citizen)
         .and_then(|sheet| sheet.entity.as_ref())
-        .is_some()
+}
+
+/// `citizenData.getEntity().isPresent()`.
+fn loaded(session: &Session, colony: &Colony, citizen: i32) -> bool {
+    loaded_entity(session, colony, citizen).is_some()
 }
 
 #[cfg(test)]
@@ -332,17 +363,19 @@ mod tests {
         colony
     }
 
-    /// Ada is idle, Bram has a job, Cato has no loaded entity.
+    /// Ada is idle, Bram has a job, Cato has no loaded entity. Ada's entity
+    /// is uuid 1001, Bram's 1002 — the toggle compares those.
     fn session() -> Session {
         Session::new(Fleet::new(vec![colony()]), "minecraft:overworld")
             .with_sheet(
                 7,
-                Sheet::new(1, [0, 64, 0]).with_entity(Loaded::new([1, 64, 1], 20.0, 20.0)),
+                Sheet::new(1, [0, 64, 0])
+                    .with_entity(Loaded::new([1, 64, 1], 20.0, 20.0).with_uuid(1001)),
             )
             .with_sheet(
                 7,
                 Sheet::new(2, [0, 64, 0])
-                    .with_entity(Loaded::new([2, 64, 1], 20.0, 20.0))
+                    .with_entity(Loaded::new([2, 64, 1], 20.0, 20.0).with_uuid(1002))
                     .with_job(Job::Builder),
             )
             .with_sheet(7, Sheet::new(3, [0, 64, 0]))
@@ -569,7 +602,11 @@ mod tests {
                 lines: vec![reply::track_enabled()],
                 effect: Effect::TrackCitizen {
                     player: OWNER,
-                    target: (7, 1)
+                    target: TrackTarget::Citizen {
+                        colony: 7,
+                        citizen: 1,
+                        uuid: Some(1001),
+                    },
                 }
             }
         );
@@ -577,8 +614,15 @@ mod tests {
 
     #[test]
     fn tracking_the_same_citizen_again_disables_it() {
-        // `:66` — the toggle only fires for the citizen already tracked.
-        let tracking = session().with_tracking(OWNER, (7, 1));
+        // `:66` — the toggle only fires for the citizen already tracked, by uuid.
+        let tracking = session().with_tracking(
+            OWNER,
+            TrackTarget::Citizen {
+                colony: 7,
+                citizen: 1,
+                uuid: Some(1001),
+            },
+        );
         let answer = run(
             &["trackPath", "7", "1"],
             &tracking,
@@ -597,7 +641,17 @@ mod tests {
 
     #[test]
     fn tracking_another_citizen_overwrites_instead_of_stopping() {
-        let tracking = session().with_tracking(OWNER, (7, 2));
+        // `:53` — a different uuid overwrites (`put`, `:63`) with no removal
+        // and no empty `SyncPathMessage` first: the effect is the track, never
+        // `UntrackCitizen`.
+        let tracking = session().with_tracking(
+            OWNER,
+            TrackTarget::Citizen {
+                colony: 7,
+                citizen: 2,
+                uuid: Some(1002),
+            },
+        );
         let answer = run(
             &["trackPath", "7", "1"],
             &tracking,
@@ -605,12 +659,112 @@ mod tests {
             Config::all_enabled(),
         );
         assert_eq!(
-            answer.effect,
-            Effect::TrackCitizen {
-                player: OWNER,
-                target: (7, 1)
+            answer,
+            Answer {
+                success: true,
+                lines: vec![reply::track_enabled()],
+                effect: Effect::TrackCitizen {
+                    player: OWNER,
+                    target: TrackTarget::Citizen {
+                        colony: 7,
+                        citizen: 1,
+                        uuid: Some(1001),
+                    },
+                },
             }
         );
+    }
+
+    #[test]
+    fn tracking_the_same_entity_uuid_disables_it_and_clears_the_paths() {
+        // `CommandEntityTrack.java:53-58` — the same uuid: the disabled line,
+        // the removal, and the empty `SyncPathMessage` the caller sends with
+        // `UntrackCitizen`. The target need not be a citizen.
+        let answer = execute_track_entity(OWNER, Some(TrackTarget::Entity(4242)), 4242);
+        assert_eq!(
+            answer,
+            Answer {
+                success: true,
+                lines: vec![reply::track_disabled()],
+                effect: Effect::UntrackCitizen { player: OWNER },
+            }
+        );
+        // The same uuid reached from a citizen target toggles off too: both
+        // Java commands compare entity uuids against the one map.
+        let answer = execute_track_entity(
+            OWNER,
+            Some(TrackTarget::Citizen {
+                colony: 7,
+                citizen: 9,
+                uuid: Some(4242),
+            }),
+            4242,
+        );
+        assert_eq!(answer.effect, Effect::UntrackCitizen { player: OWNER });
+    }
+
+    #[test]
+    fn tracking_another_entity_uuid_overwrites_without_untracking() {
+        // `:53` else-branch, `:63` — a plain `put`: no `UntrackCitizen`, no
+        // empty paths message, whatever shape the previous target had.
+        for tracked in [
+            TrackTarget::Entity(9999),
+            TrackTarget::Citizen {
+                colony: 7,
+                citizen: 1,
+                uuid: Some(9999),
+            },
+        ] {
+            let answer = execute_track_entity(OWNER, Some(tracked), 4242);
+            assert_eq!(
+                answer,
+                Answer {
+                    success: true,
+                    lines: vec![reply::track_enabled()],
+                    effect: Effect::TrackCitizen {
+                        player: OWNER,
+                        target: TrackTarget::Entity(4242),
+                    },
+                },
+                "previous target {tracked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tracking_with_no_entry_yet_puts_without_removing_anything() {
+        // `:53` — `getOrDefault(player, randomUUID)` never equals the entity,
+        // so an absent entry is the overwrite branch with nothing to remove.
+        let answer = execute_track_entity(OWNER, None, 4242);
+        assert_eq!(
+            answer,
+            Answer {
+                success: true,
+                lines: vec![reply::track_enabled()],
+                effect: Effect::TrackCitizen {
+                    player: OWNER,
+                    target: TrackTarget::Entity(4242),
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn a_citizen_pair_without_uuid_still_toggles_on_the_pair() {
+        // The fallback for a caller that reported no entity uuid: the pair is
+        // the only identity it gave (`MANQUANT.md` §1).
+        let untracked = TrackTarget::Citizen {
+            colony: 7,
+            citizen: 1,
+            uuid: None,
+        };
+        assert!(untracked.is_same_entity(untracked));
+        assert!(!untracked.is_same_entity(TrackTarget::Citizen {
+            colony: 7,
+            citizen: 2,
+            uuid: None,
+        }));
+        assert!(!untracked.is_same_entity(TrackTarget::Entity(4242)));
     }
 
     #[test]
