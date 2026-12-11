@@ -441,7 +441,7 @@ impl Hooks for Mod {
     /// refused click opens nothing, hut menu included. An allowed click goes
     /// on to the status line and `Continue`, so the engine's own menu opens.
     /// The rule is [`permissions_api::policy::Rules::touch_block`].
-    fn right_click_block(&self, host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
+    fn right_click_block(&self, mut host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
         if let HostSide::Server(server) = &mut host {
             let refused = permissions_api::clicks::right_click_block(&mut **server, event);
             if matches!(refused, Flow::Cancel) {
