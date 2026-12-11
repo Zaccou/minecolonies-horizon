@@ -76,7 +76,7 @@ use mod_api::{
 
 use crate::ai::state::ENTITY_AI_TICKRATE;
 use crate::ai::{JobAi, Outcome, Unported, WorkerState, WorldFacts};
-use crate::citizens::{Branch, CitizenState, Decision, IllegalTransition, Situation};
+use crate::citizens::{Branch, CitizenState, Decision, IllegalTransition, MAX_HEALTH, Situation};
 use crate::jobs::nbt::key_of;
 use crate::jobs::Job;
 
@@ -821,7 +821,7 @@ fn facts_of(situation: &Situation) -> WorldFacts {
 }
 
 /// Les faits que ce tick lit sur le monde : la position de bloc du citoyen,
-/// l'heure de son niveau et la pluie à cette position.
+/// sa santé, l'heure de son niveau et la pluie à cette position.
 ///
 /// **Le host d'un hook donne ces faits** — l'affirmation inverse qui vivait ici
 /// était fausse. Les lectures sont les méthodes de poignée que l'API remet à
@@ -831,25 +831,35 @@ fn facts_of(situation: &Situation) -> WorldFacts {
 /// `LevelRef::is_raining_at` (`mod_api_generated_host.rs:2000`), sur le niveau
 /// que `host.level(event.dimension)` nomme (`EntitiesHost::level`,
 /// `host/entities.rs:39` ; la dimension est sur l'événement,
-/// `mod_api_generated.rs:12054`). Aucune API ni aucun compound nouveaux.
+/// `mod_api_generated.rs:12054`). La santé passe par `host.living(entity)`
+/// (`host/living.rs:15`, le patron de `src/entity_mobs/spawn.rs:438`) puis
+/// `LivingRef::health` (`mod_api_generated_host.rs:2750`, `living_health`
+/// `host/living.rs:102`) — `EntityRef` n'a pas de santé. Aucune API ni
+/// aucun compound nouveaux.
 ///
 /// **Repli, fait par fait, sans panique.** Une entité que `host.entity` ne
 /// rend pas (ou sans position lisible) laisse la situation à l'origine et la
 /// scène à ses défauts (`WorldFacts::default()`, ouvrier à `Pos(0, 64, 0)`,
-/// `ai/facts.rs:288`) ; un niveau absent laisse l'heure et la pluie aux
+/// `ai/facts.rs:288`) ; une entité absente, que `host.living` ne rend pas
+/// vivante ou dont la santé ne se lit pas laisse `needs.health` à
+/// `MAX_HEALTH` (20.0, `src/citizens/needs.rs:42`), le défaut de
+/// [`Situation::worker`] ; un niveau absent laisse l'heure et la pluie aux
 /// défauts de [`Situation::worker`] (jour `0`, sec), la position relue
 /// restant acquise. L'heure et la pluie n'ont pas de champ dans `WorldFacts`
 /// (`ai/facts.rs:994-1005`) : elles vivent dans `Situation::world`, que la
 /// décision lit ; la scène du métier reçoit la position
 /// (`WorkerFacts::at`, `ai/facts.rs:262`).
 ///
-/// Les autres faits restent aux défauts — santé, effets, inventaire, repas,
+/// Les autres faits restent aux défauts — effets, inventaire, repas,
 /// maladie, deuil, raid : hors de ce ticket, comme dans le reste du port.
 fn host_facts(host: &dyn ServerHost, event: &EntityTickPreEvent<'_>) -> (Situation, WorldFacts) {
-    let at = host
-        .entity(event.entity)
-        .and_then(|entity| entity.block_position(host));
+    let entity = host.entity(event.entity);
+    let at = entity.and_then(|entity| entity.block_position(host));
     let mut situation = Situation::worker(at.unwrap_or([0, 0, 0]));
+    situation.needs.health = entity
+        .and_then(|entity| host.living(entity))
+        .and_then(|living| living.health(host))
+        .unwrap_or(MAX_HEALTH);
     if let Some(level) = host.level(event.dimension) {
         if let Some(day_time) = level.day_time(host) {
             situation.world.day_time = day_time;
@@ -869,6 +879,130 @@ fn host_facts(host: &dyn ServerHost, event: &EntityTickPreEvent<'_>) -> (Situati
 mod tests {
     use super::*;
 
+    use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
+    use mod_api::{Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, LevelRef, LivingRef};
+
+    /// Un hôte de test pour les lectures de santé : `FakeHost` n'implémente ni
+    /// `LivingHost` ni `LivingBackend` (le manque M-11, `src/entity_mobs/e2e.rs:43`) —
+    /// `impl_host_areas!` y génère des impls vides dont les défauts sont des
+    /// `unimplemented!` (`world/phase.rs:247`), pas des `None`. Le périmètre de
+    /// ce ticket interdit `src/harness/` : ce double délègue donc tout au
+    /// `FakeHost` intérieur (journal des appels compris) et ne répond que
+    /// `living`/`living_health`, sans rien enregistrer — aucun `Call` ne nomme
+    /// cet appel (`src/harness/calls.rs:10-57`), les séquences `tags()` des
+    /// tests consommateurs restent celles du faux monde.
+    struct SanteHost {
+        inner: crate::harness::FakeHost,
+        health: Option<f32>,
+    }
+
+    impl SanteHost {
+        fn new(health: Option<f32>) -> SanteHost {
+            SanteHost {
+                inner: crate::harness::FakeHost::new(),
+                health,
+            }
+        }
+    }
+
+    impl std::ops::Deref for SanteHost {
+        type Target = crate::harness::FakeHost;
+
+        fn deref(&self) -> &crate::harness::FakeHost {
+            &self.inner
+        }
+    }
+
+    impl std::ops::DerefMut for SanteHost {
+        fn deref_mut(&mut self) -> &mut crate::harness::FakeHost {
+            &mut self.inner
+        }
+    }
+
+    impl mod_api::prelude::EntitiesHost for SanteHost {
+        fn entity(&self, id: u32) -> Option<EntityRef> {
+            <crate::harness::FakeHost as mod_api::prelude::EntitiesHost>::entity(&self.inner, id)
+        }
+
+        fn level(&self, dimension: &str) -> Option<LevelRef> {
+            <crate::harness::FakeHost as mod_api::prelude::EntitiesHost>::level(
+                &self.inner, dimension,
+            )
+        }
+    }
+
+    impl mod_api::prelude::LivingHost for SanteHost {
+        fn living(&self, entity: EntityRef) -> Option<LivingRef> {
+            self.inner
+                .level
+                .mob(entity.id())
+                .map(|_| LivingRef::new(entity))
+        }
+    }
+
+    impl mod_api::prelude::ModStateHost for SanteHost {
+        fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
+            <crate::harness::FakeHost as mod_api::prelude::ModStateHost>::attachments(
+                &mut self.inner,
+            )
+        }
+    }
+
+    impl mod_api::prelude::EntitiesBackend for SanteHost {
+        fn entity_block_position(&self, entity: EntityRef) -> Option<[i32; 3]> {
+            <crate::harness::FakeHost as mod_api::prelude::EntitiesBackend>::entity_block_position(
+                &self.inner, entity,
+            )
+        }
+    }
+
+    impl mod_api::prelude::LevelsBackend for SanteHost {
+        fn level_day_time(&self, level: LevelRef) -> Option<i64> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_day_time(
+                &self.inner, level,
+            )
+        }
+
+        fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_is_raining_at(
+                &self.inner, level, pos,
+            )
+        }
+    }
+
+    impl mod_api::prelude::LivingBackend for SanteHost {
+        fn living_health(&self, _living: LivingRef) -> Option<f32> {
+            self.health
+        }
+    }
+
+    /// Vide : le `except(living)` de `impl_backend_areas!` ci-dessous saute aussi
+    /// `LivingClientBackend`, que le trait composé `Backend` exige quand même —
+    /// le même geste que `PlayersClientBackend` dans `src/harness/host.rs:289-292`.
+    impl mod_api::prelude::LivingClientBackend for SanteHost {}
+
+    impl mod_api::LevelHost for SanteHost {}
+
+    impl Host for SanteHost {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(<BackendRef<'_> as BackendRefOf<'_>>::of(self))
+        }
+    }
+
+    impl ServerHost for SanteHost {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(<BackendMutRef<'_> as BackendMutRefOf<'_>>::of(self))
+        }
+    }
+
+    impl Backend for SanteHost {}
+    impl BackendMut for SanteHost {}
+
+    mod_api::impl_host_areas!(SanteHost, except(entities, living, mod_state));
+    mod_api::impl_server_host_areas!(SanteHost);
+    mod_api::impl_backend_areas!(SanteHost, except(entities, levels, living));
+    mod_api::impl_backend_mut_areas!(SanteHost);
+
     /// Un citoyen embauché à la maison, à midi, en pleine forme : sa décision est
     /// `WORK` (`CitizenAI.java:250-257`).
     fn worker() -> Situation {
@@ -876,6 +1010,35 @@ mod tests {
             world: crate::citizens::World::at_day_time(crate::citizens::NOON),
             ..Situation::worker([0, 64, 0])
         }
+    }
+
+    /// **La santé lue décide.** Un citoyen à 4 PV — sous `SEEK_DOCTOR_HEALTH`
+    /// (`src/citizens/needs.rs:44`) — et 5 de saturation — sous
+    /// `LOW_SATURATION` (`:36`) — mange (`CitizenAI.java:297`, `shouldEat`
+    /// `needs.rs:283`) là où le même citoyen en pleine forme travaille : le
+    /// `MAX_HEALTH` des défauts, que `host_facts` remplace par la vraie santé.
+    #[test]
+    fn blesse_et_affame_il_mange_plutot_que_travailler() {
+        let mut blesse = worker();
+        blesse.needs.health = 4.0;
+        blesse.needs.saturation = 5.0;
+        assert_eq!(
+            blesse.first_rung(CitizenState::Idle),
+            crate::citizens::Rung::Eat,
+            "CitizenAI.java:297 — blessé et affamé, il s'arrête pour manger"
+        );
+
+        let mut frais = worker();
+        frais.needs.saturation = 5.0;
+        assert_eq!(
+            frais.needs.health, MAX_HEALTH,
+            "le point de départ du fixture : pleine santé"
+        );
+        assert_eq!(
+            frais.first_rung(CitizenState::Idle),
+            crate::citizens::Rung::Work,
+            "même saturation, pleine santé : il travaille"
+        );
     }
 
     /// Un citoyen mené jusqu'à `WORKING`, par le chemin de Java.
@@ -1123,7 +1286,7 @@ mod tests {
     /// prouvées sur `Situation::world`, que la décision lit.
     #[test]
     fn les_faits_du_monde_nourrissent_la_situation_et_la_scene() {
-        let mut host = crate::harness::FakeHost::new();
+        let mut host = SanteHost::new(Some(4.0));
         host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
         let nuit = crate::citizens::NIGHT + 400;
         host.level.set_day_time(nuit);
@@ -1144,6 +1307,10 @@ mod tests {
             "l'heure lue n'est pas le défaut"
         );
         assert!(situation.world.raining, "la pluie lue n'est pas le défaut sec");
+        assert_eq!(
+            situation.needs.health, 4.0,
+            "la santé lue sur l'entité vivante, pas le défaut MAX_HEALTH"
+        );
         assert_eq!(
             facts.worker.at,
             crate::ai::Pos::new(12, 64, -3),
@@ -1169,7 +1336,7 @@ mod tests {
     fn un_citoyen_ticke_de_nuit_sous_la_pluie_part_au_sommeil() {
         use mod_api::prelude::ModStateHost;
 
-        let mut host = crate::harness::FakeHost::new();
+        let mut host = SanteHost::new(Some(MAX_HEALTH));
         host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
         host.level.set_day_time(crate::citizens::NIGHT + 400);
         host.level.set_raining(true);
@@ -1226,7 +1393,7 @@ mod tests {
         assert_eq!(facts, WorldFacts::default());
         assert_eq!(host.tags(), ["entity", "level"]);
 
-        let mut host = crate::harness::FakeHost::new();
+        let mut host = SanteHost::new(None);
         host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
         host.level.set_day_time(crate::citizens::NIGHT + 400);
         host.level.set_raining(true);
@@ -1244,6 +1411,10 @@ mod tests {
             "sans niveau, l'heure et la pluie restent aux défauts"
         );
         assert_eq!(facts.worker.at, crate::ai::Pos::new(12, 64, -3));
+        assert_eq!(
+            situation.needs.health, MAX_HEALTH,
+            "santé illisible : le repli MAX_HEALTH, pas une panique"
+        );
         assert_eq!(host.tags(), ["entity", "entity_block_position", "level"]);
     }
 
@@ -1373,7 +1544,7 @@ mod tests {
             "aucune hutte à rendre : la scène garde ses défauts"
         );
 
-        let mut host = crate::harness::FakeHost::new();
+        let mut host = SanteHost::new(None);
         host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
         assert!(enrol(&mut host, 7, crate::citizen::KIND));
         let mut saved = CITIZEN
@@ -1407,7 +1578,7 @@ mod tests {
     fn le_tick_du_hook_conserve_la_hutte_du_citoyen() {
         use mod_api::prelude::ModStateHost;
 
-        let mut host = crate::harness::FakeHost::new();
+        let mut host = SanteHost::new(None);
         host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
         assert!(enrol(&mut host, 7, crate::citizen::KIND));
         let mut saved = CITIZEN
