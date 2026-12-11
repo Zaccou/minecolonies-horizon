@@ -4,8 +4,8 @@ use mod_api::{Compound, Text};
 
 /// One host call the port made, with the arguments a test checks it against.
 ///
-/// Closed on purpose: it names the nineteen calls this slice makes, so a test can
-/// assert **the order** of a whole step and not only its result.
+/// Closed on purpose: it names the twenty-three calls this slice makes, so a
+/// test can assert **the order** of a whole step and not only its result.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
     /// `block_key(id)`.
@@ -46,6 +46,14 @@ pub enum Call {
     ActionBar(Text),
     /// `commands().feedback(line)`.
     Feedback(Text),
+    /// `host.level(dimension)`: a level was asked for by its dimension id.
+    Level(String),
+    /// `entity.block_position(host)`: the block of an entity was read.
+    BlockPosition(u32),
+    /// `level.day_time(host)`.
+    DayTime,
+    /// `level.is_raining_at(host, pos)`.
+    IsRainingAt([i32; 3]),
 }
 
 impl Call {
@@ -71,6 +79,10 @@ impl Call {
             Self::MoveTo { .. } => "move_to",
             Self::ActionBar(_) => "action_bar",
             Self::Feedback(_) => "feedback",
+            Self::Level(_) => "level",
+            Self::BlockPosition(_) => "entity_block_position",
+            Self::DayTime => "level_day_time",
+            Self::IsRainingAt(_) => "level_is_raining_at",
         }
     }
 }

@@ -437,6 +437,18 @@ impl Saved {
         situation: &Situation,
         job: Option<Job>,
     ) -> Result<(Option<CitizenStep>, Option<Outcome>), IllegalTransition> {
+        self.advance_with_facts(situation, job, facts_of(situation))
+    }
+
+    /// [`Saved::advance_reporting`] on an explicit scene: the hook's path, where
+    /// the facts came from the host (`host_facts`) and a position it could not
+    /// read keeps the scene's own defaults instead of the situation's origin.
+    fn advance_with_facts(
+        &mut self,
+        situation: &Situation,
+        job: Option<Job>,
+        facts: WorldFacts,
+    ) -> Result<(Option<CitizenStep>, Option<Outcome>), IllegalTransition> {
         let mut citizen = Citizen {
             state: self.state,
             last: self.last,
@@ -445,7 +457,7 @@ impl Saved {
         self.state = citizen.state;
         self.last = citizen.last;
         let ai = if step == Some(CitizenStep::JobAi) {
-            self.job_ai_reporting(job).1
+            self.job_ai_reporting(job, facts).1
         } else {
             None
         };
@@ -453,7 +465,8 @@ impl Saved {
     }
 
     /// Une passe de l'IA du métier (`CitizenAI.java:92-104`) : `JobAi::at` puis
-    /// `JobAi::tick` sur la scène des défauts.
+    /// `JobAi::tick` sur la scène des défauts — l'appel direct, hors hook ; le
+    /// chemin du hook passe les faits du monde ([`Saved::advance_with_facts`]).
     ///
     /// **L'état survit, la mémoire non.** Une table est reconstruite à chaque
     /// passage, mais [`JobAi::at`] la reprend à `state` = [`Saved::worker`], l'état
@@ -478,10 +491,14 @@ impl Saved {
     /// états-là, donc [`JobAi::at`] les laisse repartir à leur `IDLE` de module
     /// (limite nommée dans la doc de `at`).
     ///
-    /// **La scène est celle des défauts.** Un hook n'a que `ServerHost` : ni
-    /// l'heure, ni la pluie, ni la position (`situation`, plus bas), donc
-    /// `WorldFacts::default()` — un ouvrier embauché, non pausé, du bon métier
-    /// (`ai/facts.rs:260-277`). Pour le fermier, le pêcheur et le fleuriste,
+    /// **La scène de cet appel est celle des défauts** (`WorldFacts::default()`
+    /// — un ouvrier embauché, non pausé, du bon métier, `ai/facts.rs:260-277`) :
+    /// c'est la forme hors hook. Le hook, lui, lit le monde sur l'hôte
+    /// (`host_facts`, plus bas) et passe ces faits à
+    /// [`Saved::advance_with_facts`] : la position y est celle du citoyen.
+    /// L'heure et la pluie n'ont pas de champ dans `WorldFacts`
+    /// (`ai/facts.rs:994-1005`) : elles restent dans [`Situation::world`], que
+    /// seule la décision lit. Pour le fermier, le pêcheur et le fleuriste,
     /// `JobAi::tick` construit lui-même la scène du module sur ces mêmes faits
     /// (`ai/worker.rs`, `JobAi::tick_agri`) ; leurs états de métier
     /// (`FARMER_HOE`, `FLORIST_HARVEST`) n'ont pas de `WorkerState`, donc
@@ -496,13 +513,17 @@ impl Saved {
     /// [`Saved::unported`], et le passage suivant rend
     /// [`JobAiStep::AlreadyUnported`] sans reconstruire la table.
     pub fn job_ai(&mut self, job: Option<Job>) -> JobAiStep {
-        self.job_ai_reporting(job).0
+        self.job_ai_reporting(job, WorldFacts::default()).0
     }
 
     /// [`Saved::job_ai`], plus l'[`Outcome`] quand la table a tiqué : c'est ce que
     /// `Saved::advance_reporting` rend pour nommer la règle tirée. La variante
     /// publique [`JobAiStep::Ticked`] ne garde que l'état.
-    fn job_ai_reporting(&mut self, job: Option<Job>) -> (JobAiStep, Option<Outcome>) {
+    fn job_ai_reporting(
+        &mut self,
+        job: Option<Job>,
+        facts: WorldFacts,
+    ) -> (JobAiStep, Option<Outcome>) {
         let Some(job) = job else {
             return (JobAiStep::NoTrade, None);
         };
@@ -515,7 +536,7 @@ impl Saved {
                 (JobAiStep::Unported(job), None)
             }
             Ok(mut ai) => {
-                let mut scene = ai.scene(WorldFacts::default());
+                let mut scene = ai.scene(facts);
                 let outcome = ai.tick(&mut scene);
                 self.worker = outcome.state;
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
@@ -697,29 +718,67 @@ pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
         // antérieure à ce ticket et `enrol` la prendra à sa prochaine entrée).
         return;
     };
-    let situation = situation();
+    let (situation, facts) = host_facts(&*host, event);
     let job = saved.job;
-    if saved.advance(&situation, job).is_err() {
+    if saved.advance_with_facts(&situation, job, facts).is_err() {
         // Une transition illégale n'est pas un tick : rien n'est réécrit.
         return;
     }
     let _ = CITIZEN.set(host.attachments(), Holder::Entity(event.entity), saved);
 }
 
-/// Les faits que ce tick a sous la main : ceux de `Situation::worker`, et rien
-/// de plus.
+/// La scène des défauts, déplacée à la position de la situation : c'est le
+/// chemin de [`Saved::advance`] hors hook, où l'appelant a déjà lu le monde
+/// dans sa [`Situation`].
+fn facts_of(situation: &Situation) -> WorldFacts {
+    let mut facts = WorldFacts::default();
+    facts.worker.at = situation.at.into();
+    facts
+}
+
+/// Les faits que ce tick lit sur le monde : la position de bloc du citoyen,
+/// l'heure de son niveau et la pluie à cette position.
 ///
-/// **Le host d'un hook ne donne aucun fait de monde.** `level_day_time`
-/// (`host/levels.rs:432`), `level_is_raining` (`:604`) et `entity_block_position`
-/// (`host/entities.rs:173`) sont des méthodes de **backend** (`LevelsBackend`,
-/// `EntitiesBackend`), que l'API ne remet pas à un mod : un hook n'a que
-/// [`ServerHost`]. La position, l'heure et la pluie restent donc aux défauts d'un
-/// citoyen chez lui — et c'est sans effet sur la décision du jour, où Java répond
-/// `WORK` (`CitizenAI.java:250-257`) ; les rungs qui ont besoin de ce que le port
-/// n'a pas encore (repas, maladie, deuil, raid) gardent leur défaut, comme dans
-/// le reste du port.
-fn situation() -> Situation {
-    Situation::worker([0, 0, 0])
+/// **Le host d'un hook donne ces faits** — l'affirmation inverse qui vivait ici
+/// était fausse. Les lectures sont les méthodes de poignée que l'API remet à
+/// un mod : `EntityRef::block_position` (`mod_api_generated_host.rs:534`, lue
+/// en production par `src/permissions_api/entities.rs:162-164`),
+/// `LevelRef::day_time` (`mod_api_generated_host.rs:1876`) et
+/// `LevelRef::is_raining_at` (`mod_api_generated_host.rs:2000`), sur le niveau
+/// que `host.level(event.dimension)` nomme (`EntitiesHost::level`,
+/// `host/entities.rs:39` ; la dimension est sur l'événement,
+/// `mod_api_generated.rs:12054`). Aucune API ni aucun compound nouveaux.
+///
+/// **Repli, fait par fait, sans panique.** Une entité que `host.entity` ne
+/// rend pas (ou sans position lisible) laisse la situation à l'origine et la
+/// scène à ses défauts (`WorldFacts::default()`, ouvrier à `Pos(0, 64, 0)`,
+/// `ai/facts.rs:288`) ; un niveau absent laisse l'heure et la pluie aux
+/// défauts de [`Situation::worker`] (jour `0`, sec), la position relue
+/// restant acquise. L'heure et la pluie n'ont pas de champ dans `WorldFacts`
+/// (`ai/facts.rs:994-1005`) : elles vivent dans `Situation::world`, que la
+/// décision lit ; la scène du métier reçoit la position
+/// (`WorkerFacts::at`, `ai/facts.rs:262`).
+///
+/// Les autres faits restent aux défauts — santé, effets, inventaire, repas,
+/// maladie, deuil, raid : hors de ce ticket, comme dans le reste du port.
+fn host_facts(host: &dyn ServerHost, event: &EntityTickPreEvent<'_>) -> (Situation, WorldFacts) {
+    let at = host
+        .entity(event.entity)
+        .and_then(|entity| entity.block_position(host));
+    let mut situation = Situation::worker(at.unwrap_or([0, 0, 0]));
+    if let Some(level) = host.level(event.dimension) {
+        if let Some(day_time) = level.day_time(host) {
+            situation.world.day_time = day_time;
+        }
+        if let Some(raining) = level.is_raining_at(host, situation.at) {
+            situation.world.raining = raining;
+        }
+    }
+    let facts = match at {
+        Some(_) => facts_of(&situation),
+        None => WorldFacts::default(),
+    };
+    (situation, facts)
 }
 
 #[cfg(test)]
@@ -970,6 +1029,138 @@ mod tests {
         };
         entity_tick(&mut host, &event);
         assert!(host.calls().is_empty(), "aucun appel pour un marchand errant");
+    }
+
+    /// **Les faits du monde nourrissent la situation et la scène.** Un citoyen
+    /// en `(12, 64, -3)`, de nuit sous la pluie : `Situation::at`, l'heure et la
+    /// pluie sont ceux du faux monde, pas les défauts, et la scène du métier
+    /// porte la même position (`WorkerFacts::at`). L'heure et la pluie n'ont
+    /// pas de champ dans `WorldFacts` (`ai/facts.rs:994-1005`) : elles sont
+    /// prouvées sur `Situation::world`, que la décision lit.
+    #[test]
+    fn les_faits_du_monde_nourrissent_la_situation_et_la_scene() {
+        let mut host = crate::harness::FakeHost::new();
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        let nuit = crate::citizens::NIGHT + 400;
+        host.level.set_day_time(nuit);
+        host.level.set_raining(true);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        let (situation, facts) = host_facts(&host, &event);
+        assert_eq!(situation.at, [12, 64, -3]);
+        assert_eq!(situation.home, Some([12, 64, -3]));
+        assert_eq!(situation.world.day_time, nuit);
+        assert_ne!(
+            situation.world.day_time,
+            crate::citizens::World::default().day_time,
+            "l'heure lue n'est pas le défaut"
+        );
+        assert!(situation.world.raining, "la pluie lue n'est pas le défaut sec");
+        assert_eq!(
+            facts.worker.at,
+            crate::ai::Pos::new(12, 64, -3),
+            "la scène du métier porte la position du citoyen"
+        );
+        assert_eq!(
+            host.tags(),
+            [
+                "entity",
+                "entity_block_position",
+                "level",
+                "level_day_time",
+                "level_is_raining_at"
+            ],
+            "les trois lectures, dans l'ordre"
+        );
+    }
+
+    /// **Le tick du hook lit le monde, pas les défauts.** Le même citoyen, de
+    /// nuit : sa première décision est le sommeil (`CitizenAI.java:178-182`),
+    /// là où les défauts (jour 0, sec) répondaient le travail (`:250-257`).
+    #[test]
+    fn un_citoyen_ticke_de_nuit_sous_la_pluie_part_au_sommeil() {
+        use mod_api::prelude::ModStateHost;
+
+        let mut host = crate::harness::FakeHost::new();
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        host.level.set_day_time(crate::citizens::NIGHT + 400);
+        host.level.set_raining(true);
+        assert!(enrol(&mut host, 7, crate::citizen::KIND));
+        let mut saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("enrol a écrit l'état par défaut");
+        saved.job = Some(Job::Builder);
+        let _ = CITIZEN.set(host.attachments(), Holder::Entity(7), saved);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        entity_tick(&mut host, &event);
+        let saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("l'état reste sur l'entité après le tick");
+        assert_eq!(
+            saved.state,
+            CitizenState::Sleep,
+            "de nuit, le citoyen va dormir (CitizenAI.java:178-182), \
+             pas au travail que répondaient les défauts"
+        );
+        assert_eq!(
+            host.tags(),
+            [
+                "entity",
+                "entity_block_position",
+                "level",
+                "level_day_time",
+                "level_is_raining_at"
+            ]
+        );
+    }
+
+    /// **Le repli.** Entité introuvable et niveau absent : les défauts actuels,
+    /// sans panique. Niveau absent seul : l'heure et la pluie restent aux
+    /// défauts, la position relue est acquise.
+    #[test]
+    fn sans_entite_ni_niveau_les_defauts_restent_sans_panique() {
+        let host = crate::harness::FakeHost::new();
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:the_end",
+            entity: 99,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        let (situation, facts) = host_facts(&host, &event);
+        assert_eq!(situation, Situation::worker([0, 0, 0]));
+        assert_eq!(facts, WorldFacts::default());
+        assert_eq!(host.tags(), ["entity", "level"]);
+
+        let mut host = crate::harness::FakeHost::new();
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        host.level.set_day_time(crate::citizens::NIGHT + 400);
+        host.level.set_raining(true);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:the_end",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        let (situation, facts) = host_facts(&host, &event);
+        assert_eq!(situation.at, [12, 64, -3]);
+        assert_eq!(
+            situation.world,
+            crate::citizens::World::default(),
+            "sans niveau, l'heure et la pluie restent aux défauts"
+        );
+        assert_eq!(facts.worker.at, crate::ai::Pos::new(12, 64, -3));
+        assert_eq!(host.tags(), ["entity", "entity_block_position", "level"]);
     }
 
     /// **Le métier d'un citoyen embauché.** `Saved::with_job` l'écrit, le
