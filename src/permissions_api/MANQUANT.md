@@ -153,7 +153,7 @@ sait pas répondre doit passer `valid_break: true` hors pvp, et `false` en pvp t
 compteur n'est pas porté, sinon n'importe qui casse l'hôtel de ville et supprime la
 colonie (`:252-255`).
 
-## 10. Trois hooks sont câblés, douze ne le sont pas
+## 10. Cinq hooks sont câblés, dix ne le sont pas
 
 Chacun des quinze événements que `ColonyPermissionEventHandler` écoute a son hook dans
 `crates/horizon-mod-vocab/src/hooks/` : `entity_place`, `break_block`, `explosion_detonate`,
@@ -165,7 +165,11 @@ Chacun des quinze événements que `ColonyPermissionEventHandler` écoute a son 
 `break_block` et `entity_place` (`gestures.rs`) : un joueur sans `BREAK_BLOCKS` ne casse
 plus un bloc d'une colonie — et sans `BREAK_HUTS`, ni une hutte ni un contrôleur de
 décoration (T-0072) —, un joueur sans `PLACE_BLOCKS` (ou `PLACE_HUTS` pour une hutte) n'en
-pose plus. La décision est celle de [`policy::Rules`]; le hook ne décide rien.
+pose plus. Et depuis T-0167, `right_click_block` et `fill_bucket` (`clicks.rs`) : un
+joueur sans le droit du geste ne clique plus un bloc protégé de la colonie — hutte,
+conteneur, potion ou scan tool en main — et ne remplit plus de seau ; un clic autorisé
+continue d'ouvrir la hutte (`src/lib.rs` juge avant `menu::right_click_block`, côté
+serveur seulement). La décision est celle de [`policy::Rules`]; le hook ne décide rien.
 
 **Ce que le câblage ne fait pas, et ce que ça coûte.**
 

@@ -40,9 +40,11 @@
 //!   module reçoit leur verdict en [`policy::Attempt::war`] et l'utilise là où Java
 //!   l'utilise (`ColonyPermissionEventHandler.java:471`).
 //! - **Il n'appelle aucune API du SDK pour décider** : `policy` ne lit que des faits
-//!   reçus. Les deux points qui touchent le monde sont [`gestures`], le corps des hooks
+//!   reçus. Les trois points qui touchent le monde sont [`gestures`], le corps des hooks
 //!   `break_block` et `entity_place` (le joueur qui agit, le claim du chunk, le mode de
-//!   jeu), et [`explosions::detonate`], le corps du hook `explosion_detonate` : il lit
+//!   jeu), [`clicks`], celui de `right_click_block` et `fill_bucket` (le joueur du clic,
+//!   le bloc cliqué lu au niveau, la main tenue), et [`explosions::detonate`], le corps
+//!   du hook `explosion_detonate` : il lit
 //!   l'index du niveau ([`crate::wiring::colony_claims`]) et le manager que garde chaque
 //!   mairie, puis appelle [`spares`](explosions::spares) sur chaque position. Les manques
 //!   mesurés sont dans `MANQUANT.md`, les prémisses corrigées dans `RAPPORT.md`.
@@ -53,17 +55,21 @@
 //! | --- | --- | --- |
 //! | [`policy`] | ce geste est-il annulé, et sinon par quelle branche est-il permis ? | `ColonyPermissionEventHandler` 632 |
 //! | [`gestures`] | qui casse, qui pose, dans quelle colonie, et avec quel droit ? | `:95-149`, `:222-268` |
+//! | [`clicks`] | un clic droit sur un bloc, un seau rempli : quel bloc, quelle main, quel droit ? | `:338-428`, `:541-552` |
 //! | [`explosions`] | ce que le réglage de la colonie épargne, et quand une explosion ne démarre pas | `Explosions` 9, `:276-329` |
 //! | [`actions`] | les 27 actions × les 5 rangs, valeur par valeur | `Permissions.java:173-219` |
 //! | `MANQUANT.md` | ce que le SDK ne peut pas exprimer, et ce que ça coûte | — |
 //! | `RAPPORT.md` | ce que la source contient vraiment, et les prémisses fausses | — |
 
+pub mod clicks;
 pub mod explosions;
 pub mod gestures;
 pub mod policy;
 
 #[cfg(test)]
 mod actions;
+#[cfg(test)]
+mod click_hook;
 #[cfg(test)]
 mod explosion_hook;
 #[cfg(test)]
