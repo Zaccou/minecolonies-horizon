@@ -207,7 +207,8 @@ use mod_api::{
     AddServerReloadListenersEvent, AttributeTooltip, BlockEntityEvent, BlockEntityOnLoadEvent,
     BlockEntityPart, BlockEntityRef, BlockEntityTicksEvent, BlockPart, BreakBlockEvent, Compound,
     ContainerLootFilledEvent, EntityJoinLevelEvent, EntityPlaceEvent, EntityTickListenedEvent,
-    EntityTickPreEvent, ExplosionDetonateEvent, FinalizeSpawnEvent, Flow, Host, Hooks, HostSide,
+    EntityTickPreEvent, ExplosionDetonateEvent, FillBucketEvent, FinalizeSpawnEvent, Flow, Host,
+    Hooks, HostSide,
     LevelHost, LevelSide, LootConditionEvent, RegisterCommandsEvent, RegistrationContext,
     Registrar, RightClickBlockEvent, RunModCommandEvent, Sentiment, ServerHost, Tag,
 };
@@ -435,9 +436,18 @@ impl Hooks for Mod {
             );
     }
 
-    /// The click: a status line, the colony's summary when the hut knows one,
-    /// and `Continue` so the engine's own menu opens.
-    fn right_click_block(&self, host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
+    /// The click: first the colony's refusal
+    /// (`ColonyPermissionEventHandler.java:338-428`), server-side only — a
+    /// refused click opens nothing, hut menu included. An allowed click goes
+    /// on to the status line and `Continue`, so the engine's own menu opens.
+    /// The rule is [`permissions_api::policy::Rules::touch_block`].
+    fn right_click_block(&self, mut host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
+        if let HostSide::Server(server) = &mut host {
+            let refused = permissions_api::clicks::right_click_block(&mut **server, event);
+            if matches!(refused, Flow::Cancel) {
+                return Flow::Cancel;
+            }
+        }
         menu::right_click_block(host, event)
     }
 
@@ -457,6 +467,15 @@ impl Hooks for Mod {
     /// [`permissions_api::policy::Rules::place`].
     fn entity_place(&self, host: &mut dyn ServerHost, event: &mut EntityPlaceEvent) -> Flow {
         permissions_api::gestures::place(host, event)
+    }
+
+    /// A bucket about to be filled (`FillBucketEvent`): a player the colony
+    /// does not allow to fill buckets there fills nothing
+    /// (`ColonyPermissionEventHandler.java:541-552`). The rule is
+    /// [`permissions_api::policy::Rules::fill_bucket`]; this method is the
+    /// subscription and nothing else.
+    fn fill_bucket(&self, host: &mut dyn ServerHost, event: &mut FillBucketEvent<'_>) -> Flow {
+        permissions_api::clicks::fill_bucket(host, event)
     }
 
     /// `/mcproto hire <pos>` and `/colony …`: the two roots this slice answers
