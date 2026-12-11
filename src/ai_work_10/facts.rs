@@ -754,6 +754,15 @@ pub struct HerdScene {
     pub memory: HerdMemory,
     /// Le refus du tick, effacé au début de chaque tick.
     pub refusal: Option<TradeRefusal>,
+    /// L'expérience gagnée par les actions de cette scène :
+    /// `addExperience(XP_PER_ACTION)`, `XP_PER_ACTION = 0.5`
+    /// (`AbstractEntityAIHerder.java:103`), aux cinq sites qui la paient —
+    /// la tonte du berger (`EntityAIWorkShepherd.java:155`) et, chez le
+    /// palefrenier, la conversion (`EntityAIWorkStablemaster.java:289`), le
+    /// dressage de santé réussi (`:368`), l'entretien qui a travaillé
+    /// (`:390`) et la rentrée d'une bête (`:600`). La scène porte le montant ;
+    /// le crédit au citoyen reste à l'appelant.
+    pub experience: f64,
 }
 
 impl HerdScene {
@@ -767,6 +776,7 @@ impl HerdScene {
             job: trade.job_facts(),
             memory: HerdMemory::default(),
             refusal: None,
+            experience: 0.0,
         }
     }
 

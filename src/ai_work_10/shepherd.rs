@@ -148,6 +148,7 @@ pub fn shear_sheep(scene: &mut HerdScene, _from: HerdState) -> Decision {
     // perd un point de durabilité, que l'inventaire du citoyen porte
     // (`facts.inventory`).
     // `:155` — `addExperience(XP_PER_ACTION)`.
+    scene.experience += experience_per_action();
     // `:156` — `incrementActionsDoneAndDecSaturation()`.
     scene.facts.inventory.actions_done += 1;
     // `:165` — `return DECIDE`.

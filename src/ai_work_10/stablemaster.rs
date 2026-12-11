@@ -70,6 +70,7 @@
 use crate::ai::state::WorkerState;
 
 use super::facts::{arrived, HerdAct, HerdScene, MountMaintenance, PenAnimal, StableFacts};
+use super::shepherd::experience_per_action;
 use super::state::{Hand, HerdChoice, HerdState, TradeRefusal};
 use super::Decision;
 
@@ -331,6 +332,7 @@ pub fn convert_mount(scene: &mut HerdScene, _from: HerdState) -> Decision {
         }
         // `:289` — `addExperience(XP_PER_ACTION)` ; `:290` — la statistique ;
         // `:291` — `incrementActionsDoneAndDecSaturation()`.
+        scene.experience += experience_per_action();
         scene.facts.inventory.actions_done += 1;
         scene.memory.act = Some(HerdAct::Converted { id });
         // `:294`
@@ -412,6 +414,7 @@ pub fn ready_mount_for_combat(scene: &mut HerdScene, _from: HerdState) -> Decisi
             // le compteur d'actions derrière son booléen. `applyHealthTraining`
             // (`CavalryHorseEntity.java:794-799`) re-teste `needsHealthTraining()` et rend
             // faux si elle est fausse : ici elle est vraie, donc l'application aussi.
+            scene.experience += experience_per_action();
             scene.facts.inventory.actions_done += 1;
             scene.memory.act = Some(HerdAct::HealthTrained { id });
             return Decision::go(HerdState::Base(WorkerState::Decide));
@@ -428,7 +431,9 @@ pub fn ready_mount_for_combat(scene: &mut HerdScene, _from: HerdState) -> Decisi
             did_work = did_work || readied;
         }
         if did_work {
-            // `:390-391`
+            // `:390-391` — `addExperience(XP_PER_ACTION)` seul : Java n'incrémente
+            // pas le compteur d'actions ici.
+            scene.experience += experience_per_action();
             scene.memory.to_get_ready = None;
         }
         // `:394`
@@ -646,7 +651,9 @@ pub fn gather_mounts(scene: &mut HerdScene, _from: HerdState) -> Decision {
             }
             // `:598` — `detachHorse(horseToRetrieve)`.
             detach_horse(scene, id);
-            // `:601` — `incrementActionsDoneAndDecSaturation()`.
+            // `:600` — `addExperience(XP_PER_ACTION)` ; `:601` —
+            // `incrementActionsDoneAndDecSaturation()`.
+            scene.experience += experience_per_action();
             scene.facts.inventory.actions_done += 1;
             // `:603-606` — la bête sort de la liste des errants.
             scene.memory.wandering.retain(|other| *other != id);

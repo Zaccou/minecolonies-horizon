@@ -522,6 +522,7 @@ fn shearing_without_a_sheep_goes_back_to_decide() {
     let decision = shepherd::shear_sheep(&mut scene, HerdState::ShepherdShear);
     assert_eq!(decision.next, Some(HerdState::Base(WorkerState::Decide)));
     assert_eq!(decision.refusal, Some(TradeRefusal::NoShearableSheep));
+    assert_eq!(scene.experience, 0.0, "une tonte refusée ne paie rien");
 }
 
 #[test]
@@ -580,6 +581,10 @@ fn shearing_lands_the_wool_and_counts_one_action() {
     );
     assert_eq!(scene.facts.inventory.actions_done, 1);
     assert_eq!(scene.memory.hand, Hand::Shears);
+    // `:155` — `addExperience(XP_PER_ACTION)`, `XP_PER_ACTION = 0.5`
+    // (`AbstractEntityAIHerder.java:103`).
+    assert_eq!(shepherd::experience_per_action(), 0.5);
+    assert_eq!(scene.experience, 0.5);
 }
 
 #[test]
@@ -805,6 +810,7 @@ fn training_walks_before_it_converts() {
     assert_eq!(scene.memory.act, Some(HerdAct::Converted { id: 5 }));
     assert_eq!(scene.memory.to_convert, None);
     assert_eq!(scene.facts.inventory.actions_done, 1);
+    assert_eq!(scene.experience, 0.5, "`:289` — la conversion paie `XP_PER_ACTION`");
 }
 
 #[test]
@@ -865,6 +871,10 @@ fn health_training_closes_the_tick() {
     assert_eq!(scene.memory.act, Some(HerdAct::HealthTrained { id: 8 }));
     assert_eq!(scene.memory.to_get_ready, None);
     assert_eq!(scene.facts.inventory.actions_done, 1);
+    assert_eq!(
+        scene.experience, 0.5,
+        "`:368` — le dressage de santé réussi paie `XP_PER_ACTION`"
+    );
 }
 
 #[test]
@@ -891,7 +901,10 @@ fn feeding_takes_the_item_from_the_hut_when_the_worker_has_none() {
         })
     );
     assert_eq!(scene.memory.hand, Hand::Feed);
+    // Le compteur vient de `readyMount` (`:502`) ; le bloc `didWork` (`:390`)
+    // ajoute l'expérience seule, sans second incrément.
     assert_eq!(scene.facts.inventory.actions_done, 1);
+    assert_eq!(scene.experience, 0.5, "`:390` — l'entretien paie `XP_PER_ACTION`");
     assert_eq!(scene.memory.to_get_ready, None);
 }
 
@@ -1244,6 +1257,10 @@ fn leading_the_horse_to_the_stall_completes_the_roundup() {
     // La rentrée remplace le relâchement qu'elle implique : le dernier effet gagne.
     assert_eq!(scene.memory.act, Some(HerdAct::RoundupDone));
     assert_eq!(scene.facts.inventory.actions_done, 1);
+    assert_eq!(
+        scene.experience, 0.5,
+        "`:600` — la bête rentrée paie `XP_PER_ACTION`"
+    );
     assert!(scene.memory.wandering.is_empty());
     assert_eq!(scene.memory.to_retrieve, None);
     assert!(!scene.memory.lead_in_offhand);
