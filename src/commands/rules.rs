@@ -74,6 +74,37 @@ impl Actor {
     }
 }
 
+/// What kind of source launched the command — the shape the SDK's
+/// `CommandSource` carries (`command/mod.rs:10-46`) and Java's `else` at
+/// `CommandCitizenModify.java:115-117` reads. [`Actor`] alone cannot carry
+/// it: the console and a command block at permission level 4 are the same
+/// `Actor { player: None, op: true }`, so a caller that knows this fact
+/// hands it over alongside, as `commands_citizen::Session::with_source`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// exhaustive: the five `CommandSource` shapes of the SDK
+pub enum SourceKind {
+    /// A player's command.
+    Player,
+    /// The dedicated server console or RCON.
+    Console,
+    /// A command block.
+    CommandBlock,
+    /// A command-block minecart.
+    CommandBlockMinecart,
+    /// The innermost executing function. The SDK carries no caller for it
+    /// (`command/mod.rs:39-45`), so no rule may read a source behind it.
+    Function,
+}
+
+impl SourceKind {
+    /// Whether Java's `else` catches this source (`:115-117`): neither the
+    /// server console (`:107`) nor a creative player (`:111`). A function is
+    /// not caught here — its caller is unknown, not a command block.
+    pub fn is_command_block(self) -> bool {
+        matches!(self, Self::CommandBlock | Self::CommandBlockMinecart)
+    }
+}
+
 /// The server-config switch a subcommand reads, if any.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // exhaustive: the five switches the colony tree reads
