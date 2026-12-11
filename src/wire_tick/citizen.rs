@@ -80,8 +80,10 @@ use crate::citizens::{
     Advance, Branch, CitizenState, Decision, HEAL_CITIZENS_AFTER, IllegalTransition, MAX_HEALTH,
     Situation,
 };
+use crate::entity::data::Skills;
+use crate::jobs::kinds::XpContext;
 use crate::jobs::nbt::key_of;
-use crate::jobs::Job;
+use crate::jobs::{Job, Skill};
 
 /// `CitizenAI.java:65` : la décision est prise un tick sur dix.
 pub const DECIDE_TICKRATE: u32 = 10;
@@ -376,6 +378,13 @@ pub const KEY_HUT_LEVEL: &str = "hutLevel";
 /// de rejouer cent ticks de soin d'un coup (le soin ne dépend que de ce compteur
 /// et de la santé relue sur l'entité).
 pub const KEY_UNTIL_HEAL_CHECK: &str = "untilHealCheck";
+/// Les compétences du citoyen ([`Saved::skills`]) : le sous-compound de
+/// [`Skills::to_compound`] (`levelMap`) sous une clé propre à ce fichier,
+/// comme [`KEY_WORKER`] et [`KEY_HUT_LEVEL`] — pas celle de `CitizenData`
+/// (`newSkills`, `entity/data.rs`), parce que ce compound est plat. Absente
+/// (citoyen d'avant ce ticket) ou illisible, [`Skills::new()`] se relit :
+/// jamais un refus.
+pub const KEY_SKILLS: &str = "skills";
 
 /// Les deux champs de [`Citizen`], les trois compteurs de [`CitizenCadence`], le
 /// métier, la hutte qui l'a embauché et l'état de son IA, tels qu'ils sont relus
@@ -426,6 +435,13 @@ pub struct Saved {
     /// (`host_facts`) et y réécrit le gain (`LivingRef::heal`) ; ce champ
     /// n'est que la copie du tick, pour que le gain soit mesurable sans monde.
     pub health: f32,
+    /// Les compétences du citoyen et l'expérience qu'elles portent, persistées
+    /// sous [`KEY_SKILLS`] : c'est la feuille que le tick crédite de
+    /// l'expérience de la scène du métier ([`Saved::credit_scene_experience`],
+    /// `citizen_handlers::experience::credit`), et qu'un rechargement relit au
+    /// lieu de repartir à zéro — sans elle, tout niveau gagné entre deux
+    /// sauvegardes serait perdu.
+    pub skills: Skills,
 }
 
 impl Default for Saved {
@@ -449,6 +465,7 @@ impl Saved {
             unported: None,
             until_heal_check: HEAL_CITIZENS_AFTER,
             health: MAX_HEALTH,
+            skills: Skills::new(),
         }
     }
 
@@ -524,7 +541,7 @@ impl Saved {
         self.state = citizen.state;
         self.last = citizen.last;
         let ai = if step == Some(CitizenStep::JobAi) {
-            self.job_ai_reporting(job, facts).1
+            self.job_ai_reporting(job, facts, situation).1
         } else {
             None
         };
@@ -594,7 +611,10 @@ impl Saved {
     /// [`Saved::unported`], et le passage suivant rend
     /// [`JobAiStep::AlreadyUnported`] sans reconstruire la table.
     pub fn job_ai(&mut self, job: Option<Job>) -> JobAiStep {
-        self.job_ai_reporting(job, WorldFacts::default()).0
+        // Hors hook, la situation est celle des défauts aussi (saturation
+        // pleine, `Situation::default`) : même convention que la scène.
+        self.job_ai_reporting(job, WorldFacts::default(), &Situation::default())
+            .0
     }
 
     /// La scène telle que le tick la rend au métier, hutte comprise : la
@@ -630,6 +650,7 @@ impl Saved {
         &mut self,
         job: Option<Job>,
         facts: WorldFacts,
+        situation: &Situation,
     ) -> (JobAiStep, Option<Outcome>) {
         let Some(job) = job else {
             return (JobAiStep::NoTrade, None);
@@ -645,10 +666,64 @@ impl Saved {
             Ok(mut ai) => {
                 let mut scene = ai.scene(self.hut_facts(facts));
                 let outcome = ai.tick(&mut scene);
+                self.credit_scene_experience(Some(job), scene.experience, situation);
                 self.worker = outcome.state;
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
             }
         }
+    }
+
+    /// Crédite à [`Saved::skills`] l'expérience que la scène du métier a
+    /// accumulée pendant ce tick (`scene.experience`, `ai/worker.rs:697`) :
+    /// bien qu'elle ne soit pas produite aujourd'hui (`JobAi::tick` ne la
+    /// remplit pas encore), ce tick la lui rend au lieu de la jeter — c'est
+    /// `CitizenExperienceHandler.addExperience` (`:72-125`), dont le partage
+    /// et la porte de saturation vivent dans `jobs::kinds::xp_grant` et
+    /// l'application à la feuille dans `citizen_handlers::experience::credit`.
+    ///
+    /// Le contexte se lit sur ce que le tick tient : le niveau de la hutte
+    /// ([`Saved::hut_level`], `0` sans hutte), l'Intelligence de la feuille, et
+    /// la saturation de la situation — la seule signature que ce crédit a
+    /// fait descendre (`advance_with_facts` la tenait déjà). `home_level`
+    /// vaut `0` : `Saved` ne persiste aucune maison, et `0` est la valeur que
+    /// Java donne à un citoyen sans maison
+    /// (`CitizenExperienceHandler.java:74-75`). `leveling` vaut `0.0` : l'effet
+    /// de recherche `LEVELING` n'existe pas dans ce tick.
+    ///
+    /// **Le résultat est explicitement ignoré.** `Credited.levels` et
+    /// `Credited.modifier` portent le crochet `levelUp` → `job.onLevelUp()`
+    /// de Java (le modificateur de santé des gardes) : ce tick n'a aucun
+    /// consommateur pour lui — aucune écriture d'attribut à porter — et la
+    /// feuille est déjà mutée par `credit`. Les refus le sont aussi
+    /// (saturation nulle, la porte de `xp_grant` ; métier sans module ;
+    /// montant non fini) : Java les avale en silence (`addXpToSkill`
+    /// retourne sans rien écrire), rien ne remonte au joueur. Sans métier ou
+    /// à `0`, rien n'est écrit et rien ne panique.
+    fn credit_scene_experience(
+        &mut self,
+        job: Option<Job>,
+        experience: f64,
+        situation: &Situation,
+    ) {
+        let Some(job) = job else {
+            return;
+        };
+        if !(experience > 0.0) {
+            return;
+        }
+        let context = XpContext {
+            work_level: self.hut_level.unwrap_or(0),
+            home_level: 0,
+            intelligence: self.skills.level(Skill::Intelligence),
+            saturation: situation.needs.saturation,
+            leveling: 0.0,
+        };
+        let _ = crate::citizen_handlers::experience::credit(
+            &mut self.skills,
+            job,
+            experience,
+            &context,
+        );
     }
 }
 
@@ -674,8 +749,9 @@ pub static CITIZEN: AttachmentType<Saved> = AttachmentType {
 /// La forme sauvegardée : les deux états par leur nom de Java, les trois
 /// compteurs entiers, l'état de l'IA du métier sous [`KEY_WORKER`], le métier
 /// sous [`KEY_JOB_TYPE`] quand il y en a un, la hutte qui l'a embauché sous
-/// [`KEY_HUT`] / [`KEY_HUT_LEVEL`] quand elle est là, et le compteur de soin
-/// sous [`KEY_UNTIL_HEAL_CHECK`]. La santé n'y est jamais écrite ([`Saved::health`]).
+/// [`KEY_HUT`] / [`KEY_HUT_LEVEL`] quand elle est là, le compteur de soin
+/// sous [`KEY_UNTIL_HEAL_CHECK`] et les compétences sous [`KEY_SKILLS`]. La
+/// santé n'y est jamais écrite ([`Saved::health`]).
 ///
 /// Un citoyen sans métier n'écrit pas la clé du métier, un citoyen sans hutte
 /// n'écrit pas celles de la hutte : un compound sans elles se relit sans métier
@@ -717,6 +793,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
     if let Some(level) = saved.hut_level {
         data.insert(KEY_HUT_LEVEL.into(), Tag::Int(level));
     }
+    data.insert(
+        KEY_SKILLS.into(),
+        Tag::Compound(saved.skills.to_compound()),
+    );
     data
 }
 
@@ -737,6 +817,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// La hutte se relit de même : sans [`KEY_HUT`] ou sans [`KEY_HUT_LEVEL`] (ou
 /// illisibles), le champ est `None` — un citoyen d'avant ce ticket se relit
 /// comme avant, sans hutte devinée.
+///
+/// Les compétences se relisent sous [`KEY_SKILLS`] ([`skills_of`]) : absentes
+/// ou illisibles, [`Skills::new()`] — un citoyen d'avant ce ticket repart au
+/// plancher, jamais un refus.
 ///
 /// Le compteur de soin se relit sous [`KEY_UNTIL_HEAL_CHECK`] : absent ou hors
 /// `1..=HEAL_CITIZENS_AFTER`, il repart à `HEAL_CITIZENS_AFTER` (cent ticks
@@ -763,6 +847,20 @@ pub fn from_compound(data: &Compound) -> Saved {
         unported: None,
         until_heal_check: heal_counter_of(data),
         health: MAX_HEALTH,
+        skills: skills_of(data),
+    }
+}
+
+/// Les compétences relues du compound ([`KEY_SKILLS`]) : un sous-compound illisible
+/// (un ordinal que `Skill` n'a pas, une expérience négative — tout ce que
+/// [`Skills::from_compound`] refuse) ou d'une autre forme repart à
+/// [`Skills::new()`], comme une clé absente : la machine neuve, jamais un refus.
+fn skills_of(data: &Compound) -> Skills {
+    match data.get(&KEY_SKILLS.into()) {
+        Some(Tag::Compound(inner)) => {
+            Skills::from_compound(inner).unwrap_or_else(|_| Skills::new())
+        }
+        _ => Skills::new(),
     }
 }
 
@@ -2075,5 +2173,85 @@ mod tests {
     #[test]
     fn un_concasseur_tique_son_ia() {
         un_metier_de_smelter_tique(Job::Crusher);
+    }
+
+    /// **Une scène à 5.0 crédite la primaire, et le compound la relit.** Le test
+    /// pilote la valeur de la scène directement (`JobAi::tick` ne la remplit pas
+    /// encore) : `credit_scene_experience` est le point où le tick la rend à la
+    /// feuille. Le brut est `5.0` ; ce qui s'écrit sur la primaire est le
+    /// `localXp` de `xp_grant` — sans hutte le terme de bâtiment vaut 1, et
+    /// l'Intelligence au plancher de [`Skills::new()`] (niveau 1) ajoute son
+    /// pourcent : `5.0 × 1.01 = 5.05`. C'est le montant que Java écrirait avec
+    /// ces mêmes faits, pas un arrondi du test.
+    #[test]
+    fn une_scene_a_cinq_credite_la_primaire_et_survit_au_compound() {
+        let primary = crate::jobs::kinds::skills_of(Job::Builder)
+            .expect("un métier embauché")
+            .0;
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.credit_scene_experience(Some(Job::Builder), 5.0, &worker());
+        let gained = saved.skills.experience(primary);
+        assert!(
+            (gained - 5.05).abs() < 1e-9,
+            "la primaire reçoit le localXp du brut 5.0 (intelligence 1) : {gained}"
+        );
+
+        let back = from_compound(&to_compound(&saved));
+        assert_eq!(back.skills, saved.skills, "les compétences survivent");
+        assert!(
+            (back.skills.experience(primary) - 5.05).abs() < 1e-9,
+            "l'expérience relue est celle créditée"
+        );
+    }
+
+    /// **Une scène à 0.0 n'écrit rien.** Les onze expériences restent à zéro —
+    /// et les niveaux au plancher de [`Skills::new()`].
+    #[test]
+    fn une_scene_a_zero_ne_credite_rien() {
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.credit_scene_experience(Some(Job::Builder), 0.0, &worker());
+        assert_eq!(saved.skills, Skills::new());
+        assert!(
+            Skill::ALL.iter().all(|skill| saved.skills.experience(*skill) == 0.0),
+            "aucune expérience portée"
+        );
+    }
+
+    /// **Une saturation nulle ferme la porte de `xp_grant`.** Le refus est avalé
+    /// par le tick (`credit_scene_experience` ne rend rien) : aucun niveau, aucune
+    /// expérience, aucune erreur remontée.
+    #[test]
+    fn une_saturation_nulle_ne_credite_rien() {
+        let mut situation = worker();
+        situation.needs.saturation = 0.0;
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.credit_scene_experience(Some(Job::Builder), 5.0, &situation);
+        assert_eq!(saved.skills, Skills::new(), "la porte de saturation a tenu");
+    }
+
+    /// **Un citoyen sans métier ne crédite rien** — ni panique, ni écriture.
+    #[test]
+    fn un_citoyen_sans_metier_ne_credite_rien() {
+        let mut saved = Saved::new();
+        saved.credit_scene_experience(None, 5.0, &worker());
+        assert_eq!(saved.skills, Skills::new());
+    }
+
+    /// **Compétences absentes ou illisibles : le plancher, jamais un refus.** La
+    /// clé absente est le compound d'avant ce ticket ; une valeur qui n'est pas
+    /// un sous-compound est une sauvegarde abîmée — même relecture.
+    #[test]
+    fn les_competences_absentes_ou_illisibles_repartent_a_neuf() {
+        assert_eq!(
+            from_compound(&Compound::default()).skills,
+            Skills::new(),
+            "pas de clé, feuille neuve"
+        );
+        let broken = Compound::from([(KEY_SKILLS.into(), Tag::Int(3))]);
+        assert_eq!(
+            from_compound(&broken).skills,
+            Skills::new(),
+            "une étiquette illisible ne refuse pas le citoyen"
+        );
     }
 }
