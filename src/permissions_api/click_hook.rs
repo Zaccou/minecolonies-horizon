@@ -264,7 +264,7 @@ fn click_at(host: &mut ClickHost, pos: [i32; 3], stack: Option<&ItemStack>) -> F
     let mut use_block = TriState::Default;
     let mut use_item = TriState::Default;
     let mut cancellation_result = InteractionResult::default();
-    let mut event = RightClickBlockEvent {
+    let event = RightClickBlockEvent {
         click: &click,
         use_block: &mut use_block,
         use_item: &mut use_item,
@@ -306,10 +306,12 @@ fn a_stranger_cannot_right_click_a_block_an_officer_can() {
     officer.found();
     officer.put(INSIDE, "minecraft:stone");
     assert_eq!(click_at(&mut officer, INSIDE, None), Flow::Continue);
-    let officer = officer.player(OFFICER).expect("the acting officer");
+    let officer_player = officer.player(OFFICER).expect("the acting officer");
+    // L'officier passe le bloc (`:367-373`) puis la chaîne s'arrête sur la main
+    // vide (`:388-392`) : c'est `EmptyOrEdibleHand`, pas le bit (`policy.rs:575`).
     assert_eq!(
-        decide(&mut officer, INSIDE, Gesture::Touch(Touch::block())),
-        Some(Decision::Allow(Allowance::Rank))
+        decide(&mut officer, officer_player, INSIDE, Gesture::Touch(Touch::block())),
+        Some(Decision::Allow(Allowance::EmptyOrEdibleHand))
     );
 }
 
