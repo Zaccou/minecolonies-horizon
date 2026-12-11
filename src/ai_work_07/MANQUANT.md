@@ -180,6 +180,8 @@ hooks. Elles sont listées pour qu'on ne les cherche pas dans le module.
 | `:461-467` | `createRequestAsync(new StackList(flowers…))` | `Breeding::FlowersRequested` |
 | `:166`, `:531` | `checkForToolOrWeapon` (demande d'outil) | `WorkRefusal::MissingTool` |
 | `:364`, `:428` | `walkToWorkPos` | `Decision::stay()` tant qu'on n'est pas arrivé |
+| `:509`, `:541` | `CitizenItemUtils.applyMending(worker, montant)` : l'XP que le mineur gagne peut réparer son outil | seul le **montant** est payé : `stay_in_nether` ajoute `xp_dropped` et `count × xp_on_drop(ore, draw)` à `WorkMemory.experience`. L'effet mending n'est pas dans le SDK (vérifié le 11/12/2026 : `grep -rn applyMending .horizon/sdk` → 0 ligne) ; il reste à écrire ici tant qu'aucune surface ne le porte |
+| `:578` | `addExperience(0.2)` par objet découvert, au transfert `processed → inventaire` (`:573-581`) | la constante `XP_PER_LOOT` est nommée dans `nether.rs`, mais le site (`:570-590`) est le transfert d'inventaire, que le port ne possède pas et traite comme celui de l'appelant : **rien n'est payé ici** |
 
 ---
 
