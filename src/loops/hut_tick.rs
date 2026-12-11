@@ -190,10 +190,15 @@ impl BlockEntityTickSlot for HutTick {
                     } else {
                         None
                     };
-                    // Les faits de colonie (citoyens, plafond, visiteurs
-                    // vivants, or du rack) n'ont aucun lecteur dans le slot :
-                    // neutres, comme `DEFAULT_DRAW` pour le tonneau — le
-                    // dispatcher tourne, ses entrées attendront leur source.
+                    // Citoyens et plafond lus du record de la mairie
+                    // (`loops::tavern_facts_of`, la dérivation que `cargo
+                    // test` voit). Visiteurs vivants et or du rack restent
+                    // neutres — `alive` répond toujours vrai, le tirage
+                    // `draw` vaut 0 comme `DEFAULT_DRAW` pour le tonneau :
+                    // aucun lecteur dans le slot ne les voit, leurs entrées
+                    // attendent leur source.
+                    let (citizens, cap) =
+                        ported_minecolonies::loops::tavern_facts_of(town_hall_data);
                     let mut draw = || 0;
                     let written = ported_minecolonies::tile_entities::slow::tick_slow(
                         town_hall_data,
@@ -201,8 +206,8 @@ impl BlockEntityTickSlot for HutTick {
                         &grave_compounds,
                         tavern.as_ref().map(|(_, compound)| compound),
                         barracks_state,
-                        0,
-                        1,
+                        citizens,
+                        cap,
                         &|_| true,
                         &mut draw,
                     );
