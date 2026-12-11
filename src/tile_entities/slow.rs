@@ -36,15 +36,18 @@
 //! `spies.rs` ne changent pas : elles sont seulement appelées, ce qu'elles
 //! n'étaient pas avant ce fichier (zéro appelant pour les trois).
 //!
-//! **Ce qui n'est pas branché ici.** Le slot de boucle (`src/loops/hut_tick.rs`,
-//! hors du périmètre de ce ticket) jette encore le `Plan` de
-//! `tick_town_hall` au lieu d'appeler [`advance_town_hall`] puis ces
-//! dispatchers : le chemin est complet et testé, son appelant de boucle est
-//! la ligne suivante, dans un fichier que ce ticket ne possède pas.
+//! **Le slot appelle [`tick_slow`].** Le slot de boucle
+//! (`src/loops/hut_tick.rs`) ramasse les compounds de la mairie, des tombes
+//! et de la taverne dans le monde, les lui remet avec l'état de caserne
+//! qu'il porte, et recopie les compounds rendus dans les block entities.
+//! `advance_town_hall` y garde sa garde anti-double : une hutte visitée
+//! après la mairie dans le même tick retrouve une tranche à zéro et ne
+//! rejoue aucun dispatcher.
 
 use mod_api::{Compound, Tag};
 
 use super::grave::{Grave, Tick as GraveTick};
+use super::nbt;
 use crate::ui_window_08::spies::{State as BarracksState, Transition as BarracksTransition};
 use crate::visitors::tavern::{Refusal as TavernRefusal, Step as TavernStep, Tavern};
 use crate::wire_tick::hut::store_in;
@@ -243,6 +246,165 @@ pub fn tick_barracks(state: &mut BarracksState, dues: u64) -> Vec<BarracksTransi
         transitions.push(state.tick());
     }
     transitions
+}
+
+/// Les clés sauvées de la taverne (`TavernBuildingModule.java:68`, `:254-255` :
+/// `novisit` est le compte à rebours, `visitors` la liste des invités, chaque
+/// entrée `{visitor: id}` à `:250`). Java les écrit dans le compound du
+/// bâtiment ; le port les lit et les réécrit ici, dans le dispatcher, plutôt
+/// que dans le slot.
+pub const KEY_NOVISIT: &str = "novisit";
+pub const KEY_VISITORS: &str = "visitors";
+const KEY_VISITOR: &str = "visitor";
+
+/// Les compounds écrits par un passage du tick lent, plus les issues de
+/// chaque dispatcher, dans l'ordre des tranches dues.
+///
+/// `graves` est parallèle au `graves` passé à [`tick_slow`] (même ordre,
+/// même nombre) ; `tavern` est le compound réécrit de la taverne quand une
+/// taverne était passée, sinon `None`. L'état de caserne rentre par
+/// [`SlowWritten::barracks`] — c'est lui qui a été tické, pas un compound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+// exhaustif : les trois compounds écrits et les trois issues
+pub struct SlowWritten {
+    /// Le compound de la mairie après [`advance_town_hall`] (garde et
+    /// tranche `slowTick` rangées dedans, T-0117).
+    pub town_hall: Compound,
+    /// Le nombre de tranches de 500 tirées par ce passage (0 avant 500,
+    /// 1 à 500, 2 sur un saut de 0 à 1 000).
+    pub dues: u64,
+    /// Les compounds des tombes réécrits, dans l'ordre reçu ; inchangés
+    /// (copies) quand aucune tranche n'était due.
+    pub graves: Vec<Compound>,
+    /// L'issue de chaque tombe sur la dernière tranche due, parallèle à
+    /// `graves` ; `None` quand rien n'était dû.
+    pub grave_ticks: Vec<Option<GraveTick>>,
+    /// Le compound de la taverne réécrit (`novisit` et `visitors` refaits,
+    /// les autres clés préservées), ou `None` sans taverne.
+    pub tavern: Option<Compound>,
+    /// Une issue par tranche due de la taverne, dans l'ordre.
+    pub tavern_steps: Vec<TavernStep>,
+    /// L'état de caserne après ses ticks, à garder par l'appelant : les
+    /// espions n'ont pas de compound en Java (`RaidManager.java` ne sérialise
+    /// pas `spiesEnabled`) ni dans le port, donc aucun compound ne les rend.
+    pub barracks: Option<BarracksState>,
+    /// Une transition par tranche due de la caserne, dans l'ordre.
+    pub barracks_transitions: Vec<BarracksTransition>,
+}
+
+/// **Le tick lent complet, pour le slot.** Avance la tranche de 500 par
+/// [`advance_town_hall`] sur le compound de la mairie, puis appelle les
+/// trois dispatchers sur les tranches dues, dans l'ordre de Java
+/// (`Colony.java:494-495` : les bâtiments — taverne et caserne — puis les
+/// tombes) : [`tick_tavern`] sur le compound de la taverne reconstruit par
+/// [`tavern_from_compound`] et réécrit par [`tavern_merge`],
+/// [`tick_barracks`] sur l'état passé, [`tick_grave`] sur chaque compound
+/// de tombe relu et refusionné.
+///
+/// Les faits que seul le monde connaît (nombre de citoyens et plafond pour
+/// le délai de la taverne, visiteurs vivants, tirage) restent des
+/// paramètres, comme dans [`tick_tavern`] : le slot les donne, ce module ne
+/// les devine pas. À `dues == 0` aucun dispatcher n'est appelé et les
+/// compounds rendus sont des copies inchangées — un tick avant 500
+/// n'écrit rien.
+///
+/// Le seul refus possible est celui de la taverne ([`TavernRefusal`]) : il
+/// remonte tel quel et aucun compound n'est réputé écrit, donc l'appelant
+/// qui saute l'écriture rejoue les mêmes tranches au passage suivant.
+pub fn tick_slow(
+    town_hall: &Compound,
+    game_time: u64,
+    graves: &[Compound],
+    tavern: Option<&Compound>,
+    barracks: Option<BarracksState>,
+    citizens: i32,
+    cap: i32,
+    alive: &dyn Fn(i32) -> bool,
+    draw: &mut dyn FnMut() -> i32,
+) -> Result<SlowWritten, TavernRefusal> {
+    let (town_hall, dues) = advance_town_hall(town_hall, game_time);
+
+    // Les bâtiments d'abord (`Colony.java:494`) : la taverne, puis la caserne.
+    let mut tavern_written = tavern.cloned();
+    let mut tavern_steps = Vec::new();
+    if let Some(compound) = tavern {
+        if dues > 0 {
+            let mut state = tavern_from_compound(compound);
+            tavern_steps = tick_tavern(&mut state, dues, citizens, cap, alive, draw)?;
+            let mut written = compound.clone();
+            written.extend(tavern_merge(&state));
+            tavern_written = Some(written);
+        }
+    }
+    let mut barracks_state = barracks;
+    let mut barracks_transitions = Vec::new();
+    if let Some(state) = barracks_state.as_mut() {
+        barracks_transitions = tick_barracks(state, dues);
+    }
+
+    // Puis les tombes (`Colony.java:495`).
+    let mut graves_written = Vec::with_capacity(graves.len());
+    let mut grave_ticks = Vec::with_capacity(graves.len());
+    for compound in graves {
+        if dues > 0 {
+            let mut grave = Grave::from_compound(compound);
+            grave_ticks.push(tick_grave(&mut grave, dues));
+            let mut written = compound.clone();
+            written.extend(grave.merge());
+            graves_written.push(written);
+        } else {
+            grave_ticks.push(None);
+            graves_written.push(compound.clone());
+        }
+    }
+
+    Ok(SlowWritten {
+        town_hall,
+        dues,
+        graves: graves_written,
+        grave_ticks,
+        tavern: tavern_written,
+        tavern_steps,
+        barracks: barracks_state,
+        barracks_transitions,
+    })
+}
+
+/// La taverne relue dans son compound : le niveau est celui de la hutte
+/// (`crate::hut::level_of`), le compte à rebours et les invités sont les
+/// deux clés de Java, absentes → valeurs du constructeur (`:95`, liste
+/// vide). Aucune autre clé n'est interprétée.
+fn tavern_from_compound(data: &Compound) -> Tavern {
+    let mut tavern = Tavern::new(crate::hut::level_of(data));
+    if let Some(budget) = nbt::int(data, KEY_NOVISIT) {
+        tavern.postpone(budget);
+    }
+    for visitor in nbt::compounds(data, KEY_VISITORS) {
+        if let Some(id) = nbt::int(visitor, KEY_VISITOR) {
+            tavern.admit(id);
+        }
+    }
+    tavern
+}
+
+/// Ce qu'il faut fusionner dans le compound de la taverne pour retrouver
+/// son compte à rebours et ses invités après un rechargement
+/// (`TavernBuildingModule.java:243-256`) : les autres clés du compound
+/// (colonie, niveau, style…) ne sont pas touchées.
+fn tavern_merge(tavern: &Tavern) -> Compound {
+    Compound::from([
+        (KEY_NOVISIT.into(), Tag::Int(tavern.budget())),
+        (
+            KEY_VISITORS.into(),
+            nbt::compound_list(
+                tavern
+                    .guests()
+                    .iter()
+                    .map(|id| Compound::from([(KEY_VISITOR.into(), Tag::Int(*id))]))
+                    .collect(),
+            ),
+        ),
+    ])
 }
 
 #[cfg(test)]
@@ -462,5 +624,331 @@ mod tests {
         }
         let (_, due) = advance_town_hall(&reloaded, 500);
         assert_eq!(due, 1, "l'échéance est restée à 500, pas à 750");
+    }
+
+    fn tavern_compound(budget: i32, guests: &[i32], foreign: bool) -> Compound {
+        let mut data = Compound::from([
+            (crate::hut::KEY_LEVEL.into(), Tag::Int(1)),
+            (KEY_NOVISIT.into(), Tag::Int(budget)),
+            (
+                KEY_VISITORS.into(),
+                crate::tile_entities::nbt::compound_list(
+                    guests
+                        .iter()
+                        .map(|id| Compound::from([(KEY_VISITOR.into(), Tag::Int(*id))]))
+                        .collect(),
+                ),
+            ),
+        ]);
+        if foreign {
+            data.insert(
+                "style".into(),
+                Tag::String(crate::hut::STYLE_DEFAULT.into()),
+            );
+        }
+        data
+    }
+
+    fn slow_scene() -> (Compound, Vec<Compound>, Compound, BarracksState) {
+        // Amorçage à 0 : sans `slowTick`, la porte s'ancre sur la tranche
+        // courante (`SlowGate::at`) et un premier passage à 500 ne doit rien.
+        let hall = advance_town_hall(&town_hall(), 0).0;
+        (
+            hall,
+            vec![Compound::from([(
+                crate::tile_entities::grave::KEY_DECAY_TIMER.into(),
+                Tag::Int(12_000),
+            )])],
+            tavern_compound(10_000, &[], false),
+            BarracksState::new(true, false, 0, 5),
+        )
+    }
+
+    #[test]
+    fn tick_slow_avant_500_ne_declenche_aucun_dispatcher() {
+        let (hall, graves, tavern, barracks) = slow_scene();
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            499,
+            &graves,
+            Some(&tavern),
+            Some(barracks),
+            10,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 0, "499 : aucune tranche due");
+        assert_eq!(written.graves, graves, "la tombe n'est pas réécrite");
+        assert_eq!(written.tavern, Some(tavern), "la taverne non plus");
+        assert_eq!(written.grave_ticks, vec![None]);
+        assert!(written.tavern_steps.is_empty());
+        assert!(written.barracks_transitions.is_empty());
+        assert_eq!(
+            written.barracks,
+            Some(BarracksState::new(true, false, 0, 5)),
+            "la caserne n'a pas payé avant la tranche"
+        );
+    }
+
+    #[test]
+    fn tick_slow_a_500_declenche_chaque_dispatcher_une_fois() {
+        let (hall, graves, tavern, barracks) = slow_scene();
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            500,
+            &graves,
+            Some(&tavern),
+            Some(barracks),
+            10,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 1, "500 exactement : une tranche");
+        // Tombe : un délai de 500 sur 12 000 (grave.rs, troncature comprise).
+        assert_eq!(written.grave_ticks, vec![Some(Tick::Waiting)]);
+        assert_eq!(
+            crate::tile_entities::nbt::int(
+                &written.graves[0],
+                crate::tile_entities::grave::KEY_DECAY_TIMER,
+            ),
+            Some(11_500)
+        );
+        // Taverne : son compte à rebours ressort dans `novisit`.
+        assert_eq!(written.tavern_steps, vec![TavernStep::Nothing]);
+        assert_eq!(
+            crate::tile_entities::nbt::int(written.tavern.as_ref().unwrap(), KEY_NOVISIT),
+            Some(9_500)
+        );
+        // Caserne : payée une fois depuis le rack.
+        assert_eq!(
+            written.barracks_transitions,
+            vec![BarracksTransition::PaidFromRack { spent: 5, left: 0 }]
+        );
+        assert!(written.barracks.unwrap().spies_enabled);
+    }
+
+    #[test]
+    fn tick_slow_sur_un_saut_de_0_a_1000_declenche_deux_tranches() {
+        let (hall, graves, tavern, barracks) = slow_scene();
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            1_000,
+            &graves,
+            Some(&tavern),
+            Some(barracks),
+            10,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 2, "rattrapage : les deux tranches franchies");
+        assert_eq!(
+            crate::tile_entities::nbt::int(
+                &written.graves[0],
+                crate::tile_entities::grave::KEY_DECAY_TIMER,
+            ),
+            Some(11_000),
+            "la tombe a tické deux fois"
+        );
+        assert_eq!(written.tavern_steps.len(), 2);
+        assert_eq!(
+            crate::tile_entities::nbt::int(written.tavern.as_ref().unwrap(), KEY_NOVISIT),
+            Some(9_000),
+            "la taverne a perdu 500 par tranche"
+        );
+        assert_eq!(
+            written.barracks_transitions,
+            vec![
+                BarracksTransition::PaidFromRack { spent: 5, left: 0 },
+                BarracksTransition::Nothing,
+            ],
+            "la caserne a tické deux fois : payée à la première, armée à la seconde"
+        );
+    }
+
+    #[test]
+    fn tick_slow_joue_chaque_tranche_une_seule_fois_meme_rejoue() {
+        let (mut hall, graves, tavern, barracks) = slow_scene();
+        let mut draw = || 0;
+        let mut call = |hall: &Compound, game_time: u64| {
+            tick_slow(
+                hall,
+                game_time,
+                &graves,
+                Some(&tavern),
+                Some(barracks),
+                0,
+                20,
+                &everyone,
+                &mut draw,
+            )
+            .unwrap()
+        };
+        let first = call(&hall, 500);
+        assert_eq!(first.dues, 1);
+        hall = first.town_hall;
+        let replay = call(&hall, 500);
+        assert_eq!(
+            replay.dues, 0,
+            "même game_time : la garde de la mairie tient"
+        );
+        assert!(replay.tavern_steps.is_empty());
+        assert_eq!(replay.graves, graves, "les tombes ne sont pas retickées");
+        let next = call(&hall, 1_000);
+        assert_eq!(next.dues, 1, "la tranche suivante tire à son tour");
+    }
+
+    #[test]
+    fn tick_slow_tombe_supprimee_arrete_ses_tranches_sans_toucher_au_reste() {
+        let (hall, _, tavern, barracks) = slow_scene();
+        let graves = vec![Compound::from([
+            (
+                crate::tile_entities::grave::KEY_DECAY_TIMER.into(),
+                Tag::Int(400),
+            ),
+            (
+                crate::tile_entities::grave::KEY_DECAYED.into(),
+                crate::tile_entities::nbt::boolean_tag(true),
+            ),
+        ])];
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            1_000,
+            &graves,
+            Some(&tavern),
+            Some(barracks),
+            0,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 2);
+        assert_eq!(
+            written.grave_ticks,
+            vec![Some(Tick::Removed)],
+            "déjà décomposée à 400, la première tranche la supprime et arrête"
+        );
+        assert_eq!(
+            written.tavern_steps.len(),
+            2,
+            "la taverne joue ses deux tranches malgré la tombe"
+        );
+    }
+
+    #[test]
+    fn tick_slow_relance_la_taverne_dans_l_ordre_de_java() {
+        // L'ordre observable : dans le tick de la taverne, l'élagage des
+        // invités (`alive`) précède le tirage de l'arrivée (`draw`), et les
+        // effets des trois dispatchers sont ceux des deux tranches dues.
+        // Entre dispatchers, l'ordre est celui du corps de la fonction
+        // (bâtiments puis tombes, Colony.java:494-495) : ils n'ont aucun
+        // effet commun, donc aucun autre signal n'existe.
+        use std::cell::RefCell;
+        let log = RefCell::new(Vec::<String>::new());
+        let alive = |id: i32| {
+            log.borrow_mut().push(format!("alive:{id}"));
+            true
+        };
+        let mut draw = || {
+            log.borrow_mut().push("draw".to_string());
+            7
+        };
+        let (hall, graves, _, barracks) = slow_scene();
+        // 400 restants : la première tranche décrémente à -100 et fait
+        // arriver un invité (tirage), la seconde redécrémente le nouveau délai.
+        let tavern = tavern_compound(400, &[7], true);
+        let written = tick_slow(
+            &hall,
+            1_000,
+            &graves,
+            Some(&tavern),
+            Some(barracks),
+            10,
+            20,
+            &alive,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 2);
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                "alive:7".to_string(),
+                "draw".to_string(),
+                "alive:7".to_string()
+            ],
+            "élagage avant tirage, une passe par tranche"
+        );
+        assert_eq!(
+            written.tavern_steps[0],
+            TavernStep::Arrive {
+                next: 7 + 6000 * 10 / 20
+            },
+            "le délai suit la formule de Java (:165-166)"
+        );
+        let written_tavern = written.tavern.as_ref().unwrap();
+        assert_eq!(
+            tavern_from_compound(written_tavern).guests(),
+            [7],
+            "l'invité vivant est conservé au compound"
+        );
+        assert!(
+            written_tavern.contains_key(&"style".into()),
+            "une clé étrangère survit à la réécriture"
+        );
+        assert_eq!(
+            crate::tile_entities::grave::Grave::from_compound(&written.graves[0]).timer(),
+            11_000,
+            "la tombe a joué ses deux tranches dans le même passage"
+        );
+        assert_eq!(written.barracks_transitions.len(), 2);
+    }
+
+    #[test]
+    fn tick_slow_propage_le_refus_de_la_taverne() {
+        let (hall, graves, _, barracks) = slow_scene();
+        // Compte à rebours épuisé et plafond nul : l'arrivée refuse (:165
+        // diviserait par zéro), et le refus remonte au lieu d'écrire.
+        let tavern = tavern_compound(0, &[], false);
+        let mut draw = || 0;
+        let refused = tick_slow(
+            &hall,
+            500,
+            &graves,
+            Some(&tavern),
+            Some(barracks),
+            10,
+            0,
+            &everyone,
+            &mut draw,
+        );
+        assert_eq!(
+            refused,
+            Err(TavernRefusal::NoCitizenCap { cap: 0 }),
+            "aucun compound réputé écrit quand la taverne refuse"
+        );
+    }
+
+    #[test]
+    fn tick_slow_sans_taverne_ni_caserne_ne_fabrique_rien() {
+        let (hall, graves, _, _) = slow_scene();
+        let mut draw = || 0;
+        let written =
+            tick_slow(&hall, 500, &graves, None, None, 0, 20, &everyone, &mut draw).unwrap();
+        assert_eq!(written.dues, 1);
+        assert_eq!(written.tavern, None);
+        assert_eq!(written.barracks, None);
+        assert!(written.tavern_steps.is_empty());
+        assert!(written.barracks_transitions.is_empty());
     }
 }
