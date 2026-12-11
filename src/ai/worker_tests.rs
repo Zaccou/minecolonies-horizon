@@ -2110,13 +2110,189 @@
         }
     }
 
-    /// **Une famille sans champ d'expérience n'ajoute rien.** La scène du
-    /// cuisinier (`ai_work_11`) ne porte aucun champ `experience` (grep = 0) :
-    /// sa branche ne remonte rien, et la scène commune reste à zéro.
+    /// Un monde où le citoyen est à sa hutte, à l'origine — celui des scénarios
+    /// prouvés de `crate::ai_work_11`.
+    fn world_at_hut() -> WorldFacts {
+        use crate::ai::facts::Pos;
+
+        let mut facts = WorldFacts::new();
+        facts.building.position = Pos::new(0, 64, 0);
+        facts.worker.at = Pos::new(0, 64, 0);
+        facts
+    }
+
+    /// Un `JobAi` du métier `job` dont la scène de métier gardée porte `trade_job` :
+    /// la voie par laquelle les faits du cuisinier et du livreur — que `JobFacts` ne
+    /// porte pas encore — atteignent sa machine, comme `scene_with` le fait dans
+    /// `crate::ai_work_11::tests` (`WorldFacts` n'a pas de variante pour eux,
+    /// `ai/facts.rs:964`). La scène commune repart des mêmes faits de monde.
+    fn ai_with_trade_facts(job: Job, trade_job: crate::ai_work_11::TradeJob) -> (JobAi, Scene) {
+        let mut ai = JobAi::for_job(job).expect("porté par ai_work_11");
+        let world = world_at_hut();
+        let mut trade_scene = ai
+            .trade_scene(world.clone())
+            .expect("une scène de métier");
+        trade_scene.job = trade_job;
+        ai.trade_scene = Some(trade_scene);
+        let scene = ai.scene(world);
+        (ai, scene)
+    }
+
+    /// Un cuisinier dans sa hutte, avec un four vide et un menu non vide :
+    /// `cook_facts()` de `crate::ai_work_11::tests`.
+    fn cook_facts_at_hut() -> crate::ai_work_11::CookFacts {
+        let mut facts = crate::ai_work_11::CookFacts::new();
+        facts.furnace.at_building = true;
+        facts
+    }
+
+    /// **Le cuisinier encaisse 2,0 sur la scène commune quand il sert une portion.**
+    /// `addExperience(BASE_XP_GAIN)` après le transfert réussi
+    /// (`EntityAIWorkCook.java:244`) : le montant voyage sur l'effet du tick
+    /// (`Effect::ServePortion`, lu par `Effect::xp()`) et la branche `trade` de
+    /// `JobAi::tick` l'additionne à la scène commune au lieu de le jeter avec la
+    /// scène du métier. Scénario de
+    /// `crate::ai_work_11::tests::the_cook_serves_a_hungry_citizen_then_goes_back_to_the_furnace`.
     #[test]
-    fn a_cook_adds_no_experience_because_its_scene_carries_none() {
-        let mut ai = JobAi::for_job(Job::Cook).expect("porté par ai_work_11");
-        let mut scene = ai.scene(WorldFacts::new());
+    fn a_cook_says_its_serving_experience_to_the_common_scene() {
+        let mut facts = cook_facts_at_hut();
+        facts.citizens = vec![crate::ai_work_11::CitizenHere::hungry(4)];
+        facts.citizen_target = Some(crate::ai_work_11::ServeCitizen::ready(4, 5.0));
+        let (mut ai, mut scene) =
+            ai_with_trade_facts(Job::Cook, crate::ai_work_11::TradeJob::Cook(facts));
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 100),
+            "le cuisinier ne sert jamais sur ces faits : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience, 2.0,
+            "`addExperience(BASE_XP_GAIN)` (`EntityAIWorkCook.java:244`)"
+        );
+    }
+
+    /// **Le cuisinier encaisse 2,0 pour un joueur servi.** Même paiement, autre
+    /// branche : `addExperience(BASE_XP_GAIN)` après le transfert au joueur
+    /// (`EntityAIWorkCook.java:301`), porté par `Effect::ServePlayer`.
+    #[test]
+    fn a_cook_says_its_player_service_experience_to_the_common_scene() {
+        let mut facts = cook_facts_at_hut();
+        facts.building_level = 2;
+        facts.players = vec![7];
+        facts.food_in_inventory = vec![crate::ai_work_11::FoodStack {
+            nutrition: 4.0,
+            count: 32,
+        }];
+        facts.player_target = Some(crate::ai_work_11::ServePlayer::ready(7));
+        let (mut ai, mut scene) =
+            ai_with_trade_facts(Job::Cook, crate::ai_work_11::TradeJob::Cook(facts));
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 100),
+            "le cuisinier ne sert jamais le joueur sur ces faits : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience, 2.0,
+            "`addExperience(BASE_XP_GAIN)` (`EntityAIWorkCook.java:301`)"
+        );
+    }
+
+    /// **Le repas sur place ne paie rien.** Citoyen au sac plein : Java le nourrit sur
+    /// place (`:190-214`) puis sort avant l'`addExperience` de `:244`. L'effet du tick
+    /// est bien `FeedInPlace`, son `xp()` vaut 0,0, et la scène commune reste à zéro
+    /// alors même que la branche le remonte.
+    #[test]
+    fn a_cook_feeding_a_full_citizen_on_the_spot_adds_no_experience() {
+        let mut facts = cook_facts_at_hut();
+        facts.citizens = vec![crate::ai_work_11::CitizenHere::hungry(4)];
+        facts.citizen_target = Some(crate::ai_work_11::ServeCitizen {
+            has_space: false,
+            saturation: 55.0,
+            ..crate::ai_work_11::ServeCitizen::ready(4, 5.0)
+        });
+        let (mut ai, mut scene) =
+            ai_with_trade_facts(Job::Cook, crate::ai_work_11::TradeJob::Cook(facts));
+        let mut fed_in_place = false;
+        for _ in 0..100 {
+            ai.tick(&mut scene);
+            if matches!(
+                ai.trade_scene.as_ref().and_then(|s| s.effect),
+                Some(crate::ai_work_11::Effect::FeedInPlace { .. })
+            ) {
+                fed_in_place = true;
+                break;
+            }
+        }
+        assert!(
+            fed_in_place,
+            "le cuisinier ne nourrit jamais sur place sur ces faits : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience, 0.0,
+            "`:190-214` sort avant `addExperience` (`:244`) : aucun paiement"
+        );
+    }
+
+    /// **Le livreur encaisse 0,05 par ramassage.** `addExperience(0.05D)`
+    /// (`EntityAIWorkDeliveryman.java:186`), écrit dans la scène du métier par
+    /// l'action `pickup` : la branche `trade` additionne cette expérience à la scène
+    /// commune. Hutte vidée (`gathered`), comme `emptied_pickup()` dans
+    /// `crate::ai_work_11::courier`.
+    #[test]
+    fn a_courier_says_its_pickup_experience_to_the_common_scene() {
+        let mut facts = crate::ai_build::delivery::DeliveryFacts::default();
+        facts.task = crate::ai_build::delivery::Task::Pickup;
+        facts.gathered = true;
+        let (mut ai, mut scene) = ai_with_trade_facts(
+            Job::Deliveryman,
+            crate::ai_work_11::TradeJob::Deliveryman(facts),
+        );
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 100),
+            "le livreur ne ramasse jamais sur ces faits : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience, 0.05,
+            "`addExperience(0.05D)` (`EntityAIWorkDeliveryman.java:186`)"
+        );
+    }
+
+    /// **Le livreur encaisse 1,5 par livraison.** `addExperience(1.5D)`
+    /// (`EntityAIWorkDeliveryman.java:461`), écrit dans la scène du métier par
+    /// l'action `deliver` ; la branche `trade` le remonte à la scène commune. Une
+    /// pile extraite du sac (`extracted`), comme `extracted_delivery()` dans
+    /// `crate::ai_work_11::courier`.
+    #[test]
+    fn a_courier_says_its_delivery_experience_to_the_common_scene() {
+        let mut facts = crate::ai_build::delivery::DeliveryFacts::default();
+        facts.task = crate::ai_build::delivery::Task::Delivery;
+        facts.extracted = true;
+        let (mut ai, mut scene) = ai_with_trade_facts(
+            Job::Deliveryman,
+            crate::ai_work_11::TradeJob::Deliveryman(facts),
+        );
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 100),
+            "le livreur ne livre jamais sur ces faits : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience, 1.5,
+            "`addExperience(1.5D)` (`EntityAIWorkDeliveryman.java:461`)"
+        );
+    }
+
+    /// **Le porcher ne produit aucune expérience.** Aucun `addExperience` dans
+    /// `EntityAIWorkSwineHerder.java` : sa branche remonte un zéro honnête (cas de
+    /// non-régression de la branche `trade`).
+    #[test]
+    fn a_swineherder_adds_no_experience_to_the_common_scene() {
+        let (mut ai, mut scene) = ai_with_trade_facts(
+            Job::SwineHerder,
+            crate::ai_work_11::TradeJob::Swine(crate::ai_work_11::SwineFacts::default()),
+        );
         for _ in 0..50 {
             ai.tick(&mut scene);
         }
