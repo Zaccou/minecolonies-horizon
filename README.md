@@ -7,17 +7,18 @@ port keeps that licence. See `NOTICE`.
 
 ## Where it stands
 
-A **work in progress, ported but never executed**. Measured on 2026-11-17:
+A **work in progress: compiled and tested, never executed in the game**. Last measured on
+2026-12-11 at integration commit `b9f31a1d`:
 
 | | |
 |---|---|
-| Rust | ~305 000 lines, **95 modules** |
-| Tests | **5 492 passing** |
-| Content | 86 blocks · 112 items · 154 recipes · 146 loot tables · 372 models · 284 textures |
-| Blueprints | 9 515, as the Java mod ships them |
+| Rust | **548 866 lines, 1 050 files, 162 modules** |
+| Tests | **10 458 passing**, 1 ignored, on the full `--lib` suite |
+| Java source | 314 021 lines |
+| Content counts | not re-measured since 2026-11-17; treat the old table as historical |
 
-The Java source is 313 960 lines, so the code volume is comparable — but volume is not the measure
-that matters here, and this README does not pretend otherwise.
+The Java source and the Rust tree are comparable in volume, but volume is not the measure that
+matters here, and this README does not pretend otherwise.
 
 ### What is ported
 
