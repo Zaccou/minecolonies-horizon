@@ -1,3 +1,5 @@
+> Remplacé par `src/_audit/CABLAGE2.md` (mesure du 11/12/2026 sur `bureau/integration` `d3f334d37c`) — cette carte est périmée, ne pas la lire comme à jour.
+
 # CABLAGE — les 32 modules du port que personne ne nomme
 
 Mesure du 29/11/2026 sur la branche `bureau/T-0037-les-32-modules-invisibles-du-port-sont-c`,
