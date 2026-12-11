@@ -84,6 +84,7 @@ pub mod catalog;
 pub mod cook;
 pub mod expedition_log;
 pub mod hospital;
+pub mod housing;
 pub mod key;
 pub mod recipes;
 pub mod refusal;
