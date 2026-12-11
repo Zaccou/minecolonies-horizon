@@ -179,6 +179,15 @@ impl BlockEntitiesBackend for ClickHost {
     }
 }
 
+impl LevelsBackend for ClickHost {
+    fn level_block(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockKey> {
+        self.host.level_block(level, pos)
+    }
+    fn level_block_property(&self, level: LevelRef, pos: [i32; 3], key: &str) -> Option<String> {
+        self.host.level_block_property(level, pos, key)
+    }
+}
+
 impl PlayersHost for ClickHost {
     /// Le seul joueur de ce monde : `FakeHost::join` en pose un par fixture.
     fn player(&self, uuid: u128) -> Option<PlayerRef> {
@@ -236,7 +245,7 @@ mod_api::impl_host_areas!(
     except(block_entities, mod_state, players)
 );
 mod_api::impl_server_host_areas!(ClickHost, except(services));
-mod_api::impl_backend_areas!(ClickHost, except(block_entities, players, keys));
+mod_api::impl_backend_areas!(ClickHost, except(block_entities, levels, players, keys));
 mod_api::impl_backend_mut_areas!(ClickHost, except(entities));
 
 fn centre(pos: [i32; 3]) -> [f64; 3] {
