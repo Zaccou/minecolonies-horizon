@@ -357,6 +357,47 @@ fn le_tick_de_mairie_rejoue_tick_colony_a_l_identique() {
     assert_eq!(state_in(&data), Some(colony.state));
 }
 
+/// **Le `Watch` injecté traverse jusqu'au tick de la mairie.** `close > 0`
+/// rend `ACTIVE` dès la décision d'état (`Colony.java:427-431`, via
+/// `gate.rs:111-130`) ; la machine ne tirant qu'un pas par tick
+/// (`cadence.rs`, `TickRateStateMachine.java:74-106`), le pas autre que
+/// `State` sort au tick suivant, sur le compound rendu par le premier.
+/// Sans regard, le premier tick ne tire que `State` et reste `INACTIVE`
+/// (`Colony.java:439`).
+#[test]
+fn le_watch_injecte_dans_le_tick_de_mairie_active_la_colonie() {
+    let (watched, first) =
+        tick_town_hall_with(&town_hall(), 1, &Watch { close: 1, ..Watch::none() });
+    assert_eq!(first.state, Some(State::Active), "Colony.java:427-431");
+    let (_, second) = tick_town_hall_with(
+        &watched,
+        2,
+        &Watch { close: 1, ..Watch::none() },
+    );
+    let fired: Vec<Step> = first
+        .fired
+        .iter()
+        .chain(second.fired.iter())
+        .map(|firing| firing.step)
+        .collect();
+    assert!(
+        fired.iter().any(|step| *step != Step::State),
+        "une colonie regardée tire un pas de ACTIVE, tiré : {fired:?}"
+    );
+    assert!(
+        second.fired.iter().any(|firing| firing.step != Step::State),
+        "le pas autre que State sort au tick 2, l'état ACTIVE étant relu du compound"
+    );
+
+    let (_, none) = tick_town_hall_with(&town_hall(), 1, &Watch::none());
+    assert_eq!(none.state, Some(State::Inactive), "Colony.java:439");
+    assert!(
+        none.fired.iter().all(|firing| firing.step == Step::State),
+        "sans regard, seul State tire, tiré : {:?}",
+        none.fired
+    );
+}
+
 /// Une colonie dont le compteur d'enfants est au montant donné.
 fn colony_with_child_time(time: i32) -> crate::colony::Colony {
     let mut colony =
