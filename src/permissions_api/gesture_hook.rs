@@ -412,15 +412,15 @@ fn a_member_without_break_huts_is_refused_on_a_hut() {
 }
 
 #[test]
-fn the_town_hall_is_refused_even_to_its_owner() {
-    // `:236-240` : l'hôtel de ville est refusé **avant** la permission, donc le
-    // propriétaire — qui a `BREAK_HUTS` — ne le casse pas non plus. Le port passe
-    // `valid_break: false` (`MANQUANT.md` §9).
+fn the_town_hall_is_breakable_outside_pvp_by_who_has_break_huts() {
+    // Hors pvp la casse est valide inconditionnellement
+    // (`BlockHutTownHall.java:125-127`) : le refus de `:236-240` ne s'applique pas, et
+    // c'est `BREAK_HUTS` (`:244`) qui décide — le propriétaire, qui l'a, passe.
     let mut host = GestureHost::new(OWNER, false, 0);
     host.found();
     assert_eq!(
         break_block_at(&mut host, MAIN, TOWN_HALL_BLOCK),
-        Flow::Cancel
+        Flow::Continue
     );
     let owner = host.player(OWNER).expect("the acting owner");
     assert_eq!(
@@ -430,7 +430,29 @@ fn the_town_hall_is_refused_even_to_its_owner() {
             MAIN,
             Gesture::Break(Broken::Hut { town_hall: true })
         ),
-        Some(Decision::Deny(Denial::TownHallNotBreakable))
+        Some(Decision::Allow(Allowance::Rank))
+    );
+
+    // Sans `BREAK_HUTS`, le même geste est refusé par la permission — pas par
+    // `TownHallNotBreakable` : la casse est valide, le bit manque.
+    let mut host = GestureHost::new(FRIEND, false, 0);
+    host.found();
+    assert_eq!(
+        break_block_at(&mut host, MAIN, TOWN_HALL_BLOCK),
+        Flow::Cancel
+    );
+    let friend = host.player(FRIEND).expect("the acting friend");
+    assert_eq!(
+        decide(
+            &mut host,
+            friend,
+            MAIN,
+            Gesture::Break(Broken::Hut { town_hall: true })
+        ),
+        Some(Decision::Deny(Denial::Lacks {
+            rank: Rank::Friend,
+            action: Action::BreakHuts,
+        }))
     );
 }
 

@@ -143,8 +143,9 @@ pub enum Denial {
     /// Le bit manque et aucune des trois portes ne s'ouvre. Mêmes deux champs que
     /// `Refusal::LacksAction`, parce que c'est la même question (`:469`).
     Lacks { rank: Rank, action: Action },
-    /// L'hôtel de ville, cassé par autre chose qu'un créatif en pvp après un minage
-    /// complet (`:236-240`, `BlockHutTownHall.java:150`).
+    /// L'hôtel de ville sans casse valide (`:236-240`, `BlockHutTownHall.java:150`) :
+    /// en pvp, un rang hostile dont le minage n'est pas complet. Hors pvp la casse est
+    /// toujours valide (`BlockHutTownHall.java:125-127`), donc ce refus ne s'y produit pas.
     TownHallNotBreakable,
     /// Un citoyen frappe un joueur non hostile pendant un raid (`:578-585`).
     HurtByCitizen { rank: Rank },
@@ -488,6 +489,16 @@ impl<'a> Rules<'a> {
         self.deny(attempt, action)
     }
 
+    /// `getValidBreak()` (`BlockHutTownHall.java:150`), calculé sans le compteur de
+    /// minage : hors pvp il vaut toujours `true` (`:125-127`) ; en pvp il vaut `true`
+    /// pour un rang non hostile (`:122`, le `else` du test `isHostile()` de `:81`) et
+    /// `false` pour un rang hostile, dont la casse ne devient valide qu'à minage
+    /// complet (`localProgress >= hardness - 1`, `:103-105`) — le compteur
+    /// `breakProgressOnTownHall` n'est pas porté (§9), donc ce refus-là reste.
+    pub fn valid_town_hall_break(&self, attempt: &Attempt) -> bool {
+        !self.config.pvp || !self.rank_of(attempt.player).is_hostile()
+    }
+
     /// `BlockEvent.BreakEvent` pour une hutte (`:222-256`).
     ///
     /// `exists` est `IColonyManager.getBuilding(level, pos) != null` (`:224`) ; un
@@ -497,9 +508,11 @@ impl<'a> Rules<'a> {
     ///
     /// Trois points d'ordre, tous du Java : sans bâtiment, rien n'est refusé ; protection
     /// coupée, la hutte est détruite directement (`:230-234`) ; et l'hôtel de ville est
-    /// refusé **avant** la permission, donc même son propriétaire ne le casse pas — sauf
-    /// en créatif ou avec un `validTownHallBreak`, qui n'existe qu'en pvp
-    /// (`BlockHutTownHall.java:105`, `:122-127`).
+    /// refusé **avant** la permission quand la casse n'est pas valide (`:236-240`) — sauf
+    /// en créatif. La validité se calcule par [`Rules::valid_town_hall_break`] :
+    /// inconditionnelle hors pvp (`BlockHutTownHall.java:125-127`), elle ne dépend en pvp
+    /// que du rang (`:122`) et du compteur de minage du rang hostile (`:103-105`), que le
+    /// port ne porte pas (`MANQUANT.md` §9).
     pub fn break_hut(
         &self,
         attempt: &Attempt,
@@ -945,15 +958,37 @@ mod tests {
 
     #[test]
     fn the_town_hall_is_refused_before_the_permission_and_only_creative_escapes_it() {
-        // `:236-240`, et `getValidBreak` (`BlockHutTownHall.java:150`) qui n'est vrai
-        // qu'en pvp après un minage complet (`:105`, `:122-127`).
+        // `:236-240`, et `getValidBreak` (`BlockHutTownHall.java:150`). Hors pvp la
+        // casse est valide inconditionnellement (`:125-127`) : le propriétaire passe
+        // par la permission. En pvp, un rang hostile sans minage complet
+        // (`:103-105`) reste refusé avant la permission — compteur non porté (§9).
         let colony = colony();
         let rules = rules(&colony);
         let owner = Attempt::inside(OWNER);
+        let pvp_rules = Rules::new(
+            &colony,
+            Config {
+                pvp: true,
+                ..Config::default()
+            },
+            false,
+        );
+        let hostile = Attempt::inside(ENEMY);
         assert_eq!(
-            rules.break_hut(&owner, true, true, false),
+            pvp_rules.break_hut(
+                &hostile,
+                true,
+                true,
+                pvp_rules.valid_town_hall_break(&hostile)
+            ),
             Decision::Deny(Denial::TownHallNotBreakable),
-            "the owner himself is refused: the test runs before the permission"
+            "a hostile rank in pvp is refused: the test runs before the permission"
+        );
+        assert_eq!(
+            rules.break_hut(&owner, true, true, rules.valid_town_hall_break(&owner)),
+            Decision::Allow(Allowance::Rank),
+            "outside pvp the break is valid (BlockHutTownHall.java:125-127), so the \
+             owner's BREAK_HUTS lets him through"
         );
         assert_eq!(
             rules.break_hut(&owner, true, true, true),
@@ -970,6 +1005,48 @@ mod tests {
             rules.break_hut(&Attempt::inside(FRIEND), true, false, false),
             lacks(Rank::Friend, Action::BreakHuts)
         );
+    }
+
+    #[test]
+    fn valid_break_outside_pvp_leaves_the_decision_to_break_huts() {
+        // Les trois cas de `BlockHutTownHall.java:122-127` : hors pvp la casse est
+        // valide (`:125-127`), donc c'est `BREAK_HUTS` (`:244`) qui décide ; en pvp un
+        // rang hostile attend le compteur (`:103-105`), non porté (§9).
+        let colony = colony();
+        let rules = rules(&colony);
+        let officer = Attempt::inside(OFFICER);
+        assert_eq!(
+            rules.break_hut(&officer, true, true, rules.valid_town_hall_break(&officer)),
+            Decision::Allow(Allowance::Rank),
+            "an officer with BREAK_HUTS breaks the town hall outside pvp"
+        );
+        let friend = Attempt::inside(FRIEND);
+        assert_eq!(
+            rules.break_hut(&friend, true, true, rules.valid_town_hall_break(&friend)),
+            lacks(Rank::Friend, Action::BreakHuts),
+            "without BREAK_HUTS the refusal names the permission, not the town hall"
+        );
+        let pvp_rules = Rules::new(
+            &colony,
+            Config {
+                pvp: true,
+                ..Config::default()
+            },
+            false,
+        );
+        let hostile = Attempt::inside(ENEMY);
+        assert_eq!(
+            pvp_rules.break_hut(
+                &hostile,
+                true,
+                true,
+                pvp_rules.valid_town_hall_break(&hostile)
+            ),
+            Decision::Deny(Denial::TownHallNotBreakable),
+            "a hostile rank in pvp never gets a valid break without the mining counter"
+        );
+        // En pvp, un rang non hostile a une casse valide (`:122`) : la permission décide.
+        assert!(pvp_rules.valid_town_hall_break(&officer));
     }
 
     #[test]

@@ -34,10 +34,11 @@
 //! inventer : `exists` est le bâtiment de la colonie à la position (Java
 //! `IColonyManager.getBuilding`, `:224` ; ici `Colony::building_at`), `town_hall`
 //! compare l'id du bloc à [`crate::wire_founding::TOWN_HALL_BLOCK`] (`:236`), et
-//! `valid_break` vaut `false` — le port n'a pas le compteur de minage de
-//! `BlockHutTownHall` (`MANQUANT.md` §9). **Plus strict que Java** : hors pvp,
-//! `getValidBreak` répond `true` (`BlockHutTownHall.java:125-128`), donc l'hôtel de
-//! ville y est cassable par qui a `BREAK_HUTS` ; ce câblage le refuse à tous.
+//! `valid_break` se calcule par [`Rules::valid_town_hall_break`] : hors pvp il vaut
+//! `true` inconditionnellement (`BlockHutTownHall.java:125-127`), donc c'est
+//! `BREAK_HUTS` qui décide de l'hôtel de ville ; en pvp il vaut `true` pour un rang
+//! non hostile (`:122`) et `false` pour un rang hostile, dont le compteur de minage
+//! (`:103-105`) n'est pas porté (`MANQUANT.md` §9) — le seul cas qui reste refusé à tous.
 //!
 //! La branche se lit sur l'id du bloc, faute de classe : Java teste
 //! `instanceof AbstractBlockHut` puis `instanceof BlockDecorationController`
@@ -163,9 +164,16 @@ pub(super) fn decide(
                 // autre colonie n'arrive pas ici — le record est celui de la colonie
                 // qui possède la position.
                 let exists = colony.building_at(at).is_some();
-                // `:236` : `!getValidBreak()`, que le port ne sait pas calculer
-                // (`MANQUANT.md` §9) ; `false` refuse l'hôtel de ville à tous.
-                rules.break_hut(&attempt, exists, town_hall, false)
+                // `:236` : `!getValidBreak()`. Hors pvp la casse est valide
+                // (`BlockHutTownHall.java:125-127`), donc `BREAK_HUTS` décide ; en pvp
+                // seul un rang hostile reste sans casse valide, faute du compteur de
+                // minage (`:103-105`, `MANQUANT.md` §9).
+                rules.break_hut(
+                    &attempt,
+                    exists,
+                    town_hall,
+                    rules.valid_town_hall_break(&attempt),
+                )
             }
             // `:257-264` : `BREAK_HUTS`, bien que ce ne soit pas une hutte.
             Broken::Decoration => rules.break_decoration(&attempt),
