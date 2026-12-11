@@ -17,6 +17,7 @@
 //! | `casse` | what comes back, what is destroyed, what is left to clean |
 //! | `modules` | the 157 module keys, and which of the 54 kinds carries which |
 //! | `item_list` | what the five item lists contain, and how they are saved |
+//! | `entity_list` | what the guard entity filter contains, and how it is saved |
 //!
 //! **`src/building/` already says what a hut *is*** — its kind, its cost, what it
 //! demands to be placed, how far it has got. This module is the layer above: the
@@ -44,6 +45,7 @@
 
 pub mod amelioration;
 pub mod casse;
+pub mod entity_list;
 pub mod item_list;
 pub mod modules;
 pub mod pose;

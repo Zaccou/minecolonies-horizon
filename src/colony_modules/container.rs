@@ -11,6 +11,8 @@
 
 use std::fmt;
 
+use crate::building::behaviour::entity_list::EntityList;
+use crate::colony_buildings::ModuleKey;
 use crate::plantation_specific::Crop;
 
 macro_rules! families {
@@ -68,6 +70,23 @@ pub trait ModuleRef {
     fn key(&self) -> &'static str;
     /// Ce qui répond à `clazz.isInstance(module)`.
     fn family(&self) -> Family;
+}
+
+/// Le filtre d'entités de garde, tel que `getModule(IEntityListModule.class)`
+/// le retrouve : un seul producteur le déclare (`GUARD_ENTITY_LIST`,
+/// `BuildingModules.java:58-60`), donc la clé est celle du producteur —
+/// `guard_entity_list`, la même que le catalogue porte
+/// (`src/building/behaviour/modules.rs:168`). Ce n'est **pas** l'identifiant
+/// de la liste (`hostiles`, `EntityList::id`) : Java garde les deux strings
+/// à part, la clé pour sauver le module, l'identifiant pour le relire — c'est
+/// ce couple qui donne un destinataire à `AssignFilterableEntity`.
+impl ModuleRef for EntityList {
+    fn key(&self) -> &'static str {
+        ModuleKey::GuardEntityList.key()
+    }
+    fn family(&self) -> Family {
+        Family::EntityList
+    }
 }
 
 /// `IBuildingExtensionModule.getBuildingExtension()` (`:12`). Le port n'a qu'une famille

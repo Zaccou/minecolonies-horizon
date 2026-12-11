@@ -102,3 +102,34 @@ Le port n'a ni citoyen, ni métier, ni lit : `hire` dit seulement *cette hutte e
 construite*, `fire` rend l'identifiant. L'appelant doit faire le reste — c'est le prix du modèle
 « un enregistrement, pas une entité ». Le refus nommé, lui, est fidèle : `Occupied` recouvre le
 « déjà assigné » et le « plein » de Java, qui sont le même cas tant qu'une hutte n'a qu'un siège.
+
+## 12. La liste d'entités de garde : la vue, le message et le registre restent à brancher
+
+`entity_list` porte le contenu du module `guard_entity_list` (`EntityListModule.java`,
+tag `newmoblist`, identifiant `hostiles`) que quatre huttes portent
+(`modules.rs:339,357,360,380`). Il reste, mesuré :
+
+- **La vue et sa GUI.** `serializeToView` (`EntityListModule.java:115-122` : taille puis
+  identifiants de registre) alimente `EntityListModuleView` (`BuildingModules.java:60`), le
+  producteur de vue de `GUARD_ENTITY_LIST`. Ni la vue ni l'écran qui coche les mobs ne sont
+  portés : c'est la couche GUI, un autre ticket — le même §3 que `item_list` pose pour
+  `serializeToView`.
+- **Le dispatch du message.** `AssignFilterableEntity` existe (`src/network/buildings.rs:183`,
+  `assign` + `entity` + `id` de module), et Java répond par
+  `building.getModule(id) instanceof EntityListModule` puis `addEntity`/`removeEntity`
+  (`AssignFilterableEntityMessage.java:86-95`). Le destinataire existe désormais —
+  `EntityList`, retrouvé par `Family::EntityList` dans un `colony_modules::Container`
+  sous la clé `guard_entity_list` — mais aucun handler ne branche le message dessus :
+  `network/buildings.rs` était hors du périmètre de T-0182.
+- **Le registre des entités est fourni par l'appelant.** Java jette à la lecture une entrée
+  que `ForgeRegistries.ENTITY_TYPES` ne connaît pas (`:64`) ; le port n'a pas de registre
+  vivant à interroger (cf. `colony_buildings/MANQUANT.md` §10.3), donc `EntityList::restore`
+  prend un prédicat `known`. Le jour où un registre vivant le remplace, le prédicat devient
+  son `containsKey` sans changer la sémantique (jetée, pas refusée).
+- **Pas de `markDirty`** : `addEntity`/`removeEntity` salissent le bâtiment en Java
+  (`:86`, `:99`) ; `EntityList` est une valeur pure sans bâtiment derrière, comme `item_list`.
+- **La descente par clé de producteur est à la couche bâtiment.** `AbstractBuilding`
+  (`:351-365`) passe à chaque module persistant le sous-compound rangé sous sa clé
+  (`guard_entity_list`) ; `restore` ne fait que la descente par identifiant de liste
+  (`hostiles`, `:55-58`), comme `item_list`. Tant que la persistance d'un bâtiment ne
+  range pas ses modules par clé, un aller-retour complet hutte → NBT reste à écrire.
