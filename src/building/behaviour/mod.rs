@@ -18,6 +18,7 @@
 //! | `modules` | the 157 module keys, and which of the 54 kinds carries which |
 //! | `item_list` | what the five item lists contain, and how they are saved |
 //! | `entity_list` | what the guard entity filter contains, and how it is saved |
+//! | `stats` | what a hut counts, day by day, and the gates that count it |
 //!
 //! **`src/building/` already says what a hut *is*** — its kind, its cost, what it
 //! demands to be placed, how far it has got. This module is the layer above: the
@@ -49,6 +50,7 @@ pub mod entity_list;
 pub mod item_list;
 pub mod modules;
 pub mod pose;
+pub mod stats;
 
 use crate::building::Kind;
 use crate::founding;
