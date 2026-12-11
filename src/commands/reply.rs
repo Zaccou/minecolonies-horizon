@@ -269,7 +269,7 @@ pub fn render(fleet: &Fleet, colony: Option<&Colony>, command: &ColonyCommand) -
 /// The record carries no per-building assigned count or hiring mode either,
 /// so a counted building gets `assigned: 0` and `HiringMode::Default`, and a
 /// kind string the registry does not know is skipped, as Java skips it.
-fn citizen_max(colony: &Colony) -> i32 {
+pub(crate) fn citizen_max(colony: &Colony) -> i32 {
     let counted: Vec<CountedBuilding> = colony
         .buildings
         .iter()

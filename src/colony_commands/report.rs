@@ -66,12 +66,17 @@ pub fn print_stats(session: &Session, colony: &Colony) -> Result<Answer, Refusal
     )));
     // `:50-51`: `getOwnerName()`, which the port reads off the roster (`owner_name`).
     lines.push(Text::literal(format!("Mayor: {}", owner_name(session, colony))));
-    // `:52-54`: **only** the count. Java prints `Citizens: n/max`, and the maximum is
-    // `max(1, min(housing, research, config))` (`CitizenManager.java:503-506`) — the
-    // housing half is not in the record, and a config-only denominator would be a
-    // different number wearing the same label (`crate::commands::MANQUANT.md` §2 says
-    // the same for `info`).
-    lines.push(Text::literal(format!("Citizens: {}", colony.citizens.len())));
+    // `:52-54`: Java prints `Citizens: n/max`, and the maximum is
+    // `max(1, min(housing, research, config))` (`CitizenManager.java:503-506`) —
+    // the same bound `info` prints, via `crate::commands::reply::citizen_max`:
+    // the housing ceiling is calculated from `colony.buildings`, the research
+    // effect is not in the record (so no research bound is applied), and the
+    // configuration is taken at its default 250 (`ServerConfiguration.java:129`).
+    lines.push(Text::literal(format!(
+        "Citizens: {}/{}",
+        colony.citizens.len(),
+        crate::commands::reply::citizen_max(colony)
+    )));
     // `:55-58`: the coordinates, in green (`Style.EMPTY.withColor(GREEN)`).
     let center = colony.center;
     let mut coordinates = Text::literal(format!(
@@ -216,7 +221,10 @@ mod tests {
         let printed = lines(&print_stats(&session, colony).expect("an operator command"));
         assert_eq!(printed[0], "ID: 7Name: Bridgewater", "`:` then the name, no space");
         assert_eq!(printed[1], "Mayor: Ada");
-        assert_eq!(printed[2], "Citizens: 2");
+        assert_eq!(
+            printed[2], "Citizens: 2/1",
+            "no housing in the record, so the maximum is `max(1, min(0, 250))`"
+        );
         assert_eq!(printed[3], "Coordinates: x=0 y=70 z=0");
         assert_eq!(
             printed[4],
@@ -235,6 +243,32 @@ mod tests {
         assert_eq!(printed[8], "Reasearches completed count:0");
         assert_eq!(printed[9], "", "the joined list of nothing");
         assert_eq!(printed.len(), 10, "nine lines plus the raid one Java skips");
+    }
+
+    #[test]
+    fn citizens_over_the_housing_ceiling_are_printed_without_a_lower_bound() {
+        // Java does not bound below: the count may exceed the maximum
+        // (`ICitizenManager.java:105`). Two level-3 residences house three
+        // citizens each (`LivingBuildingModule.java:103-106`), so twelve
+        // citizens over a ceiling of six reads exactly `Citizens: 12/6`,
+        // the same case `commands::reply` holds for `info`.
+        let mut colony = colony();
+        colony.buildings.clear();
+        colony
+            .buildings
+            .push(Building::new("minecolonies:residence", [1, 71, 1], 3));
+        colony
+            .buildings
+            .push(Building::new("minecolonies:residence", [4, 71, 4], 3));
+        for id in 3..=12 {
+            colony
+                .citizens
+                .push(crate::colony::Citizen::new(id, "Citizen"));
+        }
+        let session = session(colony);
+        let colony = session.manager().record(7).expect("Bridgewater");
+        let printed = lines(&print_stats(&session, colony).expect("an operator command"));
+        assert_eq!(printed[2], "Citizens: 12/6");
     }
 
     #[test]
