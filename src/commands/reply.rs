@@ -31,8 +31,11 @@
 use mod_api::text::{TextClick, TextContent};
 use mod_api::Text;
 
+use crate::building::Kind;
 use crate::colony::permissions::{uuid, Refusal as PermissionRefusal};
 use crate::colony::Colony;
+use crate::colony_buildings::housing::{self, CountedBuilding};
+use crate::network::buildings::HiringMode;
 
 use super::rules::{Fleet, owner};
 use super::syntax::ColonyCommand;
@@ -253,23 +256,60 @@ pub fn render(fleet: &Fleet, colony: Option<&Colony>, command: &ColonyCommand) -
     }
 }
 
+/// The denominator of `Citizens: n/max`: Java's `getMaxCitizens` =
+/// `max(1, min(housing, research, config))` (`CitizenManager.java:503-506`),
+/// as [`housing::max_citizens`] applies it. The housing ceiling is calculated
+/// from `colony.buildings` ([`housing::calculate_max_citizens`]); the colony
+/// record carries no research effect, so `research` is `None`, and the
+/// configuration is taken at its default,
+/// [`housing::MAX_CITIZEN_PER_COLONY_DEFAULT`] = 250
+/// (`ServerConfiguration.java:129`) — the borne applied here is therefore
+/// `max(1, min(housing, 250))`. A researched `CITIZEN_CAP` below the housing
+/// ceiling would lower Java's maximum; that remainder is `MANQUANT.md` §2.
+/// The record carries no per-building assigned count or hiring mode either,
+/// so a counted building gets `assigned: 0` and `HiringMode::Default`, and a
+/// kind string the registry does not know is skipped, as Java skips it.
+fn citizen_max(colony: &Colony) -> i32 {
+    let counted: Vec<CountedBuilding> = colony
+        .buildings
+        .iter()
+        .filter_map(|building| {
+            Kind::from_path(&building.kind).map(|kind| CountedBuilding {
+                kind,
+                level: building.level,
+                assigned: 0,
+                hiring_mode: HiringMode::Default,
+            })
+        })
+        .collect();
+    housing::max_citizens(
+        housing::calculate_max_citizens(&counted).max_citizens,
+        None,
+        housing::MAX_CITIZEN_PER_COLONY_DEFAULT,
+    )
+}
+
 /// The summary: Java's first four lines, then one line per member.
 ///
 /// Java prints **five** lines and a conditional sixth
 /// (`CommandColonyInfo.java:48-61`): id and name, mayor, `Citizens: n/max`,
 /// coordinates, `Last contact … hours ago`, and "This colony is unable to be
 /// raided" when that holds. The port prints the first four — the maximum of
-/// `Citizens: n/max` is `CitizenManager.getMaxCitizens` =
-/// `max(1, min(housing, research, config))` (`CitizenManager.java:503-506`) and
-/// neither research nor the config is in the colony record — and skips the last
-/// two because the record carries neither fact (`MANQUANT.md` §1-2). The member
+/// `Citizens: n/max` is [`citizen_max`]: the housing ceiling from
+/// `colony_buildings::housing`, bounded by the default configuration above,
+/// the research not being in the colony record — and skips the last two
+/// because the record carries neither fact (`MANQUANT.md` §1-2). The member
 /// list is the port's, not Java's: `info` prints no roster.
 fn info(fleet: &Fleet, colony: &Colony) -> Vec<Text> {
     let center = colony.center;
     let mut lines = vec![
         Text::literal(format!("ID: {} Name: {}", colony.id, colony.name)),
         Text::literal(format!("Mayor: {}", name_of(fleet, owner(colony)))),
-        Text::literal(format!("Citizens: {}", colony.citizens.len())),
+        Text::literal(format!(
+            "Citizens: {}/{}",
+            colony.citizens.len(),
+            citizen_max(colony)
+        )),
         // `CommandColonyInfo.java:53-55`: `Style.EMPTY.withColor(GREEN)`.
         styled(
             Text::literal(format!(
@@ -626,7 +666,7 @@ mod tests {
             [
                 "ID: 7 Name: Colony 7",
                 "Mayor: Ada",
-                "Citizens: 1",
+                "Citizens: 1/1",
                 "Coordinates: x=7 y=70 z=0",
                 "Members:",
                 "Owner: Ada",
@@ -634,6 +674,31 @@ mod tests {
             ],
             "a member without a known name is shown by uuid, not by a guess"
         );
+    }
+
+    #[test]
+    fn info_prints_citizens_over_the_housing_ceiling_even_above_it() {
+        // Java does not bound below: the count may exceed the maximum
+        // (`ICitizenManager.java:105`). Two level-3 residences house three
+        // citizens each (`LivingBuildingModule.java:103-106`), so twelve
+        // citizens over a ceiling of six reads exactly `Citizens: 12/6`.
+        let mut colony = colony(9);
+        colony.citizens.clear();
+        for id in 1..=12 {
+            colony.citizens.push(Citizen::new(id, "Citizen"));
+        }
+        colony.buildings.clear();
+        colony
+            .buildings
+            .push(Building::new("minecolonies:residence", [1, 71, 1], 3));
+        colony
+            .buildings
+            .push(Building::new("minecolonies:residence", [4, 71, 4], 3));
+        let command = ColonyCommand::Info {
+            colony: ColonyRef::Id(9),
+        };
+        let read = lines(Some(&colony), &command);
+        assert_eq!(read[2], "Citizens: 12/6");
     }
 
     #[test]
