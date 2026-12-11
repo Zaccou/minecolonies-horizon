@@ -15,6 +15,7 @@
 //! valeurs et `is_active()` ; ce fichier n'ajoute que la **transition**, qui
 //! manquait, et le seuil de chunks qu'elle lit.
 
+use crate::colony::permissions::Members;
 use crate::colony_world::State;
 use crate::manager::lifecycle::Attendance;
 
@@ -44,6 +45,57 @@ impl Watch {
     pub fn none() -> Watch {
         Watch::default()
     }
+}
+
+/// **Les abonnés, relevés sur les joueurs en ligne** — ce que Java tient en deux
+/// ensembles (`ColonyPackageManager.java:35`, `:40`) et que [`update_state`]
+/// lit en tailles.
+///
+/// `players` est la liste des joueurs en ligne, chacun une fois, avec sa
+/// position en blocs (`None` quand le monde ne la donne pas). `owns_chunk` est
+/// le test d'appartenance du chunk de cette colonie : **Java n'a aucun rayon** —
+/// un abonné est « proche » quand il se tient dans un chunk que la colonie
+/// possède. L'événement d'entrée de chunk l'y inscrit
+/// (`EventHandler.onEnteringChunk`, `:394`, sur
+/// `chunkCapData.getOwningColony()`), et le ménage le retire dès que
+/// `ColonyUtils.getOwningColony(chunk) != colony.getID()`
+/// (`ColonyPackageManager.updateClosePlayers`, `:134-137`). Le prédicat est
+/// donc fourni par l'appelant qui a le livre des claims ; ce module ne devine
+/// aucune distance.
+///
+/// `important` est l'autre ensemble, sans condition de lieu : à la connexion,
+/// Java inscrit tout joueur dont le rang est un rang de gestionnaire
+/// (`EventHandler.onPlayerEnterWorld`, `:476` :
+/// `getRank(player).isColonyManager()`). Dans les rangs de série, ce sont
+/// `Owner` et `Officer` — `Officer` pose le drapeau
+/// (`Permissions.java:191`) et `Owner` l'atteint par le fall-through du
+/// switch (`Permissions.java:175-191`), ce que [`crate::colony::permissions::Rank::is_manager`]
+/// porte déjà. Un membre `Friend` ou hôte en ligne ne compte donc pas ici.
+///
+/// `loaded_chunks` et `force_load` restent à zéro : les tickets de chunk ne
+/// sont pas posés (ticket T-0232, « ce que ce ticket ne fait pas »).
+pub fn watch_from_players(
+    players: &[(u128, Option<[i32; 3]>)],
+    members: &Members,
+    owns_chunk: &dyn Fn([i32; 3]) -> bool,
+) -> Watch {
+    let mut watch = Watch::none();
+    for &(uuid, at) in players {
+        // « Proche » : dans un chunk de la colonie, quel que soit le rang —
+        // l'événement d'entrée de chunk ne regarde pas les droits.
+        if let Some(at) = at {
+            if owns_chunk(at) {
+                watch.close += 1;
+            }
+        }
+        // « Important » : un gestionnaire en ligne, où qu'il soit, et sans
+        // position connue il compte quand même — l'inscription se fait à la
+        // connexion, pas à l'entrée d'un chunk.
+        if members.contains(uuid) && members.rank_of(uuid).is_manager() {
+            watch.important += 1;
+        }
+    }
+    watch
 }
 
 /// **`updateState`, une ligne pour une ligne** (`:419-440`).
@@ -81,6 +133,7 @@ pub fn update_state(level_present: bool, watch: &Watch, away: &mut Attendance) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colony::permissions::Rank;
 
     #[test]
     fn un_monde_absent_rend_inactive_sans_toucher_au_compteur_d_absence() {
@@ -132,6 +185,47 @@ mod tests {
             update_state(true, &at_the_edge, &mut away),
             State::Unloaded,
             "quarante chunks ne sont pas « plus de quarante » (:427) ; l'ayant droit garde UNLOADED (:433)"
+        );
+    }
+
+    #[test]
+    fn watch_from_players_separe_proches_et_gestionnaires_comme_java() {
+        // Propriétaire=1, officiers=2 et 6, amie=3, étrangère=9 (hors liste).
+        let mut members = Members::with_owner(1);
+        members.set(2, Rank::Officer);
+        members.set(3, Rank::Friend);
+        members.set(6, Rank::Officer);
+        // Le chunk possédé, en bloc : le carré [0,16) x [0,16) du stub de
+        // livre des claims — le prédicat est l'appartenance, pas un rayon.
+        let owns = |at: [i32; 3]| (0..16).contains(&at[0]) && (0..16).contains(&at[2]);
+        let players = [
+            (1_u128, Some([8, 64, 8])),       // dans le chunk : proche + important
+            (2_u128, Some([1_000, 64, 8])),   // dehors : important seul (à la connexion)
+            (3_u128, Some([8, 64, 8])),       // dehors des droits, dedans le chunk : proche seul
+            (9_u128, Some([8, 64, 8])),       // hors colonie, dans le chunk : proche seul
+            (6_u128, None),                   // position inconnue : important seul
+            (7_u128, Some([1_000, 64, 8])),   // ni membre ni proche : rien
+        ];
+        let watch = watch_from_players(&players, &members, &owns);
+        assert_eq!(
+            watch,
+            Watch {
+                close: 3,
+                important: 3,
+                loaded_chunks: 0,
+                force_load: 0,
+            },
+            "EventHandler.java:394 (proche = chunk possédé) et :476 (important = isColonyManager)"
+        );
+    }
+
+    #[test]
+    fn watch_from_players_sans_joueur_rend_personne() {
+        let members = Members::with_owner(1);
+        assert_eq!(
+            watch_from_players(&[], &members, &|_| true),
+            Watch::none(),
+            "aucun joueur en ligne : la colonie n'est regardée par personne"
         );
     }
 
