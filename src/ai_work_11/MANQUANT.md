@@ -103,10 +103,14 @@ qui ne les voit pas ne comprend pas son ouvrier :
 `StatsUtil.trackStatByName(building, …)` (`:200`, `:243`, `:298`, `:446`),
 `addExperience` (`:119`, `:244`, `:301` ; `EntityAIWorkDeliveryman.java:186`, `:461`) et
 `decreaseSaturationForContinuousAction` (`:245`, `:302`, `:453`, `:462`) sont des effets
-que l'appelant exécute. Le port en donne la seule partie qui est un nombre décidé ici :
-`cook::extraction()` → `{ xp: 2,0, actions: 2 }` : l'expérience une fois (`:119`), le
-compteur d'actions deux fois (`EntityAIWorkCook.java:120` dans la surcharge **et**
-`AbstractEntityAIUsesFurnace.java:411` après elle).
+que l'appelant exécute. Le port en donne la partie qui est un nombre décidé ici, aux
+trois payes du cuisinier : `cook::extraction()` → `{ xp: 2,0, actions: 2 }` (`:119`), et
+`Effect::ServePortion` / `Effect::ServePlayer` portent `xp: BASE_XP_GAIN` (2,0 ;
+`AbstractEntityAIUsesFurnace.java:55`) pour l'`addExperience` qui suit le transfert
+(`:244`, `:301`). `Effect::FeedInPlace` (`:190-214`) ne porte rien : sa branche retourne
+avant `:244`, et `Effect::xp()` y vaut 0,0 — prouvé par test. Le compteur d'actions de
+la sortie de four, lui, tombe deux fois (`EntityAIWorkCook.java:120` dans la surcharge
+**et** `AbstractEntityAIUsesFurnace.java:411` après elle).
 
 ### 1.8 L'entrepôt du livreur
 

@@ -240,7 +240,7 @@ impl fmt::Display for Trade {
 /// pour un joueur) : sans le porter, un appelant devrait redeviner la formule, et un test
 /// ne pourrait pas l'assertir. Les transferts de four, eux, ne sont pas ici : ils sont
 /// visibles dans les faits du four, que l'appelant relit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 // exhaustive: the three quantities these three trades decide and cannot re-read
 pub enum Effect {
     /// Un citoyen au sac plein mange sur place (`EntityAIWorkCook.java:192-211`) :
@@ -260,6 +260,10 @@ pub enum Effect {
         slot: u32,
         /// Combien d'items, voir [`cook::portion_for`].
         qty: u32,
+        /// `addExperience(BASE_XP_GAIN)` (`EntityAIWorkCook.java:244`), après le
+        /// transfert réussi ; `BASE_XP_GAIN` vaut 2
+        /// (`AbstractEntityAIUsesFurnace.java:55`).
+        xp: f64,
     },
     /// `transferFoodUpToSaturation(...)` (`:288`) : `items` items partent vers le joueur.
     ServePlayer {
@@ -267,10 +271,24 @@ pub enum Effect {
         player: u32,
         /// Combien d'items, voir [`cook::plan_food_transfer`].
         items: u32,
+        /// `addExperience(BASE_XP_GAIN)` (`EntityAIWorkCook.java:301`), après le
+        /// transfert vers le joueur ; `BASE_XP_GAIN` vaut 2
+        /// (`AbstractEntityAIUsesFurnace.java:55`).
+        xp: f64,
     },
 }
 
 impl Effect {
+    /// L'expérience que l'appelant paie pour ce service, en `addExperience(...)` :
+    /// `BASE_XP_GAIN` pour les deux services (`:244`, `:301`), rien pour le repas sur
+    /// place — sa branche (`:190-214`) retourne avant `:244`.
+    pub fn xp(self) -> f64 {
+        match self {
+            Effect::FeedInPlace { .. } => 0.0,
+            Effect::ServePortion { xp, .. } | Effect::ServePlayer { xp, .. } => xp,
+        }
+    }
+
     /// La ligne Java qui décide cette quantité.
     pub fn java(self) -> &'static str {
         match self {
@@ -284,7 +302,7 @@ impl Effect {
 /// Ce qu'une action de métier a décidé, dans les trois moitiés que Java garde séparées :
 /// l'état qu'elle rend (`return getState()` quand elle ne peut pas aller plus loin), la
 /// branche qui a refusé, et la quantité qu'elle a posée.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Decision {
     /// L'état rendu, `None` pour « on reste dans l'état courant » — la même forme que le
     /// `Option` d'`Action::Run`.
@@ -337,7 +355,7 @@ impl Decision {
 /// Ce qu'un tick de ces trois buts a décidé : le but en vigueur, la règle qui l'a choisi,
 /// le refus s'il n'est pas allé plus loin, et la quantité qu'il a posée — les mêmes
 /// réponses qu'`crate::ai::worker::Outcome`, pour un [`TradeState`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TradeOutcome {
     /// Le but en vigueur après ce tick.
     pub state: TradeState,

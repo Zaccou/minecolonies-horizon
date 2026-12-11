@@ -315,7 +315,8 @@ fn the_cook_serves_a_hungry_citizen_then_goes_back_to_the_furnace() {
         vec![Effect::ServePortion {
             citizen: 4,
             slot: 3,
-            qty: 18
+            qty: 18,
+            xp: 2.0
         }],
         "`:236-239` : (60 − 0) / 5 = 12, puis ceil(12 × 1,5) = 18"
     );
@@ -354,7 +355,8 @@ fn the_cook_serves_a_player_and_fills_sixteen_saturation_per_level() {
         served.effects,
         vec![Effect::ServePlayer {
             player: 7,
-            items: 8
+            items: 8,
+            xp: 2.0
         }],
         "2 niveaux × 16 = 32 de saturation, 4 par item : 8 items"
     );
@@ -610,6 +612,7 @@ fn a_scene_always_starts_with_no_refusal_and_no_effect() {
     scene.effect = Some(Effect::ServePlayer {
         player: 1,
         items: 1,
+        xp: 2.0,
     });
     let outcome = ai.tick(&mut scene);
     assert_eq!(outcome.why_not(), None);
@@ -725,7 +728,8 @@ fn the_effect_carries_the_line_that_decides_it() {
         Effect::ServePortion {
             citizen: 1,
             slot: 2,
-            qty: 18
+            qty: 18,
+            xp: 2.0
         }
         .java(),
         "EntityAIWorkCook.java:236-246"
@@ -733,7 +737,8 @@ fn the_effect_carries_the_line_that_decides_it() {
     assert_eq!(
         Effect::ServePlayer {
             player: 3,
-            items: 8
+            items: 8,
+            xp: 2.0
         }
         .java(),
         "EntityAIWorkCook.java:288-290"
@@ -757,6 +762,7 @@ fn a_decision_is_either_a_state_a_refusal_or_a_quantity() {
     .with_effect(Effect::ServePlayer {
         player: 1,
         items: 2,
+        xp: 2.0,
     });
     assert!(decided.effect.is_some());
 }
