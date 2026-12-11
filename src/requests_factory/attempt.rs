@@ -137,7 +137,7 @@ impl<'a> Resolver<'a> {
         // food request may not be answered by a smelting recipe (`:330-336`) — and
         // a private crafter cannot work at a furnace at all
         // (`PrivateWorkerCraftingRequestResolver.canBuildingCraftRecipe:208-212`).
-        if formula.furnace && (site.is_food() || audience == Audience::Private) {
+        if formula.furnace && (request.is_food() || audience == Audience::Private) {
             return Step::Refused(Refusal::NeedsFurnace {
                 item: request.item().as_str().to_owned(),
             });
@@ -376,22 +376,6 @@ pub trait Site {
         false
     }
 
-    /// Whether the request is an `IConcreteDeliverable`
-    /// (`requestable/IConcreteDeliverable.java:8-16`) — the `instanceof` the two
-    /// warehouse resolvers split on. The port's `Request` does not carry its
-    /// requestable (`factories/mod.rs:80-95`), so the caller says which it is, as
-    /// it already does for the type in `Demand::kind`.
-    fn concrete(&self) -> bool {
-        false
-    }
-
-    /// Whether the request is a generic `Food`
-    /// (`requestable/Food.java:25`), the one type the crafting request resolver
-    /// treats differently (`AbstractCraftingRequestResolver.java:330`).
-    fn is_food(&self) -> bool {
-        false
-    }
-
     /// How many of `item` every warehouse of the colony holds together — the sum
     /// `AbstractWarehouseRequestResolver.canResolveRequest` builds across
     /// `getBuildings()` (`:109-121`).
@@ -515,7 +499,7 @@ fn store(request: &Request, site: &dyn Site, shape: Shape) -> Step {
     // `WarehouseRequestResolver.java:31-35` and
     // `WarehouseConcreteRequestResolver.java:30-33`. A count of zero is what the
     // `:103-107` test sees, so it is the same refusal.
-    let asked = if site.concrete() { Shape::Concrete } else { Shape::Loose };
+    let asked = if request.is_concrete() { Shape::Concrete } else { Shape::Loose };
     if asked != shape {
         return Step::Refused(Refusal::NothingHeld {
             item: request.item().as_str().to_owned(),
@@ -712,6 +696,7 @@ fn ceil_div_i64(value: i64, by: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::requestable_api::Kind as DeliverableKind;
     use crate::requests::Requester;
 
     const HUT: [i32; 3] = [10, 64, 10];
@@ -741,8 +726,6 @@ mod tests {
         warehouse: bool,
         other_warehouse: bool,
         station: bool,
-        concrete: bool,
-        food: bool,
         warehouse_stock: u32,
         couriers: u32,
         formula: Option<Formula>,
@@ -802,14 +785,6 @@ mod tests {
 
         fn station_serves(&self) -> bool {
             self.station
-        }
-
-        fn concrete(&self) -> bool {
-            self.concrete
-        }
-
-        fn is_food(&self) -> bool {
-            self.food
         }
 
         fn warehouse_stock(&self, _item: &ItemName) -> u32 {
@@ -920,60 +895,65 @@ mod tests {
 
     #[test]
     fn a_warehouse_sums_every_warehouse_and_never_answers_itself() {
+        // `asking` files a plain `Stack`, a concrete deliverable, so the
+        // concrete warehouse resolver is the one that answers it.
         let request = asking(10, 4, OTHER);
         let mut store = At::warehouse();
         store.warehouse_stock = 10;
         assert_eq!(store.at, HUT);
-        assert_eq!(Resolver::new(Kind::Warehouse).attempt(&request, &store), Step::Satisfied);
+        assert_eq!(
+            Resolver::new(Kind::WarehouseConcrete).attempt(&request, &store),
+            Step::Satisfied
+        );
 
         let own = asking(10, 4, HUT);
         assert_eq!(
-            Resolver::new(Kind::Warehouse).attempt(&own, &store),
+            Resolver::new(Kind::WarehouseConcrete).attempt(&own, &store),
             Step::Refused(Refusal::OwnRequest),
             "AbstractWarehouseRequestResolver.java:74-78"
         );
 
         store.warehouse_stock = 4;
         assert_eq!(
-            Resolver::new(Kind::Warehouse).attempt(&request, &store),
+            Resolver::new(Kind::WarehouseConcrete).attempt(&request, &store),
             Step::Satisfied,
             "the minimum is enough (`:122`)"
         );
         store.warehouse_stock = 3;
         assert_eq!(
-            Resolver::new(Kind::Warehouse).attempt(&request, &store),
+            Resolver::new(Kind::WarehouseConcrete).attempt(&request, &store),
             Step::Needs(vec![Ask::new(ladder(), 7, 7)])
         );
         store.warehouse_stock = 0;
         assert_eq!(
-            Resolver::new(Kind::Warehouse).attempt(&request, &store),
+            Resolver::new(Kind::WarehouseConcrete).attempt(&request, &store),
             Step::Refused(Refusal::NothingHeld { item: "minecraft:ladder".to_owned() })
         );
     }
 
     #[test]
     fn the_two_warehouse_resolvers_each_ignore_the_others_kind_of_request() {
-        let request = asking(4, 4, OTHER);
         let nothing = Step::Refused(Refusal::NothingHeld { item: "minecraft:ladder".to_owned() });
 
-        let mut loose = At::warehouse();
-        loose.warehouse_stock = 64;
-        assert_eq!(Resolver::new(Kind::Warehouse).attempt(&request, &loose), Step::Satisfied);
+        // The shape comes from the request's own kind, not from the site: a
+        // `Food` is no `IConcreteDeliverable`, a `MinimumStack` is one.
+        let loose = asking(4, 4, OTHER).with_kind(DeliverableKind::Food);
+        let mut store = At::warehouse();
+        store.warehouse_stock = 64;
+        assert_eq!(Resolver::new(Kind::Warehouse).attempt(&loose, &store), Step::Satisfied);
         assert_eq!(
-            Resolver::new(Kind::WarehouseConcrete).attempt(&request, &loose),
+            Resolver::new(Kind::WarehouseConcrete).attempt(&loose, &store),
             nothing,
             "WarehouseConcreteRequestResolver.java:30-33 answers zero for a loose deliverable"
         );
 
-        let mut concrete = At::warehouse();
-        concrete.warehouse_stock = 64;
-        concrete.concrete = true;
+        let concrete = asking(4, 4, OTHER).with_kind(DeliverableKind::MinimumStack);
         assert_eq!(
-            Resolver::new(Kind::WarehouseConcrete).attempt(&request, &concrete),
+            Resolver::new(Kind::WarehouseConcrete).attempt(&concrete, &store),
             Step::Satisfied
         );
         assert_eq!(
-            Resolver::new(Kind::Warehouse).attempt(&request, &concrete),
+            Resolver::new(Kind::Warehouse).attempt(&concrete, &store),
             Step::Refused(Refusal::NothingHeld { item: "minecraft:ladder".to_owned() }),
             "WarehouseRequestResolver.java:31-35 answers zero for a concrete one"
         );
@@ -981,7 +961,7 @@ mod tests {
 
     #[test]
     fn a_warehouse_refuses_another_warehouses_minimum_stack_and_a_non_warehouse() {
-        let request = asking(4, 4, OTHER);
+        let request = asking(4, 4, OTHER).with_kind(DeliverableKind::MinimumStack);
         let mut other = At::warehouse();
         other.warehouse_stock = 64;
         other.other_warehouse = true;
@@ -1070,11 +1050,11 @@ mod tests {
         let request = asking(1, 1, HUT);
         let furnace = Formula { furnace: true, ..recipe(1) };
         let site = At::hut().with_workers(1).with_formula(furnace.clone());
-        let mut food = At::hut().with_workers(1).with_formula(furnace);
-        food.food = true;
+        // Food is read from the request's kind, not whispered by the site.
+        let food = asking(1, 1, HUT).with_kind(DeliverableKind::Food);
         let refused = Step::Refused(Refusal::NeedsFurnace { item: "minecraft:ladder".to_owned() });
         assert_eq!(
-            Resolver::for_job(Kind::PublicCraftingRequest, "baker").attempt(&request, &food),
+            Resolver::for_job(Kind::PublicCraftingRequest, "baker").attempt(&food, &site),
             refused,
             "AbstractCraftingRequestResolver.java:330-336"
         );
