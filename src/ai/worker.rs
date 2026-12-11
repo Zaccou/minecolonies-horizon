@@ -573,6 +573,11 @@ pub struct JobAi {
     /// `QUERY_ITEMS`, `GET_RECIPE` and `CRAFT` have no counterpart, so after one of
     /// those this field keeps the base state the machine was in before it.
     work_base: WorkerState,
+    /// The `ai_work_01` scene kept from one tick to the next: its memory
+    /// (`walkTo` toward the stand, `EntityAIWorkAlchemist.java:91`) and its trade
+    /// facts survive a tick, as Java keeps them on the AI entity. Built by
+    /// [`JobAi::start_work`]; `None` for every other trade.
+    work_scene: Option<crate::ai_work_01::state::Scene>,
     /// The trade's own machine, for the three jobs `ai_work_09` ports.
     production: Option<(crate::ai_work_09::WorkTrade, crate::ai_work_09::WorkAi)>,
     /// The last state of the production machine that [`WorkerState`] can name.
@@ -806,6 +811,7 @@ impl JobAi {
             trade_scene: None,
             work: None,
             work_base: WorkerState::Init,
+            work_scene: None,
             production: None,
             production_base: WorkerState::Init,
             craft: None,
@@ -992,6 +998,7 @@ impl JobAi {
         if let Some(base) = work_base(ai.state()) {
             self.work_base = base;
         }
+        self.work_scene = Some(ai.scene());
         self.work = Some((trade, ai));
     }
 
@@ -1457,6 +1464,10 @@ impl JobAi {
             .as_ref()
             .and_then(|(_, work)| work_base(work.state()))
             .unwrap_or(self.work_base);
+        let work_scene = self.work.as_ref().map(|(_, work)| work.scene());
+        if let Some(scene) = work_scene {
+            self.work_scene = Some(scene);
+        }
         if let Some((_, production)) = self.production.as_mut() {
             production.reset();
         }
@@ -1621,12 +1632,15 @@ impl JobAi {
     /// trade's transition nor its refusal — a caller that needs those asks
     /// [`JobAi::tick_trade`] with a scene it owns.
     ///
-    /// **An `crate::ai_work_01` trade ticks the same way.** The alchemist, the baker
-    /// and the blacksmith get the module's default scene (`WorkAi::scene`, which takes
-    /// no facts — its `CraftFacts` are its own) and one tick; [`Outcome`] reports the
-    /// base state ([`JobAi::state`]) and carries neither the trade's transition nor its
-    /// refusal — a caller that needs those asks [`JobAi::tick_work`] with a scene it
-    /// owns.
+    /// **An `crate::ai_work_01` trade ticks its own kept scene.** The alchemist, the
+    /// baker and the blacksmith keep their scene on `JobAi` (`work_scene`): its
+    /// memory and its trade facts carry over between ticks, as Java keeps them on
+    /// the AI entity (`walkTo`, `EntityAIWorkAlchemist.java:91`). One tick follows;
+    /// the trade scene's own experience — `BASE_XP_GAIN` per potion slot extracted
+    /// (`EntityAIWorkAlchemist.java:842`) — is added to the common scene's.
+    /// [`Outcome`] reports the base state ([`JobAi::state`]) and carries neither the
+    /// trade's transition nor its refusal — a caller that needs those asks
+    /// [`JobAi::tick_work`] with a scene it owns.
     ///
     /// **An `crate::ai_work_09` trade ticks the same way.** The planter, the chicken
     /// herder and the cowboy get the module's default scene (`WorkAi::scene`) and one
@@ -1784,8 +1798,19 @@ impl JobAi {
             };
         }
         if let Some((_, ai)) = self.work.as_mut() {
-            let mut work_scene = ai.scene();
+            // The scene is kept on `JobAi`: its memory and trade facts carry over
+            // between ticks (`walkTo`, `EntityAIWorkAlchemist.java:91`).
+            let mut work_scene = match self.work_scene.take() {
+                Some(kept) => kept,
+                None => ai.scene(),
+            };
             let outcome = ai.tick(&mut work_scene);
+            // `addExperience(BASE_XP_GAIN)` per potion slot extracted
+            // (`EntityAIWorkAlchemist.java:842`), written into the trade scene's
+            // memory by the extraction action.
+            scene.experience += work_scene.memory.experience;
+            work_scene.memory.experience = 0.0;
+            self.work_scene = Some(work_scene);
             if let Some(base) = work_base(outcome.state) {
                 self.work_base = base;
             }

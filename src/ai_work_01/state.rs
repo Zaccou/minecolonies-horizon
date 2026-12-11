@@ -340,10 +340,17 @@ impl WorkOutcome {
 /// `delay` est celui de la classe de base : `crate::ai::worker::Memory` le porte aussi,
 /// mais une `Scene` de ce module ne contient pas cette structure (voir
 /// `MANQUANT.md` §1) — l'appelant qui tique les deux tables doit les raccorder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorkMemory {
     /// `delay` (`AbstractEntityAIBasic.java:121`) : ticks restants avant l'action.
     pub delay: u32,
+    /// L'expérience gagnée sur cette scène, en attente de l'appelant :
+    /// `worker.getCitizenExperienceHandler().addExperience(BASE_XP_GAIN)`
+    /// (`EntityAIWorkAlchemist.java:842`) est écrit par l'action
+    /// d'extraction (`brewing::retrieve_action`) —
+    /// l'appelant qui tique la scène commune ajoute ce montant à la sienne
+    /// puis le remet à zéro, comme `ai_work_02` (`smelter.rs:340`).
+    pub experience: f64,
     /// `walkTo` (`EntityAIWorkAlchemist.java:91`) : la terre ou la feuille visée.
     pub walk_to: Option<crate::ai::Pos>,
     /// `furnacePos` (`AbstractEntityAIRequestSmelter.java:61`).
@@ -363,7 +370,7 @@ pub struct WorkMemory {
 /// [`CraftFacts`] est **la même valeur** que celle du crafter — rien n'en est recopié —
 /// donc un appelant qui tique aussi `crate::ai_build::crafter` peut partager la
 /// structure.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     /// Les faits communs, lus par les sept états de `crate::ai_build::crafter`.
     pub base: CraftFacts,
