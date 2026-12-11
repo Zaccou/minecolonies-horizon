@@ -561,6 +561,12 @@ pub struct JobAi {
     /// so after one of those this field keeps the base state the machine was in
     /// before it ([`crate::ai_work_11::TradeState::base`]).
     trade_base: WorkerState,
+    /// The `ai_work_11` scene kept from one tick to the next: its memory (the cook's
+    /// serving queues, `EntityAIWorkCook.java:74`, `:79`) and its trade facts survive
+    /// a tick, as Java keeps them on the AI entity, while its world facts are
+    /// refreshed from the common scene every tick (see [`JobAi::tick`]). Built by
+    /// [`JobAi::start_trade`]; `None` for every other trade.
+    trade_scene: Option<crate::ai_work_11::Scene>,
     /// The trade's own machine, for the three jobs `ai_work_01` ports.
     work: Option<(crate::ai_work_01::Trade, crate::ai_work_01::WorkAi)>,
     /// The last state of the workshop machine that [`WorkerState`] can name.
@@ -797,6 +803,7 @@ impl JobAi {
             gather_base: WorkerState::Init,
             trade: None,
             trade_base: WorkerState::Init,
+            trade_scene: None,
             work: None,
             work_base: WorkerState::Init,
             production: None,
@@ -971,6 +978,7 @@ impl JobAi {
         if let Some(base) = ai.state().base() {
             self.trade_base = base;
         }
+        self.trade_scene = Some(ai.scene(WorldFacts::default()));
         self.trade = Some((trade, ai));
     }
 
@@ -1437,6 +1445,10 @@ impl JobAi {
             .as_ref()
             .and_then(|(_, trade)| trade.state().base())
             .unwrap_or(self.trade_base);
+        let trade_facts = self.trade.as_ref().map(|(trade, _)| trade.job_facts());
+        if let Some(job) = trade_facts {
+            self.trade_scene = Some(crate::ai_work_11::Scene::new(WorldFacts::default(), job));
+        }
         if let Some((_, work)) = self.work.as_mut() {
             work.reset();
         }
@@ -1597,12 +1609,17 @@ impl JobAi {
     /// owns. `JobProfile` stays `BASE`: `crate::ai_work_08` keeps its own thresholds
     /// (`cycle::threshold`) rather than a second `JobProfile`.
     ///
-    /// **A `crate::ai_work_11` trade ticks the same way.** The swineherder, the cook
-    /// and the deliveryman get the module's default scene on the facts the caller
-    /// passed (`TradeAi::scene`) and one tick with no world answers; [`Outcome`] reports
-    /// the base state ([`JobAi::state`]) and carries neither the trade's transition nor
-    /// its refusal — a caller that needs those asks [`JobAi::tick_trade`] with a scene
-    /// it owns.
+    /// **A `crate::ai_work_11` trade ticks its own kept scene.** The swineherder, the
+    /// cook and the deliveryman keep their scene on `JobAi` (`trade_scene`): its world
+    /// facts are refreshed from the caller's scene on every tick, but its trade facts
+    /// and its memory — the cook's serving queues among them — carry over, as Java
+    /// keeps them on the AI entity. One tick with no world answers follows; the trade
+    /// scene's own experience and the tick's [`crate::ai_work_11::Effect::xp`] (the
+    /// cook's service payment, `EntityAIWorkCook.java:244`, `:301`) are added to the
+    /// common scene's, so the cook and the deliveryman are paid where Java pays them.
+    /// [`Outcome`] reports the base state ([`JobAi::state`]) and carries neither the
+    /// trade's transition nor its refusal — a caller that needs those asks
+    /// [`JobAi::tick_trade`] with a scene it owns.
     ///
     /// **An `crate::ai_work_01` trade ticks the same way.** The alchemist, the baker
     /// and the blacksmith get the module's default scene (`WorkAi::scene`, which takes
@@ -1738,8 +1755,25 @@ impl JobAi {
             };
         }
         if let Some((_, ai)) = self.trade.as_mut() {
-            let mut trade_scene = ai.scene(scene.facts.clone());
+            // The scene is kept on `JobAi`: only its world facts are refreshed from
+            // the common scene — its trade facts and memory carry over between ticks
+            // (the cook's serving queues, `EntityAIWorkCook.java:74`, `:79`).
+            let mut trade_scene = match self.trade_scene.take() {
+                Some(kept) => kept,
+                None => ai.scene(WorldFacts::default()),
+            };
+            trade_scene.facts = scene.facts.clone();
             let outcome = ai.tick(&mut trade_scene);
+            // The courier writes its experience into its scene
+            // (`EntityAIWorkDeliveryman.java:186`, `:461`); the cook carries its
+            // payment on the tick's effect instead (`EntityAIWorkCook.java:244`,
+            // `:301`). The two never overlap on one tick, so both land here.
+            scene.experience += trade_scene.experience;
+            trade_scene.experience = 0.0;
+            if let Some(effect) = outcome.effect {
+                scene.experience += effect.xp();
+            }
+            self.trade_scene = Some(trade_scene);
             if let Some(base) = outcome.state.base() {
                 self.trade_base = base;
             }
@@ -2001,8 +2035,8 @@ impl JobAi {
         Some(outcome)
     }
 
-    /// The module's default scene for this trade, on `facts` — the pairing
-    /// [`JobAi::tick`] makes on its own, for a caller that wants to own the scene.
+    /// A fresh default scene for this trade, on `facts` — for a caller that wants to
+    /// own the scene [`JobAi::tick`] keeps and refreshes instead.
     ///
     /// `None` for the other eleven jobs: they have no `crate::ai_work_11` scene.
     pub fn trade_scene(&self, facts: WorldFacts) -> Option<crate::ai_work_11::Scene> {
