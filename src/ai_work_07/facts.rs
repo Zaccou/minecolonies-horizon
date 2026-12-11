@@ -30,6 +30,7 @@ use crate::ai::state::WorkerState;
 use crate::ai::worker::{JobStatus, Memory};
 use crate::jobs::tool::ToolKind;
 
+use super::nether::NetherOre;
 use super::state::WorkRefusal;
 
 /// The block questions these rules ask, and no others.
@@ -622,6 +623,13 @@ pub enum CraftedResult {
         /// `findTool(...).getItem() instanceof TieredItem` (`:521`): without a tiered
         /// tool the whole stack costs one `TICK_DELAY` and drops nothing (`:549-553`).
         has_tool: bool,
+        /// The block `xpOnDrop(block)` is asked about (`:541`, `:599-626`): which ore
+        /// was mined, as [`NetherOre`].
+        ore: NetherOre,
+        /// The draw the caller made for `xpOnDrop`'s `nextInt(origin, bound)`
+        /// (`:604-624`), as for one mining's `loot` below:
+        /// `stay_in_nether` pays `xp_on_drop(ore, draw)` once per mined item (`:541`).
+        draw: u32,
         /// What the caller rolled from `world.getServer().getLootData()
         /// .getLootTable(block.getLootTable())` for **one** mining (`:528`). Java rolls
         /// that table once per mined item, inside the loop over `count` (`:525-531`), and
@@ -750,7 +758,9 @@ pub struct WorkMemory {
     /// What the beekeeper keeps.
     pub beekeeper: BeekeeperMemory,
     /// Experience paid by harvested hives: `addExperience(EXP_PER_HARVEST)` on both
-    /// harvest branches (`EntityAIWorkBeekeeper.java:74`, `:381` combs, `:395` bottles).
+    /// harvest branches (`EntityAIWorkBeekeeper.java:74`, `:381` combs, `:395` bottles),
+    /// and by the nether miner: `xpOnDrop` per mined block
+    /// (`EntityAIWorkNether.java:541`) and a token's `TAG_XP_DROPPED` (`:509`).
     pub experience: f64,
 }
 

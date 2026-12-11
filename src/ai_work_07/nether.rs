@@ -409,7 +409,9 @@ pub fn leave_for_nether(
 /// why a death is reported by `worker_dead` *after* the fight. For a block item it rolls
 /// the block's loot table **once per mined item** and puts each roll in
 /// [`loot`](super::facts::CraftedResult::Block), which this function repeats `count`
-/// times, as Java's loop does (`:525-531`). For every processed item it moves the stack
+/// times, as Java's loop does (`:525-531`), paying [`xp_on_drop`] once per item too
+/// (`:541`) into [`WorkMemory::experience`], as it does a token's `TAG_XP_DROPPED`
+/// (`:507-510`). For every processed item it moves the stack
 /// and hands out [`XP_PER_LOOT`] (`:573-581`).
 pub fn stay_in_nether(nether: &NetherFacts, memory: &mut WorkMemory) -> Decision {
     use WorkState::Base;
@@ -432,8 +434,10 @@ pub fn stay_in_nether(nether: &NetherFacts, memory: &mut WorkMemory) -> Decision
                         // :494-500 — the loot the caller rolled for this mob.
                         memory.nether.processed.extend(token.loot);
                     }
-                    // :507-510 — `TAG_XP_DROPPED`: an xp grant the caller makes
-                    // (`CitizenItemUtils.applyMending`), no queue, no delay.
+                    // :507-510 — `TAG_XP_DROPPED`: paid here exactly once, no queue,
+                    // no delay. Only the amount is paid: `applyMending`'s effect on
+                    // the tool is not in the SDK (`MANQUANT.md` §6).
+                    memory.experience += token.xp_dropped as f64;
                 }
                 // :513 — `else if (!currStack.isEmpty())`: an empty stack takes neither
                 // branch, so it sets no delay at all and puts nothing in the queue.
@@ -442,6 +446,8 @@ pub fn stay_in_nether(nether: &NetherFacts, memory: &mut WorkMemory) -> Decision
                 CraftedResult::Block {
                     count,
                     has_tool,
+                    ore,
+                    draw,
                     loot,
                 } => {
                     if has_tool {
@@ -456,6 +462,9 @@ pub fn stay_in_nether(nether: &NetherFacts, memory: &mut WorkMemory) -> Decision
                         // iterations is the assumption and the delay assumes it too.
                         for _ in 0..count {
                             memory.nether.processed.extend(loot.iter().copied());
+                            // :541 — `xpOnDrop(block)` per mined item, on the caller's
+                            // `ore`/`draw` as for one mining's loot above.
+                            memory.experience += xp_on_drop(ore, draw) as f64;
                         }
                         delay = Some(TICK_DELAY * count); // :543
                     } else {
@@ -1072,26 +1081,35 @@ mod tests {
         // `:525-531` — the loot table is rolled **inside** the loop over the count, so a
         // stack of three blocks puts its loot in the queue three times; the list the
         // caller supplies is one mining's roll.
-        for (result, processed, delay) in [
+        // `:541` — with a tool, each of the `count` items pays `xp_on_drop(ore, draw)`:
+        // diamond at draw 99 is `3 + 99 % 4 = 6`, so three blocks pay 18. Without a
+        // tool (`:549-553`) the same ore/draw pays 0.
+        for (result, processed, delay, experience) in [
             (
                 CraftedResult::Block {
                     count: 3,
                     has_tool: true,
+                    ore: NetherOre::Diamond,
+                    draw: 99,
                     loot: vec![ProcessedItem { count: 2 }],
                 },
                 3,
                 TICK_DELAY * 3,
+                18.0,
             ),
             (
                 CraftedResult::Block {
                     count: 3,
                     has_tool: false,
+                    ore: NetherOre::Diamond,
+                    draw: 99,
                     loot: Vec::new(),
                 },
                 0,
                 TICK_DELAY,
+                0.0,
             ),
-            (CraftedResult::Plain { count: 2 }, 1, TICK_DELAY * 2),
+            (CraftedResult::Plain { count: 2 }, 1, TICK_DELAY * 2, 0.0),
         ] {
             let label = format!("{result:?}");
             let mut memory = WorkMemory::default();
@@ -1101,6 +1119,7 @@ mod tests {
             assert_eq!(decision.next, None, "getState() while the queue drains");
             assert_eq!(memory.base.delay, delay as i32, "{label}");
             assert_eq!(memory.nether.processed.len(), processed, "{label}");
+            assert_eq!(memory.experience, experience, "{label}");
             assert!(memory.nether.crafted.is_empty(), "{label} was consumed");
         }
         // A queue of adventure tokens only sets **no** delay at all: Java's
@@ -1125,6 +1144,8 @@ mod tests {
             CraftedResult::Block {
                 count: 0,
                 has_tool: true,
+                ore: NetherOre::Diamond,
+                draw: 99,
                 loot: vec![ProcessedItem { count: 2 }],
             },
             CraftedResult::Plain { count: 0 },
@@ -1136,6 +1157,7 @@ mod tests {
             let decision = stay_in_nether(&NetherFacts::default(), &mut memory);
             assert_eq!(decision.next, None, "{label}");
             assert_eq!(memory.base.delay, 17, "{label} must not call setDelay");
+            assert_eq!(memory.experience, 0.0, "{label} pays no xp");
             assert!(memory.nether.processed.is_empty(), "{label}");
             assert!(memory.nether.crafted.is_empty(), "{label} was consumed");
         }
@@ -1178,6 +1200,7 @@ mod tests {
         let decision = stay_in_nether(&nether, &mut memory);
         assert_eq!(decision.next, None);
         assert_eq!(memory.base.delay, 0, "the adventure branch sets no delay");
+        assert_eq!(memory.experience, 7.0, "TAG_XP_DROPPED paid once (:509)");
         assert!(memory.nether.processed.is_empty(), "no loot without a fight");
         assert!(memory.nether.crafted.is_empty());
     }
