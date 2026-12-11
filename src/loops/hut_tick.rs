@@ -15,6 +15,12 @@
 pub struct HutTick {
     /// Les ticks que le port a réellement reçus pour un de ses types : la preuve de chaîne.
     dispatched: u64,
+    /// L'état de caserne du tick lent : les espions armés et l'or du rack ne
+    /// vivent dans aucun compound (Java : `RaidManager`, jamais sérialisé),
+    /// donc le slot garde l'état d'un tick lent à l'autre. `None` tant
+    /// qu'aucune caserne n'a été vue ; ses faits (raid en cours, or du rack)
+    /// restent au neutre faute de lecteur dans le compound de la caserne.
+    barracks: Option<ported_minecolonies::ui_window_08::spies::State>,
 }
 
 impl BlockEntityTickSlot for HutTick {
@@ -125,9 +131,131 @@ impl BlockEntityTickSlot for HutTick {
                     }
                 }
             }
-            // Le tick de la colonie, porté par la mairie seule : la garde
-            // anti-double et l'horloge sont rangées dans son compound.
-            data = ported_minecolonies::wire_tick::tick_town_hall(&data, time).0;
+            // Le tick lent de 500 (`Colony.worldTickSlow`), porté par la mairie
+            // seule : `tile_entities::slow::tick_slow` avance la tranche de
+            // `game_time` (sa garde anti-double est rangée dans le compound de
+            // la mairie, donc une hutte visitée ensuite dans le même tick ne
+            // rejoue rien) puis fait tourner taverne, caserne et tombes sur
+            // les tranches dues. Le slot ramasse les compounds concernés dans
+            // le monde — comme le magasin et le record ci-dessus —, appelle,
+            // et recopie les compounds rendus dans les block entities.
+            {
+                let mut town_hall = None;
+                let mut graves = Vec::new();
+                let mut tavern = None;
+                let mut barracks_seen = false;
+                for (other_pos, other) in tick.game.world.block_entities.iter_mut() {
+                    let BlockEntity::Mod(other) = other else {
+                        continue;
+                    };
+                    let other_at = [other_pos.0, other_pos.1, other_pos.2];
+                    // L'entité courante a son compound vivant dans `data`
+                    // (Adopt/Resolve ci-dessus), pas encore réécrit dans
+                    // `other.nbt` : c'est `data` qu'on remet au tick lent.
+                    let compound = if other_at == at { &data } else { &other.nbt };
+                    if town_hall.is_none()
+                        && ported_minecolonies::wire_tick::hut::store_in(compound).is_some()
+                    {
+                        town_hall = Some((other_at, compound.clone()));
+                    }
+                    if other.id() == ported_minecolonies::tile_entities::grave::TYPE_ID {
+                        graves.push((other_at, compound.clone()));
+                    }
+                    match ported_minecolonies::tile_entities::BuildingEntity::from_compound(
+                        compound,
+                    )
+                    .building_type()
+                    {
+                        Some("minecolonies:tavern") if tavern.is_none() => {
+                            tavern = Some((other_at, compound.clone()));
+                        }
+                        Some("minecolonies:barracks") => {
+                            barracks_seen = true;
+                        }
+                        _ => {}
+                    }
+                }
+                // Sans mairie chargée, pas de tranche à tirer : la porte vit
+                // dans son compound, et une mairie hors des chunks chargés
+                // n'est pas vue (même limite que le magasin ci-dessus).
+                if let Some((town_hall_at, town_hall_data)) = &town_hall {
+                    let grave_compounds: Vec<_> =
+                        graves.iter().map(|(_, compound)| compound.clone()).collect();
+                    let barracks_state = if barracks_seen {
+                        self.barracks.take().or_else(|| {
+                            Some(ported_minecolonies::ui_window_08::spies::State::new(
+                                false, false, 0, 0,
+                            ))
+                        })
+                    } else {
+                        None
+                    };
+                    // Les faits de colonie (citoyens, plafond, visiteurs
+                    // vivants, or du rack) n'ont aucun lecteur dans le slot :
+                    // neutres, comme `DEFAULT_DRAW` pour le tonneau — le
+                    // dispatcher tourne, ses entrées attendront leur source.
+                    let mut draw = || 0;
+                    let written = ported_minecolonies::tile_entities::slow::tick_slow(
+                        town_hall_data,
+                        time,
+                        &grave_compounds,
+                        tavern.as_ref().map(|(_, compound)| compound),
+                        barracks_state,
+                        0,
+                        1,
+                        &|_| true,
+                        &mut draw,
+                    );
+                    // Refus de la taverne : rien n'est réputé écrit, le monde
+                    // garde ses compounds et les mêmes tranches seront dues
+                    // au passage suivant.
+                    if let Ok(written) = written {
+                        self.barracks = written.barracks;
+                        let mut writes = Vec::new();
+                        if *town_hall_at == at {
+                            data = written.town_hall.clone();
+                        } else if written.town_hall != *town_hall_data {
+                            writes.push((*town_hall_at, written.town_hall.clone()));
+                        }
+                        if let Some((tavern_at, tavern_data)) = &tavern {
+                            if *tavern_at == at {
+                                if let Some(compound) = &written.tavern {
+                                    data = compound.clone();
+                                }
+                            } else if let Some(compound) = &written.tavern
+                                && compound != tavern_data
+                            {
+                                writes.push((*tavern_at, compound.clone()));
+                            }
+                        }
+                        for ((grave_at, grave_data), compound) in
+                            graves.iter().zip(written.graves.iter())
+                        {
+                            if compound != grave_data {
+                                writes.push((*grave_at, compound.clone()));
+                            }
+                        }
+                        // Recopie dans les block entities du monde ;
+                        // `container_changed` attend la fin de l'itération.
+                        let mut changed = Vec::new();
+                        for (other_pos, other) in tick.game.world.block_entities.iter_mut() {
+                            let BlockEntity::Mod(other) = other else {
+                                continue;
+                            };
+                            let other_at = [other_pos.0, other_pos.1, other_pos.2];
+                            for (write_at, compound) in &writes {
+                                if *write_at == other_at && other.nbt != *compound {
+                                    other.nbt = compound.clone();
+                                    changed.push(other_pos);
+                                }
+                            }
+                        }
+                        for changed_pos in changed {
+                            tick.game.container_changed(changed_pos);
+                        }
+                    }
+                }
+            }
         }
 
         // `BlockEntity.setChanged` : le chunk est resauvegardé et les comparateurs relisent.
