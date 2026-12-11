@@ -159,6 +159,12 @@ pub fn online(online: &BTreeSet<u128>, player: u128, name: &str) -> Result<(), R
 #[derive(Clone, Debug, PartialEq)]
 // exhaustive: this port's own value, not a `mod_api` type
 pub struct Loaded {
+    /// `entityCitizen.getUUID()` — the value both `trackPath` toggles compare
+    /// (`CommandEntityTrack.java:53`, `CommandCitizenTrack.java:66`).
+    /// `None` when the caller has no live entity uuid to report, in which
+    /// case `commands_citizen` falls back to its `(colony, citizen)` pair
+    /// (`MANQUANT.md` §1 of that module).
+    pub uuid: Option<u128>,
     /// `entityCitizen.blockPosition()` (`CommandCitizenInfo.java:58`).
     pub position: [i32; 3],
     /// `entityCitizen.getHealth()` (`:66`), an attribute, not a record.
@@ -177,12 +183,19 @@ impl Loaded {
     /// An entity with the two positions that are not defaults.
     pub fn new(position: [i32; 3], health: f32, max_health: f32) -> Loaded {
         Loaded {
+            uuid: None,
             position,
             health,
             max_health,
             stuck_level: 0,
             activity: None,
         }
+    }
+
+    /// The entity's uuid (`entityCitizen.getUUID()`), when the caller has it.
+    pub fn with_uuid(mut self, uuid: u128) -> Loaded {
+        self.uuid = Some(uuid);
+        self
     }
 
     /// The stuck level, as the navigator's handler reports it.
