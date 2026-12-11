@@ -4,11 +4,16 @@
 //! (a factory is a serialization id, an output type and an input type),
 //! `api/colony/requestsystem/StandardFactoryController.java:221-230` (factories
 //! registered **by id in a map**), `core/colony/requestsystem/init/StandardFactoryControllerInitializer.java:53-66`
-//! (the registration list), and the three factories this file ports:
+//! (the registration list), and the six factories this file ports:
 //! `resolvers/factory/BuildingRequestResolverFactory.java`,
+//! `StationRequestResolverFactory.java`,
+//! `WarehouseRequestResolverFactory.java`,
+//! `WarehouseConcreteRequestResolverFactory.java`,
 //! `DeliveryRequestResolverFactory.java`, `PickupRequestResolverFactory.java`.
 //! The rules a resolver then applies are read from
 //! `resolvers/BuildingRequestResolver.java:41-68`,
+//! `resolvers/StationRequestResolver.java:25-100`,
+//! `resolvers/core/AbstractWarehouseRequestResolver.java:58-127,339-342`,
 //! `resolvers/DeliveryRequestResolver.java:26-41`,
 //! `resolvers/PickupRequestResolver.java:39-55`,
 //! `resolvers/DeliverymenRequestResolver.java:38-66` and
@@ -90,18 +95,38 @@
 //! `Stack`, and [`Demand`] takes the type **beside** the request instead of
 //! guessing one. `MANQUANT.md` says what a `Request::kind` would need.
 
+use mod_api::{Compound, Tag};
+
 use crate::requests::{Queue, Request, Source};
 
 use super::bounds::Capacity;
 use super::chain::{Resolver, Type};
-use super::token::Tokens;
+use super::token::{Token, Tokens};
 use super::Refusal;
 
 /// The input type of every factory in this file — `ILOCATION`
 /// (`BuildingRequestResolverFactory.java:33-37`,
 /// `DeliveryRequestResolverFactory.java:30-34`,
-/// `PickupRequestResolverFactory.java:32-36`). Three factories, one input.
+/// `PickupRequestResolverFactory.java:32-36`). Six factories, one input.
 pub const INPUT: &str = "ILocation";
+
+/// The saved token of a resolver — `NBT_TOKEN`
+/// (`WarehouseRequestResolverFactory.java:18`, and the same key in the station
+/// and concrete-warehouse factories). What is under it is the token factory's
+/// own compound (`Id_MSB`/`Id_LSB`, `token.rs`).
+pub const NBT_TOKEN: &str = "Token";
+
+/// The saved location of a resolver — `NBT_LOCATION`
+/// (`WarehouseRequestResolverFactory.java:19`, same key in the other two).
+/// What is under it is the position the port already saves everywhere
+/// (`requests::nbt`, three ints `x`/`y`/`z`); `chain::Resolver` carries no
+/// dimension, so neither does this.
+pub const NBT_LOCATION: &str = "Location";
+
+/// The token compound's halves — `AbstractTokenFactory.java:18-19,42-43`,
+/// already `Token::msb`/`lsb`'s names in the port (`token.rs:68-77`).
+const TOKEN_MSB: &str = "Id_MSB";
+const TOKEN_LSB: &str = "Id_LSB";
 
 /// The input type of the two factories that are **not** built from a building —
 /// `IRequestManager` (`StandardPlayerRequestResolverFactory.java:44-48`,
@@ -118,17 +143,33 @@ pub const WAREHOUSE: &str = "minecolonies:blockhutwarehouse";
 
 /// A request resolver factory, reduced to what a colony has to decide about it.
 ///
-/// One variant per Java class this file ports; everything else about them —
-/// the NBT keys, the packet form, the raw `CompoundTag` — is serialization that
-/// `requests::` already owns for the requests themselves and that no caller in
-/// the port needs for a *resolver*, which is an identity, a kind and a position
-/// (`chain::Resolver`).
+/// One variant per Java class this file ports. Each one's saved form is the
+/// two keys every Java factory writes — `Token`, then `Location`
+/// ([`Factory::to_compound`]) — because that is what a save re-reads by
+/// serialization id to rebuild the resolver, and it is the only serialization
+/// of a *resolver* this port needs: a resolver is an identity, a kind and a
+/// position (`chain::Resolver`). The packet form (`FriendlyByteBuf`, present
+/// in every Java factory too) stays unported: nothing here writes to a network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: the three factories this file ports, and no wildcard
+// exhaustive: the six factories this file ports, and no wildcard
 pub enum Factory {
     /// `BuildingRequestResolverFactory` — the building that asked, answering
     /// from its own stock (`BuildingRequestResolver.java:20-50`).
     Building,
+    /// `StationRequestResolverFactory` — a station building (the quarry's
+    /// `QuarryModule`), answering for a citizen assigned to it through another
+    /// building (`StationRequestResolver.java:25-100`, extends
+    /// `BuildingRequestResolver`).
+    Station,
+    /// `WarehouseRequestResolverFactory` — a warehouse answering a
+    /// deliverable from the colony's combined stock
+    /// (`AbstractWarehouseRequestResolver.java:58-127`).
+    Warehouse,
+    /// `WarehouseConcreteRequestResolverFactory` — the same warehouse answer,
+    /// but counting only concrete deliverables
+    /// (`WarehouseConcreteRequestResolver.java:39-78`); the counting rule is
+    /// the supply side's, not the factory's.
+    WarehouseConcrete,
     /// `DeliveryRequestResolverFactory` — a warehouse's deliverymen
     /// (`DeliveryRequestResolver.java:20-41`).
     Delivery,
@@ -138,17 +179,28 @@ pub enum Factory {
 }
 
 impl Factory {
-    /// The three, in descending resolver priority. `Building` is `200`; the two
-    /// deliveryman factories are `100`, and `Delivery` comes before `Pickup`
-    /// because that is the order Java registers them in
+    /// The six, in descending resolver priority. `Building` and `Station`
+    /// are `200`, the two warehouse factories `150`; the two deliveryman
+    /// factories are `100`, and `Delivery` comes before `Pickup` because that
+    /// is the order Java registers them in
     /// (`StandardFactoryControllerInitializer.java:53-54`) — a tie, broken the
     /// one way this port always breaks one (`chain.rs:38-42`).
-    pub const ALL: [Factory; 3] = [Factory::Building, Factory::Delivery, Factory::Pickup];
+    pub const ALL: [Factory; 6] = [
+        Factory::Building,
+        Factory::Station,
+        Factory::Warehouse,
+        Factory::WarehouseConcrete,
+        Factory::Delivery,
+        Factory::Pickup,
+    ];
 
     /// The Java class this variant ports, for a log line that names it.
     pub fn name(self) -> &'static str {
         match self {
             Factory::Building => "BuildingRequestResolverFactory",
+            Factory::Station => "StationRequestResolverFactory",
+            Factory::Warehouse => "WarehouseRequestResolverFactory",
+            Factory::WarehouseConcrete => "WarehouseConcreteRequestResolverFactory",
             Factory::Delivery => "DeliveryRequestResolverFactory",
             Factory::Pickup => "PickupRequestResolverFactory",
         }
@@ -156,24 +208,34 @@ impl Factory {
 
     /// The class the factory builds — `getFactoryOutputType`
     /// (`BuildingRequestResolverFactory.java:27-30`,
+    /// `StationRequestResolverFactory.java:27-31`,
+    /// `WarehouseRequestResolverFactory.java:24-30`,
+    /// `WarehouseConcreteRequestResolverFactory.java:24-30`,
     /// `DeliveryRequestResolverFactory.java:24-27`,
     /// `PickupRequestResolverFactory.java:32-35`).
     pub fn output(self) -> &'static str {
         match self {
             Factory::Building => "BuildingRequestResolver",
+            Factory::Station => "StationRequestResolver",
+            Factory::Warehouse => "WarehouseRequestResolver",
+            Factory::WarehouseConcrete => "WarehouseConcreteRequestResolver",
             Factory::Delivery => "DeliveryRequestResolver",
             Factory::Pickup => "PickupRequestResolver",
         }
     }
 
-    /// `getFactoryInputType` — `ILOCATION` for all three
-    /// (`BuildingRequestResolverFactory.java:33-37` and the two others).
+    /// `getFactoryInputType` — `ILOCATION` for all six
+    /// (`BuildingRequestResolverFactory.java:33-37`, and the same in the
+    /// station, warehouse and concrete-warehouse factories).
     pub fn input(self) -> &'static str {
         INPUT
     }
 
     /// `getSerializationId`, from `SerializationIdentifierConstants`:
     /// `BUILDER_BASED_RESOLVER_ID = 23` (`:31`),
+    /// `STATION_REQUEST_RESOLVER_ID = 58` (`:66`),
+    /// `WAREHOUSE_REQUEST_RESOLVER_ID = 17` (`:25`),
+    /// `WAREHOUSE_CONCRETE_REQUEST_RESOLVER_ID = 18` (`:26`),
     /// `DELIVERY_REQUEST_RESOLVER_ID = 15` (`:23`),
     /// `PICKUP_REQUEST_RESOLVER_ID = 16` (`:24`).
     ///
@@ -182,30 +244,43 @@ impl Factory {
     pub fn serial(self) -> i16 {
         match self {
             Factory::Building => 23,
+            Factory::Station => 58,
+            Factory::Warehouse => 17,
+            Factory::WarehouseConcrete => 18,
             Factory::Delivery => 15,
             Factory::Pickup => 16,
         }
     }
 
     /// The requestable type the produced resolver declares — `getRequestType`:
-    /// `TypeConstants.DELIVERABLE` (`BuildingRequestResolver.java:47-50`),
+    /// `TypeConstants.DELIVERABLE` (`BuildingRequestResolver.java:47-50`, which
+    /// the station inherits by extending it — `StationRequestResolver.java:25`;
+    /// `AbstractWarehouseRequestResolver.java:58-61` for both warehouse
+    /// resolvers),
     /// `TypeConstants.DELIVERY` (`DeliveryRequestResolver.java:38-41`),
     /// `TypeConstants.PICKUP` (`PickupRequestResolver.java:52-55`).
     pub fn serves(self) -> Type {
         match self {
-            Factory::Building => Type::Deliverable,
+            Factory::Building
+            | Factory::Station
+            | Factory::Warehouse
+            | Factory::WarehouseConcrete => Type::Deliverable,
             Factory::Delivery => Type::Delivery,
             Factory::Pickup => Type::Pickup,
         }
     }
 
     /// Which priority tier the produced resolver belongs to: `200` for the
-    /// building (`BuildingRequestResolver.java:41-44`), and `100` for the two
+    /// building (`BuildingRequestResolver.java:41-44`) and for the station,
+    /// which inherits that `getPriority` unchanged; `150` for the two
+    /// warehouse resolvers (`AbstractWarehouseRequestResolver.java:339-342`,
+    /// `CONST_WAREHOUSE_RESOLVER_PRIORITY`); and `100` for the two
     /// deliveryman resolvers, which inherit `AbstractRequestResolver.getPriority`
     /// (`core/AbstractRequestResolver.java:59-62`) and never override it.
     pub fn kind(self) -> Source {
         match self {
-            Factory::Building => Source::Building,
+            Factory::Building | Factory::Station => Source::Building,
+            Factory::Warehouse | Factory::WarehouseConcrete => Source::Warehouse,
             Factory::Delivery | Factory::Pickup => Source::Default,
         }
     }
@@ -272,7 +347,12 @@ impl Factory {
     /// The building-side half of `canResolveRequest`: is this the right building
     /// for this resolver, and is it the building that asked?
     ///
-    /// Three rules, one per factory, all quoted at the check itself.
+    /// One rule per resolver family, all quoted at the check itself. What
+    /// [`Site`] cannot say — the station's citizen-and-module conditions
+    /// (`StationRequestResolver.java:33,65`), the warehouses' stock totals
+    /// (`AbstractWarehouseRequestResolver.java:72`) — is not restated here:
+    /// it is the supply side's question (`chain::Supply`), and `MANQUANT.md`
+    /// (§2) names the gap rather than this file inventing a site field for it.
     fn admits(self, demand: Demand<'_>, site: &Site<'_>) -> Result<(), FactoryRefusal> {
         let requester = demand.request().requester();
         match self {
@@ -295,6 +375,44 @@ impl Factory {
                     return Err(FactoryRefusal::Elsewhere {
                         requester: requester.at,
                         site: site.at(),
+                    });
+                }
+            }
+            // `StationRequestResolver` extends `BuildingRequestResolver`
+            // (`:25`) but overrides `canResolveRequest` (`:33`): there is
+            // **no** `AbstractBuildingDependent` equality to apply — the
+            // request reaches the station through a citizen assigned to both
+            // buildings, which `Site` does not model. What survives of
+            // `canResolveForBuilding` (`:65`) at this seam is its first
+            // check (`:67`): a warehouse station answers nothing.
+            Factory::Station => {
+                if site.is_warehouse() {
+                    return Err(FactoryRefusal::TypeNotAccepted {
+                        building: site.name().to_owned(),
+                        kind: demand.kind(),
+                    });
+                }
+            }
+            // `AbstractWarehouseRequestResolver.canResolveRequest` (`:72`):
+            // the resolver stands in a `BuildingWareHouse` — a plain hut is
+            // not one — and it does not fulfil its **own** requests (`:76`:
+            // "Don't fulfill its own requests"). The stock count that
+            // follows (`getWarehouseInternalCount`, `:69`, the concrete
+            // variant's `IConcreteDeliverable` rule included) is supply, not
+            // site, and no deliveryman is consulted here: `hasCouriers`
+            // belongs to `DeliverymenRequestResolver` (`:57-66`), the
+            // carrier, not to the warehouse resolver that promises the stock.
+            Factory::Warehouse | Factory::WarehouseConcrete => {
+                if !site.is_warehouse() {
+                    return Err(FactoryRefusal::TypeNotAccepted {
+                        building: site.name().to_owned(),
+                        kind: demand.kind(),
+                    });
+                }
+                if requester.at == site.at() {
+                    return Err(FactoryRefusal::TypeNotAccepted {
+                        building: site.name().to_owned(),
+                        kind: demand.kind(),
                     });
                 }
             }
@@ -329,6 +447,95 @@ impl Factory {
             }
         }
         Ok(())
+    }
+
+    /// The saved form of a resolver this factory built — `serialize`
+    /// (`WarehouseRequestResolverFactory.java:49-58`: `NBT_TOKEN` first, then
+    /// `NBT_LOCATION`; the same two keys, in the same order, in
+    /// `StationRequestResolverFactory.java:49-58` and
+    /// `WarehouseConcreteRequestResolverFactory.java:49-58`).
+    ///
+    /// `None` when `resolver` is not one of this factory's — it stands
+    /// nowhere, or it declares another factory's type or tier. The guard can
+    /// only go that far: `chain::Resolver` carries no factory identity, so a
+    /// station resolver and a building resolver (likewise the two warehouse
+    /// ones) are the same record but for the token, and it is the
+    /// serialization id ([`Self::serial`]) a save uses to choose the factory
+    /// that re-reads it — `StandardFactoryController.java:225-229`.
+    pub fn to_compound(self, resolver: Resolver) -> Option<Compound> {
+        if resolver.kind() != self.kind() || resolver.serves() != self.serves() {
+            return None;
+        }
+        let at = resolver.at()?;
+        let token = resolver.token();
+        Some(Compound::from([
+            (
+                NBT_TOKEN.into(),
+                Tag::compound([
+                    (TOKEN_MSB, Tag::Long(token.msb())),
+                    (TOKEN_LSB, Tag::Long(token.lsb())),
+                ]),
+            ),
+            (
+                NBT_LOCATION.into(),
+                Tag::compound([
+                    ("x", Tag::Int(at[0])),
+                    ("y", Tag::Int(at[1])),
+                    ("z", Tag::Int(at[2])),
+                ]),
+            ),
+        ]))
+    }
+
+    /// Reads a resolver back — `deserialize`
+    /// (`WarehouseRequestResolverFactory.java:60-70`: the token first, then
+    /// the location, into `new WarehouseRequestResolver(location, token)`;
+    /// same shape at `StationRequestResolverFactory.java:60-70`).
+    ///
+    /// A token half or a coordinate missing or of another kind is `None`,
+    /// never zero: an identity invented at the origin would be a resolver
+    /// nobody built. The resolver that comes back is this factory's own
+    /// ([`Self::kind`], [`Self::serves`]) at the saved token and place.
+    pub fn from_compound(self, data: &Compound) -> Option<Resolver> {
+        let token = data.get(&NBT_TOKEN.into())?;
+        let msb = long_in(token, TOKEN_MSB)?;
+        let lsb = long_in(token, TOKEN_LSB)?;
+        let location = data.get(&NBT_LOCATION.into())?;
+        let at = [
+            int_in(location, "x")?,
+            int_in(location, "y")?,
+            int_in(location, "z")?,
+        ];
+        Some(
+            Resolver::building(Token::from_halves(msb, lsb), self.kind(), at)
+                .serving(self.serves()),
+        )
+    }
+}
+
+/// A long under `key` in `tag` — a token half, written by
+/// [`Factory::to_compound`] as a `Long`. An `Int` widens, as Java's
+/// `CompoundTag.getLong` accepts the narrower integer widths; anything else
+/// is `None`.
+fn long_in(tag: &Tag, key: &str) -> Option<i64> {
+    match tag.get(key) {
+        Some(Tag::Long(value)) => Some(*value),
+        Some(Tag::Int(value)) => Some(i64::from(*value)),
+        _ => None,
+    }
+}
+
+/// An int under `key` in `tag`, in whichever width it was saved — the same
+/// tolerance `requests::nbt` keeps for a position (`requests/nbt.rs`).
+/// `requests::nbt` itself is private to its module, so the three reads are
+/// restated here rather than widened from outside this file's fence.
+fn int_in(tag: &Tag, key: &str) -> Option<i32> {
+    match tag.get(key) {
+        Some(Tag::Int(value)) => Some(*value),
+        Some(Tag::Byte(value)) => Some(i32::from(*value)),
+        Some(Tag::Short(value)) => Some(i32::from(*value)),
+        Some(Tag::Long(value)) => i32::try_from(*value).ok(),
+        _ => None,
     }
 }
 
@@ -560,24 +767,15 @@ impl Choice {
 /// general and the "concrete" one, serials 17 and 18), then the two crafting
 /// *request* resolvers (125, `PrivateWorkerCraftingRequestResolver.java:87-90`,
 /// `PublicWorkerCraftingRequestResolver.java:100-103`), which declare
-/// `IDeliverable` (`core/AbstractCraftingRequestResolver.java:80-83`).
+/// `IDeliverable` (`core/AbstractCraftingRequestResolver.java:80-83`). The
+/// first four rows are ported; the two crafting rows stay `Unported` because
+/// their resolver classes are not ported — marking them ported would lie on
+/// the fallback path `construct` reports (`MANQUANT.md` §2).
 const DELIVERABLE: &[Choice] = &[
     Choice::Ported(Factory::Building),
-    Choice::Unported {
-        java: "StationRequestResolverFactory",
-        serial: 58,
-        priority: 200,
-    },
-    Choice::Unported {
-        java: "WarehouseRequestResolverFactory",
-        serial: 17,
-        priority: 150,
-    },
-    Choice::Unported {
-        java: "WarehouseConcreteRequestResolverFactory",
-        serial: 18,
-        priority: 150,
-    },
+    Choice::Ported(Factory::Station),
+    Choice::Ported(Factory::Warehouse),
+    Choice::Ported(Factory::WarehouseConcrete),
     Choice::Unported {
         java: "PrivateWorkerCraftingRequestResolverFactory",
         serial: 19,
@@ -769,10 +967,11 @@ pub enum FactoryRefusal {
     /// locations be equal.
     Elsewhere { requester: [i32; 3], site: [i32; 3] },
     /// This building cannot host this kind of resolver: a warehouse refuses the
-    /// building resolver (`BuildingRequestResolver.java:60-63`), a plain hut
-    /// refuses the deliveryman ones (`DeliveryRequestResolver.java:28-31`), and
-    /// a warehouse does not deliver to another warehouse
-    /// (`DeliverymenRequestResolver.java:40-44`).
+    /// building and station resolvers (`BuildingRequestResolver.java:60-63`,
+    /// `StationRequestResolver.java:67`), a plain hut refuses the warehouse
+    /// ones, a warehouse does not deliver to another warehouse
+    /// (`DeliverymenRequestResolver.java:40-44`), and a warehouse does not
+    /// fulfil its own requests (`AbstractWarehouseRequestResolver.java:76`).
     ///
     /// `building` is always the **site** — the place the resolver would stand —
     /// because the variant is about hosting; the request's own side of the rule
@@ -934,13 +1133,31 @@ mod tests {
     }
 
     #[test]
-    fn the_three_factories_are_the_ones_the_java_registers() {
+    fn the_six_factories_are_the_ones_the_java_registers() {
         let expected = [
             (
                 Factory::Building,
                 "BuildingRequestResolverFactory",
                 "BuildingRequestResolver",
                 23,
+            ),
+            (
+                Factory::Station,
+                "StationRequestResolverFactory",
+                "StationRequestResolver",
+                58,
+            ),
+            (
+                Factory::Warehouse,
+                "WarehouseRequestResolverFactory",
+                "WarehouseRequestResolver",
+                17,
+            ),
+            (
+                Factory::WarehouseConcrete,
+                "WarehouseConcreteRequestResolverFactory",
+                "WarehouseConcreteRequestResolver",
+                18,
             ),
             (
                 Factory::Delivery,
@@ -961,7 +1178,7 @@ mod tests {
             assert_eq!(factory.serial(), serial, "SerializationIdentifierConstants");
             assert_eq!(factory.input(), INPUT, "getFactoryInputType is ILocation");
         }
-        assert_eq!(Factory::ALL.len(), 3);
+        assert_eq!(Factory::ALL.len(), 6);
     }
 
     #[test]
@@ -971,6 +1188,17 @@ mod tests {
             200,
             "CONST_BUILDING_RESOLVER_PRIORITY"
         );
+        assert_eq!(
+            Factory::Station.priority(),
+            200,
+            "inherited from BuildingRequestResolver:41-44"
+        );
+        assert_eq!(
+            Factory::Warehouse.priority(),
+            150,
+            "CONST_WAREHOUSE_RESOLVER_PRIORITY, AbstractWarehouseRequestResolver:339"
+        );
+        assert_eq!(Factory::WarehouseConcrete.priority(), 150);
         assert_eq!(
             Factory::Delivery.priority(),
             100,
@@ -982,6 +1210,16 @@ mod tests {
             Type::Deliverable,
             "BuildingRequestResolver:47-50"
         );
+        assert_eq!(
+            Factory::Station.serves(),
+            Type::Deliverable,
+            "StationRequestResolver extends BuildingRequestResolver:25"
+        );
+        assert_eq!(Factory::Warehouse.serves(), Type::Deliverable);
+        assert_eq!(Factory::WarehouseConcrete.serves(), Type::Deliverable);
+        assert_eq!(Factory::Station.kind(), Source::Building);
+        assert_eq!(Factory::Warehouse.kind(), Source::Warehouse);
+        assert_eq!(Factory::WarehouseConcrete.kind(), Source::Warehouse);
         assert_eq!(
             Factory::Delivery.serves(),
             Type::Delivery,
@@ -1059,6 +1297,172 @@ mod tests {
             .map(|c| c.priority())
             .collect();
         assert_eq!(priorities, vec![200, 200, 150, 150, 125, 125]);
+    }
+
+    #[test]
+    fn serials_58_17_and_18_are_ported_and_19_20_stay_unported() {
+        let row = dispatch(Type::Deliverable);
+        for (factory, serial) in [
+            (Factory::Station, 58),
+            (Factory::Warehouse, 17),
+            (Factory::WarehouseConcrete, 18),
+        ] {
+            assert_eq!(factory.serial(), serial);
+            assert!(
+                row.iter().any(|choice| choice.ported() == Some(factory)),
+                "serial {serial} must render a ported factory, not a refusal"
+            );
+            assert!(
+                !row.iter().any(|choice| matches!(
+                    choice,
+                    &Choice::Unported { serial: s, .. } if *s == serial
+                )),
+                "serial {serial} is no longer Unported"
+            );
+        }
+        // The two crafting rows stay Unported: their resolver classes are not
+        // ported, and a ported row there would lie on the fallback path.
+        for (java, serial) in [
+            ("PrivateWorkerCraftingRequestResolverFactory", 19),
+            ("PublicWorkerCraftingRequestResolverFactory", 20),
+        ] {
+            assert!(
+                row.iter().any(|choice| matches!(
+                    choice,
+                    &Choice::Unported { serial: s, java: j, .. }
+                        if *s == serial && *j == java
+                )),
+                "{java} (serial {serial}) stays Unported"
+            );
+        }
+    }
+
+    #[test]
+    fn station_and_warehouse_factories_mint_fresh_tokens_and_round_trip_their_resolver() {
+        const STATION: [i32; 3] = [20, 64, 20];
+        // The station stands at its own hut and answers a request filed
+        // elsewhere (its `canResolveRequest` override has no location
+        // equality — see `admits`); the warehouse pair stand at the depot
+        // answering the builder hut's request.
+        let cases = [
+            (
+                Factory::Station,
+                asking(21, 8, HUT, "minecolonies:blockhutbuilder"),
+                Site::hut("minecolonies:blockhutquarry", STATION),
+            ),
+            (
+                Factory::Warehouse,
+                asking(22, 8, HUT, "minecolonies:blockhutbuilder"),
+                depot(),
+            ),
+            (
+                Factory::WarehouseConcrete,
+                asking(23, 8, HUT, "minecolonies:blockhutbuilder"),
+                depot(),
+            ),
+        ];
+        let mut tokens = Tokens::new();
+        for (factory, request, site) in cases {
+            let first = factory
+                .build(Demand::new(&request, Type::Deliverable), &site, &mut tokens)
+                .expect("built at its site");
+            let second = factory
+                .build(Demand::new(&request, Type::Deliverable), &site, &mut tokens)
+                .expect("built again");
+            // `getNewInstance(controller, location)` mints a fresh token every
+            // time (StationRequestResolverFactory.java:41-45,
+            // WarehouseRequestResolverFactory.java:38-47).
+            assert_ne!(
+                first.token(),
+                second.token(),
+                "{}: two constructions, two tokens",
+                factory.name()
+            );
+            assert_eq!(
+                (first.at(), second.at()),
+                (Some(site.at()), Some(site.at()))
+            );
+            for resolver in [first, second] {
+                let data = factory
+                    .to_compound(resolver)
+                    .expect("this factory's resolver saves as Token, then Location");
+                assert_eq!(
+                    factory.from_compound(&data),
+                    Some(resolver),
+                    "{}: the NBT round trip keeps token and location",
+                    factory.name()
+                );
+            }
+        }
+        assert_eq!(
+            Factory::Warehouse.to_compound(Resolver::player(Token::new(9))),
+            None,
+            "a resolver that stands nowhere does not save"
+        );
+        assert_eq!(Factory::Station.from_compound(&Compound::new()), None);
+    }
+
+    #[test]
+    fn the_station_refuses_a_warehouse_and_the_warehouses_refuse_a_hut_and_their_own_requests() {
+        let mut tokens = Tokens::new();
+        let own = asking(24, 8, DEPOT, WAREHOUSE);
+        assert_eq!(
+            Factory::Station.build(Demand::new(&own, Type::Deliverable), &depot(), &mut tokens),
+            Err(FactoryRefusal::TypeNotAccepted {
+                building: WAREHOUSE.to_owned(),
+                kind: Type::Deliverable,
+            }),
+            "StationRequestResolver.java:67"
+        );
+        let request = worker_request();
+        for factory in [Factory::Warehouse, Factory::WarehouseConcrete] {
+            assert_eq!(
+                factory.build(
+                    Demand::new(&request, Type::Deliverable),
+                    &hut(),
+                    &mut tokens
+                ),
+                Err(FactoryRefusal::TypeNotAccepted {
+                    building: "minecolonies:blockhutbuilder".to_owned(),
+                    kind: Type::Deliverable,
+                }),
+                "{} needs a BuildingWareHouse",
+                factory.name()
+            );
+            assert_eq!(
+                factory.build(Demand::new(&own, Type::Deliverable), &depot(), &mut tokens),
+                Err(FactoryRefusal::TypeNotAccepted {
+                    building: WAREHOUSE.to_owned(),
+                    kind: Type::Deliverable,
+                }),
+                "{} does not fulfil its own requests (AbstractWarehouseRequestResolver.java:76)",
+                factory.name()
+            );
+        }
+        assert_eq!(tokens.peek().as_u128(), 1, "refusals mint no token");
+    }
+
+    #[test]
+    fn a_warehouse_resolver_needs_no_courier_where_a_deliveryman_one_does() {
+        let request = worker_request();
+        let empty = Site::warehouse(WAREHOUSE, DEPOT, 0);
+        let mut tokens = Tokens::new();
+        for factory in [Factory::Warehouse, Factory::WarehouseConcrete] {
+            let resolver = factory
+                .build(
+                    Demand::new(&request, Type::Deliverable),
+                    &empty,
+                    &mut tokens,
+                )
+                .expect("the warehouse resolver promises stock; it carries nothing");
+            assert_eq!(resolver.priority(), 150);
+        }
+        assert!(
+            Factory::Delivery
+                .build(Demand::new(&request, Type::Delivery), &empty, &mut tokens)
+                .is_err(),
+            "contrast: DeliverymenRequestResolver.hasCouriers (:57-66)"
+        );
     }
 
     #[test]
@@ -1405,24 +1809,76 @@ mod tests {
     }
 
     #[test]
-    fn a_deliverable_at_a_warehouse_names_the_missing_warehouse_factory() {
-        // The building resolver refuses a warehouse (60-63) and the next tier is a
-        // factory this port does not have. Reporting the refusal would hide the
-        // real blocker, so the missing factory wins.
-        let request = asking(6, 8, DEPOT, WAREHOUSE);
+    fn a_deliverable_at_a_warehouse_is_answered_by_the_warehouse_factory() {
+        // Filed by the builder hut, asked at the depot: the building resolver
+        // refuses a warehouse (`BuildingRequestResolver.java:60-63`), the
+        // station refuses one too (`StationRequestResolver.java:67`), and the
+        // warehouse tier (150) is the first that answers.
+        let request = asking(6, 8, HUT, "minecolonies:blockhutbuilder");
+        let mut tokens = Tokens::new();
+        let resolver = construct(
+            Demand::new(&request, Type::Deliverable),
+            &depot(),
+            &mut tokens,
+        )
+        .expect("the warehouse tier answers a hut's deliverable");
+        assert_eq!(resolver.kind(), Source::Warehouse);
+        assert_eq!(resolver.priority(), 150);
+        assert_eq!(resolver.at(), Some(DEPOT));
+        assert_eq!(factory_of(&resolver), Some(Factory::Warehouse));
+        assert_eq!(
+            resolver,
+            Factory::Warehouse
+                .build(
+                    Demand::new(&request, Type::Deliverable),
+                    &depot(),
+                    &mut Tokens::with_next(1),
+                )
+                .expect("the same answer, built directly")
+        );
+        // The warehouse's **own** request is refused by the warehouse tier
+        // (`AbstractWarehouseRequestResolver.java:76`); what remains above it
+        // in the walk is the still-unported crafting tier, and the missing
+        // factory is reported first, as documented.
+        let own = asking(6, 8, DEPOT, WAREHOUSE);
         let mut tokens = Tokens::new();
         assert_eq!(
-            construct(
-                Demand::new(&request, Type::Deliverable),
-                &depot(),
-                &mut tokens
-            ),
+            construct(Demand::new(&own, Type::Deliverable), &depot(), &mut tokens),
             Err(FactoryRefusal::NotPorted {
                 kind: Type::Deliverable,
-                java: "StationRequestResolverFactory",
-                serial: 58,
-            }),
-            "the station tier is above the warehouse tier and is tried first"
+                java: "PrivateWorkerCraftingRequestResolverFactory",
+                serial: 19,
+            })
+        );
+    }
+
+    #[test]
+    fn a_deliverable_filed_elsewhere_is_answered_by_the_station_factory() {
+        // The building factory refuses a request filed elsewhere
+        // (`AbstractBuildingDependentRequestResolver.java:33-37`); the station
+        // overrides that check (`StationRequestResolver.java:33`), so at a
+        // hut site the 200 station tier answers instead.
+        const STATION: [i32; 3] = [20, 64, 20];
+        let request = worker_request();
+        let station = Site::hut("minecolonies:blockhutquarry", STATION);
+        let mut tokens = Tokens::new();
+        let resolver = construct(
+            Demand::new(&request, Type::Deliverable),
+            &station,
+            &mut tokens,
+        )
+        .expect("the station tier answers where the building tier refuses");
+        assert_eq!(resolver.at(), Some(STATION));
+        assert_eq!(resolver.priority(), 200);
+        assert_eq!(
+            resolver,
+            Factory::Station
+                .build(
+                    Demand::new(&request, Type::Deliverable),
+                    &station,
+                    &mut Tokens::with_next(1),
+                )
+                .expect("the same answer, built directly")
         );
     }
 
@@ -1689,12 +2145,19 @@ mod tests {
         assert_eq!(ported.priority(), 200);
         assert_eq!(ported.ported(), Some(Factory::Building));
         let unported = Choice::Unported {
-            java: "WarehouseRequestResolverFactory",
-            serial: 17,
-            priority: 150,
+            java: "PrivateWorkerCraftingRequestResolverFactory",
+            serial: 19,
+            priority: 125,
         };
         assert_eq!(unported.ported(), None);
-        assert_eq!(unported.java(), "WarehouseRequestResolverFactory");
+        assert_eq!(
+            unported.java(),
+            "PrivateWorkerCraftingRequestResolverFactory"
+        );
+        // Serial 17 is ported now; its row reports the factory behind it.
+        let warehouse = Choice::Ported(Factory::Warehouse);
+        assert_eq!(warehouse.ported(), Some(Factory::Warehouse));
+        assert_eq!(warehouse.ported().expect("ported").serial(), 17);
         let wide = Choice::ColonyWide {
             java: "StandardPlayerRequestResolverFactory",
             serial: 24,
