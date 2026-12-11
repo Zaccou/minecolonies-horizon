@@ -33,6 +33,7 @@
 pub mod building_container;
 pub mod container;
 pub mod interaction;
+pub mod minimum_stock;
 pub mod stat;
 pub mod transition;
 
