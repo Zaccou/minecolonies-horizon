@@ -651,6 +651,11 @@ impl GuardAi {
 /// The table is [`machine`]'s, not a copy. The trade is carried by [`GuardAi`] and
 /// written to the scene on each [`GuardAi::tick`], so a caller that builds its own
 /// scene cannot lose the reach flag of `getPersecutionDistance` (`:771`).
+///
+/// The two training trades are **not** answered here: their machines are the
+/// academies' ([`super::training::machine_for`]), over a different goal and
+/// scene type, and a guard table ticked for a trainee would be a table nobody
+/// wrote. Callers pass this factory the four guard trades only.
 pub fn machine_for(trade: Trade) -> GuardAi {
     GuardAi {
         trade,

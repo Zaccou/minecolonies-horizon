@@ -100,7 +100,8 @@ pub use goals::{
 
 use crate::jobs::Job;
 
-/// The trade of a guard, keyed by its job — the key [`guard::machine_for`] takes.
+/// The trade of a guard, keyed by its job — the key [`guard::machine_for`] takes,
+/// and the key [`training::machine_for`] takes for the two trainees.
 ///
 /// Java writes no such enum: a guard's trade **is** its job class
 /// (`JobKnight.java:33`, `JobRanger.java:16`, `JobMarksman.java:12`,
@@ -109,13 +110,18 @@ use crate::jobs::Job;
 /// (`AbstractEntityAIGuard.java:771`), the extra 20 blocks of leash [`Trade::knight`]
 /// answers. [`crate::manager_02::guard_type`] has the registry row of each trade
 /// (`GUARDS`, `:103` and following); this is the same four jobs from the AI's side.
+/// The two trainees (`JobArcherTraining.java:11`, `JobCombatTraining.java:11`) are
+/// not guard types — no row of `ModGuardTypesInitializer` registers them — so
+/// they extend this enum without joining [`Trade::ALL`]: their machines are the
+/// academies' ([`training`]), not the guard table's.
 ///
 /// The name is `Trade` because that is what the sibling modules call the key
 /// (`ai_work_04::Trade`, `ai_work_11::Trade`); [`GuardTrade`] is the same type under
 /// the name this module's callers use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-// exhaustive: the four guard jobs whose machine entity_ai carries — the druid's
-// three overrides are not ported and the cavalry has its own machine (cavalry.rs:288)
+// exhaustive: the four guard jobs and the two training jobs whose machines
+// entity_ai carries — the druid's three overrides are not ported and the cavalry
+// has its own machine (cavalry.rs:288)
 pub enum Trade {
     /// `JobKnight` (`JobKnight.java:33`): sword and shield, the barracks' melee guard.
     Knight,
@@ -126,14 +132,22 @@ pub enum Trade {
     /// `JobHuscarl` (`JobHuscarl.java:9`), a `JobKnight` with an axe
     /// (`EntityAIMelee.java:35`) and **no** leash bonus.
     Huscarl,
+    /// `JobArcherTraining` (`JobArcherTraining.java:11`): the bow trainee of the
+    /// archery academy (`EntityAIArcherTraining.java:101-104`), not a guard.
+    ArcherTraining,
+    /// `JobCombatTraining` (`JobCombatTraining.java:11`): the knight squire of
+    /// the combat academy (`EntityAICombatTraining.java:81-86`), not a guard.
+    CombatTraining,
 }
 
 /// [`Trade`] under the name the guard tickets use.
 pub use Trade as GuardTrade;
 
 impl Trade {
-    /// The four, in the order the `minecolonies:guardtypes` registry registers them
-    /// (`ModGuardTypesInitializer.java:25`, `:36`, `:47`, `:58`).
+    /// The four guard trades, in the order the `minecolonies:guardtypes` registry
+    /// registers them (`ModGuardTypesInitializer.java:25`, `:36`, `:47`, `:58`).
+    /// The two training trades are **not** here: the registry registers no
+    /// trainee, so `ALL` stays the guard types it has always named.
     pub const ALL: [GuardTrade; 4] = [
         GuardTrade::Knight,
         GuardTrade::Ranger,
@@ -149,6 +163,8 @@ impl Trade {
             Trade::Ranger => Job::Ranger,
             Trade::Marksman => Job::Marksman,
             Trade::Huscarl => Job::Huscarl,
+            Trade::ArcherTraining => Job::ArcherTraining,
+            Trade::CombatTraining => Job::CombatTraining,
         }
     }
 
@@ -159,6 +175,8 @@ impl Trade {
             Trade::Ranger => "JobRanger.java:16",
             Trade::Marksman => "JobMarksman.java:12",
             Trade::Huscarl => "JobHuscarl.java:9",
+            Trade::ArcherTraining => "JobArcherTraining.java:11",
+            Trade::CombatTraining => "JobCombatTraining.java:11",
         }
     }
 
@@ -172,11 +190,17 @@ impl Trade {
     /// `ModJobs.huscarl`; its leash is 10, not 30. `src/jobs/kinds/militaire.rs:19`
     /// records the same reading ("plus 20 for a knight and a knight only") and `:380`
     /// gives the huscarl the bare `MAX_GUARD_DERIVATION`. `JobMarksman extends
-    /// JobRanger` (`JobMarksman.java:12`) is a ranger for the same reason.
+    /// JobRanger` (`JobMarksman.java:12`) is a ranger for the same reason. The
+    /// two trainees are not guards at all — `:771` never asks about them — so
+    /// they answer `false` like every trade but the knight.
     pub fn knight(self) -> bool {
         match self {
             Trade::Knight => true,
-            Trade::Ranger | Trade::Marksman | Trade::Huscarl => false,
+            Trade::Ranger
+            | Trade::Marksman
+            | Trade::Huscarl
+            | Trade::ArcherTraining
+            | Trade::CombatTraining => false,
         }
     }
 }
