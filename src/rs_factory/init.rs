@@ -454,7 +454,7 @@ pub fn requestable_named(simple: &str) -> Option<TypeName> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rs_factory::Hierarchy;
+    use crate::rs_factory::{Factory, Hierarchy};
     use mod_api::Tag;
 
     #[test]
