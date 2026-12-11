@@ -181,13 +181,16 @@ pub enum NeedItem {
     Input(usize),
 }
 
-/// Ce que l'IA réclame : `needsCurrently` — l'item et le compte.
+/// Ce que l'IA réclame : `needsCurrently` — l'item, le compte et son minimum.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Need {
     /// Le prédicat.
     pub item: NeedItem,
     /// Le compte demandé.
     pub count: u32,
+    /// Le minimum sous lequel la demande ne compte pas comme livrée :
+    /// `Request::new` (`src/requests/request.rs:145`) le plafonne au compte.
+    pub min_count: u32,
 }
 
 impl Need {
@@ -196,6 +199,9 @@ impl Need {
         Need {
             item: NeedItem::Input(index),
             count,
+            // `AbstractEntityAICrafting.java:494` — `new Tuple<>(predicate, remaining)` :
+            // aucun minimum séparé, donc le compte entier, pas une valeur inventée.
+            min_count: count,
         }
     }
 
@@ -204,6 +210,9 @@ impl Need {
         Need {
             item: NeedItem::AnyFuel(fuels),
             count,
+            // `AbstractEntityAIRequestSmelter.java:111` — `new StackList(possibleFuels,
+            // REQUESTS_TYPE_BURNABLE, STACKSIZE * furnaces.size(), 1)` : 64 par four, minimum 1.
+            min_count: 1,
         }
     }
 }
@@ -1022,3 +1031,28 @@ pub const SLOW_FURNACE_RATE: u32 = TICKS_SECOND * 10;
 
 /// L'état dans lequel un four entre quand il n'a plus rien à faire.
 pub const FURNACE_IDLE: WorkState = WorkState::Base(CraftState::StartWorking);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai_build::materials::NeedKey;
+
+    /// `AbstractEntityAIRequestSmelter.java:111` : le compte part en
+    /// `STACKSIZE * furnaces.size()`, mais le minimum reste 1 — un seul
+    /// morceau de charbon livré suffit à ne pas laisser la demande vide.
+    #[test]
+    fn fuel_need_keeps_the_count_and_a_minimum_of_one() {
+        let need = Need::fuel(vec![NeedKey::plain("minecraft:coal")], 64);
+        assert_eq!(need.count, 64);
+        assert_eq!(need.min_count, 1, "AbstractEntityAIRequestSmelter.java:111");
+    }
+
+    /// `AbstractEntityAICrafting.java:494` : `new Tuple<>(predicate, remaining)`
+    /// ne donne aucun minimum séparé — le port met le compte, pas une valeur inventée.
+    #[test]
+    fn input_need_keeps_the_full_count_as_its_minimum() {
+        let need = Need::input(2, 8);
+        assert_eq!(need.count, 8);
+        assert_eq!(need.min_count, 8, "AbstractEntityAICrafting.java:494");
+    }
+}

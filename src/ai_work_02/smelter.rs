@@ -452,6 +452,9 @@ pub fn fill_up(scene: &mut Scene) -> WorkState {
         scene.memory.needed = Some(Need {
             item: NeedItem::Stack(recipe.input.clone()),
             count: target,
+            // `AbstractEntityAIRequestSmelter.java:355` — `new Tuple<>(smeltablePredicate,
+            // targetCount)` : aucun minimum séparé, donc le compte entier.
+            min_count: target,
         });
         scene.memory.furnace_pos = None; // `:356`
         return WorkState::base(crate::ai_build::crafter::CraftState::GatheringRequiredMaterials);
@@ -1012,6 +1015,7 @@ mod tests {
             Some(Need {
                 item: NeedItem::Stack(key("minecraft:iron_ore")),
                 count: 6, // 8 − 2 − 0 − 0
+                min_count: 6,
             }),
             ":346, :355"
         );
@@ -1116,6 +1120,7 @@ mod tests {
             Some(Need {
                 item: NeedItem::AnyFuel(vec![key("minecraft:coal")]),
                 count: STACKSIZE,
+                min_count: 1,
             }),
             ":185"
         );
@@ -1198,6 +1203,7 @@ mod tests {
             Some(Need {
                 item: NeedItem::AnyFuel(vec![key("minecraft:coal")]),
                 count: STACKSIZE, // `:111` — `STACKSIZE * furnaces.size()`, un four
+                min_count: 1,     // `:111` — le dernier argument de la `StackList`
             }),
             ":111 — la `StackList` part avec la liste des carburants, pas vide"
         );
