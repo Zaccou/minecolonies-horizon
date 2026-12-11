@@ -30,7 +30,7 @@ cas : `crate::ai::facts` porte les positions de meubles comme des faits de scèn
 | cherche `ItemBannerRallyGuards` dans l'inventaire du joueur et demande à l'objet s'il est actif pour cette tour | `:600-617` | rien : `Rally::player` dit qu'un joueur possède le point, pas qu'il tient la bannière. Le test d'objet est un fait d'inventaire (`crate::inventory`), pas une règle du bâtiment |
 | `setPlayerToFollow` enregistre un `AIOneTimeEventTarget(PREPARING)` sur chaque garde | `:653-666` | rien : c'est une écriture dans l'état du job (`crate::entity_ai`). `Guard::set_followed_player` ne fait que retenir l'UUID |
 | arrêter un ralliement abaisse la saturation des citoyens sous `LOW_SATURATION` | `:642-650` | `Guard::set_rally` **rend le drapeau** `reduce_saturation` ; l'abaissement est à l'appelant, qui seul a les citoyens |
-| `onUpgradeComplete` ajoute un modificateur de vie à chaque garde | `:197-213` | `bonus_health(level)` rend le nombre ; l'ajout au citoyen est une écriture d'entité |
+| `onUpgradeComplete` ajoute un modificateur de vie à chaque garde | `:197-213` | `health_modifiers(level, guard_health_mult)` rend les deux nombres d'`AbstractJobGuard.initEntityValues` (`:69-83`) — bonus de caserne en ADDITION et `guardHealthMult - 1.0` en MULTIPLY_TOTAL ; la pose sur le citoyen reste à l'appelant, aucun site d'appel n'existe (l'embauche ne passe pas par `initEntityValues`) |
 | `calculateMobs` (liste des hostiles) | `:714-718` | vide dans Java aussi : rien à porter |
 | `serializeToView` (patrouilles, gardes, mine) | `:273-299` | rien : c'est un paquet, `crate::network` |
 
