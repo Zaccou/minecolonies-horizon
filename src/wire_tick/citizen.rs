@@ -76,7 +76,10 @@ use mod_api::{
 
 use crate::ai::state::ENTITY_AI_TICKRATE;
 use crate::ai::{JobAi, Outcome, Unported, WorkerState, WorldFacts};
-use crate::citizens::{Branch, CitizenState, Decision, IllegalTransition, MAX_HEALTH, Situation};
+use crate::citizens::{
+    Advance, Branch, CitizenState, Decision, HEAL_CITIZENS_AFTER, IllegalTransition, MAX_HEALTH,
+    Situation,
+};
 use crate::jobs::nbt::key_of;
 use crate::jobs::Job;
 
@@ -364,6 +367,15 @@ pub const KEY_HUT: &str = "hut";
 /// `hut::state_of` (`level`, clampé 1..=5 par `hut::level_of`) et écrit sur le
 /// citoyen : Java lit `building.getBuildingLevel()`.
 pub const KEY_HUT_LEVEL: &str = "hutLevel";
+/// Le compteur de la passe de soin ([`Saved::until_heal_check`]) : les ticks qui
+/// restent avant le prochain `checkHeal`. Comme [`KEY_WORKER`], c'est une clé du
+/// compound **de ce port** (`citizen_tick`), pas de `CitizenData` : Java garde le
+/// sien dans l'IA (`EntityCitizen.java:279`, un `TickingTransition`) et ne le
+/// sauvegarde pas — mais sans elle un rechargement de chunk redonnerait 100 ticks
+/// pleins au citoyen, donc un soin retardé, et la persistance du compteur évite
+/// de rejouer cent ticks de soin d'un coup (le soin ne dépend que de ce compteur
+/// et de la santé relue sur l'entité).
+pub const KEY_UNTIL_HEAL_CHECK: &str = "untilHealCheck";
 
 /// Les deux champs de [`Citizen`], les trois compteurs de [`CitizenCadence`], le
 /// métier, la hutte qui l'a embauché et l'état de son IA, tels qu'ils sont relus
@@ -371,7 +383,7 @@ pub const KEY_HUT_LEVEL: &str = "hutLevel";
 ///
 /// C'est la valeur de [`CITIZEN`] : un `Copy` de données pures, donc rien qu'un
 /// test ne puisse relire sans monde.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Saved {
     /// `state` (`CitizenAI.java:54`).
     pub state: CitizenState,
@@ -402,6 +414,18 @@ pub struct Saved {
     /// Le métier dont [`JobAi::for_job`] a refusé la table : marqué au premier
     /// passage, jamais reconstruit ensuite.
     pub unported: Option<Job>,
+    /// Les ticks qui restent avant le prochain `checkHeal`
+    /// (`Needs::until_heal_check`, `1..=HEAL_CITIZENS_AFTER`), persisté sous
+    /// [`KEY_UNTIL_HEAL_CHECK`] : un rechargement de chunk reprend le compte où
+    /// il était au lieu de redonner cent ticks entiers.
+    pub until_heal_check: u32,
+    /// La santé après la dernière passe de soin — **runtime seulement, jamais
+    /// dans le compound** : Java garde la santé sur l'attribut de l'entité
+    /// (`AbstractEntityCitizen.java:159`, `src/entity/data.rs:10-14`), pas dans
+    /// `CitizenData`. Le tick la relit sur l'entité vivante à chaque passe
+    /// (`host_facts`) et y réécrit le gain (`LivingRef::heal`) ; ce champ
+    /// n'est que la copie du tick, pour que le gain soit mesurable sans monde.
+    pub health: f32,
 }
 
 impl Default for Saved {
@@ -423,6 +447,8 @@ impl Saved {
             hut_level: None,
             worker: WorkerState::Init,
             unported: None,
+            until_heal_check: HEAL_CITIZENS_AFTER,
+            health: MAX_HEALTH,
         }
     }
 
@@ -502,6 +528,20 @@ impl Saved {
         } else {
             None
         };
+        // **Le soin** (`EntityCitizen.checkHeal`, toutes les 100 ticks —
+        // `HEAL_CITIZENS_AFTER`). Le compteur descend d'un tick par tick de citoyen :
+        // le compteur persisté ([`Saved::until_heal_check`]) descend, et au
+        // passage la santé — relue sur l'entité dans `situation.needs.health`
+        // (`host_facts`), jamais celle du tick précédent — reçoit
+        // `heal_amount`, plafonnée comme Java plafonne (`MAX_HEALTH`, ou son
+        // tiers si malade, dans `Needs::heal_amount`). La saturation n'est
+        // pas tiquée ici : sans chaîne de repas elle resterait au défaut
+        // plein, et un citoyen affamé bloquerait sur `Rung::Eat`.
+        let mut needs = situation.needs;
+        needs.until_heal_check = self.until_heal_check;
+        needs.advance_heal(1, &Advance::default());
+        self.until_heal_check = needs.until_heal_check;
+        self.health = needs.health;
         Ok((step, ai))
     }
 
@@ -633,8 +673,9 @@ pub static CITIZEN: AttachmentType<Saved> = AttachmentType {
 
 /// La forme sauvegardée : les deux états par leur nom de Java, les trois
 /// compteurs entiers, l'état de l'IA du métier sous [`KEY_WORKER`], le métier
-/// sous [`KEY_JOB_TYPE`] quand il y en a un, et la hutte qui l'a embauché sous
-/// [`KEY_HUT`] / [`KEY_HUT_LEVEL`] quand elle est là.
+/// sous [`KEY_JOB_TYPE`] quand il y en a un, la hutte qui l'a embauché sous
+/// [`KEY_HUT`] / [`KEY_HUT_LEVEL`] quand elle est là, et le compteur de soin
+/// sous [`KEY_UNTIL_HEAL_CHECK`]. La santé n'y est jamais écrite ([`Saved::health`]).
 ///
 /// Un citoyen sans métier n'écrit pas la clé du métier, un citoyen sans hutte
 /// n'écrit pas celles de la hutte : un compound sans elles se relit sans métier
@@ -658,6 +699,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
         (
             KEY_WORKER.into(),
             Tag::String(saved.worker.java_name().into()),
+        ),
+        (
+            KEY_UNTIL_HEAL_CHECK.into(),
+            Tag::Int(saved.until_heal_check as i32),
         ),
     ]);
     if let Some(job) = saved.job {
@@ -692,6 +737,12 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// La hutte se relit de même : sans [`KEY_HUT`] ou sans [`KEY_HUT_LEVEL`] (ou
 /// illisibles), le champ est `None` — un citoyen d'avant ce ticket se relit
 /// comme avant, sans hutte devinée.
+///
+/// Le compteur de soin se relit sous [`KEY_UNTIL_HEAL_CHECK`] : absent ou hors
+/// `1..=HEAL_CITIZENS_AFTER`, il repart à `HEAL_CITIZENS_AFTER` (cent ticks
+/// pleins — un citoyen d'avant ce ticket, pas un soin rejoué d'un coup).
+/// [`Saved::health`] n'est **pas** dans le compound (voir le champ) : elle repart
+/// à `MAX_HEALTH` et le premier tick la relit sur l'entité.
 pub fn from_compound(data: &Compound) -> Saved {
     let job = match data.get(&KEY_JOB_TYPE.into()) {
         Some(Tag::String(key)) => Job::from_saved_key(&key.to_string_lossy()),
@@ -710,6 +761,18 @@ pub fn from_compound(data: &Compound) -> Saved {
         hut_level: int(data, KEY_HUT_LEVEL),
         worker: worker_of(data, KEY_WORKER).unwrap_or(WorkerState::Init),
         unported: None,
+        until_heal_check: heal_counter_of(data),
+        health: MAX_HEALTH,
+    }
+}
+
+/// Le compteur de soin relu du compound : `1..=HEAL_CITIZENS_AFTER` seulement —
+/// un zéro ou un débordement d'une sauvegarde abîmée repart au plein compte
+/// plutôt que de soigner au tick suivant ou de ne jamais soigner.
+fn heal_counter_of(data: &Compound) -> u32 {
+    match int(data, KEY_UNTIL_HEAL_CHECK) {
+        Some(left) if (1..=HEAL_CITIZENS_AFTER as i32).contains(&left) => left as u32,
+        _ => HEAL_CITIZENS_AFTER,
     }
 }
 
@@ -803,12 +866,28 @@ pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
         return;
     };
     let (situation, facts) = host_facts(&*host, event);
+    let living = host
+        .entity(event.entity)
+        .and_then(|entity| host.living(entity));
     let job = saved.job;
+    let health_before = situation.needs.health;
     if saved.advance_with_facts(&situation, job, facts).is_err() {
         // Une transition illégale n'est pas un tick : rien n'est réécrit.
         return;
     }
     let _ = CITIZEN.set(host.attachments(), Holder::Entity(event.entity), saved);
+    // **Le gain du soin retourne sur l'entité** (`EntityCitizen.java:897`,
+    // `:906` : `getEntity().heal(amount)`) : sans cette écriture, le tick
+    // suivant relirait la même santé basse sur l'entité et le soin ne
+    // s'accumulerait jamais. Best-effort comme les autres écritures du hook,
+    // et seulement quand la passe a réellement soigné — un citoyen en pleine
+    // santé ne coûte aucun appel.
+    let gained = saved.health - health_before;
+    if gained > 0.0 {
+        if let Some(living) = living {
+            let _ = living.heal(host, gained);
+        }
+    }
 }
 
 /// La scène des défauts, déplacée à la position de la situation : c'est le
@@ -1374,6 +1453,62 @@ mod tests {
                 "level_is_raining_at"
             ]
         );
+    }
+
+    /// **Le soin du tick.** Un citoyen à 1 PV (`SanteHost`, saturation au
+    /// défaut plein : `heal_amount` = 2) ne regagne rien pendant 99 ticks, puis
+    /// la passe du 100e (`HEAL_CITIZENS_AFTER`, `EntityCitizen.java:279`)
+    /// lui rend 2 PV dans l'état persisté et remet le compteur à cent. Le
+    /// compteur survit à un aller-retour compound (un rechargement de chunk ne
+    /// rejoue pas cent ticks), la santé non — elle repart à `MAX_HEALTH` et se
+    /// relit sur l'entité, comme Java (attribut d'entité, pas de compound).
+    #[test]
+    fn un_citoyen_blesse_regagne_des_points_de_vie_au_centieme_tick() {
+        use mod_api::prelude::ModStateHost;
+
+        let mut host = SanteHost::new(Some(1.0));
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        assert!(enrol(&mut host, 7, crate::citizen::KIND));
+        let mut saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("enrol a écrit l'état par défaut");
+        saved.job = Some(Job::Builder);
+        saved.state = CitizenState::Working;
+        saved.last = CitizenState::Work;
+        let _ = CITIZEN.set(host.attachments(), Holder::Entity(7), saved);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        for _ in 0..99 {
+            entity_tick(&mut host, &event);
+        }
+        let saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("l'état reste sur l'entité après le tick");
+        assert_eq!(saved.health, 1.0, "aucun soin avant le passage des cent ticks");
+        assert_eq!(saved.until_heal_check, 1, "le compteur a descendu de 99");
+        let halfway = from_compound(&to_compound(&saved));
+        assert_eq!(
+            halfway.until_heal_check, 1,
+            "le compteur survit au compound : pas de soin rejoué au rechargement"
+        );
+        assert_eq!(
+            halfway.health, MAX_HEALTH,
+            "la santé n'est pas dans le compound (Java : attribut d'entité)"
+        );
+
+        entity_tick(&mut host, &event);
+        let saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("l'état reste sur l'entité après le tick");
+        assert_eq!(saved.health, 3.0, "1 PV + le soin plein (saturation pleine)");
+        assert_eq!(saved.until_heal_check, HEAL_CITIZENS_AFTER, "le compteur repart");
     }
 
     /// **Le repli.** Entité introuvable et niveau absent : les défauts actuels,
