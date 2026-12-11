@@ -556,6 +556,16 @@ fn do_mining(scene: &mut Scene, state: WorkerState) -> Option<WorkerState> {
 
 /// `structureStep` (`:334-535`) through the machine.
 fn structure_step(scene: &mut Scene, state: WorkerState) -> Option<WorkerState> {
+    // The builder chooses its cell itself when it carries its blueprint
+    // (`AbstractEntityAIStructure.java:517-534`): the walk's answer replaces
+    // the caller-supplied `placement`. Without a blueprint, that answer is
+    // read as before.
+    if let Some(blueprint) = scene.facts.builder().and_then(|b| b.blueprint.clone()) {
+        let placement = placement_step(scene, &blueprint);
+        if let Some(builder) = builder_mut(&mut scene.facts) {
+            builder.placement = Some(placement);
+        }
+    }
     let step = step_outcome(scene);
     match step {
         BuilderStep::NoStructure => {
@@ -1243,6 +1253,83 @@ mod tests {
             builder.placement = Some(finished);
         }
         assert_eq!(step_outcome(&scene), BuilderStep::StageAdvanced);
+    }
+
+    /// A 2x1x1 structure in memory: two stone cells, no file read.
+    fn stone_blueprint() -> std::sync::Arc<crate::blueprint::format::Blueprint> {
+        let stone = std::sync::Arc::new(crate::blueprint::format::BlockState {
+            name: "minecraft:stone".into(),
+            properties: Default::default(),
+        });
+        std::sync::Arc::new(crate::blueprint::format::Blueprint {
+            format_version: 1,
+            data_version: 1343,
+            size: crate::blueprint::format::Size { x: 2, y: 1, z: 1 },
+            name: None,
+            architects: Vec::new(),
+            required_mods: Vec::new(),
+            primary_offset: None,
+            palette: vec![stone.clone()],
+            blocks: (0..2)
+                .map(|x| crate::blueprint::format::Block {
+                    pos: crate::blueprint::format::Pos::new(x, 0, 0),
+                    palette_index: 0,
+                    state: stone.clone(),
+                })
+                .collect(),
+            block_entities: Vec::new(),
+            entities: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn structure_step_walks_the_blueprint_the_scene_carries() {
+        // `AbstractEntityAIStructure.java:517-534` through the table: the
+        // builder carries its blueprint, nobody writes `placement`, and the
+        // tick records the walk's `Placed` on an empty cell.
+        let mut builder = ready(WorkOrder::new_build(Pos::new(1, 64, 1)));
+        builder.blueprint = Some(stone_blueprint());
+        assert_eq!(builder.placement, None);
+        let mut scene = builder_scene(builder);
+        let mut ai = ai();
+        ai.machine_mut().set_state(WorkerState::BuildingStep);
+        let outcome = ai.tick(&mut scene);
+        assert_eq!(outcome.fired.map(|f| f.rule), Some("structureStep"));
+        assert_eq!(outcome.state, WorkerState::BuildingStep);
+        assert_eq!(
+            scene.facts.builder().expect("still a builder").placement,
+            Some(Placement::Placed)
+        );
+    }
+
+    #[test]
+    fn structure_step_without_a_blueprint_reads_the_callers_placement() {
+        // No blueprint in the scene: the caller-supplied answer decides, as
+        // before (`:507-515`).
+        let mut builder = ready(WorkOrder::new_build(Pos::new(1, 64, 1)));
+        builder.placement = Some(Placement::MissingItems);
+        let mut scene = builder_scene(builder);
+        let mut ai = ai();
+        ai.machine_mut().set_state(WorkerState::BuildingStep);
+        let outcome = ai.tick(&mut scene);
+        assert_eq!(outcome.state, WorkerState::NeedsItem);
+        assert_eq!(outcome.refusal, Some(Refusal::MissingMaterials));
+        assert_eq!(
+            scene.facts.builder().expect("still a builder").placement,
+            Some(Placement::MissingItems)
+        );
+
+        // And with no answer reported at all, the step is a plain "run one"
+        // that stays — today's behaviour, word for word.
+        let mut scene = builder_scene(ready(WorkOrder::new_build(Pos::new(1, 64, 1))));
+        let mut ai = ai();
+        ai.machine_mut().set_state(WorkerState::BuildingStep);
+        let outcome = ai.tick(&mut scene);
+        assert_eq!(outcome.state, WorkerState::BuildingStep);
+        assert_eq!(
+            scene.facts.builder().expect("still a builder").placement,
+            None
+        );
     }
 
     #[test]

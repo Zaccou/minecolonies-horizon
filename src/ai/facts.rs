@@ -787,7 +787,7 @@ pub fn next_cell(
 /// Java reference: `AbstractEntityAIStructure` (the structure AI),
 /// `AbstractEntityAIStructureWithWorkOrder` (the material request) and
 /// `EntityAIStructureBuilder` (the mob purge, `canGoIdle`, `isAfterDumpPickupAllowed`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct BuilderFacts {
     /// `building.getWorkOrder()`, `None` when the hut has none (`:98`).
     ///
@@ -802,6 +802,13 @@ pub struct BuilderFacts {
     /// placer could load, so the structure is unbuildable until it is asked again.
     /// [`BuilderFacts::has_blueprint`] is the Java predicate.
     pub blueprint_lost: bool,
+    /// `wo.getBlueprint()` (`AbstractEntityAIStructureWithWorkOrder.java:110`,
+    /// `:482`): the loaded schematic itself, when the caller has loaded one.
+    /// `structure_step` walks it to choose its next cell; `None` means no
+    /// blueprint rides with the scene, and the caller-supplied
+    /// [`BuilderFacts::placement`] is read instead. Loading the bytes is the
+    /// caller's work, never this module's.
+    pub blueprint: Option<std::sync::Arc<crate::blueprint::format::Blueprint>>,
     /// The stage the placer is on: `building.getProgress()`'s second half
     /// (`:360-363`), `None` before the first step.
     pub stage: Option<Stage>,
@@ -852,6 +859,43 @@ pub struct BuilderFacts {
     pub mining_done: bool,
 }
 
+/// Written by hand, not derived: [`crate::blueprint::format::Blueprint`] cannot
+/// be `Eq` (its cells carry `f64` positions), so the derived impls cannot cover
+/// the `blueprint` field.
+/// Two facts are equal when every field matches and, for the blueprint, both
+/// carry the *same loaded schematic* (`Arc::ptr_eq`) or neither carries one.
+impl PartialEq for BuilderFacts {
+    fn eq(&self, other: &BuilderFacts) -> bool {
+        let same_blueprint = match (&self.blueprint, &other.blueprint) {
+            (None, None) => true,
+            (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+            _ => false,
+        };
+        same_blueprint
+            && self.work_order == other.work_order
+            && self.requested == other.requested
+            && self.blueprint_lost == other.blueprint_lost
+            && self.stage == other.stage
+            && self.progress == other.progress
+            && self.limit_reached == other.limit_reached
+            && self.placement == other.placement
+            && self.recalculate == other.recalculate
+            && self.needed_resources_empty == other.needed_resources_empty
+            && self.needed_in_hut == other.needed_in_hut
+            && self.pickup_pending == other.pickup_pending
+            && self.order_building_exists == other.order_building_exists
+            && self.purged_mobs_today == other.purged_mobs_today
+            && self.level_purges_mobs == other.level_purges_mobs
+            && self.pickup_is_async == other.pickup_is_async
+            && self.placer == other.placer
+            && self.loading_blueprint == other.loading_blueprint
+            && self.at_construction_site == other.at_construction_site
+            && self.mining_done == other.mining_done
+    }
+}
+
+impl Eq for BuilderFacts {}
+
 impl Default for BuilderFacts {
     /// A hut with no work order, no stage, and nothing to fetch — the idle builder.
     fn default() -> BuilderFacts {
@@ -859,6 +903,7 @@ impl Default for BuilderFacts {
             work_order: None,
             requested: false,
             blueprint_lost: false,
+            blueprint: None,
             stage: None,
             progress: None,
             limit_reached: false,
