@@ -482,6 +482,14 @@ pub struct Scene {
     /// [`super::Effect`] : trois branches du cuisinier décident d'un nombre d'items qui ne
     /// se relit nulle part.
     pub effect: Option<super::Effect>,
+    /// L'expérience que le livreur a gagnée, cumulée sur la scène : `0.05` par
+    /// ramassage réussi (`EntityAIWorkDeliveryman.java:186`, après
+    /// `pickupFromBuilding` et avant le test de priorité `:188-194`, donc payée aussi
+    /// en `PickedUpForcedDump`) et `1.5` par livraison arrivée jusqu'au coffre
+    /// (`:461`, avant `success ? START_WORKING : DUMPING` `:465` — un coffre plein
+    /// paie donc quand même). La créditer au citoyen relève de l'appelant ; ce module
+    /// ne fait que l'accumuler, comme `crate::ai_work_04::Scene::experience`.
+    pub experience: f64,
 }
 
 impl Scene {
@@ -493,6 +501,7 @@ impl Scene {
             memory: TradeMemory::default(),
             refusal: None,
             effect: None,
+            experience: 0.0,
         }
     }
 
