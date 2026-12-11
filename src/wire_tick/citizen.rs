@@ -75,7 +75,7 @@ use mod_api::{
 };
 
 use crate::ai::state::ENTITY_AI_TICKRATE;
-use crate::ai::{JobAi, Outcome, Unported, WorkerState, WorldFacts};
+use crate::ai::{JobAi, Memory, Outcome, Unported, WorkerState, WorldFacts};
 use crate::citizens::{
     Advance, Branch, CitizenState, Decision, HEAL_CITIZENS_AFTER, IllegalTransition, MAX_HEALTH,
     Situation,
@@ -351,6 +351,14 @@ pub const KEY_JOB: &str = "job";
 /// machine dans l'IA (`CitizenAI.java:54`) et ne la sauvegarde pas ; le port la
 /// doit au compound pour qu'un rechargement de chunk ne rejoue pas `INIT`.
 pub const KEY_WORKER: &str = "worker";
+/// La mémoire de la scène du métier ([`Saved::memory`]) : le sous-compound de
+/// `Scene::memory` (`ai/worker.rs:701`) — `delay`, `walkTo`, `needsCurrently`,
+/// … — sous une clé propre à ce compound, comme [`KEY_WORKER`]. Java la garde
+/// sur l'instance d'IA (`AbstractEntityAIBasic.java:116-181`) et ne la sauvegarde
+/// pas ; le port la doit au compound pour qu'un rechargement de chunk ne reparte
+/// pas d'une mémoire vide. `refusal` n'y est jamais écrit (voir [`Saved::memory`]).
+/// Absente sur un compound d'avant ce ticket : [`Memory::default()`] se relit.
+pub const KEY_MEMORY: &str = "memory";
 /// Le métier, sous une clé neuve : `job` est déjà le **compteur** de cadence de
 /// l'IA du métier ([`KEY_JOB`]), donc le métier prend le nom du tag de Java —
 /// `type` dans `AbstractJob` (`jobs/nbt.rs:50`), `jobType` ici parce que ce
@@ -387,8 +395,8 @@ pub const KEY_UNTIL_HEAL_CHECK: &str = "untilHealCheck";
 pub const KEY_SKILLS: &str = "skills";
 
 /// Les deux champs de [`Citizen`], les trois compteurs de [`CitizenCadence`], le
-/// métier, la hutte qui l'a embauché et l'état de son IA, tels qu'ils sont relus
-/// et réécrits à chaque tick.
+/// métier, la hutte qui l'a embauché, l'état de son IA et la mémoire de sa scène,
+/// tels qu'ils sont relus et réécrits à chaque tick.
 ///
 /// C'est la valeur de [`CITIZEN`] : un `Copy` de données pures, donc rien qu'un
 /// test ne puisse relire sans monde.
@@ -420,6 +428,14 @@ pub struct Saved {
     /// repartir de `INIT`. `INIT` est l'état d'entrée de toute table
     /// (`ai/worker.rs:572`).
     pub worker: WorkerState,
+    /// La mémoire de la scène du dernier passage (`Scene::memory`), persistée
+    /// sous [`KEY_MEMORY`] : recopiée dans la scène avant le tick
+    /// ([`Saved::job_ai_reporting`]) et relue après, pour que `delay`, `walk_to`
+    /// et `need` survivent d'un passage au suivant au lieu de repartir à
+    /// [`Memory::default()`]. `refusal` n'est jamais persisté et est remis à
+    /// `None` à chaque recopie : il est propre au tick en cours, déjà rendu par
+    /// [`Outcome::refusal`] — le rejouer ferait remonter un refus qui n'existe plus.
+    pub memory: Memory,
     /// Le métier dont [`JobAi::for_job`] a refusé la table : marqué au premier
     /// passage, jamais reconstruit ensuite.
     pub unported: Option<Job>,
@@ -462,6 +478,7 @@ impl Saved {
             hut_pos: None,
             hut_level: None,
             worker: WorkerState::Init,
+            memory: Memory::default(),
             unported: None,
             until_heal_check: HEAL_CITIZENS_AFTER,
             health: MAX_HEALTH,
@@ -566,11 +583,14 @@ impl Saved {
     /// `JobAi::tick` sur la scène des défauts — l'appel direct, hors hook ; le
     /// chemin du hook passe les faits du monde ([`Saved::advance_with_facts`]).
     ///
-    /// **L'état survit, la mémoire non.** Une table est reconstruite à chaque
+    /// **L'état survit, la mémoire aussi.** Une table est reconstruite à chaque
     /// passage, mais [`JobAi::at`] la reprend à `state` = [`Saved::worker`], l'état
     /// où le passage précédent l'avait laissée : elle continue au lieu de rejouer
-    /// ses règles d'entrée. Ce qui ne survit pas, c'est `Scene::memory` (`delay`,
-    /// `walk_to`, `need`, …), qui repart vide, et les compteurs de transition
+    /// ses règles d'entrée. `Scene::memory` (`delay`, `walk_to`, `need`, …) est
+    /// recopiée depuis [`Saved::memory`] dans la scène avant le tick et recopiée
+    /// vers [`Saved::memory`] après ([`Saved::job_ai_reporting`]) : un `delay`
+    /// posé au passage N est donc décompté au passage N+1, pas jeté. Ce qui ne
+    /// survit toujours pas, ce sont les compteurs de transition
     /// (`Transition::ticks_to_update`, `ai/state.rs:390`) : la table étant neuve,
     /// un `tick_rate` de 20 repart de son compte plein, donc une transition due
     /// est rejouée au passage suivant au lieu d'attendre le reste de son délai.
@@ -665,8 +685,11 @@ impl Saved {
             }
             Ok(mut ai) => {
                 let mut scene = ai.scene(self.hut_facts(facts));
+                scene.memory = self.memory;
                 let outcome = ai.tick(&mut scene);
                 self.credit_scene_experience(Some(job), scene.experience, situation);
+                self.memory = scene.memory;
+                self.memory.refusal = None;
                 self.worker = outcome.state;
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
             }
@@ -747,11 +770,12 @@ pub static CITIZEN: AttachmentType<Saved> = AttachmentType {
 };
 
 /// La forme sauvegardée : les deux états par leur nom de Java, les trois
-/// compteurs entiers, l'état de l'IA du métier sous [`KEY_WORKER`], le métier
-/// sous [`KEY_JOB_TYPE`] quand il y en a un, la hutte qui l'a embauché sous
-/// [`KEY_HUT`] / [`KEY_HUT_LEVEL`] quand elle est là, le compteur de soin
-/// sous [`KEY_UNTIL_HEAL_CHECK`] et les compétences sous [`KEY_SKILLS`]. La
-/// santé n'y est jamais écrite ([`Saved::health`]).
+/// compteurs entiers, l'état de l'IA du métier sous [`KEY_WORKER`], sa mémoire
+/// de scène sous [`KEY_MEMORY`], le métier sous [`KEY_JOB_TYPE`] quand il y en a
+/// un, la hutte qui l'a embauché sous [`KEY_HUT`] / [`KEY_HUT_LEVEL`] quand elle
+/// est là, le compteur de soin sous [`KEY_UNTIL_HEAL_CHECK`] et les compétences
+/// sous [`KEY_SKILLS`], le `refusal` de la mémoire jamais écrit
+/// ([`Saved::memory`]). La santé n'y est jamais écrite ([`Saved::health`]).
 ///
 /// Un citoyen sans métier n'écrit pas la clé du métier, un citoyen sans hutte
 /// n'écrit pas celles de la hutte : un compound sans elles se relit sans métier
@@ -797,6 +821,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
         KEY_SKILLS.into(),
         Tag::Compound(saved.skills.to_compound()),
     );
+    data.insert(
+        KEY_MEMORY.into(),
+        Tag::Compound(memory_compound(&saved.memory)),
+    );
     data
 }
 
@@ -822,6 +850,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// ou illisibles, [`Skills::new()`] — un citoyen d'avant ce ticket repart au
 /// plancher, jamais un refus.
 ///
+/// La mémoire se relit sous [`KEY_MEMORY`] ([`memory_of`]) : absente ou
+/// illisible, [`Memory::default()`] — un citoyen d'avant ce ticket, sans
+/// panique. `refusal` n'y est jamais écrit et repart à `None` ([`Saved::memory`]).
+///
 /// Le compteur de soin se relit sous [`KEY_UNTIL_HEAL_CHECK`] : absent ou hors
 /// `1..=HEAL_CITIZENS_AFTER`, il repart à `HEAL_CITIZENS_AFTER` (cent ticks
 /// pleins — un citoyen d'avant ce ticket, pas un soin rejoué d'un coup).
@@ -844,6 +876,7 @@ pub fn from_compound(data: &Compound) -> Saved {
         hut_pos: crate::hut::position_in(data, KEY_HUT),
         hut_level: int(data, KEY_HUT_LEVEL),
         worker: worker_of(data, KEY_WORKER).unwrap_or(WorkerState::Init),
+        memory: memory_of(data),
         unported: None,
         until_heal_check: heal_counter_of(data),
         health: MAX_HEALTH,
@@ -862,6 +895,140 @@ fn skills_of(data: &Compound) -> Skills {
         }
         _ => Skills::new(),
     }
+}
+
+/// La mémoire écrite sous [`KEY_MEMORY`] : un champ par nom de Java
+/// (`delay`, `hasDelayed`, `exceptionTimer`, …, `ai/worker.rs:271-314`), les
+/// positions en sous-compound `{x, y, z}` ([`crate::hut::position`]) écrites
+/// seulement quand elles sont `Some`, `need` seulement quand il est `Some`.
+/// `refusal` n'est jamais écrit : il est propre au tick en cours
+/// ([`Saved::memory`]).
+fn memory_compound(memory: &Memory) -> Compound {
+    let mut inner = Compound::from([
+        ("delay".into(), Tag::Int(memory.delay)),
+        (
+            "hasDelayed".into(),
+            Tag::Byte(if memory.has_delayed { 1 } else { 0 }),
+        ),
+        (
+            "exceptionTimer".into(),
+            Tag::Int(i32::try_from(memory.exception_timer).unwrap_or(i32::MAX)),
+        ),
+        (
+            "slotAt".into(),
+            Tag::Int(i32::try_from(memory.slot_at).unwrap_or(i32::MAX)),
+        ),
+        ("dumpedItems".into(), Tag::Int(memory.dumped_items)),
+        (
+            "alreadyKept".into(),
+            Tag::Int(i32::try_from(memory.kept).unwrap_or(i32::MAX)),
+        ),
+        (
+            "pickUpCounter".into(),
+            Tag::Int(i32::try_from(memory.pickup_counter).unwrap_or(i32::MAX)),
+        ),
+        ("workPosIndex".into(), Tag::Int(memory.work_pos_index)),
+        (
+            "pickUpCount".into(),
+            Tag::Int(i32::try_from(memory.picked).unwrap_or(i32::MAX)),
+        ),
+        (
+            "limitReached".into(),
+            Tag::Byte(if memory.limit_reached { 1 } else { 0 }),
+        ),
+        ("ticksToComplain".into(), Tag::Int(memory.ticks_to_complain)),
+    ]);
+    if let Some(pos) = memory.walk_to {
+        inner.insert(
+            "walkTo".into(),
+            crate::hut::position([pos.x, pos.y, pos.z]),
+        );
+    }
+    if let Some(need) = memory.need {
+        inner.insert(
+            "needsCurrently".into(),
+            Tag::Int(i32::try_from(need).unwrap_or(i32::MAX)),
+        );
+    }
+    if let Some(pos) = memory.work_from {
+        inner.insert(
+            "workFrom".into(),
+            crate::hut::position([pos.x, pos.y, pos.z]),
+        );
+    }
+    if let Some(pos) = memory.target {
+        inner.insert(
+            "currentTarget".into(),
+            crate::hut::position([pos.x, pos.y, pos.z]),
+        );
+    }
+    if let Some(pos) = memory.block_to_mine {
+        inner.insert(
+            "blockToMine".into(),
+            crate::hut::position([pos.x, pos.y, pos.z]),
+        );
+    }
+    inner
+}
+
+/// La mémoire relue du compound ([`KEY_MEMORY`]) : absente ou d'une autre
+/// forme, [`Memory::default()`] — un citoyen d'avant ce ticket. Champ par
+/// champ, un entier illisible ou négatif (là où Java compte dans le positif)
+/// repart à la valeur par défaut de ce champ, jamais un refus ; `refusal`
+/// repart à `None`, il n'est jamais persisté ([`Saved::memory`]).
+fn memory_of(data: &Compound) -> Memory {
+    let Some(Tag::Compound(inner)) = data.get(&KEY_MEMORY.into()) else {
+        return Memory::default();
+    };
+    let defaults = Memory::default();
+    Memory {
+        delay: int(inner, "delay").unwrap_or(defaults.delay),
+        has_delayed: bool_of(inner, "hasDelayed").unwrap_or(defaults.has_delayed),
+        exception_timer: count_of(inner, "exceptionTimer")
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(defaults.exception_timer),
+        slot_at: count_of(inner, "slotAt")
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(defaults.slot_at),
+        dumped_items: int(inner, "dumpedItems").unwrap_or(defaults.dumped_items),
+        walk_to: pos_of(inner, "walkTo"),
+        need: count_of(inner, "needsCurrently").and_then(|value| u32::try_from(value).ok()),
+        kept: count_of(inner, "alreadyKept")
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(defaults.kept),
+        pickup_counter: count_of(inner, "pickUpCounter")
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(defaults.pickup_counter),
+        work_pos_index: int(inner, "workPosIndex").unwrap_or(defaults.work_pos_index),
+        refusal: None,
+        picked: count_of(inner, "pickUpCount")
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(defaults.picked),
+        limit_reached: bool_of(inner, "limitReached").unwrap_or(defaults.limit_reached),
+        work_from: pos_of(inner, "workFrom"),
+        ticks_to_complain: int(inner, "ticksToComplain").unwrap_or(defaults.ticks_to_complain),
+        target: pos_of(inner, "currentTarget"),
+        block_to_mine: pos_of(inner, "blockToMine"),
+    }
+}
+
+/// Un booléen relu du compound, dans la largeur où il a été écrit : tout
+/// entier non nul est vrai, comme `CompoundTag.getBoolean` relit un octet.
+fn bool_of(data: &Compound, key: &str) -> Option<bool> {
+    int(data, key).map(|value| value != 0)
+}
+
+/// Un compteur relu du compound : négatif, il est illisible — Java compte
+/// dans le positif, une sauvegarde abîmée ne doit pas le rendre.
+fn count_of(data: &Compound, key: &str) -> Option<i32> {
+    int(data, key).filter(|value| *value >= 0)
+}
+
+/// Une position relue du sous-compound ([`crate::hut::position_in`]) :
+/// absente ou illisible, `None` — pas de position devinée.
+fn pos_of(data: &Compound, key: &str) -> Option<crate::ai::Pos> {
+    crate::hut::position_in(data, key)
+        .map(|[x, y, z]| crate::ai::Pos::new(x, y, z))
 }
 
 /// Le compteur de soin relu du compound : `1..=HEAL_CITIZENS_AFTER` seulement —
@@ -1907,6 +2074,157 @@ mod tests {
         // Un citoyen d'avant la clé : la machine repart à son entrée.
         let old = Compound::from([(KEY_STATE.into(), Tag::String("IDLE".into()))]);
         assert_eq!(from_compound(&old).worker, WorkerState::Init);
+    }
+
+    /// **Le `delay` survit au passage.** Vingt ticks posés dans
+    /// [`Saved::memory`] avant un passage du constructeur en `IDLE` sont
+    /// décomptés par `waitingForSomething` (la cible 4 de `register_base`,
+    /// `ai/worker.rs:2662`) : il reste `20 - ENTITY_AI_TICKRATE`, pas zéro —
+    /// sans la recopie dans la scène, le compte repartait de zéro à chaque fois.
+    #[test]
+    fn le_delai_pose_avant_un_passage_est_decompte_au_passage_suivant() {
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.worker = WorkerState::Idle;
+        saved.memory.delay = 20;
+
+        assert_eq!(
+            saved.job_ai(saved.job),
+            JobAiStep::Ticked(WorkerState::Idle),
+            "en attente, la table rend son état courant"
+        );
+        assert_eq!(
+            saved.memory.delay,
+            20 - ENTITY_AI_TICKRATE as i32,
+            "`waitingForSomething` retire un tick d'IA (5) au délai recopié"
+        );
+        assert_ne!(saved.memory.delay, 0, "le délai survit, il n'est pas jeté");
+    }
+
+    /// **`walk_to` et `need` survivent à un passage qui ne conclut pas.** Posés
+    /// avant le passage, ils se retrouvent identiques après : l'attente du
+    /// `delay` arrête le tick avant toute règle qui les consommerait, et la
+    /// mémoire est recopiée telle quelle de la scène vers [`Saved::memory`].
+    #[test]
+    fn walk_to_et_need_survivent_a_un_passage_qui_attend() {
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.worker = WorkerState::Idle;
+        saved.memory.delay = 20;
+        saved.memory.walk_to = Some(crate::ai::Pos::new(3, 64, -7));
+        saved.memory.need = Some(4);
+
+        saved.job_ai(saved.job);
+
+        assert_eq!(
+            saved.memory.walk_to,
+            Some(crate::ai::Pos::new(3, 64, -7)),
+            "la destination posée avant le passage est celle d'après"
+        );
+        assert_eq!(
+            saved.memory.need,
+            Some(4),
+            "le besoin en cours survit au passage"
+        );
+    }
+
+    /// **La mémoire traverse un compound.** Tous les champs sauf `refusal`
+    /// reviennent à l'identique : `refusal` posé avant l'écriture n'est jamais
+    /// persisté et se relit à `None` ([`Saved::memory`]).
+    #[test]
+    fn la_memoire_survit_a_un_aller_retour_dans_le_compound() {
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.memory = Memory {
+            delay: 21,
+            has_delayed: true,
+            exception_timer: 2,
+            slot_at: 3,
+            dumped_items: 4,
+            walk_to: Some(crate::ai::Pos::new(1, 2, 3)),
+            need: Some(5),
+            kept: 6,
+            pickup_counter: 7,
+            work_pos_index: 8,
+            refusal: Some(crate::ai::worker::Refusal::Paused),
+            picked: 9,
+            limit_reached: true,
+            work_from: Some(crate::ai::Pos::new(4, 5, 6)),
+            ticks_to_complain: 10,
+            target: Some(crate::ai::Pos::new(7, 8, 9)),
+            block_to_mine: Some(crate::ai::Pos::new(10, 11, 12)),
+        };
+        let mut expected = saved.memory;
+        expected.refusal = None;
+
+        let data = to_compound(&saved);
+        assert!(
+            matches!(data.get(&KEY_MEMORY.into()), Some(Tag::Compound(_))),
+            "la mémoire tient dans le sous-compound de {KEY_MEMORY}"
+        );
+        assert_eq!(
+            from_compound(&data).memory,
+            expected,
+            "tout revient à l'identique, sauf le refus jamais persisté"
+        );
+    }
+
+    /// **Un compound d'avant ce ticket.** Sans [`KEY_MEMORY`] — ou avec une
+    /// valeur d'une autre forme — la mémoire repart à [`Memory::default()`],
+    /// sans panique : c'est le citoyen d'avant le ticket.
+    #[test]
+    fn un_compound_sans_la_cle_memoire_rend_la_memoire_par_defaut() {
+        let old = Compound::from([(KEY_STATE.into(), Tag::String("IDLE".into()))]);
+        assert_eq!(from_compound(&old).memory, Memory::default());
+
+        let broken = Compound::from([(KEY_MEMORY.into(), Tag::Int(3))]);
+        assert_eq!(
+            from_compound(&broken).memory,
+            Memory::default(),
+            "illisible, la mémoire repart au défaut, jamais un refus"
+        );
+    }
+
+    /// **Le refus posé pendant un passage ne survit pas.** Un ouvrier non
+    /// embauché est refusé par `initSafetyChecks` (`Refusal::NotHired`) :
+    /// l'appelant le reçoit par [`Outcome::refusal`], mais [`Saved::memory`] ne
+    /// le garde pas — le passage suivant ne doit pas faire remonter un refus
+    /// qui n'existe plus.
+    #[test]
+    fn un_refus_pose_pendant_un_passage_ne_reste_pas_dans_la_memoire() {
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.worker = WorkerState::Idle;
+        let mut facts = WorldFacts::default();
+        facts.worker.hired = false;
+
+        let outcome = saved
+            .job_ai_reporting(saved.job, facts, &Situation::default())
+            .1
+            .expect("le passage a tiqué");
+        assert_eq!(
+            outcome.refusal,
+            Some(crate::ai::worker::Refusal::NotHired),
+            "le refus est rendu à l'appelant de ce passage"
+        );
+        assert_eq!(
+            saved.memory.refusal, None,
+            "mais il n'est pas recopié dans la mémoire persistée"
+        );
+    }
+
+    /// **Un métier sans table ne touche pas la mémoire.** `JobAi::at` rend
+    /// `Err(Unported)` : le métier n'a pas tiqué, la mémoire n'est ni lue ni
+    /// écrite.
+    #[test]
+    fn un_metier_sans_table_ne_touche_pas_la_memoire() {
+        let mut saved = Saved::with_job(Job::Placeholder);
+        saved.memory.delay = 20;
+        saved.memory.walk_to = Some(crate::ai::Pos::new(1, 64, 1));
+        saved.memory.need = Some(3);
+        let before = saved.memory;
+
+        assert_eq!(
+            saved.job_ai(saved.job),
+            JobAiStep::Unported(Job::Placeholder)
+        );
+        assert_eq!(saved.memory, before, "aucune recopie sans tick");
     }
 
     /// **Le chemin branché jusqu'à l'IA du métier.** Un citoyen `WORKING` et
