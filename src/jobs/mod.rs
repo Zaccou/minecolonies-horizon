@@ -64,6 +64,7 @@ pub mod employment;
 pub mod kinds;
 pub mod experience;
 pub mod external;
+pub mod guard_shield;
 pub mod job;
 pub mod nbt;
 pub mod tool;
