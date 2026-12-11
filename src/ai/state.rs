@@ -70,8 +70,9 @@ pub const MAX_TICKRATE_VARIANT: u32 = 50;
 /// `AI_BLOCKING` is "checked regardless of the current state, and if it runs it stops
 /// the tick"; `STATE_BLOCKING` is the same but checked *after* the state-less events;
 /// `EVENT` is the one that may consume itself. The port keeps the three names and the
-/// order, and drops the self-consumption (`AIOneTimeEventTarget`), which no worker AI
-/// in `core/entity/ai/workers/` registers.
+/// order; the self-consumption (`AIOneTimeEventTarget`,
+/// `TickingOneTimeEvent.java:34-38`) is carried by `Transition::remove_after` and
+/// applied by `Machine::tick` (`BasicStateMachine.java:215-217`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 // exhaustive: three event types in Java, and a fourth would need a second pass
 pub enum Blocking {
@@ -355,6 +356,10 @@ pub struct Transition<S, F> {
     pub condition: Condition<S, F>,
     /// `nextState` (`:46-52`).
     pub action: Action<S, F>,
+    /// `IStateMachineOneTimeEvent.shouldRemove()` (`TickingOneTimeEvent.java:34-38`):
+    /// the machine removes this transition right after it fires
+    /// (`BasicStateMachine.java:215-217`). `false` for an ordinary transition.
+    pub remove_after: bool,
 }
 
 /// Clamp a tick rate the way `TickingTransition`'s two constructors do
@@ -390,6 +395,7 @@ impl<S: Copy, F> Transition<S, F> {
             ticks_to_update: 0,
             condition: Condition::Always,
             action,
+            remove_after: false,
         }
     }
 
@@ -398,6 +404,15 @@ impl<S: Copy, F> Transition<S, F> {
     /// [`Machine::add_group`] has a use for it.
     pub fn without_state(mut self) -> Transition<S, F> {
         self.state = None;
+        self
+    }
+
+    /// Make this a one-time transition (`TickingOneTimeEvent.java:25-38`): the
+    /// machine removes it right after it fires, even into its own state
+    /// (`BasicStateMachine.java:215-217`). Composes with every constructor above,
+    /// `target` and `event` alike.
+    pub fn one_time(mut self) -> Transition<S, F> {
+        self.remove_after = true;
         self
     }
 
@@ -446,6 +461,7 @@ impl<S: Copy, F> Transition<S, F> {
             ticks_to_update: 0,
             condition: Condition::Always,
             action,
+            remove_after: false,
         }
     }
 
@@ -603,6 +619,39 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         self.transitions.push(transition);
     }
 
+    /// `BasicStateMachine.removeTransition` (`:137-146`), adapted to the port's
+    /// index lists: dropping `transitions[index]` shifts every later transition
+    /// down by one, so every list is rewritten — the removed index filtered out,
+    /// every higher index decremented — and `executed` is cleared or decremented
+    /// with them. Java removes by identity from one list; the port holds one
+    /// `Vec` and index lists into it, so a one-list removal would leave the
+    /// others pointing at the wrong transition.
+    pub fn remove(&mut self, index: usize) {
+        if index >= self.transitions.len() {
+            return;
+        }
+        self.transitions.remove(index);
+        fn rewrite(list: &mut Vec<usize>, removed: usize) {
+            list.retain(|&i| i != removed);
+            for i in list.iter_mut() {
+                if *i > removed {
+                    *i -= 1;
+                }
+            }
+        }
+        rewrite(&mut self.ai_blocking, index);
+        rewrite(&mut self.events, index);
+        rewrite(&mut self.state_blocking, index);
+        for (_, list) in &mut self.state_lists {
+            rewrite(list, index);
+        }
+        match self.executed {
+            Some(e) if e == index => self.executed = None,
+            Some(e) if e > index => self.executed = Some(e - 1),
+            _ => {}
+        }
+    }
+
     fn list_mut(&mut self, state: S) -> &mut Vec<usize> {
         if let Some(position) = self.state_lists.iter().position(|(known, _)| *known == state) {
             return &mut self.state_lists[position].1;
@@ -745,6 +794,7 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
         }
         self.executed = Some(index);
         let transition = self.transitions[index];
+        let remove_after = transition.remove_after;
 
         if !transition.condition.holds(facts, self.state) {
             return None;
@@ -758,21 +808,32 @@ impl<S: Copy + Eq + fmt::Debug, F> Machine<S, F> {
             to,
             reset: false,
         };
-        if to == from {
+        let fired = if to == from {
             // `transitionToNext` still answers `true` for a self-transition: the
             // tick stops, the state does not move.
-            return Some(fired);
-        }
-        if !self.can_leave(to) {
+            fired
+        } else if !self.can_leave(to) {
             // `BasicStateMachine.java:220-228`: a state no transition names is a trap.
             self.missing = Some(MissingTransition {
                 state: to,
                 rule: transition.rule,
             });
             self.state = self.init;
-            return Some(Fired { reset: true, ..fired });
+            Fired {
+                reset: true,
+                ..fired
+            }
+        } else {
+            self.state = to;
+            fired
+        };
+        if remove_after {
+            // `BasicStateMachine.java:215-217`: removed right after firing, even
+            // into the same state (`TickingOneTimeEvent.java:10-11`). Only a
+            // transition that produced a next state reaches this point: a
+            // condition refused or a `None` action returned above, unremoved.
+            self.remove(index);
         }
-        self.state = to;
         Some(fired)
     }
 }
@@ -1163,5 +1224,131 @@ mod tests {
         machine.reset();
         assert_eq!(machine.state(), WorkerState::Init);
         assert_eq!(machine.init_state(), WorkerState::Init);
+    }
+
+    #[test]
+    fn a_one_time_event_fires_once_even_into_its_own_state() {
+        // `TickingOneTimeEvent.java:34-38` + `BasicStateMachine.java:215-217`:
+        // removed after causing a transition, even into the same state.
+        let mut machine: Machine<WorkerState, Facts> =
+            Machine::new(WorkerState::Idle, ENTITY_AI_TICKRATE);
+        let once = Transition::event(
+            Blocking::Event,
+            "once",
+            "TickingOneTimeEvent.java:34",
+            1,
+            Action::Run(always),
+        );
+        assert!(!once.remove_after, "an ordinary event is not removable");
+        machine.add(once.one_time());
+        assert!(machine.transitions()[0].remove_after);
+        let mut facts = Facts::default();
+        let fired = machine.tick(&mut facts).expect("the one-time event fires");
+        assert_eq!(fired.rule, "once");
+        assert_eq!(fired.java, "TickingOneTimeEvent.java:34");
+        assert_eq!(fired.from, WorkerState::Idle);
+        assert_eq!(fired.to, WorkerState::Idle);
+        assert!(machine.transitions().is_empty(), "removed after firing");
+        assert_eq!(
+            machine.set_current_delay(40),
+            None,
+            "executed no longer points at the removed transition"
+        );
+        // A tick rate of 1 at a machine rate of 5 would be due again at once:
+        // the countdown must not resurrect what was removed.
+        for _ in 0..4 {
+            assert!(machine.tick(&mut facts).is_none(), "gone, not just spent");
+        }
+    }
+
+    #[test]
+    fn ordinary_transitions_still_fire_after_a_one_time_one_is_removed() {
+        let mut machine: Machine<WorkerState, Facts> =
+            Machine::new(WorkerState::Idle, ENTITY_AI_TICKRATE);
+        machine.add(
+            Transition::goto(
+                WorkerState::Idle,
+                WorkerState::StartWorking,
+                "once",
+                "test",
+                1,
+            )
+            .one_time(),
+        );
+        machine.add(Transition::goto(
+            WorkerState::Idle,
+            WorkerState::Idle,
+            "ordinary",
+            "test",
+            1,
+        ));
+        machine.add(Transition::goto(
+            WorkerState::StartWorking,
+            WorkerState::Idle,
+            "back",
+            "test",
+            1,
+        ));
+        let mut facts = Facts::default();
+        let fired = machine
+            .tick(&mut facts)
+            .expect("the one-time transition fires");
+        assert_eq!(fired.rule, "once");
+        assert_eq!(machine.transitions().len(), 2, "only the one-time one left");
+        let fired = machine.tick(&mut facts).expect("the way back still fires");
+        assert_eq!(fired.rule, "back");
+        let fired = machine
+            .tick(&mut facts)
+            .expect("the ordinary rule still fires");
+        assert_eq!(fired.rule, "ordinary");
+        let fired = machine
+            .tick(&mut facts)
+            .expect("and it is not one-time either");
+        assert_eq!(fired.rule, "ordinary");
+        assert_eq!(machine.transitions()[0].rule, "ordinary");
+        assert!(!machine.transitions()[0].remove_after);
+    }
+
+    #[test]
+    fn transitions_registered_after_two_removed_one_time_ones_still_fire() {
+        // Two successive removals rewrite every index list twice: the transition
+        // registered after both must land on its own index, not a shifted one.
+        let mut machine: Machine<WorkerState, Facts> =
+            Machine::new(WorkerState::Idle, ENTITY_AI_TICKRATE);
+        machine.add(
+            Transition::event(Blocking::Event, "once-a", "test", 1, Action::Run(go_start))
+                .one_time(),
+        );
+        machine.add(
+            Transition::goto(
+                WorkerState::StartWorking,
+                WorkerState::Idle,
+                "once-b",
+                "test",
+                1,
+            )
+            .one_time(),
+        );
+        machine.add(Transition::goto(
+            WorkerState::Idle,
+            WorkerState::Idle,
+            "after-both",
+            "test",
+            1,
+        ));
+        let mut facts = Facts::default();
+        let fired = machine
+            .tick(&mut facts)
+            .expect("the first one-time event fires");
+        assert_eq!(fired.rule, "once-a");
+        assert_eq!(machine.transitions()[0].rule, "once-b");
+        let fired = machine.tick(&mut facts).expect("the second one-time fires");
+        assert_eq!(fired.rule, "once-b");
+        assert_eq!(machine.transitions()[0].rule, "after-both");
+        let fired = machine
+            .tick(&mut facts)
+            .expect("the last registered still fires");
+        assert_eq!(fired.rule, "after-both");
+        assert_eq!(machine.transitions().len(), 1);
     }
 }
