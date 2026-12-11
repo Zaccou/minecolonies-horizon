@@ -383,6 +383,8 @@ fn chop_tree(trade: &LumberjackFacts, memory: &mut GatherMemory) -> Decision {
             memory.lumberjack.checked_in_hut = false;
         }
         // :537-542 — statistics, experience, one action done, and the gathering delay.
+        // `addExperience(XP_PER_TREE)` (`EntityAIWorkLumberjack.java:538`).
+        memory.lumberjack.experience += XP_PER_TREE;
         memory.base.delay = (TICKS_SECOND * GATHERING_DELAY) as i32;
         let decision = Decision::go(GatherState::LumberjackGathering);
         return if no_sapling {
@@ -866,5 +868,64 @@ mod tests {
         assert!(!in_area(start, end, Pos::new(12, 65, 5)), "two blocks out");
         assert!(!in_area(start, end, Pos::new(5, 58, 5)));
         assert!(!in_area(start, end, Pos::new(5, 65, 12)));
+    }
+
+    #[test]
+    fn a_finished_tree_pays_one_xp() {
+        // `chopTree` (`EntityAIWorkLumberjack.java:537-542`): the tree is down, so the
+        // block pays `addExperience(XP_PER_TREE)` (`:538`).
+        let facts = trade(tree(0, 0));
+        let mut memory = GatherMemory::default();
+        assert_eq!(
+            chop_wood(&WorldFacts::new(), &facts, &mut memory).next,
+            None,
+            "`:521-524` — the sapling wait holds the first tick"
+        );
+        assert_eq!(memory.lumberjack.experience, 0.0, "not finished yet");
+        let decision = chop_wood(&WorldFacts::new(), &facts, &mut memory);
+        assert_eq!(decision.next, Some(GatherState::LumberjackGathering));
+        assert_eq!(
+            memory.lumberjack.experience, XP_PER_TREE,
+            "`addExperience(XP_PER_TREE)` (`EntityAIWorkLumberjack.java:538`)"
+        );
+        assert_eq!(XP_PER_TREE, 1.0, "`:144`");
+    }
+
+    #[test]
+    fn a_tree_still_standing_pays_nothing() {
+        // `chopTree` (`EntityAIWorkLumberjack.java:554-596`): a log is cut, the
+        // `:537-542` block is not reached, so `:538` does not pay.
+        let mut facts = trade(tree(3, 0));
+        facts.at_tree = true;
+        facts.mine_done = true;
+        let mut memory = GatherMemory::default();
+        assert_eq!(
+            chop_wood(&WorldFacts::new(), &facts, &mut memory).next,
+            Some(GatherState::LumberjackChopTree)
+        );
+        assert_eq!(memory.lumberjack.experience, 0.0, "`:538` not reached");
+    }
+
+    #[test]
+    fn a_tree_finished_without_a_sapling_still_pays_one_xp() {
+        // `replant` with no sapling: `chopTree` goes on to `:537-542` all the same
+        // (`EntityAIWorkLumberjack.java:537-542`), so `addExperience(XP_PER_TREE)`
+        // (`:538`) pays even though the tick carries `GatherRefusal::NoSapling`.
+        let mut facts = trade(tree(0, 0));
+        facts.replant = true;
+        let mut memory = GatherMemory::default();
+        assert_eq!(
+            chop_wood(&WorldFacts::new(), &facts, &mut memory).next,
+            None,
+            "`:521-524` — the sapling wait holds the first tick"
+        );
+        let decision = chop_wood(&WorldFacts::new(), &facts, &mut memory);
+        assert_eq!(decision.next, Some(GatherState::LumberjackGathering));
+        assert_eq!(decision.refusal, Some(GatherRefusal::NoSapling));
+        assert_eq!(
+            memory.lumberjack.experience, XP_PER_TREE,
+            "`addExperience(XP_PER_TREE)` (`EntityAIWorkLumberjack.java:538`)"
+        );
+        assert_eq!(memory.lumberjack.experience, 1.0, "`:144`");
     }
 }

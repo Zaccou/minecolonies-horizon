@@ -562,6 +562,8 @@ fn harvest_if_able(
         HarvestSurface::Harvestable(_) => {
             if trade.mine_done {
                 memory.did_work = true; // :666-671
+                // `addExperience(XP_PER_HARVEST)` (`EntityAIWorkFarmer.java:670`).
+                memory.experience += XP_PER_HARVEST;
                 true
             } else {
                 false // :672-675
@@ -1016,5 +1018,50 @@ mod tests {
     fn a_farmer_never_hands_its_citizen_back_to_idle_by_itself() {
         // `canGoIdle` (`:911-920`) with `hasWorkToDo` always true (`:191-195`).
         assert!(!can_go_idle());
+    }
+
+    #[test]
+    fn a_harvest_pays_half_an_xp() {
+        // `harvestIfAble` (`EntityAIWorkFarmer.java:666-671`): `mineBlock` done on a
+        // harvestable surface pays `addExperience(XP_PER_HARVEST)` (`:670`).
+        let mut facts = farmer(field(FieldStage::Planted));
+        facts.blocks.set(Pos::new(0, 64, 0), GatherBlock::Dirt);
+        facts.blocks.set(Pos::new(0, 65, 0), GatherBlock::Crop { ripe: true });
+        facts.mine_done = true;
+        let mut memory = GatherMemory::default();
+        assert!(harvest_if_able(&facts, Pos::new(0, 65, 0), &mut memory.farmer));
+        assert!(memory.farmer.did_work, "`:666-671`");
+        assert_eq!(
+            memory.farmer.experience, XP_PER_HARVEST,
+            "`addExperience(XP_PER_HARVEST)` (`EntityAIWorkFarmer.java:670`)"
+        );
+        assert_eq!(XP_PER_HARVEST, 0.5, "`:100`");
+    }
+
+    #[test]
+    fn a_refused_harvest_pays_nothing() {
+        // `harvestIfAble` (`EntityAIWorkFarmer.java:661-678`): neither `Nothing`
+        // (`:663-665`) nor a failed `mineBlock` (`:672-675`) reaches `:670`.
+        let mut nothing = farmer(field(FieldStage::Planted));
+        nothing.mine_done = true;
+        let mut memory = GatherMemory::default();
+        assert!(
+            harvest_if_able(&nothing, Pos::new(0, 65, 0), &mut memory.farmer),
+            "`:663-665` — nothing here"
+        );
+        assert_eq!(memory.farmer.experience, 0.0, "`:670` not reached");
+        assert!(!memory.farmer.did_work);
+
+        let mut unmined = farmer(field(FieldStage::Planted));
+        unmined.blocks.set(Pos::new(0, 64, 0), GatherBlock::Dirt);
+        unmined.blocks.set(Pos::new(0, 65, 0), GatherBlock::Crop { ripe: true });
+        unmined.mine_done = false;
+        let mut memory = GatherMemory::default();
+        assert!(!harvest_if_able(
+            &unmined,
+            Pos::new(0, 65, 0),
+            &mut memory.farmer
+        ));
+        assert_eq!(memory.farmer.experience, 0.0, "`:672-675` — `:670` not reached");
     }
 }
