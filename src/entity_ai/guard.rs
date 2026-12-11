@@ -1427,7 +1427,7 @@ mod tests {
         // `EntityAIDruid.java:67-83`: `nextInt(3) < 1` walks to the post.
         let mut scene = guard().for_trade(Trade::Druid);
         scene.facts.guard_pos = Pos::new(10, 64, 0);
-        scene.druid = Some(super::druid::Scene {
+        scene.druid = Some(crate::entity_ai::druid::Scene {
             roll: 0,
             ..Default::default()
         });
@@ -1440,8 +1440,8 @@ mod tests {
         // `EntityAICavalry.java:102-112`: unmounted -> FIND_MOUNT, mounted ->
         // the parent's decide.
         let mut scene = guard().for_trade(Trade::Cavalry);
-        scene.cavalry = Some(super::cavalry::Scene {
-            facts: super::facts::CavalryFacts {
+        scene.cavalry = Some(crate::entity_ai::cavalry::Scene {
+            facts: crate::entity_ai::facts::CavalryFacts {
                 may_ride: true,
                 ..Default::default()
             },
@@ -1460,7 +1460,7 @@ mod tests {
         let mut scene = guard().for_trade(Trade::Druid);
         scene.facts.arrived_at_building = true;
         scene.facts.research.druid_use_potions = 1.0;
-        scene.druid = Some(super::druid::Scene {
+        scene.druid = Some(crate::entity_ai::druid::Scene {
             magic_potions: 0,
             ..Default::default()
         });
@@ -1469,7 +1469,7 @@ mod tests {
         assert_eq!(druid.potions_to_transfer, 32);
         assert_eq!(
             druid.potion_request,
-            Some(super::druid::PotionRequest {
+            Some(crate::entity_ai::druid::PotionRequest {
                 amount: 16,
                 minimum: 8
             })

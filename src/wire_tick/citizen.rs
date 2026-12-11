@@ -1117,24 +1117,25 @@ mod tests {
         None
     }
 
-    /// **Un métier sans table.** `Job::Druid` n'a pas d'IA dans ce port :
+    /// **Un métier sans table.** `Job::Placeholder` n'a pas d'IA dans ce port
+    /// (le seul métier sans table depuis que Druid et Cavalry sont câblés) :
     /// `JobAi::for_job` tombe sur `other => Err(Unported)`
-    /// (`src/ai/worker.rs:819`). Le refus est marqué au premier passage, et le
+    /// (`src/ai/worker.rs:891`). Le refus est marqué au premier passage, et le
     /// suivant ne reconstruit plus rien.
     #[test]
     fn un_metier_sans_table_est_marque_une_fois_et_plus_reconstruit() {
         assert_eq!(
-            JobAi::for_job(Job::Druid).err(),
-            Some(Unported { job: Job::Druid }),
-            "précondition : Druid n'a toujours pas de table en propre \
-             (`ai/worker.rs:819`) ; s'il en gagne une, choisir un métier \
+            JobAi::for_job(Job::Placeholder).err(),
+            Some(Unported { job: Job::Placeholder }),
+            "précondition : Placeholder n'a toujours pas de table en propre \
+             (`ai/worker.rs:891`) ; s'il en gagne une, choisir un métier \
              réellement sans table au lieu de réécrire cette attente"
         );
-        let mut saved = Saved::with_job(Job::Druid);
+        let mut saved = Saved::with_job(Job::Placeholder);
         let job = saved.job;
 
-        assert_eq!(saved.job_ai(job), JobAiStep::Unported(Job::Druid));
-        assert_eq!(saved.unported, Some(Job::Druid));
+        assert_eq!(saved.job_ai(job), JobAiStep::Unported(Job::Placeholder));
+        assert_eq!(saved.unported, Some(Job::Placeholder));
         assert_eq!(
             saved.worker,
             WorkerState::Init,
@@ -1143,7 +1144,7 @@ mod tests {
 
         assert_eq!(
             saved.job_ai(job),
-            JobAiStep::AlreadyUnported(Job::Druid),
+            JobAiStep::AlreadyUnported(Job::Placeholder),
             "le second passage ne reconstruit rien"
         );
         assert_eq!(saved.worker, WorkerState::Init);
