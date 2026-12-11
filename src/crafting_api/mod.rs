@@ -12,6 +12,7 @@
 //! | --- | --- | --- |
 //! | [`storage`] | one item, how many, and which comparisons it skips | `ItemStorage` 338, `ImmutableItemStorage` 26, `ExactMatchItemStorage` 35 |
 //! | [`counted`] | `minecolonies:counted`, an ingredient with a number | `CountedIngredient` 128 |
+//! | [`factory`] | how a storage is built and read back from its compound, count forced to 1 | `ItemStorageFactory` 111, `IItemStorageFactory` 63, `ImmutableItemStorageFactory` 79 |
 //! | [`grid`] | does this grid make that recipe, and which cell is wrong | `GenericRecipe` :341-360, `IRecipeStorage` :33-40, `ZeroWasteRecipe` :38 |
 //! | [`recipes`] | what a colony stores, what a candidate looks like, and the arithmetic between them | `RecipeStorage` 909, `GenericRecipe` 642, `IGenericRecipe` 153 |
 //! | [`refusal`] | every way this layer says no, named | — (the port's own) |
@@ -48,6 +49,7 @@
 //! the recipe is satisfied but the grid is not empty. See [`grid::fit`].
 
 pub mod counted;
+pub mod factory;
 pub mod grid;
 pub mod recipes;
 pub mod refusal;
