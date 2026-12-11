@@ -271,11 +271,21 @@ pub struct WorkerFacts {
     /// method (`:1264`); meaningful only when the stack is at least
     /// [`super::worker::CHANCE_TO_DUMP_50`] items.
     pub roll: u32,
+    /// The citizen's eleven skill levels, in `Skill::ALL` order:
+    /// `worker.getCitizenData().getCitizenSkillHandler().getLevel(skill)`
+    /// (`AbstractEntityAICrafting.java:736`,
+    /// `AbstractEntityAIRequestSmelter.java:122`). Integers only — the skill
+    /// leaf (`entity::data::Skills`) also carries `f64` experience, which
+    /// `Eq` cannot derive over. Zero is "no leaf reported": a real citizen's
+    /// levels are clamped to 1..=99 by the leaf, and the citizen tick
+    /// overwrites this array from that leaf on every scene it hands over.
+    pub skill_levels: [i32; 11],
 }
 
 impl Default for WorkerFacts {
     /// A hired, unpaused worker of the right trade, standing at the origin, holding
-    /// nothing, with both random draws at zero.
+    /// nothing, with both random draws and every skill level at zero (no leaf
+    /// reported — the citizen tick fills the levels from the saved leaf).
     fn default() -> WorkerFacts {
         WorkerFacts {
             hired: true,
@@ -289,6 +299,7 @@ impl Default for WorkerFacts {
             working_at: None,
             coin: false,
             roll: 0,
+            skill_levels: [0; 11],
         }
     }
 }

@@ -749,7 +749,19 @@ impl Saved {
     /// Sans hutte, rien ne change : les défauts de la scène restent (position à
     /// l'origine, plafond 1), comme avant ce ticket. C'est l'absence rendue, pas
     /// une hutte devinée.
+    ///
+    /// Les onze niveaux de la feuille ([`Saved::skills`]) voyagent avec ces
+    /// faits, **inconditionnellement** — hutte ou non : c'est un fait du
+    /// citoyen, pas de sa hutte (`worker.getCitizenData()
+    /// .getCitizenSkillHandler().getLevel(skill)`,
+    /// `AbstractEntityAICrafting.java:736`). Ils écrasent le tableau de la
+    /// scène dans l'ordre `Skill::ALL`, aux indices de la feuille
+    /// (`Skills::index`) ; un `Saved::new()` rend donc 1 partout, jamais le
+    /// zéro « aucune feuille rapportée » du défaut de `WorkerFacts`.
     fn hut_facts(&self, mut facts: WorldFacts) -> WorldFacts {
+        for skill in Skill::ALL {
+            facts.worker.skill_levels[Skills::index(skill)] = self.skills.level(skill);
+        }
         if let Some(pos) = self.hut_pos {
             facts.building.position = crate::ai::Pos::new(pos[0], pos[1], pos[2]);
         }
@@ -2102,18 +2114,26 @@ mod tests {
     }
 
     /// **Sans hutte, le tick rend l'absence et ne panique pas.** Un citoyen
-    /// embauché avant ce ticket (`with_job`, aucune hutte) : la scène reste
-    /// celle des défauts, et un tick du hook le laisse sans hutte — l'état
-    /// qu'il réécrit ne gagne pas une hutte devinée.
+    /// embauché avant ce ticket (`with_job`, aucune hutte) : la hutte de la
+    /// scène reste celle des défauts, et un tick du hook le laisse sans hutte
+    /// — l'état qu'il réécrit ne gagne pas une hutte devinée. Seuls les
+    /// niveaux voyagent (`hut_facts` les pose sans condition) : la feuille
+    /// neuve de `with_job` rend 1 partout, pas le zéro du défaut.
     #[test]
     fn un_citoyen_sans_hutte_rend_l_absence_sans_panique() {
         use mod_api::prelude::ModStateHost;
 
         let saved = Saved::with_job(Job::Builder);
+        let facts = saved.hut_facts(WorldFacts::default());
         assert_eq!(
-            saved.hut_facts(WorldFacts::default()),
-            WorldFacts::default(),
-            "aucune hutte à rendre : la scène garde ses défauts"
+            facts.building,
+            WorldFacts::default().building,
+            "aucune hutte à rendre : la scène garde ses défauts de hutte"
+        );
+        assert_eq!(
+            facts.worker.skill_levels,
+            [1; 11],
+            "les niveaux de la feuille neuve voyagent même sans hutte"
         );
 
         let mut host = SanteHost::new(None);
@@ -2140,6 +2160,43 @@ mod tests {
             (saved.hut_pos, saved.hut_level),
             (None, None),
             "le tick n'invente pas une hutte à un citoyen qui n'en a pas"
+        );
+    }
+
+    /// **Les onze niveaux du colon voyagent avec ses faits.** Un `Saved`
+    /// dont l'Intelligence vaut 20 rend, après le passage unique du tick
+    /// (`hut_facts`, `job_ai_reporting:785`), des faits dont le niveau
+    /// d'Intelligence vaut 20 — les dix autres suivent la feuille ;
+    /// et un `Saved::new()` rend 1, pas 0 : le niveau plancher de la
+    /// feuille (`Skills::new`), pas le zéro « aucune feuille rapportée »
+    /// du défaut de `WorkerFacts`. C'est le canal que les règles liront
+    /// (`getCitizenSkillHandler().getLevel(skill)`,
+    /// `AbstractEntityAICrafting.java:736`).
+    #[test]
+    fn les_niveaux_du_citoyen_voyagent_avec_ses_faits() {
+        let mut saved = Saved::new();
+        saved
+            .skills
+            .set(Skill::Intelligence, 20, 0.0)
+            .expect("une expérience positive se pose sur la feuille");
+        let facts = saved.hut_facts(WorldFacts::default());
+        assert_eq!(
+            facts.worker.skill_levels[Skills::index(Skill::Intelligence)],
+            20,
+            "l'Intelligence 20 de la feuille arrive dans les faits"
+        );
+        for skill in Skill::ALL {
+            assert_eq!(
+                facts.worker.skill_levels[Skills::index(skill)],
+                saved.skills.level(skill),
+                "les onze niveaux suivent la feuille, {skill:?} compris"
+            );
+        }
+        let neuf = Saved::new().hut_facts(WorldFacts::default());
+        assert_eq!(
+            neuf.worker.skill_levels[Skills::index(Skill::Intelligence)],
+            1,
+            "un citoyen neuf rend le plancher de sa feuille, pas zéro"
         );
     }
 
