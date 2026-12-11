@@ -25,6 +25,7 @@
 use mod_api::{Compound, Tag};
 
 use crate::inventory::{ItemName, Stack};
+use crate::requestable_api::Kind;
 
 use super::nbt;
 use super::Refusal;
@@ -42,7 +43,8 @@ const MAX_AGING_PRIORITY: i32 = 14;
 /// The saved keys. `Count` and `MinCount` are the deliverable's own
 /// (`requestable/Stack.java:37-38`), `priority` is the shared tag
 /// (`api/util/constant/NbtTagConstants.java:663`), `location` the position (`:145`);
-/// the rest are this port's, named after the field they carry.
+/// the rest are this port's, named after the field they carry; `kind` holds the
+/// deliverable's `Kind::class_name`, absent from saves written before it existed.
 pub const KEY_ID: &str = "id";
 pub const KEY_ITEM: &str = "item";
 pub const KEY_COUNT: &str = "Count";
@@ -54,6 +56,7 @@ pub const KEY_REQUESTER: &str = "requester";
 pub const KEY_ASSIGNED_TO: &str = "assignedTo";
 pub const KEY_TYPE: &str = "type";
 pub const KEY_LOCATION: &str = "location";
+pub const KEY_KIND: &str = "kind";
 
 /// Where a request stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +133,7 @@ impl Requester {
 pub struct Request {
     id: i32,
     item: ItemName,
+    kind: Kind,
     count: u32,
     min_count: u32,
     requester: Requester,
@@ -155,6 +159,7 @@ impl Request {
         Ok(Request {
             id,
             item,
+            kind: Kind::Stack,
             count,
             min_count: min_count.min(count),
             requester,
@@ -179,6 +184,35 @@ impl Request {
 
     pub fn min_count(&self) -> u32 {
         self.min_count
+    }
+
+    /// The form of the deliverable asked for — one of the seven
+    /// `requestable_api::Kind` classes, never a second spelling of them.
+    /// [`Self::new`] files a plain [`Kind::Stack`]; a caller that builds
+    /// another form says so with [`Self::with_kind`].
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// This request, as another of the seven forms.
+    pub fn with_kind(mut self, kind: Kind) -> Request {
+        self.kind = kind;
+        self
+    }
+
+    /// Whether the deliverable is a generic `Food`
+    /// (`requestable/Food.java:25`) — the `instanceof` the crafting resolver
+    /// branches on (`AbstractCraftingRequestResolver.java:330`), now read from
+    /// the request instead of asked of a caller.
+    pub fn is_food(&self) -> bool {
+        self.kind == Kind::Food
+    }
+
+    /// Whether the deliverable is an `IConcreteDeliverable`
+    /// (`requestable_api::Kind::is_concrete`) — the `instanceof` the two
+    /// warehouse resolvers split on, now read from the request.
+    pub fn is_concrete(&self) -> bool {
+        self.kind.is_concrete()
     }
 
     pub fn requester(&self) -> &Requester {
@@ -303,6 +337,7 @@ impl Request {
         let mut data = Compound::from([
             (KEY_ID.into(), Tag::Int(self.id)),
             (KEY_ITEM.into(), Tag::String(self.item.as_str().into())),
+            (KEY_KIND.into(), Tag::String(self.kind.class_name().into())),
             (KEY_COUNT.into(), saved(self.count)),
             (KEY_MIN_COUNT.into(), saved(self.min_count)),
             (KEY_PRIORITY.into(), Tag::Int(self.priority)),
@@ -336,6 +371,14 @@ impl Request {
         let building = requester.get(KEY_TYPE).and_then(nbt::text_of).unwrap_or_default();
         let state = State::parse(&data.get(&KEY_STATE.into()).and_then(nbt::text_of)?)?;
         let count = u32::try_from(nbt::int(data, KEY_COUNT)?).ok()?;
+        // A save written before the kind was carried has no `kind` key at all:
+        // it reads back as the explicit default, [`Kind::Stack`], the form
+        // `Request::new` files. A key that is present but names none of the
+        // seven classes is foreign, like an unknown state, and refuses the read.
+        let kind = match data.get(&KEY_KIND.into()) {
+            None => Kind::Stack,
+            Some(tag) => parse_kind(&nbt::text_of(tag)?)?,
+        };
         let mut request = Request::new(
             nbt::int(data, KEY_ID)?,
             ItemName::new(&data.get(&KEY_ITEM.into()).and_then(nbt::text_of)?)?,
@@ -343,7 +386,8 @@ impl Request {
             u32::try_from(nbt::int(data, KEY_MIN_COUNT).unwrap_or(0)).unwrap_or(0),
             Requester::new(&building, at),
         )
-        .ok()?;
+        .ok()?
+        .with_kind(kind);
         request.priority = nbt::int(data, KEY_PRIORITY).unwrap_or(0);
         request.delivered =
             u32::try_from(nbt::int(data, KEY_DELIVERED).unwrap_or(0)).unwrap_or(0).min(count);
@@ -365,6 +409,22 @@ impl Request {
         };
         Some(request)
     }
+}
+
+/// The `kind` a saved class name means — the seven `class_name` spellings, and
+/// nothing else: a name no class carries is `None`, never a guessed form.
+fn parse_kind(name: &str) -> Option<Kind> {
+    [
+        Kind::Stack,
+        Kind::MinimumStack,
+        Kind::StackList,
+        Kind::RequestTag,
+        Kind::Tool,
+        Kind::Food,
+        Kind::Burnable,
+    ]
+    .into_iter()
+    .find(|kind| kind.class_name() == name)
 }
 
 /// A count written as an NBT int. Java's `IDeliverable.getCount()` is an `int`
@@ -504,6 +564,53 @@ mod tests {
         let read = Request::from_compound(&request.to_compound()).expect("read");
         assert_eq!(read, request);
         assert_eq!((read.state(), read.assigned_to()), (State::InProgress, Some(HUT)));
+    }
+
+    #[test]
+    fn a_request_carries_its_kind_and_it_round_trips_for_all_seven_forms() {
+        assert_eq!(asking(4, 4).kind(), Kind::Stack, "new() files a plain stack");
+        for kind in [
+            Kind::Stack,
+            Kind::MinimumStack,
+            Kind::StackList,
+            Kind::RequestTag,
+            Kind::Tool,
+            Kind::Food,
+            Kind::Burnable,
+        ] {
+            let request = asking(4, 2).with_kind(kind);
+            let data = request.to_compound();
+            assert_eq!(
+                data.get(&KEY_KIND.into()).and_then(nbt::text_of),
+                Some(kind.class_name().to_owned())
+            );
+            assert_eq!(Request::from_compound(&data), Some(request));
+        }
+    }
+
+    #[test]
+    fn food_and_concrete_are_read_from_the_kind_not_the_caller() {
+        let food = asking(4, 4).with_kind(Kind::Food);
+        assert!(food.is_food());
+        assert!(!food.is_concrete(), "Food is no IConcreteDeliverable");
+        let stack = asking(4, 4).with_kind(Kind::Stack);
+        assert!(!stack.is_food());
+        assert!(stack.is_concrete());
+        let minimum = asking(4, 4).with_kind(Kind::MinimumStack);
+        assert!(!minimum.is_food());
+        assert!(minimum.is_concrete(), "MinimumStack extends Stack, still concrete");
+    }
+
+    #[test]
+    fn a_save_written_before_the_kind_reads_back_as_a_stack() {
+        let request = asking(4, 2).with_kind(Kind::Food);
+        let mut data = request.to_compound();
+        data.remove(&KEY_KIND.into());
+        let read = Request::from_compound(&data).expect("a pre-kind save still reads");
+        assert_eq!(read.kind(), Kind::Stack, "the explicit legacy default");
+        assert_eq!(read, asking(4, 2));
+        data.insert(KEY_KIND.into(), Tag::String("Bogus".into()));
+        assert_eq!(Request::from_compound(&data), None, "a foreign kind is not guessed");
     }
 
     #[test]
