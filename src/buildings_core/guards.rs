@@ -109,6 +109,41 @@ pub fn bonus_health(level: i32) -> i32 {
     level * BONUS_HEALTH_PER_LEVEL
 }
 
+/// `GUARD_HEALTH_MOD_BUILDING_NAME` (`CitizenConstants.java:186`): the name
+/// `AbstractJobGuard.initEntityValues` gives the building bonus
+/// (`AbstractJobGuard.java:77`).
+pub const GUARD_HEALTH_MOD_BUILDING_NAME: &str = "MinecoloniesGuardBuildingHP";
+/// `GUARD_HEALTH_MOD_CONFIG_NAME` (`CitizenConstants.java:201`): the name
+/// `initEntityValues` gives the config multiplier (`AbstractJobGuard.java:79-81`).
+pub const GUARD_HEALTH_MOD_CONFIG_NAME: &str = "MinecoloniesGuardConfigHP";
+
+/// The two health modifiers of `AbstractJobGuard.initEntityValues`
+/// (`AbstractJobGuard.java:69-83`). `crate::util::attributes::Modifier` carries
+/// only a name and an amount — the operation is the attribute's business — so
+/// this type carries each operation in its field docs and the caller translates
+/// the amount into its own attribute.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GuardHealth {
+    /// `GUARD_HEALTH_MOD_BUILDING_NAME`: `getBonusHealth()` in ADDITION
+    /// (`AbstractBuildingGuards.java:673-676`).
+    pub building_bonus: f64,
+    /// `GUARD_HEALTH_MOD_CONFIG_NAME`: `guardHealthMult - 1.0` in
+    /// MULTIPLY_TOTAL — `2.0` on a server doubles a guard's health, `1.0` is
+    /// neutral. `guard_health_mult` is a parameter, not a config read: the
+    /// caller holds the server setting (`Host::setting`).
+    pub config_multiplier: f64,
+}
+
+/// Both modifiers `initEntityValues` poses on a guard
+/// (`AbstractJobGuard.java:77-81`): the building bonus added, and the server
+/// config multiplier minus one in MULTIPLY_TOTAL.
+pub fn health_modifiers(level: i32, guard_health_mult: f64) -> GuardHealth {
+    GuardHealth {
+        building_bonus: f64::from(bonus_health(level)),
+        config_multiplier: guard_health_mult - 1.0,
+    }
+}
+
 /// `getBonusVision` (`:706-709`).
 pub fn bonus_vision(level: i32) -> i32 {
     BASE_VISION_RANGE + level * VISION_RANGE_PER_LEVEL
@@ -473,6 +508,32 @@ mod tests {
         assert_eq!(bonus_vision(0), 15, "15 + 0 × 3 (:708)");
         assert_eq!(bonus_vision(5), 30);
         assert_eq!(view_range(2), 32, "claim radius 2 → 32 blocks (:812)");
+    }
+
+    #[test]
+    fn health_modifiers_are_the_two_init_entity_values() {
+        // Level 0, neutral config: nothing added, nothing multiplied.
+        let neutral = health_modifiers(0, 1.0);
+        assert_eq!(neutral.building_bonus, 0.0);
+        assert_eq!(neutral.config_multiplier, 0.0);
+        // Level 5 only: 5 × 2 added, config still neutral.
+        let raised = health_modifiers(5, 1.0);
+        assert_eq!(raised.building_bonus, 10.0);
+        assert_eq!(raised.config_multiplier, 0.0);
+        // A server at 2.0 doubles guard health: +100 % in MULTIPLY_TOTAL.
+        let doubled = health_modifiers(5, 2.0);
+        assert_eq!(doubled.building_bonus, 10.0);
+        assert_eq!(doubled.config_multiplier, 1.0);
+        // Java subtracts: 0.5 - 1.0, never the raw multiplier.
+        let halved = health_modifiers(3, 0.5);
+        assert_eq!(halved.building_bonus, 6.0);
+        assert_eq!(halved.config_multiplier, -0.5);
+        // The names must differ, or `add_health_modifier` removes one when
+        // posing the other (`src/util/attributes.rs:131`).
+        assert_ne!(
+            GUARD_HEALTH_MOD_BUILDING_NAME, GUARD_HEALTH_MOD_CONFIG_NAME,
+            "CitizenConstants.java:186 vs :201"
+        );
     }
 
     #[test]
