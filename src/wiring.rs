@@ -396,7 +396,10 @@ pub fn actor(source: &CommandSource) -> Actor {
 /// player, and refuses everything else (`CommandCitizenModify.java:107-119`)
 /// — a distinction [`actor`] cannot carry, since a command block at level 4
 /// is the same actor as the console. A `Function` keeps its own shape: the
-/// SDK carries no caller for it, so nothing here invents one.
+/// SDK carries no caller for it, so nothing here invents one. `CommandSource`
+/// is `#[non_exhaustive]`, so a shape this port does not know yet falls into
+/// the same `Function` reading — unknown caller, judged on [`Actor`] alone —
+/// rather than being invented as a command block or as the console.
 pub fn source_kind(source: &CommandSource) -> SourceKind {
     match source {
         CommandSource::Player { .. } => SourceKind::Player,
@@ -404,6 +407,7 @@ pub fn source_kind(source: &CommandSource) -> SourceKind {
         CommandSource::CommandBlock { .. } => SourceKind::CommandBlock,
         CommandSource::CommandBlockMinecart { .. } => SourceKind::CommandBlockMinecart,
         CommandSource::Function { .. } => SourceKind::Function,
+        _ => SourceKind::Function,
     }
 }
 
