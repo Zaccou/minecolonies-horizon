@@ -607,9 +607,9 @@ impl Registry {
     ///
     /// Not wired to `tick_slow` here: that caller needs a block hook (the
     /// `src/permissions_api/` shape), and this is the method it will call.
-    pub fn clean_up(
+    pub fn clean_up<'seen>(
         &mut self,
-        block_at: &dyn Fn([i32; 3]) -> Option<&str>,
+        block_at: &dyn Fn([i32; 3]) -> Option<&'seen str>,
         in_colony: &dyn Fn([i32; 3]) -> bool,
         valid_placement: &dyn Fn(&Extension) -> bool,
         has_decoration_controller: &dyn Fn([i32; 3]) -> bool,
