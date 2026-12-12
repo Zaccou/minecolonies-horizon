@@ -11,8 +11,8 @@
 //! tiquer. Ce qui est testé pour eux, c'est la **composition** — que [`AgriAi::new`]
 //! construise la bonne machine, et que [`phase_of`] lise ses états.
 
-use super::*;
 use super::facts::{measured_answers, walk_target};
+use super::*;
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::WorkerState;
 use crate::ai_gather::{
@@ -1330,8 +1330,8 @@ fn a_scene_that_never_changes_keeps_the_citizen_walking() {
 
 // ------------------------------------------------------- réponses mesurées (T-0312)
 
-/// Une scène de fleuriste dont le citoyen est à l'origine et la cible compost à
-/// `target` sur l'axe x.
+/// Une scène de fleuriste dont le citoyen est à sa position par défaut (0, 64, 0),
+/// et la cible compost à `target`.
 fn florist_with_compost_target(target: Option<Pos>) -> AgriScene {
     let mut scene = florist(FloristFacts::ready(1));
     florist_scene(&mut scene).memory.compost_position = target;
@@ -1347,7 +1347,7 @@ fn measured_answers_sees_the_florist_at_three_blocks_from_its_compost_target() {
     assert_eq!(walk_target(AgriState::FloristCompost, &scene), Some(target));
     let answers = measured_answers(AgriState::FloristCompost, &scene);
     assert!(answers.at_target);
-    // La hutte est à l'origine, le citoyen aussi : à portée de hutte (4).
+    // Hutte et citoyen au même (0, 64, 0) par défaut : à portée de hutte (4).
     assert!(answers.at_building);
     // Ni miné, ni transféré, ni outil cassé : mesurés nulle part ici.
     assert!(!answers.mined && !answers.transferred && !answers.tool_broken);

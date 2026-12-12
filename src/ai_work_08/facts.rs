@@ -561,13 +561,12 @@ pub fn walk_target(state: AgriState, scene: &AgriScene) -> Option<Pos> {
 /// rend le fleuriste vivant en jeu.
 pub fn measured_answers(state: AgriState, scene: &AgriScene) -> GoalAnswers {
     let world = scene.world();
-    let at_target = walk_target(state, scene)
-        .map_or(false, |target| {
-            world
-                .worker
-                .at
-                .is_within_reach(target, crate::ai::worker::WOKR_IN_BUILDING_DIST)
-        });
+    let at_target = walk_target(state, scene).map_or(false, |target| {
+        world
+            .worker
+            .at
+            .is_within_reach(target, crate::ai::worker::WOKR_IN_BUILDING_DIST)
+    });
     GoalAnswers {
         at_target,
         at_building: world.worker.at.is_within_reach(
