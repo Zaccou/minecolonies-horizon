@@ -705,6 +705,14 @@ pub struct JobAi {
     /// so after one of those this field keeps the base state the machine was in
     /// before it.
     study_base: WorkerState,
+    /// The `ai_study` memory handed in by the caller ([`JobAi::set_study_memory`])
+    /// and read back after a tick ([`JobAi::study_memory`]): the student's walk
+    /// budget (`walkDelay`, `EntityAIStudy.java:64`) and chosen shelf survive a
+    /// tick, while the per-tick scene rebuilds them from
+    /// [`crate::ai_study::StudyMemory::default()`]. The study branch seeds its
+    /// scene's memory from it before ticking and rewrites it from the scene
+    /// afterwards — same carry as [`JobAi::service_memory`].
+    study_memory: crate::ai_study::StudyMemory,
     /// The trade's own machine, for the pupil `ai_work_05::PupilAi` ports.
     pupil: Option<crate::ai_work_05::PupilAi>,
     /// The last state of the pupil machine that [`WorkerState`] can name.
@@ -712,6 +720,15 @@ pub struct JobAi {
     /// ([`crate::ai_work_05::PupilState::worker`]), so after one of those this
     /// field keeps the base state the machine was in before it.
     pupil_base: WorkerState,
+    /// The `ai_work_05` pupil memory handed in by the caller
+    /// ([`JobAi::set_pupil_memory`]) and read back after a tick
+    /// ([`JobAi::pupil_memory`]): the chosen seat (`studyPos`) and the lesson
+    /// counters (`sittingTicks`/`maxSittingTicks`) survive a tick, while the
+    /// pupil branch rebuilds its scene on the default memory every tick. The
+    /// pupil branch seeds its scene's memory from it before ticking and
+    /// rewrites it from the scene afterwards — same carry as
+    /// [`JobAi::service_memory`].
+    pupil_memory: crate::ai_work_05::PupilMemory,
     /// The trade's own machine, for the quarrier `crate::quarrier` ports.
     quarrier: Option<crate::quarrier::QuarrierAi>,
     /// The last state of the quarrier machine that [`WorkerState`] can name.
@@ -870,8 +887,10 @@ impl JobAi {
             concrete_base: WorkerState::Init,
             study: None,
             study_base: WorkerState::Init,
+            study_memory: crate::ai_study::StudyMemory::default(),
             pupil: None,
             pupil_base: WorkerState::Init,
+            pupil_memory: crate::ai_work_05::PupilMemory::default(),
             quarrier: None,
             quarrier_base: WorkerState::Init,
         }
@@ -1027,6 +1046,54 @@ impl JobAi {
     /// unchanged ([`JobAi::service_memory`]).
     pub fn set_service_memory(&mut self, memory: crate::ai_work_12::ServiceMemory) {
         self.service_memory = memory;
+    }
+
+    /// The `ai_study` memory carried into this AI ([`JobAi::set_study_memory`]),
+    /// rewritten from the study scene after every study tick: the walk budget
+    /// that expires into studying in place (`walkDelay`,
+    /// `EntityAIStudy.java:64`) and the shelf chosen for the pass
+    /// (`crate::ai_study::StudyMemory`). A caller that rebuilds its `JobAi`
+    /// between passages — `crate::wire_tick::citizen` does, at every passage —
+    /// hands the previous passage's value to the new table with
+    /// [`JobAi::set_study_memory`] and reads the new one back here, instead of
+    /// restarting the budget at zero every passage.
+    /// [`StudyMemory::base`](crate::ai_study::StudyMemory::base) is not part
+    /// of what a compound carries (see
+    /// [`crate::ai_study::StudyMemory::to_compound`]): whoever persisted it
+    /// refills it from the common scene's memory before handing it over.
+    pub fn study_memory(&self) -> crate::ai_study::StudyMemory {
+        self.study_memory
+    }
+
+    /// Hand this AI the `ai_study` memory of the previous passage: the study
+    /// branch seeds its scene's memory from it before ticking, so a rebuilt
+    /// table resumes the walk budget and shelf instead of restarting at the
+    /// default. On a table that is not the student trade the value is only
+    /// carried and read back unchanged ([`JobAi::study_memory`]).
+    pub fn set_study_memory(&mut self, memory: crate::ai_study::StudyMemory) {
+        self.study_memory = memory;
+    }
+
+    /// The `ai_work_05` pupil memory carried into this AI
+    /// ([`JobAi::set_pupil_memory`]), rewritten from the pupil scene after
+    /// every pupil tick: the seat chosen for the lesson and the seconds
+    /// already sat through it (`sittingTicks`, `EntityAIWorkPupil.java:57`).
+    /// A caller that rebuilds its `JobAi` between passages hands the previous
+    /// passage's value to the new table with [`JobAi::set_pupil_memory`] and
+    /// reads the new one back here, instead of restarting every lesson at
+    /// `sittingTicks == 0` — the state that sends `study` back to asking for a
+    /// seat (`NeedsSeat`) at every passage.
+    pub fn pupil_memory(&self) -> crate::ai_work_05::PupilMemory {
+        self.pupil_memory
+    }
+
+    /// Hand this AI the `ai_work_05` pupil memory of the previous passage: the
+    /// pupil branch seeds its scene's memory from it before ticking, so a
+    /// rebuilt table resumes the lesson in progress instead of taking a fresh
+    /// seat. On a table that is not the pupil trade the value is only carried
+    /// and read back unchanged ([`JobAi::pupil_memory`]).
+    pub fn set_pupil_memory(&mut self, memory: crate::ai_work_05::PupilMemory) {
+        self.pupil_memory = memory;
     }
 
     /// The trade this AI belongs to.
@@ -1666,6 +1733,7 @@ impl JobAi {
         if let Some(ai) = self.study.as_mut() {
             ai.reset();
         }
+        self.study_memory = crate::ai_study::StudyMemory::default();
         self.study_base = self
             .study
             .as_ref()
@@ -1674,6 +1742,7 @@ impl JobAi {
         if let Some(ai) = self.pupil.as_mut() {
             ai.reset();
         }
+        self.pupil_memory = crate::ai_work_05::PupilMemory::default();
         self.pupil_base = self
             .pupil
             .as_ref()
@@ -2165,7 +2234,12 @@ impl JobAi {
         }
         if let Some(ai) = self.study.as_mut() {
             let mut study_scene = ai.scene(scene.facts.clone());
+            // A rebuilt table starts with no kept scene: seed from the carried
+            // memory so the walk budget survives the rebuild (see
+            // [`JobAi::set_study_memory`]).
+            study_scene.memory = self.study_memory;
             let outcome = ai.tick(&mut study_scene);
+            self.study_memory = study_scene.memory;
             if let Some(base) = outcome.state.worker() {
                 self.study_base = base;
             }
@@ -2179,7 +2253,12 @@ impl JobAi {
             let mut pupil_scene =
                 crate::ai_work_05::PupilScene::new(crate::ai_work_05::PupilFacts::default());
             pupil_scene.world = scene.facts.clone();
+            // A rebuilt scene starts on the default memory: seed from the
+            // carried memory so the seat and the lesson's seconds survive the
+            // rebuild (see [`JobAi::set_pupil_memory`]).
+            pupil_scene.memory = self.pupil_memory;
             let outcome = ai.tick(&mut pupil_scene);
+            self.pupil_memory = pupil_scene.memory;
             if let Some(base) = outcome.state.worker() {
                 self.pupil_base = base;
             }

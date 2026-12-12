@@ -78,6 +78,8 @@ use crate::ai::state::ENTITY_AI_TICKRATE;
 use crate::ai::{
     Barrel, ComposterFacts, JobAi, JobFacts, Memory, Outcome, Unported, WorkerState, WorldFacts,
 };
+use crate::ai_study::StudyMemory;
+use crate::ai_work_05::PupilMemory;
 use crate::ai_work_12::ServiceMemory;
 use crate::citizens::{
     Advance, Branch, CitizenState, Decision, HEAL_CITIZENS_AFTER, IllegalTransition, MAX_HEALTH,
@@ -376,6 +378,33 @@ pub const KEY_MEMORY: &str = "memory";
 /// métier qui n'est pas de service, voir [`to_compound`]) :
 /// [`ServiceMemory::default()`] se relit, jamais un refus.
 pub const KEY_SERVICE_MEMORY: &str = "serviceMemory";
+/// La mémoire de l'étudiant ([`Saved::study_memory`]) : le sous-compound du
+/// codec de [`StudyMemory`] (`studyPos`, `walkDelay` —
+/// `EntityAIStudy.java:59`, `:64`) sous une clé propre à ce compound, comme
+/// [`KEY_SERVICE_MEMORY`]. Java la garde sur l'instance d'IA et ne la
+/// sauvegarde pas ; le port la doit au compound parce que la table du métier
+/// est reconstruite à chaque passage ([`Saved::job_ai_reporting`]) et
+/// repartirait sinon du budget de marche au défaut — `walkDelay` ne monte
+/// jamais jusqu'à son budget, donc l'étudiant ne finit jamais sa marche vers
+/// l'étagère. `base` n'y est jamais écrite : c'est [`Saved::memory`], déjà
+/// persistée sous [`KEY_MEMORY`], qui la rend à la relecture. Absente sur un
+/// compound d'avant ce ticket (ou rangée pour un métier qui n'est pas
+/// l'étudiant, voir [`to_compound`]) : [`StudyMemory::default()`] se relit,
+/// jamais un refus.
+pub const KEY_STUDY_MEMORY: &str = "studyMemory";
+/// La mémoire de l'écolier ([`Saved::pupil_memory`]) : le sous-compound du
+/// codec de [`PupilMemory`] (`studyPos`, `sittingTicks`, `maxSittingTicks`,
+/// `riding` — `EntityAIWorkPupil.java:52`, `:57`, `:62`) sous une clé propre
+/// à ce compound, comme [`KEY_SERVICE_MEMORY`]. Java la garde sur l'instance
+/// d'IA et ne la sauvegarde pas ; le port la doit au compound parce que la
+/// table du métier est reconstruite à chaque passage
+/// ([`Saved::job_ai_reporting`]) et repartirait sinon du siège et des secondes
+/// assis au défaut — `sittingTicks` à zéro renvoie `study` à demander un
+/// siège (`NeedsSeat`) à chaque tick, et aucune leçon ne se termine jamais.
+/// Absente sur un compound d'avant ce ticket (ou rangée pour un métier qui
+/// n'est pas l'écolier, voir [`to_compound`]) :
+/// [`PupilMemory::default()`] se relit, jamais un refus.
+pub const KEY_PUPIL_MEMORY: &str = "pupilMemory";
 /// Le compteur d'actions du métier ([`Saved::actions_done`]) : `actionsDone`
 /// de Java (`AbstractJob.java:198`, `TAG_ACTIONS_DONE` dans `jobs/nbt.rs:53`,
 /// déjà écrit par `SavedJob.actions_done`) — même nom, pas un second, sous une
@@ -577,6 +606,32 @@ pub struct Saved {
     /// métier restent au défaut) et n'écrit rien d'utile sous
     /// [`KEY_SERVICE_MEMORY`] ([`to_compound`]).
     pub service_memory: ServiceMemory,
+    /// La mémoire de l'étudiant (`ai_study`), persistée sous
+    /// [`KEY_STUDY_MEMORY`] par le codec de [`StudyMemory`] : recopiée dans la
+    /// table avant le tick ([`Saved::job_ai_reporting`] →
+    /// [`JobAi::set_study_memory`]) et relue après ([`JobAi::study_memory`]),
+    /// pour que le budget de marche vers l'étagère (`walkDelay`) et l'étagère
+    /// choisie survivent à la reconstruction de la table à chaque passage au
+    /// lieu de repartir à [`StudyMemory::default()`]. `base` y est toujours la
+    /// recopie de [`Saved::memory`] — jamais celle du compound d'étude, qui ne
+    /// la porte pas ([`StudyMemory::to_compound`]) : à la relecture comme au
+    /// tick, elle se rend depuis la mémoire déjà persistée sous
+    /// [`KEY_MEMORY`]. Un métier qui n'est pas l'étudiant ne la fait jamais
+    /// bouger (elle reste au défaut) et n'écrit rien d'utile sous
+    /// [`KEY_STUDY_MEMORY`] ([`to_compound`]).
+    pub study_memory: StudyMemory,
+    /// La mémoire de l'écolier (`ai_work_05`), persistée sous
+    /// [`KEY_PUPIL_MEMORY`] par le codec de [`PupilMemory`] : recopiée dans la
+    /// table avant le tick ([`Saved::job_ai_reporting`] →
+    /// [`JobAi::set_pupil_memory`]) et relue après ([`JobAi::pupil_memory`]),
+    /// pour que le siège choisi (`studyPos`) et les secondes déjà assis
+    /// (`sittingTicks`) survivent à la reconstruction de la table à chaque
+    /// passage au lieu de repartir à [`PupilMemory::default()`] — sans quoi
+    /// `sittingTicks` repart de zéro à chaque tick, `study` redemande un siège
+    /// et aucune leçon ne se termine. Un métier qui n'est pas l'écolier ne la
+    /// fait jamais bouger (elle reste au défaut) et n'écrit rien d'utile sous
+    /// [`KEY_PUPIL_MEMORY`] ([`to_compound`]).
+    pub pupil_memory: PupilMemory,
     /// La dernière cible que le tick a poussée au moteur par
     /// [`Saved::memory`]`::walk_to`, pour ne pas réémettre un `move_to` à
     /// chaque tick — il écraserait le chemin en cours. **Runtime seulement,
@@ -662,6 +717,8 @@ impl Saved {
             worker: WorkerState::Init,
             memory: Memory::default(),
             service_memory: ServiceMemory::default(),
+            study_memory: StudyMemory::default(),
+            pupil_memory: PupilMemory::default(),
             last_walk_to: None,
             delays: TransitionDelays::default(),
             unported: None,
@@ -1046,6 +1103,15 @@ impl Saved {
                 let mut service_memory = self.service_memory;
                 service_memory.base = scene.memory;
                 ai.set_service_memory(service_memory);
+                // Les deux mémoires d'école du passage précédent, rendues à la
+                // table neuve de la même façon : celle de l'étudiant avec sa
+                // `base` recopiée depuis la mémoire de la scène commune (déjà
+                // persistée, jamais depuis le compound d'étude relu, qui ne la
+                // porte pas), celle de l'écolier telle quelle.
+                let mut study_memory = self.study_memory;
+                study_memory.base = scene.memory;
+                ai.set_study_memory(study_memory);
+                ai.set_pupil_memory(self.pupil_memory);
                 let outcome = ai.tick(&mut scene);
                 self.credit_scene_experience(Some(job), scene.experience, situation);
                 self.memory = scene.memory;
@@ -1076,6 +1142,14 @@ impl Saved {
                 let mut service_memory = ai.service_memory();
                 service_memory.base = self.memory;
                 self.service_memory = service_memory;
+                // Et relues de la table après le tick, leurs `base` rendues
+                // depuis la mémoire commune fraîchement recopiée — le budget
+                // de marche et les secondes assis posés par ce passage sont
+                // ceux que le passage suivant retrouvera.
+                let mut study_memory = ai.study_memory();
+                study_memory.base = self.memory;
+                self.study_memory = study_memory;
+                self.pupil_memory = ai.pupil_memory();
                 self.delays = TransitionDelays::from_counters(ai.counters());
                 self.worker = outcome.state;
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
@@ -1266,6 +1340,27 @@ pub fn to_compound(saved: &Saved) -> Compound {
             Tag::Compound(saved.service_memory.to_compound()),
         );
     }
+    // La mémoire d'étude : écrite pour l'étudiant, ou quand son budget de
+    // marche ou son étagère est porté — jamais pour un autre métier au défaut,
+    // qui n'écrit rien d'utile. `base` n'entre pas dans la comparaison ni dans
+    // le compound : c'est [`Saved::memory`], déjà écrite ci-dessus.
+    let mut study_memories = saved.study_memory;
+    study_memories.base = Memory::default();
+    if matches!(saved.job, Some(Job::Student)) || study_memories != StudyMemory::default() {
+        data.insert(
+            KEY_STUDY_MEMORY.into(),
+            Tag::Compound(saved.study_memory.to_compound()),
+        );
+    }
+    // La mémoire d'écolier : écrite pour l'écolier, ou quand son siège ou ses
+    // secondes assis sont portés — jamais pour un autre métier au défaut, qui
+    // n'écrit rien d'utile.
+    if matches!(saved.job, Some(Job::Pupil)) || saved.pupil_memory != PupilMemory::default() {
+        data.insert(
+            KEY_PUPIL_MEMORY.into(),
+            Tag::Compound(saved.pupil_memory.to_compound()),
+        );
+    }
     data.insert(
         KEY_TRANSITION_DELAYS.into(),
         Tag::IntArray(saved.delays.as_slice().to_vec()),
@@ -1318,6 +1413,14 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// jamais de ce compound (le codec ne l'écrit pas) : elle se recopie depuis
 /// la mémoire relue sous [`KEY_MEMORY`], déjà persistée.
 ///
+/// La mémoire d'étude se relit sous [`KEY_STUDY_MEMORY`]
+/// ([`study_memory_of`], le codec de [`StudyMemory`]) et celle de l'écolier
+/// sous [`KEY_PUPIL_MEMORY`] ([`pupil_memory_of`], le codec de
+/// [`PupilMemory`]) : absentes, illisibles ou d'une version inconnue, au
+/// défaut — un citoyen d'avant ce ticket, sans panique. La `base` de la
+/// première ne vient jamais de ce compound (le codec ne l'écrit pas) : elle
+/// se recopie depuis la mémoire relue sous [`KEY_MEMORY`], déjà persistée.
+///
 /// La pause et le redémarrage demandé se relisent sous [`KEY_PAUSED`] et
 /// [`KEY_SHOULD_RESTART`] ([`bool_of`]) : absents ou illisibles, `false` — un
 /// citoyen d'avant ce ticket repart non en pause, sans redémarrage demandé,
@@ -1358,6 +1461,8 @@ pub fn from_compound(data: &Compound) -> Saved {
         worker: worker_of(data, KEY_WORKER).unwrap_or(WorkerState::Init),
         memory: memory_of(data),
         service_memory: service_memory_of(data),
+        study_memory: study_memory_of(data),
+        pupil_memory: pupil_memory_of(data),
         last_walk_to: None,
         delays: delays_of(data),
         unported: None,
@@ -1530,6 +1635,34 @@ fn service_memory_of(data: &Compound) -> ServiceMemory {
     };
     memory.base = memory_of(data);
     memory
+}
+
+/// La mémoire d'étude relue du compound ([`KEY_STUDY_MEMORY`]) : le budget de
+/// marche et l'étagère par le codec de [`StudyMemory`] — absente ou d'une
+/// autre forme, le défaut, jamais un refus ; un `version` inconnue
+/// ([`StudyMemory::from_compound`] rend `None`) repart aussi au défaut, le
+/// compound entier n'étant pas exploitable. La `base` ne vient jamais de ce
+/// compound, qui ne la porte pas : elle se recopie depuis la mémoire déjà
+/// relue sous [`KEY_MEMORY`] ([`memory_of`]), comme au tick.
+fn study_memory_of(data: &Compound) -> StudyMemory {
+    let mut memory = match data.get(&KEY_STUDY_MEMORY.into()) {
+        Some(Tag::Compound(inner)) => StudyMemory::from_compound(inner).unwrap_or_default(),
+        _ => StudyMemory::default(),
+    };
+    memory.base = memory_of(data);
+    memory
+}
+
+/// La mémoire de l'écolier relue du compound ([`KEY_PUPIL_MEMORY`]) : le siège
+/// et les secondes assis par le codec de [`PupilMemory`] — absente ou d'une
+/// autre forme, le défaut, jamais un refus ; un `version` inconnue
+/// ([`PupilMemory::from_compound`] rend `None`) repart aussi au défaut, le
+/// compound entier n'étant pas exploitable.
+fn pupil_memory_of(data: &Compound) -> PupilMemory {
+    match data.get(&KEY_PUPIL_MEMORY.into()) {
+        Some(Tag::Compound(inner)) => PupilMemory::from_compound(inner).unwrap_or_default(),
+        _ => PupilMemory::default(),
+    }
 }
 
 /// Un booléen relu du compound, dans la largeur où il a été écrit : tout
@@ -2002,6 +2135,278 @@ mod service_memory_tests {
             from_compound(&data).service_memory.healer.current_patient,
             None,
             "et la relecture rend le défaut"
+        );
+    }
+}
+
+#[cfg(test)]
+mod school_memory_tests {
+    use super::*;
+
+    /// Le siège de l'écolier posé par le passage précédent.
+    fn seat() -> crate::ai::Pos {
+        crate::ai::Pos::new(3, 64, 3)
+    }
+
+    /// Une leçon d'écolier en cours : siège choisi, assis depuis 5 secondes
+    /// d'une leçon de 90 — ni `NeedsSeat` ni finie.
+    fn pupil_lesson() -> PupilMemory {
+        PupilMemory {
+            study_pos: Some(seat()),
+            sitting_ticks: 5,
+            max_sitting_ticks: 90,
+            riding: true,
+        }
+    }
+
+    /// **Les deux mémoires d'école traversent le compound.** [`to_compound`]
+    /// écrit la mémoire d'étude sous [`KEY_STUDY_MEMORY`] et celle de
+    /// l'écolier sous [`KEY_PUPIL_MEMORY`] via leurs codecs, et
+    /// [`from_compound`] les rend à l'identique — la `base` d'étude recopiée
+    /// depuis la mémoire déjà persistée sous [`KEY_MEMORY`], jamais depuis le
+    /// compound d'étude qui ne la porte pas.
+    #[test]
+    fn les_memoires_d_ecole_survivent_a_un_aller_retour_dans_le_compound() {
+        let mut pupil = Saved::with_job(Job::Pupil);
+        pupil.pupil_memory = pupil_lesson();
+
+        let data = to_compound(&pupil);
+        assert!(
+            matches!(data.get(&KEY_PUPIL_MEMORY.into()), Some(Tag::Compound(_))),
+            "la mémoire de l'écolier tient dans le sous-compound de {KEY_PUPIL_MEMORY}"
+        );
+        assert_eq!(
+            from_compound(&data).pupil_memory,
+            pupil_lesson(),
+            "le siège et les secondes assis se relisent à l'identique"
+        );
+
+        let mut student = Saved::with_job(Job::Student);
+        student.memory.delay = 7;
+        student.study_memory = StudyMemory {
+            base: student.memory,
+            study_pos: Some(seat()),
+            walk_delay: 40,
+        };
+
+        let data = to_compound(&student);
+        assert!(
+            matches!(
+                data.get(&KEY_STUDY_MEMORY.into()),
+                Some(Tag::Compound(_))
+            ),
+            "la mémoire d'étude tient dans le sous-compound de {KEY_STUDY_MEMORY}"
+        );
+
+        let back = from_compound(&data);
+        assert_eq!(back.study_memory.walk_delay, 40);
+        assert_eq!(back.study_memory.study_pos, Some(seat()));
+        assert_eq!(
+            back.study_memory.base, back.memory,
+            "la base se recopie depuis la mémoire persistée sous {KEY_MEMORY}"
+        );
+        assert_eq!(back.study_memory.base.delay, 7);
+    }
+
+    /// **Un compound d'avant ce ticket.** Sans [`KEY_STUDY_MEMORY`] ni
+    /// [`KEY_PUPIL_MEMORY`] — ou avec des valeurs illisibles ou d'une version
+    /// inconnue — les deux mémoires d'école repartent au défaut, sans
+    /// panique : c'est le citoyen d'avant ce ticket, jamais un refus.
+    #[test]
+    fn un_compound_sans_les_cles_d_ecole_rend_les_memoires_par_defaut() {
+        let old = Compound::from([(KEY_STATE.into(), Tag::String("IDLE".into()))]);
+        let back = from_compound(&old);
+        assert_eq!(back.pupil_memory, PupilMemory::default());
+        assert_eq!(back.study_memory, StudyMemory::default());
+        assert_eq!(back.study_memory.base, back.memory);
+
+        let broken = Compound::from([
+            (KEY_PUPIL_MEMORY.into(), Tag::Int(3)),
+            (KEY_STUDY_MEMORY.into(), Tag::Int(3)),
+        ]);
+        let back = from_compound(&broken);
+        assert_eq!(
+            back.pupil_memory,
+            PupilMemory::default(),
+            "illisible, la mémoire de l'écolier repart au défaut"
+        );
+        assert_eq!(
+            back.study_memory,
+            StudyMemory::default(),
+            "illisible, la mémoire d'étude repart au défaut"
+        );
+
+        let future = Compound::from([
+            (
+                KEY_PUPIL_MEMORY.into(),
+                Tag::Compound(Compound::from([("version".into(), Tag::Int(99))])),
+            ),
+            (
+                KEY_STUDY_MEMORY.into(),
+                Tag::Compound(Compound::from([("version".into(), Tag::Int(99))])),
+            ),
+        ]);
+        let back = from_compound(&future);
+        assert_eq!(
+            back.pupil_memory,
+            PupilMemory::default(),
+            "une version inconnue du codec repart au défaut, sans refus"
+        );
+        assert_eq!(back.study_memory, StudyMemory::default());
+    }
+
+    /// **Pas de fuite vers les autres métiers.** Un `Saved` de constructeur —
+    /// ni étudiant ni écolier — garde ses deux mémoires d'école au défaut
+    /// après un passage, et n'écrit rien sous [`KEY_STUDY_MEMORY`] ni
+    /// [`KEY_PUPIL_MEMORY`] : les clés n'y sont même pas, et la relecture rend
+    /// le défaut.
+    #[test]
+    fn un_metier_sans_ecole_garde_ses_memoires_d_ecole_au_defaut() {
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.job_ai(saved.job);
+
+        assert_eq!(saved.pupil_memory, PupilMemory::default());
+        assert_eq!(saved.study_memory, StudyMemory::default());
+
+        let data = to_compound(&saved);
+        assert!(
+            data.get(&KEY_PUPIL_MEMORY.into()).is_none(),
+            "un métier sans école n'écrit rien sous {KEY_PUPIL_MEMORY}"
+        );
+        assert!(
+            data.get(&KEY_STUDY_MEMORY.into()).is_none(),
+            "un métier sans école n'écrit rien sous {KEY_STUDY_MEMORY}"
+        );
+        let back = from_compound(&data);
+        assert_eq!(back.pupil_memory, PupilMemory::default());
+        assert_eq!(back.study_memory, StudyMemory::default());
+    }
+
+    /// **Le siège et le budget survivent aux passages.** Un `Saved` d'écolier
+    /// dont la mémoire porte un siège et 5 secondes assises, et un `Saved`
+    /// d'étudiant dont le budget de marche est à 40, rendent les mêmes
+    /// valeurs après deux passages — chaque passage reconstruisant sa table
+    /// via [`JobAi::at_with_counters`] ([`Saved::job_ai_reporting`]) : sans la
+    /// recopie dans la table neuve ([`JobAi::set_pupil_memory`] /
+    /// [`JobAi::set_study_memory`]) et la relecture après le tick, la scène
+    /// repartirait au défaut et écraserait la mémoire portée par `Saved`.
+    #[test]
+    fn le_siege_et_le_budget_survivent_aux_passages() {
+        let mut pupil = Saved::with_job(Job::Pupil);
+        pupil.pupil_memory = pupil_lesson();
+
+        pupil.job_ai(pupil.job);
+        assert_eq!(
+            pupil.pupil_memory,
+            pupil_lesson(),
+            "le siège et les secondes assis du passage N sont relus de la table"
+        );
+        pupil.job_ai(pupil.job);
+        assert_eq!(
+            pupil.pupil_memory,
+            pupil_lesson(),
+            "le passage N+1, sur une table reconstruite, retrouve le même siège"
+        );
+
+        let mut student = Saved::with_job(Job::Student);
+        student.study_memory.walk_delay = 40;
+        student.study_memory.study_pos = Some(seat());
+
+        student.job_ai(student.job);
+        assert_eq!(
+            student.study_memory.walk_delay, 40,
+            "le budget de marche du passage N est relu de la table"
+        );
+        assert_eq!(student.study_memory.study_pos, Some(seat()));
+        student.job_ai(student.job);
+        assert_eq!(
+            student.study_memory.walk_delay, 40,
+            "le passage N+1, sur une table reconstruite, retrouve le même budget"
+        );
+        assert_eq!(student.study_memory.study_pos, Some(seat()));
+    }
+
+    /// **La leçon progresse d'une table à l'autre.** [`JobAi::set_pupil_memory`]
+    /// remet la mémoire du passage précédent à une table neuve, le tick la
+    /// sème dans sa scène d'écolier et fait avancer les secondes assis ;
+    /// [`JobAi::pupil_memory`] rend la progression, qu'une seconde table
+    /// reconstruite — nourrie de la relecture — fait avancer encore. Sans le
+    /// semage, `study` repartirait sans siège (`NeedsSeat`) et les secondes
+    /// resteraient à zéro à chaque table.
+    #[test]
+    fn la_lecon_de_l_ecolier_progresse_d_une_table_a_l_autre() {
+        // Les faits par défaut de la branche écolier disent l'élève arrivé à
+        // son siège : tické assez longtemps, `study` incrémente les secondes.
+        fn tick_until_pupil_sits_longer(ai: &mut JobAi, than: u32) {
+            for _ in 0..80 {
+                if ai.pupil_memory().sitting_ticks > than {
+                    return;
+                }
+                let mut scene = ai.scene(WorldFacts::default());
+                ai.tick(&mut scene);
+            }
+        }
+
+        let mut ai = JobAi::for_job(Job::Pupil).expect("l'écolier a une table");
+        ai.set_pupil_memory(pupil_lesson());
+        tick_until_pupil_sits_longer(&mut ai, 5);
+        assert_eq!(
+            ai.pupil_memory().study_pos,
+            Some(seat()),
+            "le siège semé tient pendant la leçon"
+        );
+        let sat = ai.pupil_memory().sitting_ticks;
+        assert!(sat > 5, "les secondes assis ont avancé : {sat} > 5");
+
+        let mut rebuilt = JobAi::for_job(Job::Pupil).expect("l'écolier a une table");
+        rebuilt.set_pupil_memory(ai.pupil_memory());
+        tick_until_pupil_sits_longer(&mut rebuilt, sat);
+        assert_eq!(rebuilt.pupil_memory().study_pos, Some(seat()));
+        assert!(
+            rebuilt.pupil_memory().sitting_ticks > sat,
+            "la table reconstruite reprend la leçon où l'autre l'a laissée"
+        );
+    }
+
+    /// **Le budget de marche progresse d'une table à l'autre.**
+    /// [`JobAi::set_study_memory`] remet la mémoire du passage précédent à une
+    /// table neuve, le tick la sème dans sa scène d'étudiant et fait monter le
+    /// budget ; [`JobAi::study_memory`] rend la progression, qu'une seconde
+    /// table reconstruite — nourrie de la relecture — fait monter encore.
+    /// Sans le semage, le budget repartirait de zéro à chaque table et
+    /// n'expirerait jamais.
+    #[test]
+    fn le_budget_de_marche_de_l_etudiant_progresse_d_une_table_a_l_autre() {
+        // Les faits par défaut disent l'étudiant à sa hutte mais pas à son
+        // étagère : chaque passage de marche monte le budget de 20.
+        fn tick_until_walk_delay_grows(ai: &mut JobAi, than: i32) {
+            for _ in 0..80 {
+                if ai.study_memory().walk_delay > than {
+                    return;
+                }
+                let mut scene = ai.scene(WorldFacts::default());
+                ai.tick(&mut scene);
+            }
+        }
+
+        let mut ai = JobAi::for_job(Job::Student).expect("l'étudiant a une table");
+        ai.set_study_memory(StudyMemory::default());
+        tick_until_walk_delay_grows(&mut ai, 0);
+        let walked = ai.study_memory().walk_delay;
+        assert!(walked > 0, "le budget de marche a monté : {walked} > 0");
+        let shelf = ai.study_memory().study_pos;
+        assert!(shelf.is_some(), "l'étagère choisie est retenue");
+
+        let mut rebuilt = JobAi::for_job(Job::Student).expect("l'étudiant a une table");
+        rebuilt.set_study_memory(ai.study_memory());
+        tick_until_walk_delay_grows(&mut rebuilt, walked);
+        assert_eq!(
+            rebuilt.study_memory().study_pos, shelf,
+            "la table reconstruite retrouve l'étagère du passage précédent"
+        );
+        assert!(
+            rebuilt.study_memory().walk_delay > walked,
+            "la table reconstruite reprend le budget où l'autre l'a laissé"
         );
     }
 }
