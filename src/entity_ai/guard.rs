@@ -95,6 +95,16 @@ pub const FLEE_DISTANCE_SQUARED: Tuned =
 /// `GLOW_EFFECT_DURATION` (`Constants.java:168`, `20 * 30`) — the glow a rallying
 /// or following guard wears (`AbstractEntityAIGuard.java:700`).
 pub const GLOW_DURATION: Tuned = Tuned::new(600, "api/util/constant/Constants.java:168");
+/// The regeneration duration (`:379`): `200` ticks.
+pub const REGEN_DURATION: Tuned =
+    Tuned::new(200, "workers/guard/AbstractEntityAIGuard.java:379");
+/// The fleeing-speed duration (`:399`): `200` ticks.
+pub const FLEE_SPEED_DURATION: Tuned =
+    Tuned::new(200, "workers/guard/AbstractEntityAIGuard.java:399");
+/// The rallying-speed duration (`:475-476`): `5 * TICKS_SECOND`, with
+/// `TICKS_SECOND = 20` (`Constants.java:21`) — `100` ticks, not the flee's 200.
+pub const RALLY_SPEED_DURATION: Tuned =
+    Tuned::new(100, "workers/guard/AbstractEntityAIGuard.java:475-476");
 /// The shuffle of a guarding soldier (`:427`): one in ten.
 pub const GUARD_SHUFFLE_CHANCE: Tuned =
     Tuned::new(10, "workers/guard/AbstractEntityAIGuard.java:427");
@@ -149,12 +159,15 @@ pub struct Scene {
     pub experience: f64,
     /// The reach the guard asked for (`walkToUnSafePos(pos, range)`).
     pub walked_to: Option<(Pos, i32)>,
-    /// `worker.addEffect(MobEffects.REGENERATION, 200)` (`:379`).
-    pub regenerating: bool,
-    /// The speed effect applied while fleeing (`:396-400`).
-    pub speed_effect: Option<i32>,
-    /// `worker.addEffect(GLOW_EFFECT, ...)` (`:700`).
-    pub glowing: bool,
+    /// `worker.addEffect(MobEffects.REGENERATION, 200)` (`:379`): the duration
+    /// in ticks the caller must apply, `None` when no regeneration is asked for.
+    pub regenerating: Option<i32>,
+    /// The speed effect's `(amplifier, duration in ticks)`: while fleeing
+    /// (`:399`, 200 ticks) or rallying (`:475-479`, `5 * TICKS_SECOND`).
+    pub speed_effect: Option<(i32, i32)>,
+    /// `worker.addEffect(GLOW_EFFECT, GLOW_EFFECT_DURATION, ...)` (`:700`):
+    /// the duration in ticks, `None` when the guard is not glowing.
+    pub glowing: Option<i32>,
     /// A player asked for help and the guard accepted (`canHelp`, `:643-657`).
     pub helping: bool,
     /// `((EntityCitizen) worker).getThreatTable().removeCurrentTarget()` (`:319`):
@@ -354,7 +367,7 @@ pub fn regen(scene: &mut Scene) -> Option<GuardGoal> {
     let threshold = (scene.facts.max_health as i32) as f64 * REGEN_HEALTH_FRACTION;
     if scene.facts.health < threshold && scene.facts.retrieves_on_low_health {
         if !scene.facts.has_regeneration {
-            scene.regenerating = true;
+            scene.regenerating = Some(REGEN_DURATION.v() as i32);
         }
         return Some(GuardGoal::GuardRegen);
     }
@@ -366,7 +379,7 @@ pub fn flee_home(scene: &mut Scene) -> Option<GuardGoal> {
     if !scene.facts.has_speed {
         let effect = scene.facts.research.fleeing_speed;
         if effect > 0.0 {
-            scene.speed_effect = Some(effect as i32);
+            scene.speed_effect = Some((effect as i32, FLEE_SPEED_DURATION.v() as i32));
         }
     }
     if !scene.facts.arrived_at_building {
@@ -477,7 +490,7 @@ pub fn rally(scene: &mut Scene) -> Option<GuardGoal> {
     };
     if !scene.facts.arrived_at_rally && !scene.facts.has_speed {
         let amplifier = (scene.facts.adaptability / 30).clamp(0, 3);
-        scene.speed_effect = Some(amplifier);
+        scene.speed_effect = Some((amplifier, RALLY_SPEED_DURATION.v() as i32));
     }
     scene.walked_to = Some((position, GUARD_FOLLOW_TIGHT_RANGE.v() as i32));
     None
@@ -563,7 +576,11 @@ pub fn decide(scene: &mut Scene) -> Option<GuardGoal> {
         scene.memory.last_action_pos = scene.facts.at;
     }
 
-    scene.glowing = scene.facts.rally.is_some() || scene.facts.task == GuardTask::Follow;
+    scene.glowing = if scene.facts.rally.is_some() || scene.facts.task == GuardTask::Follow {
+        Some(GLOW_DURATION.v() as i32)
+    } else {
+        None
+    };
 
     if scene.facts.rally.is_some() && scene.facts.rally_reachable {
         return rally(scene);
@@ -1012,7 +1029,12 @@ mod tests {
         let mut rallying = Scene::from_world(&world, Trade::Knight);
         rallying.facts.rally = Some(Pos::new(1, 64, 1));
         assert_eq!(rally(&mut rallying), None);
-        assert_eq!(rallying.speed_effect, Some(2), "60 / 30 = 2");
+        // `:475-477` : durée `5 * TICKS_SECOND` = 5 * 20 = 100 (`Constants.java:21`).
+        assert_eq!(
+            rallying.speed_effect,
+            Some((2, 100)),
+            "60 / 30 = 2, 5 * TICKS_SECOND = 100"
+        );
     }
 
     #[test]
@@ -1032,7 +1054,11 @@ mod tests {
         let mut rallying = Scene::from_world(&world, Trade::Knight);
         rallying.facts.rally = Some(Pos::new(1, 64, 1));
         assert_eq!(rally(&mut rallying), None);
-        assert_eq!(rallying.speed_effect, Some(0), "0 / 30 = 0");
+        assert_eq!(
+            rallying.speed_effect,
+            Some((0, 100)),
+            "0 / 30 = 0, 5 * TICKS_SECOND = 100"
+        );
     }
 
     #[test]
@@ -1176,10 +1202,11 @@ mod tests {
         scene.facts.retrieves_on_low_health = true;
         scene.facts.health = 10.0;
         assert_eq!(regen(&mut scene), Some(GuardGoal::GuardRegen));
-        assert!(scene.regenerating);
+        // `:379` : `MobEffectInstance(REGENERATION, 200)` — 200 ticks.
+        assert_eq!(scene.regenerating, Some(200));
         scene.facts.has_regeneration = true;
         assert_eq!(regen(&mut scene), Some(GuardGoal::GuardRegen));
-        assert!(scene.regenerating, "the flag is not cleared");
+        assert_eq!(scene.regenerating, Some(200), "the duration is not cleared");
 
         let mut healed = guard();
         healed.facts.retrieves_on_low_health = true;
@@ -1204,13 +1231,59 @@ mod tests {
         let mut scene = guard();
         scene.facts.research.fleeing_speed = 2.0;
         assert_eq!(flee_home(&mut scene), Some(GuardGoal::GuardFlee));
-        assert_eq!(scene.speed_effect, Some(2));
+        // `:399` : `MobEffectInstance(MOVEMENT_SPEED, 200, (int) effect)`.
+        assert_eq!(scene.speed_effect, Some((2, 200)));
         scene.facts.arrived_at_building = true;
         assert_eq!(flee_home(&mut scene), Some(GuardGoal::GuardRegen));
         let mut slow = guard();
         slow.facts.has_speed = true;
         assert_eq!(flee_home(&mut slow), Some(GuardGoal::GuardFlee));
         assert_eq!(slow.speed_effect, None);
+    }
+
+    #[test]
+    fn fleeing_speed_lasts_two_hundred_ticks() {
+        // `AbstractEntityAIGuard.java:399` : `MobEffectInstance(MOVEMENT_SPEED, 200, ...)`.
+        let mut scene = guard();
+        scene.facts.research.fleeing_speed = 2.0;
+        assert_eq!(flee_home(&mut scene), Some(GuardGoal::GuardFlee));
+        assert_eq!(scene.speed_effect, Some((2, 200)));
+    }
+
+    #[test]
+    fn rallying_speed_lasts_five_seconds_at_the_adaptability_amplifier() {
+        // `AbstractEntityAIGuard.java:475-477` : `5 * TICKS_SECOND` ticks,
+        // amplifier `clamp(Adaptability / 30, 0, 3)` ; `TICKS_SECOND = 20`
+        // (`Constants.java:21`), donc 5 * 20 = 100 ticks, et 60 / 30 = 2.
+        let mut scene = guard();
+        scene.facts.adaptability = 60;
+        scene.facts.rally = Some(Pos::new(1, 64, 1));
+        assert_eq!(rally(&mut scene), None);
+        assert_eq!(scene.speed_effect, Some((2, 100)));
+    }
+
+    #[test]
+    fn a_guard_that_already_has_the_effect_writes_no_duration() {
+        // Fuite (`:394`) et ralliement (`:470`) : `if (!worker.hasEffect(MOVEMENT_SPEED))`.
+        let mut fleeing = guard();
+        fleeing.facts.has_speed = true;
+        fleeing.facts.research.fleeing_speed = 2.0;
+        assert_eq!(flee_home(&mut fleeing), Some(GuardGoal::GuardFlee));
+        assert_eq!(fleeing.speed_effect, None);
+
+        let mut rallying = guard();
+        rallying.facts.has_speed = true;
+        rallying.facts.rally = Some(Pos::new(1, 64, 1));
+        assert_eq!(rally(&mut rallying), None);
+        assert_eq!(rallying.speed_effect, None);
+
+        // Régénération (`:377`) : `if (!worker.hasEffect(REGENERATION))`.
+        let mut healing = guard();
+        healing.facts.retrieves_on_low_health = true;
+        healing.facts.health = 10.0;
+        healing.facts.has_regeneration = true;
+        assert_eq!(regen(&mut healing), Some(GuardGoal::GuardRegen));
+        assert_eq!(healing.regenerating, None);
     }
 
     #[test]
@@ -1275,7 +1348,8 @@ mod tests {
         scene.facts.rally_reachable = true;
         assert_eq!(decide(&mut scene), None);
         assert_eq!(scene.walked_to, Some((Pos::new(3, 64, 3), 6)));
-        assert!(scene.glowing);
+        // `:700` : `GLOW_EFFECT_DURATION` = 20 * 30 = 600 (`Constants.java:168`).
+        assert_eq!(scene.glowing, Some(600));
     }
 
     #[test]
