@@ -241,7 +241,8 @@ pub fn actions_until_dumping() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai_work_09::facts::{HerdAnimal, HerderDraws};
+    use crate::ai_work_09::facts::{HerdAnimal, HerderDraws, WorkAct, WorkJob, WorkScene};
+    use crate::ai_work_09::WorkTrade;
 
     fn animal(id: u32, at: Pos) -> HerdAnimal {
         HerdAnimal {
@@ -332,6 +333,38 @@ mod tests {
         assert_eq!(butchering_attack_damage(100), 10.0);
         // L'éleveur de poulets, lui, ne surcharge pas la méthode.
         assert_eq!(herder::BUTCHERING_ATTACK_DAMAGE, 5.0);
+    }
+
+    #[test]
+    fn a_cowboy_strike_writes_an_act_scaled_on_his_primary_skill() {
+        // `EntityAIWorkCowboy.java:251-255` — compétence primaire 30 : `max(1, 30/10)`
+        // = 3.0, sans tirage, sur la cible de l'abattage.
+        let mut trade = cowboy();
+        trade.herd.primary_skill = 30;
+        let target = herder::butcher_target(&trade.herd.animals).expect("une cible");
+        assert_eq!(
+            herder::butcher_strike(WorkTrade::Cowboy, &trade.herd, target),
+            Some(WorkAct::Butchered {
+                id: target.id,
+                damage: 3.0,
+            })
+        );
+        // Main vide : le parent (`:807`) ne frappe pas non plus.
+        let mut empty_hand = trade.herd.clone();
+        empty_hand.main_hand_empty = true;
+        assert_eq!(herder::butcher_strike(WorkTrade::Cowboy, &empty_hand, target), None);
+        // Par la scène : le wrapper lit `WorkJob::Cowboy` et écrit l'acte.
+        let mut scene = WorkScene::new(world(), WorkJob::Cowboy(trade));
+        scene.memory.herd.has_current_module = true;
+        let next = herder::butcher_animals_action(&mut scene, WorkState::HerderButcher);
+        assert_eq!(next, Some(WorkState::HerderButcher));
+        assert_eq!(
+            scene.memory.act,
+            Some(WorkAct::Butchered {
+                id: target.id,
+                damage: 3.0,
+            })
+        );
     }
 
     #[test]

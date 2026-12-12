@@ -67,18 +67,20 @@
 //!
 //! ## Ce qui n'est pas ici
 //!
-//! Aucun appel au monde : chercher les animaux, marcher, frapper, nourrir et ramasser
-//! sont des faits ([`super::facts::HerdFacts`]) que l'appelant remplit. L'arrivée près
-//! d'un animal est **calculée** ([`walking_to_animal`]) et non lue, parce que
+//! Aucun appel au monde : chercher les animaux, marcher, nourrir et ramasser
+//! sont des faits ([`super::facts::HerdFacts`]) que l'appelant remplit ; la frappe
+//! est un acte ([`super::facts::WorkAct`]) que la scène porte et que l'appelant
+//! applique. L'arrivée près d'un animal est **calculée** ([`walking_to_animal`])
+//! et non lue, parce que
 //! `walkToPos(worker, pos, 2, true)` n'a de sens que dans le monde : le port en garde
 //! le test géométrique et cite la ligne — voir `MANQUANT.md` §1.
 
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::{Machine, WorkerState};
 
-use super::facts::{HerdAnimal, HerdFacts, WorkMemory};
+use super::facts::{HerdAnimal, HerdFacts, WorkAct, WorkJob, WorkMemory, WorkScene};
 use super::state::{WorkRefusal, WorkState};
-use super::{herd_action, Decision, TICKS_SECOND};
+use super::{herd_action, Decision, WorkTrade, TICKS_SECOND};
 
 /// `ANIMAL_MULTIPLIER` (`:56`) : combien d'animaux par niveau de hutte (`:675`).
 pub const ANIMAL_MULTIPLIER: u32 = 2;
@@ -277,6 +279,45 @@ pub fn chicken_hit_lands(secondary_skill: u32, draw: u32) -> bool {
     draw < bound && draw <= 1
 }
 
+/// La frappe d'abattage (`butcherAnimal`, `EntityAIWorkChickenHerder.java:60-73` et
+/// `AbstractEntityAIHerder.java:805-841`) : l'acte porté, ou `None` si le coup ne
+/// porte pas. La règle ne frappe pas elle-même : l'appelant applique l'acte
+/// (`animal.hurt`) porté par [`WorkMemory::act`].
+///
+/// `kind` est le métier, lu par l'appelant sur `WorkScene.job` — jamais un fait
+/// d'élevage. La main vide (`:63` du poulet, `:807` du parent) annule les deux
+/// métiers ; le tirage du poulet raté (`chicken_hit_lands` faux) ne blesse ni
+/// n'use rien. Le cow-boy hérite de la frappe du parent sans tirage, avec ses
+/// dégâts de compétence primaire ([`super::cowboy::butchering_attack_damage`]) :
+/// c'est la branche qu'un éleveur hors de ce module dont le coup est certain
+/// prend pour la même règle (le porc, `EntityAIWorkSwineHerder.java:42-46`).
+pub fn butcher_strike(
+    kind: WorkTrade,
+    trade: &HerdFacts,
+    target: HerdAnimal,
+) -> Option<WorkAct> {
+    if trade.main_hand_empty {
+        return None;
+    }
+    match kind {
+        WorkTrade::ChickenHerder => {
+            if chicken_hit_lands(trade.secondary_skill, trade.chicken_draw) {
+                Some(WorkAct::Butchered {
+                    id: target.id,
+                    damage: BUTCHERING_ATTACK_DAMAGE,
+                })
+            } else {
+                None
+            }
+        }
+        WorkTrade::Cowboy => Some(WorkAct::Butchered {
+            id: target.id,
+            damage: super::cowboy::butchering_attack_damage(trade.primary_skill),
+        }),
+        WorkTrade::Planter => None,
+    }
+}
+
 /// `decideWhatToDo` (`:199-249`).
 pub fn decide_what_to_do(
     _facts: &mut WorldFacts,
@@ -404,8 +445,10 @@ pub fn butcher_animals(
             WorkRefusal::NoButcherTarget,
         );
     };
-    // :377 — `butcherAnimal(toKill)` ; l'appelant frappe. Pour l'éleveur de poulets, un
-    // tirage décide même que le coup porte (`EntityAIWorkChickenHerder.java:67-71`).
+    // :377 — `butcherAnimal(toKill)` : le wrapper de la cible écrit l'acte
+    // (`butcher_strike`) avant d'appeler cette décision, l'appelant l'applique.
+    // Pour l'éleveur de poulets, un tirage décide même que le coup porte
+    // (`EntityAIWorkChickenHerder.java:67-71`).
     if walking_to_animal(facts, target) {
         return Decision::refuse(WorkRefusal::NotAtAnimal);
     }
@@ -618,7 +661,50 @@ pub fn pickup_items(
 herd_action!(decide_what_to_do_action, decide_what_to_do);
 herd_action!(start_working_action, start_working_at_own_building);
 herd_action!(prepare_for_herding_action, prepare_for_herding);
-herd_action!(butcher_animals_action, butcher_animals);
+/// Le wrapper de la cible `HERDER_BUTCHER` (`:145`), dédié : contrairement aux
+/// autres actions d'élevage, il lit le métier sur la scène
+/// ([`WorkJob::ChickenHerder`] contre [`WorkJob::Cowboy`]), calcule la frappe avec
+/// [`butcher_strike`] et l'écrit dans [`WorkMemory::act`], puis rend la décision de
+/// [`butcher_animals`] inchangée.
+///
+/// L'acte n'est calculé que passé les gardes de `butcherAnimals` (`:337-377` :
+/// module courant, hache, cible, arrivée) — avant l'arrivée, Java
+/// (`EntityAIWorkChickenHerder.java:63`) ne frappe pas. Chaque passage réécrit
+/// `act` : un coup manqué ou pas encore porté rend `None`, pas l'acte précédent.
+pub(crate) fn butcher_animals_action(
+    scene: &mut WorkScene,
+    state: WorkState,
+) -> Option<WorkState> {
+    let WorkScene {
+        facts,
+        job,
+        memory,
+        refusal,
+    } = scene;
+    let Some(trade) = job.herd() else {
+        memory.act = None;
+        *refusal = Some(WorkRefusal::NoFactsForTrade);
+        return Some(state);
+    };
+    let kind = match &*job {
+        WorkJob::ChickenHerder(_) => WorkTrade::ChickenHerder,
+        WorkJob::Cowboy(_) => WorkTrade::Cowboy,
+        WorkJob::Planter(_) => WorkTrade::Planter,
+    };
+    memory.act = if memory.herd.has_current_module && trade.has_axe {
+        match butcher_target(&trade.animals) {
+            Some(target) if !walking_to_animal(facts, target) => {
+                butcher_strike(kind, trade, target)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let decision = butcher_animals(facts, trade, memory, state);
+    *refusal = decision.refusal;
+    decision.next.or(Some(state))
+}
 herd_action!(breed_animals_action, breed_animals);
 herd_action!(feed_animal_action, feed_animal);
 herd_action!(pickup_items_action, pickup_items);
@@ -1081,6 +1167,93 @@ mod tests {
         // Et le tirage qui ne porte pas, à 0 de compétence secondaire, est le cas
         // courant : 19 valeurs sur 21.
         assert!(!chicken_hit_lands(0, 5));
+    }
+
+    fn chicken_scene(trade: HerdFacts) -> WorkScene {
+        let mut scene = WorkScene::new(world_at_hut(), WorkJob::ChickenHerder(trade));
+        scene.memory.herd.has_current_module = true;
+        scene
+    }
+
+    #[test]
+    fn a_chicken_strike_that_misses_writes_no_act_and_keeps_the_state() {
+        // `EntityAIWorkChickenHerder.java:67` — compétence secondaire 0, tirage 2 :
+        // le coup rate, rien n'est blessé et l'état rendu ne bouge pas.
+        let mut trade = herd(vec![animal(1, Pos::new(0, 64, 0))]);
+        trade.secondary_skill = 0;
+        trade.chicken_draw = 2;
+        assert_eq!(
+            butcher_strike(WorkTrade::ChickenHerder, &trade, animal(1, Pos::new(0, 64, 0))),
+            None
+        );
+        let mut scene = chicken_scene(trade);
+        let next = butcher_animals_action(&mut scene, WorkState::HerderButcher);
+        assert_eq!(next, Some(WorkState::HerderButcher), "`:389`");
+        assert_eq!(scene.memory.act, None);
+    }
+
+    #[test]
+    fn a_landing_chicken_strike_writes_a_five_damage_act_on_the_butcher_target() {
+        // Tirage 1 à compétence 0 : le coup porte, 5.0 sur la cible de l'abattage.
+        let mut trade = herd(vec![animal(1, Pos::new(0, 64, 0))]);
+        trade.secondary_skill = 0;
+        trade.chicken_draw = 1;
+        let target = butcher_target(&trade.animals).expect("une cible");
+        assert_eq!(
+            butcher_strike(WorkTrade::ChickenHerder, &trade, target),
+            Some(WorkAct::Butchered {
+                id: target.id,
+                damage: BUTCHERING_ATTACK_DAMAGE,
+            })
+        );
+        let mut scene = chicken_scene(trade);
+        let next = butcher_animals_action(&mut scene, WorkState::HerderButcher);
+        assert_eq!(next, Some(WorkState::HerderButcher));
+        assert_eq!(
+            scene.memory.act,
+            Some(WorkAct::Butchered {
+                id: 1,
+                damage: 5.0,
+            })
+        );
+    }
+
+    #[test]
+    fn an_empty_main_hand_writes_no_act_even_when_the_draw_lands() {
+        // `EntityAIWorkChickenHerder.java:63` — main vide, pas de frappe du tout.
+        let mut trade = herd(vec![animal(1, Pos::new(0, 64, 0))]);
+        trade.secondary_skill = 0;
+        trade.chicken_draw = 1;
+        trade.main_hand_empty = true;
+        assert_eq!(
+            butcher_strike(WorkTrade::ChickenHerder, &trade, animal(1, Pos::new(0, 64, 0))),
+            None
+        );
+        let mut scene = chicken_scene(trade);
+        let next = butcher_animals_action(&mut scene, WorkState::HerderButcher);
+        assert_eq!(next, Some(WorkState::HerderButcher));
+        assert_eq!(scene.memory.act, None);
+    }
+
+    #[test]
+    fn a_killing_chicken_strike_keeps_decide_and_counts_the_action() {
+        // `:379-387` — `trade.killed` vrai : `DECIDE` et le compteur d'action,
+        // inchangés par l'écriture de l'acte.
+        let mut trade = herd(vec![animal(1, Pos::new(0, 64, 0))]);
+        trade.secondary_skill = 0;
+        trade.chicken_draw = 1;
+        trade.killed = true;
+        let mut scene = chicken_scene(trade);
+        let next = butcher_animals_action(&mut scene, WorkState::HerderButcher);
+        assert_eq!(next, Some(WorkState::Base(WorkerState::Decide)));
+        assert_eq!(scene.facts.inventory.actions_done, 1, "`:383`");
+        assert_eq!(
+            scene.memory.act,
+            Some(WorkAct::Butchered {
+                id: 1,
+                damage: 5.0,
+            })
+        );
     }
 
     #[test]
