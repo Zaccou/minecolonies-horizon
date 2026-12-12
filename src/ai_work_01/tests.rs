@@ -9,10 +9,14 @@
 
 use crate::ai_build::crafter::{CraftFacts, CraftState, Input};
 use crate::ai_work_01::facts::{
-    Above, AlchemistFacts, BakerFacts, Furnace, NeedKey, Soil, Stack, TradeFacts,
+    Above, AlchemistFacts, BakerFacts, Furnace, NeedKey, Soil, Stack, Stand, TradeFacts,
 };
 use crate::ai_work_01::state::{Scene, craft_state};
-use crate::ai_work_01::{FUEL_SLOT, Trade, WorkAi, WorkState};
+use crate::ai_work_01::{
+    FUEL_SLOT, Trade, WorkAi, WorkState, brewing_acceleration_ticks, furnace_acceleration_ticks,
+    max_usable_furnaces, max_usable_stands,
+};
+use crate::jobs::Skill;
 
 /// Les buts successifs d'une scène, doublons consécutifs retirés : la suite qu'un
 /// journal d'états de Java montrerait.
@@ -38,6 +42,16 @@ fn busy() -> CraftFacts {
         current_task: true,
         ..CraftFacts::default()
     }
+}
+
+/// Une feuille de compétences à zéro, dans l'ordre de `Skill::ALL`, avec les
+/// niveaux donnés posés à l'index de `Skills::index`.
+fn sheet(skills: &[(Skill, i32)]) -> [i32; 11] {
+    let mut levels = [0; 11];
+    for &(skill, level) in skills {
+        levels[crate::entity::data::Skills::index(skill)] = level;
+    }
+    levels
 }
 
 /// `EntityAIWorkAlchemist.java:310-322` : sans tâche, l'alchimiste quitte `IDLE` (son
@@ -243,4 +257,110 @@ fn the_three_trades_have_distinct_tables_and_huts() {
         }
     }
     assert_eq!(Trade::Blacksmith.own_states().len(), 0);
+}
+
+/// Garde `EntityAIWorkAlchemist.java:473` : `(secondaire / 10) * 2`.
+/// Avec Mana 99, `brewing_acceleration_ticks` rend 18, contre 0 à zéro.
+#[test]
+fn the_alchemist_secondary_skill_drives_brewing_acceleration() {
+    let ai = WorkAi::new(Trade::Alchemist);
+    assert_eq!(brewing_acceleration_ticks(0), 0);
+    let scene = ai.scene_with_levels(&sheet(&[(Skill::Mana, 99)]));
+    let facts = scene.alchemist().expect("un alchimiste");
+    assert_eq!(facts.primary_skill, 0);
+    assert_eq!(facts.secondary_skill, 99);
+    assert_eq!(brewing_acceleration_ticks(facts.secondary_skill), 18);
+}
+
+/// Garde `EntityAIWorkAlchemist.java:644` : `primaire / 10 + 1`, borné par
+/// `stands.len()`. Dexterité 50 donne un plafond de 6, ramené à 2 quand la
+/// hutte n'a que deux alambics.
+#[test]
+fn the_alchemist_primary_skill_caps_usable_stands() {
+    let ai = WorkAi::new(Trade::Alchemist);
+    let mut scene = ai.scene_with_levels(&sheet(&[(Skill::Dexterity, 50)]));
+    let TradeFacts::Alchemist(facts) = &mut scene.job else {
+        panic!("un alchimiste");
+    };
+    assert_eq!(facts.primary_skill, 50);
+    for index in 0..8 {
+        facts
+            .stands
+            .push(Stand::new(crate::ai::Pos::new(index, 64, 0)));
+    }
+    assert_eq!(max_usable_stands(facts), 6);
+    facts.stands.truncate(2);
+    assert_eq!(max_usable_stands(facts), 2);
+}
+
+/// Garde `AbstractEntityAIRequestSmelter.java:122` (`(secondaire / 10) * 2`)
+/// et `:673-692` (`primaire / 10 + 1` borné par les fours alimentés) :
+/// Connaissance 50 et Dexterité 99 donnent un plafond de 6 fours et 18 ticks.
+#[test]
+fn the_baker_skills_drive_furnace_acceleration_and_ceiling() {
+    let ai = WorkAi::new(Trade::Baker);
+    let mut scene = ai.scene_with_levels(&sheet(&[
+        (Skill::Knowledge, 50),
+        (Skill::Dexterity, 99),
+    ]));
+    let TradeFacts::Baker(facts) = &mut scene.job else {
+        panic!("un boulanger");
+    };
+    assert_eq!(facts.primary_skill, 50);
+    assert_eq!(facts.secondary_skill, 99);
+    assert_eq!(furnace_acceleration_ticks(facts.secondary_skill), 18);
+    for index in 0..6 {
+        let mut furnace = Furnace::new(crate::ai::Pos::new(index, 64, 0));
+        furnace.slots[FUEL_SLOT] = Some(Stack::new(NeedKey::plain("minecraft:coal"), 8));
+        facts.furnaces.push(furnace);
+    }
+    assert_eq!(max_usable_furnaces(facts), 6);
+}
+
+/// Garde la non-régression de `scene()` : une feuille entièrement à zéro
+/// rend la scène d'aujourd'hui, y compris pour le boulanger, dont la
+/// compétence reste alors à zéro (accélération 0, aucun four utilisable).
+#[test]
+fn a_zero_sheet_is_the_scene_of_today() {
+    for trade in Trade::ALL {
+        let ai = WorkAi::new(trade);
+        assert_eq!(ai.scene_with_levels(&[0; 11]), ai.scene(), "{}", trade);
+    }
+    let ai = WorkAi::new(Trade::Baker);
+    let scene = ai.scene_with_levels(&[0; 11]);
+    let facts = scene.baker().expect("un boulanger");
+    assert_eq!((facts.primary_skill, facts.secondary_skill), (0, 0));
+    assert_eq!(furnace_acceleration_ticks(facts.secondary_skill), 0);
+    assert_eq!(max_usable_furnaces(facts), 0);
+}
+
+/// Garde le bornage `0..=99` avant conversion en `u8` : un négatif devient 0,
+/// 150 et 260 deviennent 99 (jamais 4 par troncature), et aucun `Refusal`
+/// n'est posé. Les formules gardées sont celles des tests ci-dessus :
+/// `(secondaire / 10) * 2` (`EntityAIWorkAlchemist.java:473`) et
+/// `primaire / 10 + 1` (`EntityAIWorkAlchemist.java:644`).
+#[test]
+fn out_of_range_levels_are_clamped_without_refusal() {
+    let ai = WorkAi::new(Trade::Alchemist);
+    let scene =
+        ai.scene_with_levels(&sheet(&[(Skill::Dexterity, -5), (Skill::Mana, 150)]));
+    assert!(scene.refusal.is_none());
+    let facts = scene.alchemist().expect("un alchimiste");
+    assert_eq!(facts.primary_skill, 0);
+    assert_eq!(facts.secondary_skill, 99);
+    assert_eq!(brewing_acceleration_ticks(facts.secondary_skill), 18);
+    assert_eq!(usize::from(facts.primary_skill) / 10 + 1, 1);
+
+    let scene = ai.scene_with_levels(&sheet(&[(Skill::Mana, 260)]));
+    assert!(scene.refusal.is_none());
+    let facts = scene.alchemist().expect("un alchimiste");
+    assert_eq!(facts.secondary_skill, 99);
+
+    let ai = WorkAi::new(Trade::Baker);
+    let scene =
+        ai.scene_with_levels(&sheet(&[(Skill::Knowledge, 150), (Skill::Dexterity, -1)]));
+    assert!(scene.refusal.is_none());
+    let facts = scene.baker().expect("un boulanger");
+    assert_eq!((facts.primary_skill, facts.secondary_skill), (99, 0));
+    assert_eq!(furnace_acceleration_ticks(facts.secondary_skill), 0);
 }
