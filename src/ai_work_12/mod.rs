@@ -639,7 +639,7 @@ impl ServiceAi {
                 ServiceJob::Healer(facts) => {
                     facts.secondary_skill = level(secondary);
                 }
-                ServiceJob::Enchanter(_) => {}
+                ServiceJob::Enchanter(_) | ServiceJob::Unported => {}
             }
         }
         ServiceScene::new(world, job)
