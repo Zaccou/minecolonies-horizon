@@ -540,6 +540,51 @@ impl Colony {
         dropped
     }
 
+    /// Drops the buildings whose block is gone, keeping the others in
+    /// order, and returns the dropped ones in list order.
+    ///
+    /// This is the record half of `cleanUpBuildings`
+    /// (`RegisteredStructureManager.java:338-353`, called first by
+    /// `Colony.worldTickSlow`, `Colony.java:488`): Java removes a
+    /// building whose position is loaded and whose block no longer
+    /// matches (`:348`). Whether a block is still there is the
+    /// caller's probe — `present(at)` answers true for a block
+    /// still standing **and** for one it cannot judge (an unloaded
+    /// chunk), because Java only cleans up what it can read.
+    ///
+    /// A building at the origin is never dropped and never probed:
+    /// `[0, 0, 0]` is the default of a hut nobody reported, not a
+    /// block that vanished.
+    pub fn retain_present_buildings(
+        &mut self,
+        present: &dyn Fn([i32; 3]) -> bool,
+    ) -> Vec<Building> {
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(self.buildings.len());
+        for building in std::mem::take(&mut self.buildings) {
+            if building.at == [0, 0, 0] || present(building.at) {
+                kept.push(building);
+            } else {
+                removed.push(building);
+            }
+        }
+        self.buildings = kept;
+        removed
+    }
+
+    /// The `buildings` key alone, as [`Colony::to_compound`] writes it:
+    /// for a caller rewriting that one key of a record compound it
+    /// holds, without regenerating (and losing the keys of) the
+    /// whole record.
+    pub fn buildings_merge(&self) -> Compound {
+        Compound::from([(
+            KEY_BUILDINGS.into(),
+            nbt::compound_list(
+                self.buildings.iter().map(Building::to_compound).collect(),
+            ),
+        )])
+    }
+
     /// The colony as a compound — the **flat** record, not the file.
     ///
     /// Java's own colony compound is nested (`citizenManager`, `buildingManager`,

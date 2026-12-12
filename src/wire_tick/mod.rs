@@ -59,7 +59,7 @@ pub use gate::{ACTIVE_CHUNKS, Watch, update_state};
 pub use hook::TickHook;
 pub use hut::{HutFacts, HutOrder, Routed, Side, route};
 
-use mod_api::{Compound, Tag};
+use mod_api::{BlockMetadata, Compound, HostBlockStates, ServerHost, Tag};
 
 use crate::colony_world::State;
 use crate::manager::lifecycle::Attendance;
@@ -136,7 +136,7 @@ impl SlowStep {
     pub fn module(self) -> &'static str {
         match self {
             Self::CleanUpBuildings => {
-                "manager_05::registry (remove) — balayage complet absent : le slot ne lit aucun état de bloc (MANQUANT.md §6)"
+                "tile_entities::slow::clean_up_buildings (tick_slow_with, sonde building_present_probe de l'appelant) — record de colonie ; sync du registre manager_05 non faite ici"
             }
             Self::Citizens => "manager_04::citizens::Manager::on_tick",
             Self::Visitors => "manager_07::visitors::Visitors::tick_plan",
@@ -179,6 +179,43 @@ impl SlowStep {
             Self::ChunkLoadTimer => "Colony.java:514",
         }
     }
+}
+
+/// La sonde « le bloc est-il encore là » du balayage `CleanUpBuildings`
+/// (`Colony.java:488`) : construite par l'appelant qui a le monde — ici
+/// le slot de `src/loops/hut_tick.rs` — et passée à
+/// `tile_entities::slow::tick_slow_with`, pour que ce module reste pur
+/// de tout appel hôte. Le niveau est celui que le record de la colonie
+/// nomme (`dimension`), résolu une fois à la construction.
+///
+/// Répond `false` seulement sur une disparition positivement lue :
+/// position chargée (`level_is_loaded`) et bloc lu de l'air. Niveau
+/// inconnu, position déchargée, état absent ou nom illisible rendent
+/// `true` — Java ne retire que ce qu'il peut lire
+/// (`RegisteredStructureManager.java:338-353` : `isBlockLoaded` puis
+/// bloc non correspondant) ; un bloc remplacé par un autre bloc reste
+/// donc réputé présent, seule la disparition retire.
+pub fn building_present_probe<'a>(
+    record: &Compound,
+    host: &'a dyn ServerHost,
+) -> Box<dyn Fn([i32; 3]) -> bool + 'a> {
+    let colony = crate::colony::Colony::from_compound(record);
+    let level = host.level(&colony.dimension);
+    Box::new(move |at| {
+        let Some(level) = level else {
+            return true;
+        };
+        if !level.is_loaded(host, at) {
+            return true;
+        }
+        match level.block_state(host, at) {
+            Some(state) => match host.block_states().name(state.block()) {
+                Ok(name) => name != "minecraft:air",
+                Err(_) => true,
+            },
+            None => true,
+        }
+    })
 }
 
 /// L'état d'une colonie au moment où on la ticke, et les trois choses qui bougent.

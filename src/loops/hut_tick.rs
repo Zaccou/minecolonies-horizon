@@ -250,6 +250,26 @@ impl BlockEntityTickSlot for HutTick {
                         ),
                         None => ported_minecolonies::wire_tick::Watch::none(),
                     };
+                    // La sonde du balayage `CleanUpBuildings`
+                    // (`Colony.java:488`) : le bloc est-il encore là ?
+                    // Elle se construit dans le crate du port
+                    // (`wire_tick::building_present_probe`), qui lit le
+                    // niveau que le record nomme ; sans record, elle
+                    // répond toujours vrai — on ne retire que ce qu'on
+                    // peut lire. Les bâtiments retirés reviennent dans
+                    // `written.buildings_removed`, à réinjecter par
+                    // l'appelant (le registre de bâtiments, notamment).
+                    let building_present: Box<dyn Fn([i32; 3]) -> bool + '_> =
+                        match ported_minecolonies::wire_tick::hut::record_in(
+                            town_hall_data,
+                        ) {
+                            Some(record) => {
+                                ported_minecolonies::wire_tick::building_present_probe(
+                                    record, tick.game,
+                                )
+                            }
+                            None => Box::new(|_: [i32; 3]| true),
+                        };
                     let mut draw = || 0;
                     let written = ported_minecolonies::tile_entities::slow::tick_slow_with(
                         town_hall_data,
@@ -263,6 +283,7 @@ impl BlockEntityTickSlot for HutTick {
                         citizens,
                         cap,
                         &|_| true,
+                        &*building_present,
                         &mut draw,
                     );
                     // Refus de la taverne : rien n'est réputé écrit, le monde

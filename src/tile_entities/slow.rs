@@ -60,7 +60,7 @@ use mod_api::{Compound, Tag};
 
 use super::grave::{Grave, Tick as GraveTick};
 use super::nbt;
-use crate::colony::Colony;
+use crate::colony::{Building, Colony};
 use crate::colony::colonie::KEY_CHILD_TIME;
 use crate::events::raid::{Lifecycle, RaidStep};
 use crate::events::trace::Trace;
@@ -428,6 +428,86 @@ fn advance_visitors(
     plan
 }
 
+/// Le pas `CleanUpBuildings` (`Colony.java:488`, premier pas de
+/// `worldTickSlow` ; la sonde est celle de
+/// `RegisteredStructureManager.java:348`) sur le record du
+/// `colonyStore`, sœur de [`advance_child_time`] : chaque `Building`
+/// dont le bloc a disparu — la sonde `present(at)` répond « encore
+/// là » pour un bloc debout comme pour un bloc qu'elle ne peut pas
+/// juger (chunk déchargé, niveau inconnu), parce que Java ne retire
+/// que ce qu'il peut lire — sort du record, les autres restent dans
+/// leur ordre, et les retirés reviennent à l'appelant dans l'ordre
+/// du record. Un bâtiment à l'origine n'est jamais sondé ni retiré :
+/// c'est le défaut d'une hutte jamais rapportée, pas un bloc disparu
+/// (voir [`Colony::retain_present_buildings`], qui porte la règle).
+///
+/// Une seule passe par appel, quand l'appelant a des tranches dues :
+/// c'est l'appelant qui décide (`dues > 0`), ce helper ne compte pas
+/// les tranches. Seuls les records dont un bâtiment est sorti sont
+/// réécrits — la clé `buildings` seule y est remplacée, toutes les
+/// autres clés intactes ; un record sans retrait, même mal formé,
+/// ressort tel quel. Les deux formes de magasin sont celles
+/// d'`advance_child_time`.
+///
+/// Le record est l'autorité de ce pas : le registre de
+/// `manager_05::registry` (l'autre magasin de bâtiments) n'est pas
+/// synchronisé ici — voir le rapport du ticket.
+fn clean_up_buildings(
+    updated: &mut Compound,
+    present: &dyn Fn([i32; 3]) -> bool,
+) -> Vec<Building> {
+    let Some(store) = store_in(updated).cloned() else {
+        return Vec::new();
+    };
+    let colonies_key = crate::manager::persist::KEY_COLONIES;
+    let colonies = match store.get(&colonies_key.into()) {
+        Some(Tag::List(records)) => Some(records.clone()),
+        _ => None,
+    };
+    if let Some(records) = colonies {
+        let mut removed = Vec::new();
+        let mut changed = false;
+        let written_records: Vec<Tag> = records
+            .iter()
+            .map(|tag| {
+                let Tag::Compound(record) = tag else {
+                    return tag.clone();
+                };
+                let mut colony = Colony::from_compound(record);
+                let gone = colony.retain_present_buildings(present);
+                if gone.is_empty() {
+                    return tag.clone();
+                }
+                changed = true;
+                removed.extend(gone);
+                let mut written_record = record.clone();
+                written_record.extend(colony.buildings_merge());
+                Tag::Compound(written_record)
+            })
+            .collect();
+        if changed {
+            let mut written = store;
+            written.insert(colonies_key.into(), Tag::List(written_records));
+            updated.insert(
+                crate::wire_founding::KEY_STORE.into(),
+                Tag::Compound(written),
+            );
+        }
+        return removed;
+    }
+    let mut colony = Colony::from_compound(&store);
+    let removed = colony.retain_present_buildings(present);
+    if !removed.is_empty() {
+        let mut written = store;
+        written.extend(colony.buildings_merge());
+        updated.insert(
+            crate::wire_founding::KEY_STORE.into(),
+            Tag::Compound(written),
+        );
+    }
+    removed
+}
+
 /// Un record de colonie passé par le pas `Visitors` : relu
 /// (`Visitors::read` avec l'`id` et la `dimension` du record), tické une
 /// fois par tranche due via `Visitors::tick_plan`, et `visitManager`
@@ -601,6 +681,13 @@ pub struct SlowWritten {
     /// tranche due ou sans mairie ; l'état relu et réécrit vit dans
     /// `visitManager` du record de colonie, au sein de [`SlowWritten::town_hall`].
     pub visitor_plan: TickPlan,
+    /// Les bâtiments retirés du record par le balayage
+    /// `CleanUpBuildings` (`Colony.java:488`) de ce passage, dans
+    /// l'ordre du record : le record réécrit de [`SlowWritten::town_hall`]
+    /// ne les porte plus, cet appelant les rend à qui doit les
+    /// réinjecter (le registre de bâtiments, notamment). Vide sans
+    /// tranche due ou quand aucun bloc n'a disparu.
+    pub buildings_removed: Vec<Building>,
 }
 
 /// **Le tick lent complet, pour le slot.** Avance la tranche de 500 par
@@ -620,11 +707,12 @@ pub struct SlowWritten {
 /// chaque compound de tombe relu et refusionné.
 ///
 /// Les faits que seul le monde connaît (nombre de citoyens et plafond pour
-/// le délai de la taverne, visiteurs vivants, tirage) restent des
+/// le délai de la taverne, visiteurs vivants, tirage, et la sonde
+/// `building_present` du balayage `CleanUpBuildings`) restent des
 /// paramètres, comme dans [`tick_tavern`] : le slot les donne, ce module ne
 /// les devine pas. À `dues == 0` aucun dispatcher n'est appelé et les
 /// compounds rendus sont des copies inchangées — un tick avant 500
-/// n'écrit rien.
+/// n'écrit rien ; le balayage ne fait alors aucune passe non plus.
 ///
 /// Le seul refus possible est celui de la taverne ([`TavernRefusal`]) : il
 /// remonte tel quel et aucun compound n'est réputé écrit, donc l'appelant
@@ -641,9 +729,23 @@ pub fn tick_slow_with(
     citizens: i32,
     cap: i32,
     alive: &dyn Fn(i32) -> bool,
+    building_present: &dyn Fn([i32; 3]) -> bool,
     draw: &mut dyn FnMut() -> i32,
 ) -> Result<SlowWritten, TavernRefusal> {
     let (mut town_hall, dues) = advance_town_hall_with(town_hall, game_time, watch);
+
+    // D'abord le balayage des bâtiments disparus (`Colony.java:488`,
+    // premier pas de `SlowStep::ALL`) : une passe par appel quand des
+    // tranches sont dues — Java le joue une fois par tick de colonie,
+    // pas une fois par tranche rattrapée — sur le record rendu par
+    // `advance_town_hall_with`. Les retirés reviennent dans
+    // `SlowWritten::buildings_removed`, le record réécrit sans eux
+    // dans `SlowWritten::town_hall`.
+    let buildings_removed = if dues > 0 {
+        clean_up_buildings(&mut town_hall, building_present)
+    } else {
+        Vec::new()
+    };
 
     // D'abord les citoyens (`Colony.java:489`, premier pas de
     // `SlowStep::ALL`) : `advance_citizens` appelle `Manager::on_tick` une
@@ -723,10 +825,13 @@ pub fn tick_slow_with(
         citizen_manager: citizen_state,
         citizen_effects,
         visitor_plan,
+        buildings_removed,
     })
 }
 
-/// [`tick_slow_with`] sans aucun regard ([`Watch::none()`]).
+/// [`tick_slow_with`] sans aucun regard ([`Watch::none()`]) et avec
+/// une sonde de bloc toujours vraie : aucun bâtiment n'est retiré,
+/// faute de monde à sonder — jamais l'inverse.
 pub fn tick_slow(
     town_hall: &Compound,
     game_time: u64,
@@ -752,6 +857,7 @@ pub fn tick_slow(
         citizens,
         cap,
         alive,
+        &|_| true,
         draw,
     )
 }
@@ -1068,6 +1174,150 @@ mod tests {
             Tag::Compound(record),
         );
         (advance_town_hall(&data, 0).0, vec![first, second])
+    }
+
+    /// Une mairie amorcée à 0 dont le record plat porte `buildings`, dans
+    /// l'ordre donné.
+    fn primed_hall_with_buildings(buildings: Vec<Building>) -> Compound {
+        let mut colony = record_colony(&[], 0);
+        colony.buildings = buildings;
+        primed_record_hall(&colony)
+    }
+
+    /// Les bâtiments relus dans le record plat du `colonyStore` rendu,
+    /// dans l'ordre du record.
+    fn buildings_of(data: &Compound) -> Vec<Building> {
+        Colony::from_compound(store_in(data).expect("la mairie porte colonyStore")).buildings
+    }
+
+    #[test]
+    fn le_premier_batiment_parti_seul_le_second_reste_dans_l_ordre() {
+        let gone = Building::new("minecolonies:blockhutbuilder", [1, 64, 1], 1);
+        let standing = Building::new("minecolonies:blockhutfarmer", [2, 64, 2], 1);
+        let hall = primed_hall_with_buildings(vec![gone.clone(), standing.clone()]);
+        let mut draw = || 0;
+        let written = tick_slow_with(
+            &hall,
+            500,
+            &Watch::none(),
+            &[],
+            None,
+            None,
+            None,
+            None,
+            0,
+            0,
+            &|_| true,
+            &|at| at != [1, 64, 1],
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 1, "500 depuis l'amorce 0 : une tranche due");
+        assert_eq!(
+            buildings_of(&written.town_hall),
+            vec![standing],
+            "le bloc disparu sort du record, le bâtiment debout y reste"
+        );
+        assert_eq!(
+            written.buildings_removed,
+            vec![gone],
+            "les retirés reviennent à l'appelant, dans l'ordre du record"
+        );
+    }
+
+    #[test]
+    fn tous_les_blocs_presents_la_liste_ne_bouge_pas() {
+        let first = Building::new("minecolonies:blockhutbuilder", [1, 64, 1], 1);
+        let second = Building::new("minecolonies:blockhutfarmer", [2, 64, 2], 1);
+        let hall = primed_hall_with_buildings(vec![first.clone(), second.clone()]);
+        let mut draw = || 0;
+        let written = tick_slow_with(
+            &hall,
+            500,
+            &Watch::none(),
+            &[],
+            None,
+            None,
+            None,
+            None,
+            0,
+            0,
+            &|_| true,
+            &|_| true,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 1);
+        assert_eq!(
+            buildings_of(&written.town_hall),
+            vec![first, second],
+            "tous les blocs sont là : la liste est inchangée, dans l'ordre"
+        );
+        assert!(
+            written.buildings_removed.is_empty(),
+            "aucun retrait quand aucun bloc n'a disparu"
+        );
+    }
+
+    #[test]
+    fn un_batiment_a_l_origine_n_est_jamais_retire() {
+        let unreported = Building::new("minecolonies:blockhutbuilder", [0, 0, 0], 1);
+        let gone = Building::new("minecolonies:blockhutfarmer", [1, 64, 1], 1);
+        let hall = primed_hall_with_buildings(vec![unreported.clone(), gone.clone()]);
+        let mut draw = || 0;
+        let written = tick_slow_with(
+            &hall,
+            500,
+            &Watch::none(),
+            &[],
+            None,
+            None,
+            None,
+            None,
+            0,
+            0,
+            &|_| true,
+            &|_| false,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(
+            buildings_of(&written.town_hall),
+            vec![unreported],
+            "[0, 0, 0] est le défaut d'une hutte jamais rapportée, pas un bloc disparu"
+        );
+        assert_eq!(written.buildings_removed, vec![gone]);
+    }
+
+    #[test]
+    fn zero_tranche_due_aucune_passe_de_balayage() {
+        let first = Building::new("minecolonies:blockhutbuilder", [1, 64, 1], 1);
+        let second = Building::new("minecolonies:blockhutfarmer", [2, 64, 2], 1);
+        let hall = primed_hall_with_buildings(vec![first.clone(), second.clone()]);
+        let mut draw = || 0;
+        let written = tick_slow_with(
+            &hall,
+            499,
+            &Watch::none(),
+            &[],
+            None,
+            None,
+            None,
+            None,
+            0,
+            0,
+            &|_| true,
+            &|_| false,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 0, "499 depuis l'amorce 0 : rien n'est dû");
+        assert_eq!(
+            buildings_of(&written.town_hall),
+            vec![first, second],
+            "sans tranche due, le balayage ne fait aucune passe"
+        );
+        assert!(written.buildings_removed.is_empty());
     }
 
     #[test]
