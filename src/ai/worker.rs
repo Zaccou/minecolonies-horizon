@@ -3064,3 +3064,225 @@ fn be_paused(scene: &mut Scene, _: WorkerState) -> Option<WorkerState> {
 #[cfg(test)]
 #[path = "worker_tests.rs"]
 mod tests;
+
+/// Les cas agri/edu de T-0309 vivent ici plutôt que dans `worker_tests.rs` :
+/// le ticket ne possède que `src/ai/worker.rs` (« Tout autre fichier est refusé
+/// par la porte »), alors que sa section preuve nomme `worker_tests.rs`.
+/// Le périmètre tranche ; les cas restent sous `ai::worker::`.
+#[cfg(test)]
+mod agri_edu_experience_tests {
+    use super::*;
+
+    /// Tique jusqu'à ce que la scène commune ait reçu de l'expérience, au plus
+    /// `max` ticks : les actions payantes sont derrière des états à délai
+    /// (`TICKS_SECOND`, `AFTER_TASK_DELAY`…), jamais au premier tick.
+    /// Copie locale de `tests::ticks_until_paid` (`worker_tests.rs`) : les deux
+    /// modules tests sont frères, l'originale n'est pas visible d'ici.
+    fn ticks_until_paid(ai: &mut JobAi, scene: &mut Scene, max: usize) -> bool {
+        for _ in 0..max {
+            ai.tick(scene);
+            if scene.experience > 0.0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// **Le fermier remonte son expérience de récolte à la scène commune.** La
+    /// branche `agri` tiquait la scène du fermier puis ne lisait que
+    /// `outcome.state` : le `memory.farmer.experience` écrit par
+    /// `addExperience(XP_PER_HARVEST)` (`EntityAIWorkFarmer.java:670`) était
+    /// jeté. La scène gardée reçoit les mêmes faits que
+    /// `farmer::tests::a_harvest_pays_half_an_xp` (première cellule `(1, 1)` de
+    /// la spirale, terre et culture mûre, `mine_done`) ; `JobFacts` n'a pas de
+    /// variante fermier, c'est la scène gardée qui porte les faits du métier.
+    #[test]
+    fn a_farmer_says_its_harvest_experience_to_the_common_scene() {
+        use crate::ai::facts::Pos;
+        use crate::ai_gather::facts::{FarmerFacts, GatherBlock, GatherBlocks, GatherScene};
+        use crate::ai_gather::{FieldFacts, FieldStage, GatherJob};
+        use crate::ai_work_08::AgriScene;
+
+        let mut ai = JobAi::for_job(Job::Farmer).expect("porté par ai_work_08");
+        let mut blocks = GatherBlocks::new();
+        blocks.set(Pos::new(1, 64, 1), GatherBlock::Dirt);
+        blocks.set(Pos::new(1, 65, 1), GatherBlock::Crop { ripe: true });
+        let facts = FarmerFacts {
+            building_level: 1,
+            field: Some(FieldFacts {
+                position: Pos::new(0, 65, 0),
+                stage: FieldStage::Planted,
+                radius: [3, 3, 3, 3],
+                has_seed: true,
+                seed_slot: Some(4),
+                seed_is_crop: false,
+                part_of_field: true,
+            }),
+            has_extensions: true,
+            compost_in_inventory: 2,
+            has_hoe: true,
+            at_cell: true,
+            mine_done: true,
+            primary_skill: 20,
+            blocks,
+            ..FarmerFacts::default()
+        };
+        ai.agri_scene = Some(AgriScene::Gather(Box::new(GatherScene::new(
+            WorldFacts::new(),
+            GatherJob::Farmer(facts),
+        ))));
+        let mut scene = ai.scene(WorldFacts::new());
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 500),
+            "le fermier ne récolte jamais sur ces faits : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience,
+            crate::ai_gather::farmer::XP_PER_HARVEST,
+            "`addExperience(XP_PER_HARVEST)` par récolte (`EntityAIWorkFarmer.java:670`)"
+        );
+        // La scène est gardée d'un tick à l'autre : son compteur est vidé après
+        // sommation, sinon la même récolte serait payée deux fois.
+        match &ai.agri_scene {
+            Some(AgriScene::Gather(gather)) => assert_eq!(
+                gather.memory.farmer.experience, 0.0,
+                "le compteur du fermier est remis à zéro après la sommation"
+            ),
+            _ => panic!("la scène gardée du fermier doit rester une scène `Gather`"),
+        }
+    }
+
+    /// **Le fleuriste remonte l'expérience de sa cueillette à la scène commune.**
+    /// `Harvest { experience }` vaut `XP_PER_BLOCK + XP_PER_FLOWER`
+    /// (`EntityAIWorkFlorist.java:277`) et la branche `agri` le jetait. Le
+    /// `Harvest` ne peut pas naître sous `JobAi::tick`, qui tique avec
+    /// `GoalAnswers::default()` (`mined: false`) — et le tick n'a pas
+    /// d'observation du monde pour les remplir : le scénario rejoue donc
+    /// `a_harvest_scenario_searches_walks_acts_then_searches_again`
+    /// (`crate::ai_work_08::tests`) sur `AgriAi`, puis passe le `Harvest`
+    /// produit par la même fonction de crédit que la branche.
+    #[test]
+    fn a_florist_says_its_harvest_experience_to_the_common_scene() {
+        use crate::ai::facts::Pos;
+        use crate::ai_work_08::{
+            AgriAi, AgriScene, AgriTrade, AgriWork, FloristFacts, GoalAnswers, PlantGround,
+        };
+
+        let mut agri = AgriAi::new(AgriTrade::Florist);
+        let mut agri_scene = AgriScene::florist_with(
+            WorldFacts::new(),
+            FloristFacts::ready(1)
+                .with_ground(PlantGround::with_flower(Pos::new(1, 64, 1)))
+                .with_compost(2),
+        );
+        let mut common = Scene::new(WorldFacts::new());
+        let mut harvested = None;
+        for index in 0..30 {
+            let answers = if index >= 7 {
+                GoalAnswers::broken()
+            } else if index >= 3 {
+                GoalAnswers::arrived()
+            } else {
+                GoalAnswers::default()
+            };
+            let outcome = agri.tick(&mut agri_scene, answers);
+            credit_agri_experience(&mut common, &mut agri_scene, &outcome);
+            if let Some(AgriWork::Harvest { experience, .. }) = outcome
+                .works
+                .iter()
+                .find(|work| matches!(work, AgriWork::Harvest { .. }))
+            {
+                harvested = Some(*experience);
+                break;
+            }
+        }
+        let experience = harvested.expect("le fleuriste ne cueille jamais sur ce scénario");
+        assert_eq!(
+            experience,
+            crate::ai_work_08::florist::harvest_experience(),
+            "`XP_PER_BLOCK + XP_PER_FLOWER` (`EntityAIWorkFlorist.java:277`)"
+        );
+        assert_eq!(
+            common.experience, experience,
+            "la branche `agri` somme l'`Harvest {{ experience }}` du tick sur la scène commune"
+        );
+    }
+
+    /// **Seule la part du professeur est payée.** `Effect::Taught` porte les
+    /// deux parts d'une leçon (`EntityAIWorkTeacher.java:162-169`) : celle de
+    /// l'élève appartient à l'élève, pas au professeur — la branche `edu`
+    /// somme `teacher_xp` seul. Le 0,25 est fabriqué : la production réelle
+    /// du module paie toujours `TEACHER_XP` = 0,1 (`teacher.rs:70`), c'est
+    /// l'intégration juste dessous qui la vérifie. `Effect::Studied` (le
+    /// chercheur) est sommé en entier (`EntityAIWorkResearcher.java:100`).
+    #[test]
+    fn an_education_tick_pays_only_the_teachers_share() {
+        use crate::ai_work_06::{EduOutcome, EduState, Effect};
+
+        let mut common = Scene::new(WorldFacts::new());
+        let taught = EduOutcome {
+            state: EduState::Teach,
+            fired: None,
+            refusal: None,
+            effects: vec![Effect::Taught {
+                pupil: 9,
+                pupil_xp: 0.1,
+                teacher_xp: 0.25,
+            }],
+        };
+        credit_edu_experience(&mut common, &taught);
+        assert_eq!(
+            common.experience, 0.25,
+            "`teacher_xp` seul : 0,25, pas 0,35 — `pupil_xp` est le gain de l'élève (`:162-166`)"
+        );
+
+        let studied = EduOutcome {
+            state: EduState::Study,
+            fired: None,
+            refusal: None,
+            effects: vec![Effect::Studied {
+                xp: 0.5,
+                research: None,
+            }],
+        };
+        credit_edu_experience(&mut common, &studied);
+        assert_eq!(
+            common.experience, 0.75,
+            "le passage d'étude du chercheur est sommé en entier (`EntityAIWorkResearcher.java:100`)"
+        );
+    }
+
+    /// **L'instituteur en production réelle remonte 0,1, pas la leçon de
+    /// l'élève.** Même scénario que
+    /// `a_teacher_runs_idle_start_working_decide_teach_and_back`
+    /// (`crate::ai_work_06::tests`, mana 99 : une seconde de leçon) ; la part
+    /// de l'élève y vaut 1,5 (`teach_xp`, `teacher.rs:163`), donc une
+    /// sommation qui paierait les deux parts lirait 1,6 ici.
+    #[test]
+    fn a_teacher_says_only_its_own_share_to_the_common_scene() {
+        use crate::ai::facts::Pos;
+        use crate::ai_work_06::facts::{EduJob, EduScene, Pupil, TeacherFacts};
+
+        let mut ai = JobAi::for_job(Job::Teacher).expect("porté par ai_work_06");
+        let job = EduJob::Teacher(TeacherFacts {
+            paper_in_inventory: 1,
+            pupils: vec![Pupil::seated(9, Pos::new(5, 65, 5))],
+            mana_level: 99,
+            teacher_seated: true,
+            ..TeacherFacts::default()
+        });
+        ai.edu_scene = Some(EduScene::new(WorldFacts::new(), job));
+        let mut scene = ai.scene(WorldFacts::new());
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 100),
+            "l'instituteur ne donne jamais sa leçon sur ces faits : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience,
+            crate::ai_work_06::teacher::TEACHER_XP,
+            "`addExperience(0.1)` pour le professeur (`EntityAIWorkTeacher.java:169`), sans les 1,5 de l'élève"
+        );
+    }
+}
