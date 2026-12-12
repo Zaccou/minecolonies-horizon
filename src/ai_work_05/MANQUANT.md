@@ -125,3 +125,41 @@ Rien à faire côté Horizon, mais à savoir avant de brancher :
   compilation, n'empêche un métier futur d'en annoncer un de plus. Un
   `debug_assert` de couverture par `Machine::can_leave` (que les tests utilisent) est
   la seule garde.
+- **Le tailleur de pierre ne gagne aucune expérience (T-0311).** Sa machine est
+  `crafting_shop::machine(Trade::Stonemason)`, soit la table de
+  `crate::ai_build::crafter` : son bras `Execution::Finalized`
+  (`src/ai_build/crafter.rs:858-861`) ne fait que `facts.dumped = false`, et
+  `CraftFacts` n'a aucun champ d'expérience. `crafter::completion_experience`
+  (`src/ai_build/crafter.rs:762-771`) existe mais cette machine ne l'appelle
+  jamais — seul `crate::ai_work_02::state::finalize_crafting_task` (`:643-645`),
+  la scène du fondeur, le fait. Les deux sites Java manquants :
+  `AbstractEntityAICrafting.java:643`
+  (`addExperience(count / 2.0)` dans `finalizeCraftingTask:636-646`) et
+  `:691` (le même versement au `finishRequest` de `afterDump`). Tant qu'ils ne
+  sont pas portés, `TradeTick::experience` rend `0.0` pour le tailleur plutôt
+  qu'un montant inventé.
+- **L'XP de l'écolier est rendue mais jamais versée (T-0311).** `PupilAsk::PayLesson { xp }`
+  (poussée dans `PupilScene.asks`, `pupil.rs:459`) sort dans la scène que
+  `TradeAi::tick_with` rend, mais aucun chemin ne la verse au citoyen élève :
+  aucun consommateur de `PupilAsk` n'existe dans `src/ai/worker.rs` (recherche
+  « `PupilAsk` » hors `ai_work_05` : zéro occurrence dans le code). Le site Java
+  est `EntityAIWorkPupil.java:188`
+  (`addXpToSkill(Skill.Intelligence, bonus, …)`) — c'est l'expérience de
+  l'élève, pas celle du citoyen qui tique, donc `TradeTick::experience` rend
+  `0.0` pour l'écolier plutôt que de la verser au mauvais citoyen. Voir aussi §3
+  (l'API de compétence qui manque pour la verser).
+- **La scène de `tick_with` est toujours neuve : les faits du métier n'y
+  entrent pas (T-0311).** `crate::ai::facts::JobFacts` (`src/ai/facts.rs:984-1006`)
+  n'a aucune variante pour les trois métiers de `ai_work_05` — ni les fours et la
+  recette du fondeur, ni les sièges et la feuille de l'écolier, ni les entrées
+  du tailleur. `tick_with` construit donc chaque tick une scène aux défauts
+  (`Scene::chef(SmelterFacts::default())`, etc.) : sur cette scène, les deux
+  seuls écrivains d'XP du fondeur ne peuvent pas se déclencher
+  (`finalize_crafting_task` exige `inventory_needs_dump && request_open`,
+  `retrieve_product` une recette, un `furnace_pos` et une requête ouverte —
+  tous absents des défauts). T-0311 a rouvert la sortie (la scène et l'XP du
+  tick sont rendues et sommées par la branche `work05`), mais tant que
+  `JobFacts` n'aura pas de variante pour ces métiers, aucun XP réel ne
+  remontera par `JobAi::tick`. Le `SmelterFacts` de `crate::ai_work_04`
+  (`src/ai_work_04/facts.rs:354`) est celui du fondeur générique (minerai),
+  un autre domaine : ce n'est pas lui qu'il faut brancher ici.

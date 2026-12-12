@@ -628,7 +628,7 @@ fn a_stonemason_cuts_at_the_speed_of_its_creativity_level() {
     use crate::entity::data::Skills;
     use crate::jobs::Skill;
 
-    use super::trade_ai::{craft_speed_level, TradeAi};
+    use super::trade_ai::{craft_speed_level, TradeAi, TradeTick};
 
     let world_with = |creativity: i32, dexterity: i32| {
         let mut world = crate::ai::facts::WorldFacts::default();
@@ -649,12 +649,18 @@ fn a_stonemason_cuts_at_the_speed_of_its_creativity_level() {
         assert_eq!(craft_hits(speed), Ok(hits), "Creativity {creativity}");
         // Le même monde tiqué par la porte : la machine reste celle du tailleur
         // de pierre sans tâche en file (`IDLE`, comme le `tick()` par défaut).
+        // Depuis T-0311, `tick_with` rend la scène et la décision du tick ;
+        // l'état de base se lit sur `state()`, ce que `tick()` fait pour ses
+        // appelants.
         let mut ai = TradeAi::new(Trade::Stonemason);
-        assert_eq!(
-            ai.tick_with(&world),
-            Some(WorkerState::Idle),
-            "Creativity {creativity}"
+        let tick = ai
+            .tick_with(&world)
+            .unwrap_or_else(|| panic!("le tailleur de pierre tient sa machine"));
+        assert!(
+            matches!(tick, TradeTick::Stonemason { .. }),
+            "Creativity {creativity} : {tick:?}"
         );
+        assert_eq!(ai.state(), Some(WorkerState::Idle), "Creativity {creativity}");
     }
 
     // Dexterity 20 et Creativity 0 : le niveau de taille reste à zéro — la
@@ -674,5 +680,12 @@ fn a_stonemason_cuts_at_the_speed_of_its_creativity_level() {
     let world = world_with(20, 0);
     assert_eq!(craft_speed_level(Trade::StoneSmeltery, &world), 0);
     let mut ai = TradeAi::new(Trade::StoneSmeltery);
-    assert_eq!(ai.tick_with(&world), Some(WorkerState::Idle));
+    let tick = ai
+        .tick_with(&world)
+        .expect("la pierre taillée tient sa machine");
+    assert!(
+        matches!(tick, TradeTick::StoneSmeltery { .. }),
+        "la scène rendue est celle du fondeur : {tick:?}"
+    );
+    assert_eq!(ai.state(), Some(WorkerState::Idle));
 }
