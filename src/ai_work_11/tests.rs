@@ -786,6 +786,7 @@ fn the_effect_carries_the_line_that_decides_it() {
     assert_eq!(
         Effect::FeedInPlace {
             citizen: 1,
+            slot: 6,
             items: 10
         }
         .java(),

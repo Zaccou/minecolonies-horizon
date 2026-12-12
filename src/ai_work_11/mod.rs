@@ -244,11 +244,24 @@ impl fmt::Display for Trade {
 // exhaustive: the three quantities these three trades decide and cannot re-read
 pub enum Effect {
     /// Un citoyen au sac plein mange sur place (`EntityAIWorkCook.java:192-211`) :
-    /// `items` items sont extraits et sa saturation monte d'autant.
+    /// `items` items sont extraits du slot `slot` et sa saturation monte d'autant.
+    ///
+    /// **Limite honnête** : Java re-choisit le meilleur aliment à chaque tour (`:194`)
+    /// et sature selon le stack effectivement retiré (`:197-198`) ; le port n'a pas
+    /// d'inventaire du cuisinier (les faits ne portent qu'un `food_slot` et un
+    /// `food_value`), donc cet effet porte le slot connu au tick de décision avec le
+    /// nombre d'items que [`cook::feed_items`] borne. Le re-choix par tour attend un
+    /// inventaire d'entité (`DEMANDES_API.md` n° 30) — d'où un seul `slot`, pas un
+    /// `[(slot, count); 10]` qui inventerait des choix par tour que les faits ne
+    /// donnent pas. Aucun exécuteur n'existe encore : le seul site du tick qui lit un
+    /// effet, `src/ai/worker.rs:1814-1815`, ne consomme que `xp()` (0,0 ici).
     FeedInPlace {
         /// Le citoyen servi.
         citizen: u32,
-        /// Combien d'items il consomme, voir [`cook::feed_items`].
+        /// Le slot du sac du cuisinier, `ServeCitizen::food_slot` des faits (`:194`,
+        /// `:197`).
+        slot: u32,
+        /// Combien d'items il consomme depuis ce slot, voir [`cook::feed_items`].
         items: u32,
     },
     /// `transferXOfItemStackIntoNextFreeSlotInItemHandler(...)` (`:240`) : `qty` items du

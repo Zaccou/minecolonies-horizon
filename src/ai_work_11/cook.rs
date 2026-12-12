@@ -604,12 +604,13 @@ pub fn serve_food_to_citizen(facts: &CookFacts, memory: &mut CookMemory) -> Deci
     memory.poll_citizen(); // :184
                            // :190-214 — le citoyen est plein : la nourriture est consommée sur place.
     if !target.has_space {
-        let Some(_slot) = target.food_slot else {
+        let Some(slot) = target.food_slot else {
             // `getBestFoodForCitizen` a rendu `-1` au premier tour : `break` immédiat.
             return Decision::refuse(Refusal::NoBestFood);
         };
         return Decision::refuse(Refusal::TargetInventoryFull).with_effect(Effect::FeedInPlace {
             citizen: target.id,
+            slot,
             items: feed_items(target.saturation, target.food_value),
         });
     }
@@ -1483,12 +1484,87 @@ mod tests {
             decision.effect,
             Some(Effect::FeedInPlace {
                 citizen: 4,
+                slot: 3,
                 items: 1
             })
         );
         // `:190-214` retourne avant `addExperience` (`:244`) : le repas sur place
         // ne paie rien, et l'effet ne porte aucun montant.
         assert_eq!(decision.effect.map(Effect::xp), Some(0.0));
+    }
+
+    #[test]
+    fn the_feed_in_place_effect_carries_the_food_slot_decided_by_the_facts() {
+        // `:194` rend le slot, `:197` en extrait l'item : l'effet porte ce slot-là,
+        // lu dans les faits — deux valeurs distinctes excluent un slot constant
+        // (le `ready` par défaut en donne un troisième, 3, vu au test précédent).
+        for slot in [7_u32, 2] {
+            let mut facts = CookFacts::new();
+            let mut memory = CookMemory::default();
+            memory.queue_citizen(4);
+            facts.citizen_target = Some(ServeCitizen {
+                has_space: false,
+                food_slot: Some(slot),
+                ..ServeCitizen::ready(4, 5.0)
+            });
+            let decision = serve_food_to_citizen(&facts, &mut memory);
+            assert_eq!(
+                decision.effect,
+                Some(Effect::FeedInPlace {
+                    citizen: 4,
+                    slot,
+                    items: 10
+                }),
+                "le slot {slot} vient des faits"
+            );
+        }
+    }
+
+    #[test]
+    fn feed_in_place_items_never_exceed_feeding_attempts() {
+        // La borne de `feed_items` (`:192`, `:207-210`), vue au niveau de l'effet :
+        // saturation 0 avec un aliment faible plafonne à dix items, un citoyen
+        // presque rassasié en prend moins.
+        for (saturation, food_value, expected_items) in
+            [(0.0_f64, 1.0_f64, FEEDING_ATTEMPTS), (55.0, 5.0, 1)]
+        {
+            assert!(expected_items <= FEEDING_ATTEMPTS);
+            let mut facts = CookFacts::new();
+            let mut memory = CookMemory::default();
+            memory.queue_citizen(4);
+            facts.citizen_target = Some(ServeCitizen {
+                has_space: false,
+                saturation,
+                ..ServeCitizen::ready(4, food_value)
+            });
+            let decision = serve_food_to_citizen(&facts, &mut memory);
+            assert_eq!(
+                decision.effect,
+                Some(Effect::FeedInPlace {
+                    citizen: 4,
+                    slot: 3,
+                    items: expected_items
+                }),
+                "saturation {saturation}, valeur {food_value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_citizen_without_best_food_is_refused_without_effect() {
+        // `:190-195` : sac plein mais `getBestFoodForCitizen` rend `-1` au premier
+        // tour (`food_slot == None`) — refus `NoBestFood`, aucun effet émis.
+        let mut facts = CookFacts::new();
+        let mut memory = CookMemory::default();
+        memory.queue_citizen(4);
+        facts.citizen_target = Some(ServeCitizen {
+            has_space: false,
+            food_slot: None,
+            ..ServeCitizen::ready(4, 5.0)
+        });
+        let decision = serve_food_to_citizen(&facts, &mut memory);
+        assert_eq!(decision.refusal, Some(Refusal::NoBestFood));
+        assert_eq!(decision.effect, None, "rien n'a été consommé");
     }
 
     #[test]
