@@ -1094,6 +1094,7 @@
         let cases = [
             (90, 90, 90, 90),
             (90, 0, 90, 0),
+            (0, 99, 0, 99),
             (0, 0, 0, 0),
         ];
         for (dexterity, mana, primary, secondary) in cases {
@@ -1873,6 +1874,112 @@
         assert_eq!(
             witnessed.tick(&mut scene).state,
             WorkerState::GatheringRequiredMaterials
+        );
+    }
+
+    /// **Le tick passe les onze niveaux du colon à la scène du crible.**
+    /// La secondaire du crible est Strength (`employment.rs:420`) : à 99,
+    /// `sift_hits` vaut 1 (`EntityAIWorkSifter.java:188`) et la première
+    /// frappe à partir de `progress: 0` produit — l'expérience du gain du
+    /// module arrive à la scène commune dans les 100 ticks. À 0, il faut
+    /// 51 frappes et rien ne paie. Les faits portés (tamis, recette, tâche)
+    /// survivent : seul le niveau est pris des onze niveaux du tick.
+    #[test]
+    fn a_sifter_tick_reads_the_citizen_strength_level() {
+        let strength = crate::entity::data::Skills::index(crate::jobs::Skill::Strength);
+        for (level, hits, paid) in [(99, 1, true), (0, 51, false)] {
+            let mut ai = JobAi::for_job(Job::Sifter).expect("porté par ai_work_04");
+            let facts = WorldFacts {
+                job: JobFacts::Sifter(crate::ai_work_04::SiftFacts {
+                    progress: 0,
+                    building_meshes: 4,
+                    recipe: Some(crate::ai_work_04::SiftRecipe::complete()),
+                    craft: crate::ai_build::crafter::CraftFacts {
+                        task_queue: 1,
+                        current_task: true,
+                        ..crate::ai_build::crafter::CraftFacts::default()
+                    },
+                    ..crate::ai_work_04::SiftFacts::default()
+                }),
+                ..WorldFacts::new()
+            };
+            let mut scene = ai.scene(facts);
+            scene.facts.worker.skill_levels[strength] = level;
+            assert_eq!(
+                ticks_until_paid(&mut ai, &mut scene, 100),
+                paid,
+                "Strength {level} : payé ou non sur le tick de JobAi"
+            );
+            if paid {
+                assert_eq!(scene.experience, crate::ai_work_04::sifter::SIFT_XP_GAIN);
+            } else {
+                assert_eq!(scene.experience, 0.0, "Strength 0 ne produit pas en 100 ticks");
+            }
+            let kept = ai
+                .work04_sift_scene
+                .as_ref()
+                .expect("la scène tickée du crible");
+            assert_eq!(kept.facts.secondary_skill_level, level, "Strength {level}");
+            assert_eq!(
+                crate::ai_work_04::sifter::sift_hits(kept.facts.secondary_skill_level),
+                Ok(hits),
+                "Strength {level}"
+            );
+            assert_eq!(kept.facts.building_meshes, 4, "les faits portés survivent");
+        }
+    }
+
+    /// **Le tick passe les onze niveaux du colon à la scène du fondeur.**
+    /// La primaire du fondeur est Athletics (`employment.rs:424`) : à 99,
+    /// `acceleration_ticks` rend 18 (`AbstractEntityAIUsesFurnace.java:285`)
+    /// sur la scène que la branche `work04` construit ; à 0, il rend 0.
+    /// `has_space: false` porté survit à la pose du niveau. Sans faits
+    /// portés du métier, le repli reste vide (aucun four inventé) mais lit
+    /// le même niveau.
+    #[test]
+    fn a_smelter_tick_reads_the_citizen_athletics_level() {
+        let athletics = crate::entity::data::Skills::index(crate::jobs::Skill::Athletics);
+        for (level, ticks) in [(99, 18), (0, 0)] {
+            let mut ai = JobAi::for_job(Job::Smelter).expect("porté par ai_work_04");
+            let facts = WorldFacts {
+                job: JobFacts::Smelter(crate::ai_work_04::SmelterFacts {
+                    has_space: false,
+                    ..crate::ai_work_04::SmelterFacts::new()
+                }),
+                ..WorldFacts::new()
+            };
+            let mut scene = ai.scene(facts);
+            scene.facts.worker.skill_levels[athletics] = level;
+            ai.tick(&mut scene);
+            let kept = ai
+                .work04_smelt_scene
+                .as_ref()
+                .expect("la scène tickée du fondeur");
+            assert_eq!(
+                i32::from(kept.facts.primary_skill_level),
+                level,
+                "Athletics {level}"
+            );
+            assert_eq!(
+                crate::ai_work_04::smelter::acceleration_ticks(kept.facts.primary_skill_level),
+                ticks,
+                "Athletics {level}"
+            );
+            assert!(!kept.facts.has_space, "les faits portés survivent");
+        }
+
+        let mut bare = JobAi::for_job(Job::Smelter).expect("porté par ai_work_04");
+        let mut scene = bare.scene(WorldFacts::new());
+        scene.facts.worker.skill_levels[athletics] = 99;
+        bare.tick(&mut scene);
+        let kept = bare
+            .work04_smelt_scene
+            .as_ref()
+            .expect("la scène tickée du fondeur sans faits portés");
+        assert_eq!(kept.facts.primary_skill_level, 99);
+        assert!(
+            kept.facts.furnaces.is_empty(),
+            "le repli d'un autre métier n'invente aucun four"
         );
     }
 
