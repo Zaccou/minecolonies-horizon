@@ -82,6 +82,7 @@ use crate::building::Kind;
 pub mod capacity;
 pub mod catalog;
 pub mod cook;
+pub mod enchanter;
 pub mod expedition_log;
 pub mod hospital;
 pub mod housing;
