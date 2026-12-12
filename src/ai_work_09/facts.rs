@@ -807,6 +807,84 @@ mod tests {
         assert!(scene.chicken_herder().is_none());
     }
 
+    #[test]
+    fn a_chicken_herder_scene_carries_the_colon_secondary_skill() {
+        // `AbstractEntityAIHerder.java:88` : `LIMIT_TO_FEED_CHILDREN = 10`, lu à
+        // `:548` ; `EntityAIWorkChickenHerder.java:67` : la borne de frappe.
+        use crate::ai_work_09::{WorkAi, WorkTrade};
+        use crate::entity::data::Skills;
+        use crate::jobs::Skill;
+
+        let baby = HerdAnimal {
+            baby: true,
+            age: -12000,
+            ..animal(42)
+        };
+        let mut world = WorldFacts::new();
+        world.worker.skill_levels[Skills::index(Skill::Adaptability)] = 20;
+        world.worker.skill_levels[Skills::index(Skill::Agility)] = 12;
+        let scene =
+            WorkAi::new(WorkTrade::ChickenHerder).scene(world);
+        let facts = scene.chicken_herder().expect("faits poulet");
+        assert_eq!(facts.primary_skill, 20, "Adaptability primaire");
+        assert_eq!(facts.secondary_skill, 12, "Agility secondaire");
+        assert!(
+            crate::ai_work_09::herder::age_up_order(baby, facts.secondary_skill).is_some(),
+            "12 >= 10 : le petit grandit"
+        );
+        assert_eq!(
+            crate::ai_work_09::herder::chicken_hit_bound(facts.secondary_skill),
+            18,
+            "1 + (100 - 12) / 5"
+        );
+
+        let mut world = WorldFacts::new();
+        world.worker.skill_levels[Skills::index(Skill::Agility)] = 9;
+        let scene =
+            WorkAi::new(WorkTrade::ChickenHerder).scene(world);
+        let facts = scene.chicken_herder().expect("faits poulet");
+        assert_eq!(facts.secondary_skill, 9);
+        assert!(
+            crate::ai_work_09::herder::age_up_order(baby, facts.secondary_skill).is_none(),
+            "9 < 10 : pas de croissance"
+        );
+    }
+
+    #[test]
+    fn a_cowboy_scene_carries_the_colon_primary_skill() {
+        // `EntityAIWorkCowboy.java:254` : `Math.max(1.0, getPrimarySkillLevel() / 10.0)`.
+        use crate::ai_work_09::{WorkAi, WorkTrade};
+        use crate::entity::data::Skills;
+        use crate::jobs::Skill;
+
+        let mut world = WorldFacts::new();
+        world.worker.skill_levels[Skills::index(Skill::Athletics)] = 30;
+        world.worker.skill_levels[Skills::index(Skill::Stamina)] = 14;
+        let scene = WorkAi::new(WorkTrade::Cowboy).scene(world);
+        let facts = scene.cowboy().expect("faits cowboy");
+        assert_eq!(facts.herd.primary_skill, 30, "Athletics primaire");
+        assert_eq!(facts.herd.secondary_skill, 14, "Stamina secondaire");
+        let damage =
+            crate::ai_work_09::cowboy::butchering_attack_damage(facts.herd.primary_skill);
+        assert!(damage > 1.0, "30 / 10.0 = 3.0 dépasse le plancher 1.0");
+        assert_eq!(damage, 3.0);
+    }
+
+    #[test]
+    fn a_negative_skill_level_counts_as_zero_in_a_herder_scene() {
+        use crate::ai_work_09::{WorkAi, WorkTrade};
+        use crate::entity::data::Skills;
+        use crate::jobs::Skill;
+
+        let mut world = WorldFacts::new();
+        world.worker.skill_levels[Skills::index(Skill::Adaptability)] = -4;
+        world.worker.skill_levels[Skills::index(Skill::Agility)] = -1;
+        let scene =
+            WorkAi::new(WorkTrade::ChickenHerder).scene(world);
+        let facts = scene.chicken_herder().expect("faits poulet");
+        assert_eq!((facts.primary_skill, facts.secondary_skill), (0, 0));
+    }
+
     fn animal(id: u32) -> HerdAnimal {
         HerdAnimal {
             id,

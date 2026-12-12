@@ -188,6 +188,37 @@ impl WorkTrade {
         }
     }
 
+    /// Les faits du métier, avec les deux compétences du colon déjà reportées
+    /// dans `world.worker.skill_levels` (`crate::ai::facts::WorkerFacts`).
+    ///
+    /// Le couple (primaire, secondaire) n'est pas recopié ici : il se lit dans la
+    /// table d'emploi (`crate::jobs::employment`, via `Self::job()`), celle que
+    /// `employ(hut, job)` puis `Employment::skills()` exposent. Le planteur n'a
+    /// aucun champ de compétence dans ses faits (`PlanterFacts`), donc ses faits
+    /// restent ceux de `Self::job_facts()`.
+    pub fn job_facts_with_skills(self, skill_levels: &[i32; 11]) -> WorkJob {
+        let mut job = self.job_facts();
+        let Some((primary, secondary)) = self
+            .job()
+            .employments()
+            .find_map(|row| row.skills())
+        else {
+            return job;
+        };
+        match &mut job {
+            WorkJob::ChickenHerder(facts) => {
+                facts.primary_skill = skill_level(skill_levels, primary);
+                facts.secondary_skill = skill_level(skill_levels, secondary);
+            }
+            WorkJob::Cowboy(facts) => {
+                facts.herd.primary_skill = skill_level(skill_levels, primary);
+                facts.herd.secondary_skill = skill_level(skill_levels, secondary);
+            }
+            WorkJob::Planter(_) => {}
+        }
+        job
+    }
+
     /// `getActionsDoneUntilDumping()` pour ce métier, que
     /// `AbstractEntityAIBasic.inventoryNeedsDump` lit (`:413`).
     ///
@@ -229,6 +260,13 @@ impl WorkTrade {
             }
         }
     }
+}
+
+/// Le niveau d'une compétence dans `skill_levels`, borné à zéro avant la
+/// conversion en `u32` des faits : un niveau négatif (feuille absente ou
+/// corrompue) vaut zéro, jamais un `u32` géant.
+fn skill_level(skill_levels: &[i32; 11], skill: crate::jobs::Skill) -> u32 {
+    skill_levels[crate::entity::data::Skills::index(skill)].max(0) as u32
 }
 
 impl fmt::Display for WorkTrade {
@@ -364,9 +402,14 @@ impl WorkAi {
         WorkAi { trade, machine }
     }
 
-    /// Une scène sur `world` portant les faits vides de ce métier.
+    /// Une scène sur `world` portant les faits de ce métier, avec les deux
+    /// compétences du colon (`world.worker.skill_levels`) reportées dans les
+    /// faits d'élevage : sans elles, `age_up_order`
+    /// (`AbstractEntityAIHerder.java:548`) et la borne de frappe du poulet
+    /// (`EntityAIWorkChickenHerder.java:67`) liraient toujours zéro.
     pub fn scene(&self, world: WorldFacts) -> WorkScene {
-        WorkScene::new(world, self.trade.job_facts())
+        let job = self.trade.job_facts_with_skills(&world.worker.skill_levels);
+        WorkScene::new(world, job)
     }
 
     /// Une scène sur `world` et `job`. Un planteur à qui on donne les faits d'un
