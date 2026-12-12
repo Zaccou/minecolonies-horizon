@@ -11,7 +11,7 @@
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::{Machine, WorkerState, ENTITY_AI_TICKRATE};
 use crate::ai_work_12::facts::{
-    HealerFacts, Patient, PatientState, ServiceJob, ServiceScene, UndertakerFacts,
+    HealerFacts, Patient, PatientState, RemotePatient, ServiceJob, ServiceScene, UndertakerFacts,
 };
 use crate::ai_work_12::{
     at_hut, Effect, EnchanterFacts, ServiceAi, ServiceOutcome, ServiceRefusal, ServiceState,
@@ -432,6 +432,101 @@ fn a_healer_scene_carries_the_citizens_knowledge_for_the_free_cure() {
             .healer()
             .expect("une scène de guérisseur")
             .secondary_skill,
+        0
+    );
+}
+
+#[test]
+fn an_enchanter_scene_carries_his_hut_level_and_mana_for_the_drain_gate() {
+    // `getPrimarySkillLevel() < building.getBuildingLevel() * MANA_REQ_PER_LEVEL`
+    // (`EntityAIWorkEnchanter.java:141`, `MANA_REQ_PER_LEVEL = 10` `:83`) :
+    // niveau 3 et Mana 29, donc 29 < 30.
+    let mut world = WorldFacts::new();
+    world.building.level = 3;
+    world.worker.skill_levels[Skills::index(Skill::Mana)] = 29;
+    let ai = ServiceAi::new(ServiceTrade::Enchanter);
+    let scene = ai.scene(world);
+    let facts = scene.enchanter().expect("une scène d'enchanteur");
+    assert_eq!(facts.building_level, 3);
+    assert_eq!(facts.primary_skill, 29);
+    assert!(facts.needs_drain(), "29 < 3 * 10");
+}
+
+#[test]
+fn a_healer_scene_carries_his_hut_level_for_the_remote_range() {
+    // `BlockPosUtil.getDistance2D(..., building.getPosition()) < niveau * 40`
+    // (`EntityAIWorkHealer.java:228`, `REMOTE_RANGE_PER_LEVEL = 40`) :
+    // niveau 5, rayon 200 — un critique a 150 blocs est atteignable, et un
+    // niveau 0 le refuse.
+    let hut = Pos::new(0, 64, 0);
+    let remote = RemotePatient {
+        id: 7,
+        at: Pos::new(150, 64, 0),
+        health: 5.0,
+        max_health: 20.0,
+    };
+    let mut world = WorldFacts::new();
+    world.building.level = 5;
+    let ai = ServiceAi::new(ServiceTrade::Healer);
+    let mut scene = ai.scene(world);
+    if let ServiceJob::Healer(facts) = &mut scene.job {
+        facts.remote = Some(remote);
+    }
+    let facts = scene.healer().expect("une scène de guérisseur");
+    assert_eq!(facts.building_level, 5);
+    assert!(facts.remote_in_reach(hut).is_some(), "150 < 5 * 40");
+
+    let ai = ServiceAi::new(ServiceTrade::Healer);
+    let mut scene = ai.scene(WorldFacts::default());
+    if let ServiceJob::Healer(facts) = &mut scene.job {
+        facts.remote = Some(remote);
+    }
+    let facts = scene.healer().expect("une scène de guérisseur");
+    assert_eq!(facts.building_level, 0);
+    assert!(
+        facts.remote_in_reach(hut).is_none(),
+        "150 n'est pas < 0 * 40"
+    );
+}
+
+#[test]
+fn an_undertaker_scene_carries_his_hut_level_for_the_resurrection_chance() {
+    // `getResurrectChance` (`EntityAIWorkUndertaker.java:390-393`) :
+    // `chance = buildingLevel * RESURRECT_BUILDING_LVL_WEIGHT + ...` — a 0,
+    // aucune chance ; la scene reporte le niveau de la hutte du monde.
+    let mut world = WorldFacts::new();
+    world.building.level = 5;
+    let ai = ServiceAi::new(ServiceTrade::Undertaker);
+    let scene = ai.scene(world);
+    assert_eq!(
+        scene
+            .undertaker()
+            .expect("une scène de croque-mort")
+            .building_level,
+        5
+    );
+}
+
+#[test]
+fn scenes_without_a_reported_hut_keep_a_zero_building_level() {
+    // `WorldFacts::default()` : `building.level == 0`, « aucune hutte
+    // rapportee » — les trois metiers restent a zero.
+    let enchanter = ServiceAi::new(ServiceTrade::Enchanter).scene(WorldFacts::default());
+    assert_eq!(
+        enchanter
+            .enchanter()
+            .expect("scene enchanteur")
+            .building_level,
+        0
+    );
+    let healer = ServiceAi::new(ServiceTrade::Healer).scene(WorldFacts::default());
+    assert_eq!(healer.healer().expect("scene guerisseur").building_level, 0);
+    let undertaker = ServiceAi::new(ServiceTrade::Undertaker).scene(WorldFacts::default());
+    assert_eq!(
+        undertaker
+            .undertaker()
+            .expect("scene croque-mort")
+            .building_level,
         0
     );
 }
