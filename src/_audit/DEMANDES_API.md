@@ -54,13 +54,13 @@ cette liste et refuse un écart.
 | --- | ---: |
 | fichiers lus (MANQUANT + RAPPORT) | **248** |
 | sections parcourues | **1 897** |
-| familles distinctes examinées (voir le passage ci-dessous) | **64** |
-| **demandes encore ouvertes** | **29 familles** (28 entrées, dont **27 bloquantes** ; le n° 24 est hors liste) |
+| familles distinctes examinées (voir le passage ci-dessous) | **68** |
+| **demandes encore ouvertes** | **33 familles** (32 entrées, dont **31 bloquantes** ; le n° 24 est hors liste) |
 | **demandes retirées** — l'API existe déjà | **24** (25 lignes) |
 | demandes **reclassées** — ce n'est pas une demande à Horizon | **11** (13 lignes) |
 
 La même demande revient en moyenne **3 fois** (une par module qui l'écrit). La liste qui sert à
-ouvrir une PR amont n'est donc ni 200 lignes ni 48 : c'est **27 entrées bloquantes** (28 avec le
+ouvrir une PR amont n'est donc ni 200 lignes ni 48 : c'est **31 entrées bloquantes** (32 avec le
 n° 24, hors liste), dont **une seule débloque
 ≥ 7 modules** (le palier 1 ci-dessous). Le second chiffre compte autant : **11 familles ne sont pas
 des demandes à Horizon du tout** — elles demandent au moteur de connaître les colonies, les bâtiments
@@ -91,23 +91,23 @@ vérifiable à la main, et le §6 le recalcule.
 | --- | ---: |
 | familles ouvertes de l'agrégat du 23/11 | 48 |
 | familles déjà réfutées par cet agrégat, **confirmées** ici (§3, D1-D11) | 11 |
-| demandes trouvées **hors** agrégat : `leftOwner` (ouverte, n° 26), `level_heightmap` (ouverte, n° 28), `spawnMob`, arrêt du son, `DimensionKey::OVERWORLD` (retirées) | 5 |
-| **total examiné** | **64** |
+| demandes trouvées **hors** agrégat : `leftOwner` (ouverte, n° 26), `level_heightmap` (ouverte, n° 28), `spawnMob`, arrêt du son, `DimensionKey::OVERWORLD` (retirées), plus les quatre primitives des faits vivants (T-0293, §9 : n° 30 à 33) | 9 |
+| **total examiné** | **68** |
 
 | sortie | familles | lignes du document |
 | --- | ---: | --- |
-| ouvertes | 29 (27 familles + `leftOwner` + `level_heightmap`) → **28 entrées** (W2 et O8 se confondent en n° 3 ; le n° 24 est hors liste, donc **27 bloquantes**) | §2 |
+| ouvertes | 33 (27 familles + `leftOwner` + `level_heightmap` + 4 de T-0293) → **32 entrées** (W2 et O8 se confondent en n° 3 ; le n° 24 est hors liste, donc **31 bloquantes**) | §2 |
 | retirées | 24 (10 de cette passe + 11 déjà réfutées + 3 hors agrégat) | §3, 25 lignes : D18 (partie de O9) et D21 (partie de C2) réfutent une *partie* d'une famille comptée ouverte |
 | reclassées | 11 | §4, 13 lignes : R-7 en couvre deux, R-3 est la *partie* non demandable de O8, R-12 la *partie* de H9 qui passe par la route native, et R-13 la *partie* « identité d'un stack » de O11 |
-| **total** | **64** | |
+| **total** | **68** | |
 
-29 + 24 + 11 = **64** ✓ · et 48 = 27 + 10 + 11 ✓
+33 + 24 + 11 = **68** ✓ · et 48 = 27 + 10 + 11 ✓ (§1.1 ne compte que l'agrégat du 23/11)
 
 Les lignes « partie » sont dites séparément parce qu'elles ne comptent pas comme familles :
 O8 (destinataires), O9 (statistiques, disque), C2 (butin, exp) et O11 (identité d'un stack) ont une
 part vivante — l'envoi par suivi pour O8, l'horloge murale pour O9, la boîte et la catégorie pour
 C2, la nutrition et le palier pour O11 — et une part qui n'est pas une demande à Horizon. H3 est
-une famille ouverte mais **hors liste** : non bloquante, elle ne compte pas dans les 27 entrées
+une famille ouverte mais **hors liste** : non bloquante, elle ne compte pas dans les 31 entrées
 bloquantes. H9 est retirée comme famille (D15) ; sa part `block_render_layer` n'est pas une
 primitive d'API et passe par la route native (R-12).
 
@@ -136,6 +136,7 @@ l'intérieur d'un palier l'ordre n'est pas garanti : le n° 8 (`n = 5`) précèd
 | 10 | **Surface de modèle client — le résidu.** `register_entity_renderers`, `register_entity_layers`, `register_layer_definitions`, `render_living_pre/post` et `item_model_property` **existent** (§3 D15) ; il reste : `LivingRenderState { riding: bool, attack_time: f32 }` (`render:63-69` : `model.riding = citizen.getVehicle() != null`, `model.attackTime = citizen.attackAnim`), `LivingRenderState::appearance` ou `ClientHost::entity_attachment(entity, key)` (`model_registry:53`), une visibilité de couche — `LayerDefinition` n'a pas de `visible`, il faut cuire puis cacher la partie (`client_models:98`, `raider_models:34`) — et `fn humanoid_setup_anim(part: &mut ModelPart, state: &LivingRenderState)` (`raider_models:68`). | partiel | `client_models:98`, `raider_models:34`, `:68`, `render:63-69`, `model_registry:53` | 4 |
 | 13 | **Horloge murale.** `Host` ne donne que le temps **du jeu** (`host/levels.rs:425` `game_time`, `:432` `day_time`, `:439` `clock_time`, tous en ticks) ; le seul milliseconde est `ClientInputHost::millis` (`host/client_input.rs:80`), côté client et depuis le démarrage du jeu. Signature : `fn wall_clock_millis(&self) -> i64` (serveur **et** client). **Un cinquième module la refuse** (`game_events:111` : elle casserait la reproductibilité d'un tick rejoué), c'est pourquoi il ne figure pas dans la liste : 4 modules, pas 5. | absent | `wire_tick:120`, `combat_threat:60`, `registries:75`, `commands_general:152` | 4 |
 | 7 | **Aspect d'une entité : écrire sa pose, la convertir, sa hauteur de marche.** `entity_pose` **lit** (`host/entities.rs:550`) ; rien n'écrit. Signatures : `fn set_pose(self, host, pose: Pose) -> bool`, `fn convert_to(self, host, kind: &str, keep_equipment: bool) -> Option<EntityRef>`, `fn set_max_up_step(self, host, step: f32) -> bool`. | absent | `cavalry:38`, `:65`, `entity_ai:45`, `navigation:23`, `:70` | 3 |
+| 32 | **Un scan d'entités et d'items dans un rayon.** Champs : `sick_nearby`/`patients` (`src/ai_work_12/facts.rs:371`, `:373`), lecteurs `src/ai_work_12/healer.rs:130`, `:133` ; `animals` (`src/ai_work_10/facts.rs:267`) lu `src/ai_work_10/stablemaster.rs:373`, `nearby_horses` (`src/ai_work_10/facts.rs:280`) lu `src/ai_work_10/stablemaster.rs:281`, `ground_items` (`src/ai_work_10/facts.rs:282`) ; `pickup_has_entity`/`pickup_items_present` (`src/ai/facts.rs:433`, `:436`) lus `src/ai/worker.rs:2844`, `:2848`. Java : `WorldUtil.getEntitiesWithinBuilding(world, AbstractEntityCitizen.class, building, pred)` (`EntityAIWorkHealer.java:112-115`), `getEntitiesOfClass(AbstractHorse.class, searchBox, pred)` (`EntityAIWorkStablemaster.java:746-754`), `searchForItemsInArea()` (doc `src/ai_work_10/facts.rs:281`). Signature : `fn entities_within_radius(&self, level: LevelRef, centre: [f64; 3], radius: f64) -> Option<Vec<EntityRef>>` (items au sol inclus comme entités ; leur stack se lit par `ItemEntityRef::stack` existant). **Plus proche** : `LevelRef::entities_in(host, min, max) -> Option<Vec<EntityRef>>` rend une boîte AABB sans rayon ni filtre de classe ou prédicat — l'appelant énumère le cube et filtre distance, classe et occupation ; `all_entities` rend le monde entier. Jetons `surface.json` : `entities` (1), `items` (2), `stack` (4) ; aucun `nearby`. | partiel | `ai_work_12:130`, `:133`, `ai_work_10:373`, `:281`, `ai:2844`, `:2848` | 3 |
 
 ### Palier 3 — 1 ou 2 modules
 
@@ -157,12 +158,15 @@ l'intérieur d'un palier l'ordre n'est pas garanti : le n° 8 (`n = 5`) précèd
 | 21 | **`edit_blocks` avec drapeaux et résultat par position.** La signature actuelle est `fn edit_blocks(&mut self, dimension: &str, edit: &BlockEdit) -> Result<u64, String>` (`host/world_edit.rs:17`) : ni `BlockUpdateFlags`, ni liste des positions refusées. Signature : `fn edit_blocks_with(&mut self, dimension: &str, edits: &[BlockEdit], flags: BlockUpdateFlags) -> EditReport`, `EditReport { written: u64, refused: Vec<([i32; 3], EditRefusal)> }`. | partiel | `colony_world:30`, `:57` | 1 |
 | 22 | **Une propriété d'état entière** (`IntegerProperty`). `StateProperty` n'a que `Boolean` et `Enum` (arbre du jeu, `content.rs:358-371`). Signature : `StateProperty::Integer { name: String, min: i32, max: i32 }`. | absent | `blocks:58` | 1 |
 | 23 | **Un contexte de hook qui donne le monde et l'entité** : `farmland_trample` est déclaré `context = "loop"` et ne reçoit ni l'un ni l'autre (`hooks/farmland_trample.rs:7-19`) — alors que le pont natif, lui, reçoit déjà `native_trample(dimension, entity, kind, pos, fall_distance, cancel)` (même fichier, `UpstreamNotes`). Signature : `context = "entity"` avec `FarmlandTrampleEvent { level: LevelRef, entity: EntityRef, pos: [i32; 3], fall_distance: f64, cancel: bool }`. | absent (sur la route mod ; la route native l'a) | `game_events:35` | 1 |
-| 24 | **Un tick de colonie et le tick lent** : `server_tick` est global et sans niveau ni colonie (`hooks/server_tick.rs:6-18`). Signature : `fn colony_tick(&mut self, id: u64, level: LevelRef, slow: bool)`. **Hors liste : non bloquant** — une cadence par colonie se construit sur `server_tick` + une horloge (n° 13), donc cette entrée ne compte pas dans les 27 demandes bloquantes. | absent — **hors liste** | `wire_tick:62`, `:111` | 1 |
+| 24 | **Un tick de colonie et le tick lent** : `server_tick` est global et sans niveau ni colonie (`hooks/server_tick.rs:6-18`). Signature : `fn colony_tick(&mut self, id: u64, level: LevelRef, slow: bool)`. **Hors liste : non bloquant** — une cadence par colonie se construit sur `server_tick` + une horloge (n° 13), donc cette entrée ne compte pas dans les 31 demandes bloquantes. | absent — **hors liste** | `wire_tick:62`, `:111` | 1 |
 | 25 | **Le codec `Compound → PayloadBytes`.** `PayloadBytes(Vec<u8>)` est nu (`payload.rs:18`) et `horizon_core::nbt` **sait** écrire et relire les octets (`write_named`, `nbt.rs:1070` ; `read_named`, `:787`), mais la surface du mod ne ré-exporte que `Compound`, `Tag`, `NbtError` et `NETWORK_NBT_QUOTA` (`exports/horizon_core.rs`). Signature : `pub use horizon_core::nbt::{read_named, write_named};` ou, côté hôte, `fn payload_from_nbt(&self, compound: &Compound) -> Result<PayloadBytes, NbtError>` / `fn nbt_from_payload(&self, bytes: &PayloadBytes) -> Result<Compound, NbtError>`. | partiel (un ré-export) | `channel:16` | 1 |
 | 26 | **`leftOwner` d'une flèche** : `projectile_set_owner` dit « Does not touch `leftOwner` » (`host/projectiles.rs:96-105`), et rien ne lit ni n'écrit le drapeau, donc le moteur peut livrer le lanceur comme cible (`entity_other:85`). Signatures : `fn projectile_left_owner(&self, projectile: ProjectileRef) -> Option<bool>` et `fn projectile_set_left_owner(&mut self, projectile: ProjectileRef, value: bool) -> bool`. | absent | `entity_other:85` | 1 |
 | 27 | **Lire le monde en vrac pour un A\*** (instantané de chunks, cache de blocs). Chaque lecture est un aller-retour : `level_block_state` par position (`host/levels.rs:330`), `ChunkRef` ne porte que `pos`/`level` (`world/types.rs:450-465`), et `structure_template` lit un **template nommé**, pas une région du monde (`host/world_edit.rs:97`). Signature : `fn level_block_states(&self, level: LevelRef, min: [i32; 3], max: [i32; 3]) -> Option<Vec<BlockState>>`. | absent | `entity_pathfinding:121` | 1 |
 | 28 | **La heightmap d'une colonne, variantes `_WG` incluses.** `surface_heights` rend bien une hauteur par colonne (`host/world_edit.rs:51`), mais son `Heightmap` n'a que `WorldSurface`, `MotionBlocking`, `MotionBlockingNoLeaves` et `OceanFloor` (`game.rs:8-13`) : pas de `WORLD_SURFACE_WG`, la surface d'avant les features, que lit `EmptyColonyStructure.isFeatureChunk` (`src/worldgen/MANQUANT.md:39-57`, le module). `level_block_floor_height` (`host/levels.rs:76-134`) est une hauteur de collision, pas une heightmap. Signature : `fn level_heightmap(&self, level: LevelRef, pos: [i32; 2], kind: Heightmap) -> Option<i32>`, avec une variante `Heightmap::WorldSurfaceWg` ajoutée à `game.rs:8-13` (ou la même variante acceptée par `surface_heights`). | absent | `worldgen:39` | 1 |
 | 29 | **Les options de chemin d'un mob** (`PathingOptions`) — rouvert de D22. `mob_set_pathfinding_malus(mob, PathType, f32)` règle **un** malus par type de nœud et se nomme lui-même `Mob.setPathfindingMalus` (`host/mobs.rs:391`) : ce n'est pas le profil. Les drapeaux `mob_set_can_open_doors`, `mob_set_can_pass_doors` et `mob_set_can_float` (`:365`, `:374`, `:383`) ne servent que deux des dix champs (`can_open_doors`, `can_float`) et une des cinq permissions de la recherche (`canOpenDoors`) ; `enter_gates`, `enter_doors` (le drapeau de navigation `can_pass_doors` n'est pas ce champ), `drop_cost`, `jump_cost`, `pass_danger`, `can_swim`, `can_climb_advanced` et `turn_penalty` n'ont aucun écrivain (`src/cavalry/MANQUANT.md:240-269`). `entity_pathfinding` porte les 24 champs et les cinq permissions, et son `Costs::step` ne les dépense pas (`src/entity_pathfinding/MANQUANT.md:36-52`). Signature : `fn pathing_options(&mut self) -> Option<&mut PathingOptions>` dans `GoalContext`, le profil complet et non un malus par nœud. | partiel | `cavalry:240` | 1 |
+| 30 | **L'inventaire d'une entité.** Le port lit `InventoryFacts` (`src/ai/facts.rs:313` ; `full` `:315`, `compostable` `:331`) mais rien ne le remplit : lecteurs `src/ai/worker.rs:2606` (`inventory.full`, `inventoryNeedsDump`) et `src/ai/composter.rs:316` (`compostable == 0`). Java : `worker.getInventoryCitizen()` (`AbstractEntityAIBasic.java:412` ; `getSlots()` `:1240`, doc `src/ai/facts.rs:309-311`). Signature : `fn entity_inventory(&self, entity: EntityRef) -> Option<Vec<Option<ItemStack>>>` (un élément par slot du handler citoyen, `None` = vide ; `full`, slots ouverts et comptes se dérivent dans le port). **Plus proche** : `LivingRef::equipment(host, EquipmentSlot) -> Option<ItemStack>` et `hand_item` lisent les slots d'équipement et la main, pas les slots du handler citoyen ; `BlockEntityRef::item_slot` lit un slot de block entity, pas d'entité. Jetons `surface.json` : `slot` (7), `stack` (4) ; aucun `invent`. | partiel | `ai:2606`, `:316` | 1 |
+| 31 | **Les slots d'un conteneur de hutte.** `container_has_tool` (`src/ai/facts.rs:424`) lu `src/ai/worker.rs:2439` (`retrieveToolInHut`) ; `open_tool_requests`/`completed_tool_requests` (`src/ai/facts.rs:426`, `:428`) lus `src/ai/worker.rs:2443-2444`. Les clés du compound de hutte (`src/hut.rs:107-121` : `style`, `mirror`, `blueprint`, `level`, `hired`, `colony`, `main`) ne portent aucun inventaire. Java : `retrieveToolInHut` (`AbstractEntityAIBasic.java:1104-1140` via `building.getContainers()` `:1109`) ; requêtes d'outils : `building.getOpenRequestsOfTypeFiltered(...)` (`:982`, doc `src/ai/facts.rs:425-428`). Signature : `fn block_entity_slots(&self, block_entity: BlockEntityRef) -> Option<Vec<Option<ItemStack>>>` (tous les slots dans l'ordre, `None` = vide). Les compteurs de requêtes ne sont pas du contenu de conteneur : c'est l'état de bâtiment, qui relève du n° 24. **Plus proche** : `BlockEntityRef::item_slot(host, index)` lit un slot à indice connu, sans nombre de slots ni énumération, et `data()` rend le compound, pas les stacks. Jetons : `container` (2), `slot` (7), `items` (2). | partiel | `ai:2439`, `:2443` | 1 |
+| 33 | **Saturation d'une entité vivante (les effets actifs se lisent déjà).** Champ `saturation` (`src/ai_work_07/facts.rs:425`), lecteur `src/ai_work_07/nether.rs:683` (`check_heal`). Java : `citizenData.getSaturation()` (`CitizenData.java:1193-1195`, champ `double` `:196` ; doc `src/ai_work_07/facts.rs:423`). Signature : `fn entity_saturation(&self, living: LivingRef) -> Option<f64>`. **Plus proche** : `LivingRef::health(host) -> Option<f32>` existe et le port le lit déjà (`src/wire_tick/citizen.rs:1345-1347` dans `host_facts`, recopié dans `Saved.health` `src/wire_tick/citizen.rs:549`, relu en production `:675`) — une lecture d'état d'entité existe donc, mais pas pour la saturation : côté SDK seuls `PlayerRef::food`, `set_food_level` et `set_saturation` touchent la nourriture, joueur uniquement. Les effets actifs se lisent (`LivingRef::effects(host) -> Option<Vec<ActiveEffect>>`) : cette entrée ne demande que la saturation. Jetons : aucun `saturation`, `effect` (2). | partiel | `ai_work_07:683` | 1 |
 
 ---
 
@@ -326,10 +330,14 @@ done <<'EOF'
 27|level_block_states
 28|level_heightmap
 29|pathing_options|struct PathingOptions
+30|entity_inventory
+31|block_entity_slots
+32|entities_within_radius
+33|entity_saturation
 EOF
 ```
 
-Sortie, **27 lignes, une par entrée bloquante de §2** (le n° 24 est hors liste) :
+Sortie, **31 lignes, une par entrée bloquante de §2** (le n° 24 est hors liste) :
 
 ```
 entree 1 : absent confirme
@@ -359,6 +367,10 @@ entree 26 : absent confirme
 entree 27 : absent confirme
 entree 28 : absent confirme
 entree 29 : absent confirme
+entree 30 : absent confirme
+entree 31 : absent confirme
+entree 32 : absent confirme
+entree 33 : absent confirme
 ```
 
 L'entrée 16 est la seule dont la preuve ne peut pas venir de la release SDK (§5.1) : `ENTITY_TEMPLATES`
@@ -634,3 +646,24 @@ point 39 et pour le n° 29 le point 40.
     `:1357` et `if !ENTITY_TEMPLATES.contains(&file.template.as_str())` en `:1358`. La citation de
     l'entrée et celle du §5.1 sont corrigées ; `ENTITY_TEMPLATES` a bien 7 entrées en `:728-736`
     et `LIVING_TEMPLATES` 6 en `:745`, inchangés.
+
+---
+
+## 9. Ajout T-0293 — les quatre primitives des faits vivants (base `ad99be12`, 2026-12-12)
+
+`FAITS_VIVANTS.md` (T-0285) compte 20 faits `api-absente` sur 35 ; sa dernière section nommait
+quatre primitives absentes de ce fichier. Elles entrent ci-dessus en n° 30 à 33, sans renumérotage :
+`entity_inventory` (inventaire d'entité), `block_entity_slots` (slots d'un conteneur de hutte),
+`entities_within_radius` (scan borné), `entity_saturation` (saturation en lecture d'entité vivante).
+Le n° 32 (`n = 3`) est au palier 2, les trois autres (`n = 1`) au palier 3 ; §1 et le contrôle par
+identifiant du §6 passent à 32 entrées / 31 bloquantes (les chiffres de §7 et §8 restent ceux de
+T-0009). Chaque `fichier:ligne` des quatre entrées a été relu sur cet arbre (champs, lecteurs,
+clés `src/hut.rs:107-121`, lecteur `src/ai_work_07/nether.rs:683`) et chaque appel Java vérifié
+dans `/workspace/minecolonies-src`.
+
+Mesure `surface.json` du jour (même méthode que le ticket) : aucun jeton `invent`, `saturation` ni
+`nearby` ; voisins `container` (2), `slot` (7), `stack` (4), `items` (2), `entities` (1),
+`effect` (2). Deux bornages volontaires, mesurés sur la surface : les effets actifs se lisent déjà
+(`LivingRef::effects`), donc le n° 33 ne demande que la saturation ; `LevelRef::entities_in`
+rend une boîte AABB, donc le n° 32 demande le rayon, pas le scan entier. Les quatre verdicts sont
+`partiel` : la primitive proche existe, mais s'arrête avant le service attendu.
