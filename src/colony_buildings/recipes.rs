@@ -18,6 +18,7 @@
 //! | may this recipe be added | `canRecipeBeAdded` (`:137-140`) | [`RecipeBook::can_learn`] |
 //! | compatible with this module | `isRecipeCompatibleWithCraftingModule` (`:185-190`) | the `compatible` predicate [`RecipeBook::learn`] takes |
 //! | switch a recipe off/on | `toggle` (`:939-957`), `isDisabled` (`:1007-1010`) | [`RecipeBook::disable`], [`RecipeBook::enable`], [`RecipeBook::is_disabled`] |
+//! | the first recipe that can be filled | `getFirstFulfillableRecipe` (`:770-795`) | [`RecipeBook::first_fulfillable`] |
 //! | the two lists on disk | `serializeNBT`/`deserializeNBT` (`:217-265`) | [`RecipeBook::to_compound`], [`RecipeBook::from_compound`] |
 //!
 //! **The ceiling is read, not recounted.** [`RecipeBook::max_recipes`] picks
@@ -48,6 +49,8 @@
 use mod_api::{Compound, Tag};
 
 use crate::colony_requests::Token;
+use crate::crafting::StorageType;
+use crate::crafting_api::{ItemStorage, RecipeStorage};
 use crate::network::common;
 
 use super::capacity::Capacity;
@@ -196,6 +199,78 @@ impl RecipeBook {
         true
     }
 
+    /// The first learned recipe this hut can fill right now, in learn order:
+    /// Java's `getFirstFulfillableRecipe`
+    /// (`AbstractCraftingBuildingModule.java:770-795`).
+    ///
+    /// The walk is Java's, step for step: a disabled token is skipped
+    /// (`:774-777`), a token `resolve` does not know is skipped (`:779`), and a
+    /// recipe whose primary output and alternate outputs all fail `stack` is
+    /// skipped (`:780`). For a multi-output recipe the storage handed on is
+    /// the classic retargeting of `getClassicForMultiOutput(stackPredicate)`
+    /// (`:787`, ported by [`RecipeStorage::classic_for`]); `can_fulfill` then
+    /// stands for `canFullFillRecipe(count, reserved, handlers, building)`
+    /// (`:788`), which needs the world and so stays the caller's — this book
+    /// resolves no token and checks no inventory itself. The first storage
+    /// `can_fulfill` accepts is returned (`:790-791`), or `None` when none
+    /// does (`:794`): the book itself never changes here.
+    ///
+    /// Two shapes differ from the Java text, both forced by the port's types.
+    /// The predicate is over [`ItemStorage`], the type
+    /// [`RecipeStorage::primary_output`] and [`RecipeStorage::alternate_outputs`]
+    /// already answer in — the same translation `classic_for` makes for Java's
+    /// `Predicate<ItemStack>` (`RecipeStorage.java:836`) — not over a live
+    /// stack a stored output cannot be turned into without losing its item id.
+    /// And the answer is owned, because the multi-output retargeting builds
+    /// the storage it hands back (`:787-790`). A recipe with no primary output
+    /// (`None`, Java's empty stack) is judged on its alternates alone, again
+    /// as `classic_for` judges it.
+    pub fn first_fulfillable<'a>(
+        &self,
+        resolve: impl Fn(Token) -> Option<&'a RecipeStorage>,
+        stack: impl Fn(&ItemStorage) -> bool,
+        mut can_fulfill: impl FnMut(&RecipeStorage) -> bool,
+    ) -> Option<RecipeStorage> {
+        for token in &self.recipes {
+            // `:774-777` — a disabled recipe is passed over.
+            if self.is_disabled(*token) {
+                continue;
+            }
+            // `:779` — an unresolvable token is passed over, never fatal.
+            let Some(storage) = resolve(*token) else {
+                continue;
+            };
+            // `:780` — the primary output, or else any alternate, must pass.
+            let output_matches = storage
+                .primary_output()
+                .is_some_and(|primary| stack(primary))
+                || storage
+                    .alternate_outputs()
+                    .iter()
+                    .any(|alternate| stack(alternate));
+            if !output_matches {
+                continue;
+            }
+            // `:787` — a multi-output recipe is tested (and returned) as the
+            // classic retargeted at the output that matched.
+            let to_test = if storage.storage_type() == StorageType::MultiOutput {
+                match storage.classic_for(&stack) {
+                    Some(classic) => classic,
+                    // Unreachable for a predicate that answers the same twice:
+                    // `output_matches` just found such an output.
+                    None => continue,
+                }
+            } else {
+                storage.clone()
+            };
+            // `:788-791` — the first storage the world can fill wins.
+            if can_fulfill(&to_test) {
+                return Some(to_test);
+            }
+        }
+        None
+    }
+
     /// The book as Java writes it (`serializeNBT`, `:217-230`): both lists
     /// under [`TAG_RECIPES`] and [`TAG_DISABLED_RECIPES`], each token as the
     /// factory record Java writes (`{NType, Data: {Id_MSB, Id_LSB}}`,
@@ -326,6 +401,36 @@ mod tests {
 
     fn tok(n: u128) -> Token {
         Token::new(n)
+    }
+
+    fn out(name: &str) -> ItemStorage {
+        ItemStorage::new(
+            crate::crafting::ItemId::of(
+                crate::inventory::ItemName::new(name).expect("a valid item name"),
+            ),
+            1,
+        )
+    }
+
+    fn recipe_with_primary(name: &str) -> RecipeStorage {
+        RecipeStorage::builder()
+            .with_primary_output(Some(out(name)))
+            .build()
+            .expect("a valid recipe")
+    }
+
+    fn primary_name(recipe: &RecipeStorage) -> Option<String> {
+        recipe
+            .primary_output()
+            .map(|output| output.item().name().as_str().to_owned())
+    }
+
+    fn book_with(tokens: &[u128]) -> RecipeBook {
+        let mut book = RecipeBook::new();
+        for &n in tokens {
+            book.learn(tok(n), 3, false, |_| true).unwrap();
+        }
+        book
     }
 
     #[test]
