@@ -27,6 +27,10 @@
         health: Option<f32>,
         navigation_done: Option<bool>,
         destroyed: Vec<([i32; 3], bool, bool)>,
+        /// Force `block_entity_data` à `None` : le `FakeHost` ne rend une
+        /// block entity que là où un compound est posé, donc il ne peut pas
+        /// produire une entité présente au compound illisible (T-0332).
+        data_none: bool,
     }
 
     impl SanteHost {
@@ -36,6 +40,7 @@
                 health,
                 navigation_done: None,
                 destroyed: Vec::new(),
+                data_none: false,
             }
         }
     }
@@ -102,6 +107,9 @@
 
     impl mod_api::prelude::BlockEntitiesBackend for SanteHost {
         fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
+            if self.data_none {
+                return None;
+            }
             <crate::harness::FakeHost as mod_api::prelude::BlockEntitiesBackend>::block_entity_data(
                 &self.inner, entity,
             )
@@ -1282,6 +1290,179 @@
             .barrels[0];
         assert_eq!(barrel.at, crate::ai::Pos::new(10, 64, -10));
         assert!(!barrel.done && !barrel.working, "rien à lire : faux/faux");
+    }
+
+    /// Mène `saved` (déjà `WORKING` après deux `advance`) au prochain
+    /// passage de l'IA du métier, par le chemin du hook
+    /// (`advance_with_facts` avec hôte) — celui qui fabrique les faits de
+    /// hutte et appelle `constructor_check`.
+    fn passage_ia(saved: &mut Saved, host: Option<&dyn ServerHost>, dimension: &str) {
+        let situation = worker();
+        let job = saved.job;
+        saved.advance(&situation, job).expect("Idle -> Work est légal");
+        saved
+            .advance(&situation, job)
+            .expect("Work -> Working est légal");
+        assert_eq!(saved.state, CitizenState::Working);
+        let mut ticked = false;
+        for _ in 0..JOB_TICKRATE {
+            let (step, _ai) = saved
+                .advance_with_facts(&situation, job, WorldFacts::default(), host, dimension)
+                .expect("légal");
+            if step == Some(CitizenStep::JobAi) {
+                ticked = true;
+                break;
+            }
+        }
+        assert!(ticked, "le passage de l'IA du métier a eu lieu");
+    }
+
+    /// Un repli de la concordance métier/hutte : le fait reste au défaut
+    /// vrai, et un vrai passage de l'IA ne vide pas le métier.
+    fn affirme_repli(saved: &mut Saved, host: Option<&dyn ServerHost>, dimension: &str) {
+        assert!(
+            saved
+                .hut_facts(WorldFacts::default(), host, dimension)
+                .worker
+                .job_matches_building,
+            "en repli, job_matches_building reste au défaut vrai"
+        );
+        passage_ia(saved, host, dimension);
+        assert_eq!(saved.job, Some(Job::Farmer), "en repli, rien n'est vidé");
+    }
+
+    /// **Métier étranger à sa hutte : le métier est vidé.** Un fermier dans
+    /// une hutte de constructeur (`builder`, qui ne porte que les modules
+    /// `builder_work`/`builder_craft`) rend `job_matches_building == false`,
+    /// et le passage de son IA vide `Saved.job` — `AbstractEntityAIBasic.java:191-197`,
+    /// le vidage à `:194` (`setJob(null)`).
+    #[test]
+    fn un_metier_etranger_a_sa_hutte_vide_le_metier() {
+        let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
+        let mut host = SanteHost::new(None);
+        host.inner
+            .level
+            .put_data([10, 64, -10], crate::hut::initial_data_for("builder"));
+        let dimension = host.inner.level.dimension();
+        assert!(
+            !saved
+                .hut_facts(WorldFacts::default(), Some(&host), dimension)
+                .worker
+                .job_matches_building,
+            "Farmer n'est pas un métier des modules du builder"
+        );
+        passage_ia(&mut saved, Some(&host), dimension);
+        assert_eq!(
+            saved.job, None,
+            "WrongBuilding vide le métier, comme Java à :194"
+        );
+    }
+
+    /// **Métier concordant : rien ne change.** Un fermier dans une hutte de
+    /// fermier (`farmer`, module worker `farmer_craft` → `Job::Farmer`) rend
+    /// `job_matches_building == true` et garde son métier après le passage.
+    #[test]
+    fn un_metier_concordant_garde_son_metier() {
+        let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
+        let mut host = SanteHost::new(None);
+        host.inner
+            .level
+            .put_data([10, 64, -10], crate::hut::initial_data_for("farmer"));
+        let dimension = host.inner.level.dimension();
+        assert!(
+            saved
+                .hut_facts(WorldFacts::default(), Some(&host), dimension)
+                .worker
+                .job_matches_building,
+            "Farmer est le métier du module farmer_craft"
+        );
+        passage_ia(&mut saved, Some(&host), dimension);
+        assert_eq!(saved.job, Some(Job::Farmer), "le métier concordant reste");
+    }
+
+    /// **Repli sans hôte.** Hors hook, pas de lecture possible : le fait
+    /// reste vrai et le passage ne vide rien.
+    #[test]
+    fn sans_hote_la_concordance_reste_vraie() {
+        let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
+        affirme_repli(&mut saved, None, "");
+    }
+
+    /// **Repli sans niveau pour `dimension`.** L'hôte ne charge pas ce
+    /// niveau : même repli, sans lecture de block entity.
+    #[test]
+    fn sans_niveau_la_concordance_reste_vraie() {
+        let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
+        let host = SanteHost::new(None);
+        affirme_repli(&mut saved, Some(&host), "minecraft:the_nether");
+    }
+
+    /// **Repli sans block entity à la hutte.** Rien n'a été posé au compound
+    /// de la hutte : on n'invente pas un refus.
+    #[test]
+    fn sans_block_entity_la_concordance_reste_vraie() {
+        let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
+        let host = SanteHost::new(None);
+        let dimension = host.inner.level.dimension();
+        affirme_repli(&mut saved, Some(&host), dimension);
+    }
+
+    /// **Repli sans compound lisible.** La block entity est présente, mais
+    /// son compound ne se lit pas (`block_entity_data == None`, forcé par
+    /// [`SanteHost::data_none`], le `FakeHost` ne pouvant pas le produire).
+    #[test]
+    fn sans_compound_lisible_la_concordance_reste_vraie() {
+        let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
+        let mut host = SanteHost::new(None);
+        host.inner
+            .level
+            .put_data([10, 64, -10], crate::hut::initial_data_for("builder"));
+        host.data_none = true;
+        let dimension = host.inner.level.dimension();
+        affirme_repli(&mut saved, Some(&host), dimension);
+    }
+
+    /// **Repli sans `KEY_BLUEPRINT`.** Le compound se lit, mais ne nomme
+    /// aucun blueprint : le fait reste vrai même si le niveau est là.
+    #[test]
+    fn sans_blueprint_la_concordance_reste_vraie() {
+        let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
+        let mut host = SanteHost::new(None);
+        host.inner.level.put_data(
+            [10, 64, -10],
+            Compound::from([(crate::hut::KEY_LEVEL.into(), Tag::Int(1))]),
+        );
+        let dimension = host.inner.level.dimension();
+        affirme_repli(&mut saved, Some(&host), dimension);
+    }
+
+    /// **Repli blueprint non-texte.** Un `blueprint` entier ne nomme aucun
+    /// kind : même repli que sans clé.
+    #[test]
+    fn blueprint_non_texte_la_concordance_reste_vraie() {
+        let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
+        let mut host = SanteHost::new(None);
+        host.inner.level.put_data(
+            [10, 64, -10],
+            Compound::from([(crate::hut::KEY_BLUEPRINT.into(), Tag::Int(3))]),
+        );
+        let dimension = host.inner.level.dimension();
+        affirme_repli(&mut saved, Some(&host), dimension);
+    }
+
+    /// **Repli blueprint irrésoluble.** Le blueprint nomme un kind que le
+    /// registre ne connaît pas : `Kind::from_name` rend `None`, le fait
+    /// reste vrai.
+    #[test]
+    fn blueprint_irresoluble_la_concordance_reste_vraie() {
+        let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
+        let mut host = SanteHost::new(None);
+        host.inner.level.put_data(
+            [10, 64, -10],
+            crate::hut::initial_data_for("pas_un_kind"),
+        );
+        let dimension = host.inner.level.dimension();
+        affirme_repli(&mut saved, Some(&host), dimension);
     }
 
     /// **Le composteur sans hutte ne trouve pas de baril inventé.** Sans
