@@ -1627,7 +1627,8 @@ fn facts_of(situation: &Situation) -> WorldFacts {
 }
 
 /// Les faits que ce tick lit sur le monde : la position de bloc du citoyen,
-/// sa santé, l'heure de son niveau et la pluie à cette position.
+/// sa santé, l'état de sa marche en cours, l'heure de son niveau et la
+/// pluie à cette position.
 ///
 /// **Le host d'un hook donne ces faits** — l'affirmation inverse qui vivait ici
 /// était fausse. Les lectures sont les méthodes de poignée que l'API remet à
@@ -1649,7 +1650,10 @@ fn facts_of(situation: &Situation) -> WorldFacts {
 /// `ai/facts.rs:288`) ; une entité absente, que `host.living` ne rend pas
 /// vivante ou dont la santé ne se lit pas laisse `needs.health` à
 /// `MAX_HEALTH` (20.0, `src/citizens/needs.rs:42`), le défaut de
-/// [`Situation::worker`] ; un niveau absent laisse l'heure et la pluie aux
+/// [`Situation::worker`] ; une marche illisible (`host.mob(entity)` puis
+/// `MobRef::is_done`, `PathNavigation.isDone` — `None` pour une poignée
+/// périmée, un joueur ou un client) laisse `navigation_done` au défaut vrai
+/// (`ai/facts.rs:296`) ; un niveau absent laisse l'heure et la pluie aux
 /// défauts de [`Situation::worker`] (jour `0`, sec), la position relue
 /// restant acquise. L'heure et la pluie n'ont pas de champ dans `WorldFacts`
 /// (`ai/facts.rs:994-1005`) : elles vivent dans `Situation::world`, que la
@@ -1679,10 +1683,16 @@ fn host_facts(host: &dyn ServerHost, event: &EntityTickPreEvent<'_>) -> (Situati
             situation.world.raining = raining;
         }
     }
-    let facts = match at {
+    let mut facts = match at {
         Some(_) => facts_of(&situation),
         None => WorldFacts::default(),
     };
+    if let Some(done) = entity
+        .and_then(|entity| host.mob(entity))
+        .and_then(|mob| mob.is_done(host))
+    {
+        facts.worker.navigation_done = done;
+    }
     (situation, facts)
 }
 

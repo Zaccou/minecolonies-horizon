@@ -18,10 +18,14 @@
     /// tests consommateurs restent celles du faux monde. Il note aussi les
     /// blocs détruits (`destroyed`, position et les deux drapeaux `drop`/
     /// `collect`) : aucun `Call` ne nomme `level_destroy_block` non plus, et
-    /// le périmètre de ce ticket interdit toujours `src/harness/`.
+    /// le périmètre de ce ticket interdit toujours `src/harness/`. Même
+    /// geste pour `mob_is_done` (`navigation_done`) : aucun `Call` ne nomme
+    /// cette lecture, le double répond son champ sans rien enregistrer —
+    /// mais le `mob()` qui le précède reste celui du faux monde, journalisé.
     struct SanteHost {
         inner: crate::harness::FakeHost,
         health: Option<f32>,
+        navigation_done: Option<bool>,
         destroyed: Vec<([i32; 3], bool, bool)>,
     }
 
@@ -30,6 +34,7 @@
             SanteHost {
                 inner: crate::harness::FakeHost::new(),
                 health,
+                navigation_done: None,
                 destroyed: Vec::new(),
             }
         }
@@ -123,6 +128,17 @@
         }
     }
 
+    /// La marche en cours du citoyen : sans cette implémentation, le défaut
+    /// généré de `mob_is_done` panique (`unprovided`, `world/phase.rs`) —
+    /// `host_facts` appelle `MobRef::is_done` dès qu'un `MobRef` existe.
+    /// `None` (le champ par défaut) rend « illisible », comme un client ou
+    /// une poignée périmée côté jeu.
+    impl mod_api::prelude::MobsBackend for SanteHost {
+        fn mob_is_done(&self, _mob: MobRef) -> Option<bool> {
+            self.navigation_done
+        }
+    }
+
     /// Le soin n'était pas couvert par le `impl_backend_mut_areas!` global : sans
     /// `except(living)` il générait un `living_heal` au corps par défaut, qui panique
     /// `mod API living_heal is unavailable during Packages` (`world/phase.rs:258`) —
@@ -194,7 +210,7 @@
 
     mod_api::impl_host_areas!(SanteHost, except(entities, living, mobs, mod_state));
     mod_api::impl_server_host_areas!(SanteHost);
-    mod_api::impl_backend_areas!(SanteHost, except(entities, levels, living));
+    mod_api::impl_backend_areas!(SanteHost, except(entities, levels, living, mobs));
     mod_api::impl_backend_mut_areas!(SanteHost, except(levels, living, mobs));
 
     /// Un citoyen embauché à la maison, à midi, en pleine forme : sa décision est
@@ -533,9 +549,92 @@
                 "entity_block_position",
                 "level",
                 "level_day_time",
-                "level_is_raining_at"
+                "level_is_raining_at",
+                "mob"
             ],
-            "les trois lectures, dans l'ordre"
+            "les lectures, dans l'ordre — le `mob` de `mob_is_done` en dernier"
+        );
+    }
+
+    /// **La marche en cours atteint la scène.** L'hôte répond « en marche »
+    /// (`PathNavigation.isDone` faux) : `host_facts` pose
+    /// `WorkerFacts::navigation_done` à faux, pas le défaut vrai
+    /// (`ai/facts.rs:296`) sur lequel `be_paused` (`ai/worker.rs:3075`)
+    /// redécidait une flânerie à chaque tick.
+    #[test]
+    fn citoyen_en_marche_sa_navigation_n_est_pas_terminee() {
+        let mut host = SanteHost::new(Some(MAX_HEALTH));
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        host.navigation_done = Some(false);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        let (_, facts) = host_facts(&host, &event);
+        assert!(
+            !facts.worker.navigation_done,
+            "l'hôte répond « en marche » : la scène le dit, pas le défaut"
+        );
+    }
+
+    /// **Arrivé, la marche est terminée.** Même chemin, réponse inverse de
+    /// l'hôte : `navigation_done` vaut vrai — posé par la lecture, pas
+    /// seulement hérité du défaut.
+    #[test]
+    fn citoyen_arrive_sa_navigation_est_terminee() {
+        let mut host = SanteHost::new(Some(MAX_HEALTH));
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        host.navigation_done = Some(true);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        let (_, facts) = host_facts(&host, &event);
+        assert!(
+            facts.worker.navigation_done,
+            "l'hôte répond « arrivé » : la scène le dit"
+        );
+    }
+
+    /// **Sans `MobRef`, le défaut tient, sans panique.** Entité inconnue du
+    /// faux monde : aucun mob à lire, `host_facts` ne devine pas — la scène
+    /// reste celle des défauts, `navigation_done` compris.
+    #[test]
+    fn sans_mobref_la_navigation_reste_au_defaut() {
+        let host = SanteHost::new(Some(MAX_HEALTH));
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 99,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        let (_, facts) = host_facts(&host, &event);
+        assert_eq!(facts, WorldFacts::default());
+        assert!(facts.worker.navigation_done, "le défaut vrai, rien inventé");
+    }
+
+    /// **Mob présent, réponse illisible : le défaut tient aussi.** Le double
+    /// ne répond rien (`navigation_done: None`, cas client ou poignée
+    /// périmée côté jeu) : `host_facts` laisse le défaut vrai au lieu de
+    /// paniquer sur le défaut généré de `mob_is_done`.
+    #[test]
+    fn mob_present_sans_reponse_la_navigation_reste_au_defaut() {
+        let mut host = SanteHost::new(Some(MAX_HEALTH));
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        let (_, facts) = host_facts(&host, &event);
+        assert!(
+            facts.worker.navigation_done,
+            "`None` de l'hôte : le défaut vrai, pas une valeur inventée"
         );
     }
 
@@ -589,7 +688,8 @@
                 "entity_block_position",
                 "level",
                 "level_day_time",
-                "level_is_raining_at"
+                "level_is_raining_at",
+                "mob"
             ]
         );
     }
@@ -855,7 +955,10 @@
             situation.needs.health, MAX_HEALTH,
             "santé illisible : le repli MAX_HEALTH, pas une panique"
         );
-        assert_eq!(host.tags(), ["entity", "entity_block_position", "level"]);
+        assert_eq!(
+            host.tags(),
+            ["entity", "entity_block_position", "level", "mob"]
+        );
     }
 
     /// **Le métier d'un citoyen embauché.** `Saved::with_job` l'écrit, le
