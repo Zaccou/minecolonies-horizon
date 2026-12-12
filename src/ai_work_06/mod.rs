@@ -102,7 +102,9 @@ use crate::ai::state::{
     Action, Fired, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE,
 };
 use crate::ai::worker::STANDARD_DELAY as BASE_STANDARD_DELAY;
+use crate::entity::data::Skills;
 use crate::jobs::job::Job;
+use crate::jobs::Skill;
 
 pub use facts::{
     EduJob, EduMemory, EduScene, InProgress, Pupil, ResearcherFacts, ResearcherMemory,
@@ -486,9 +488,25 @@ impl EduAi {
         EduAi { trade, machine }
     }
 
-    /// A scene on `world` carrying this trade's facts, empty.
+    /// A scene on `world` carrying this trade's facts.
+    ///
+    /// For a teacher, the three skill levels Java reads on the citizen itself —
+    /// `Skill.Intelligence` (`EntityAIWorkTeacher.java:163`), the primary
+    /// `Skill.Knowledge` (`:165`) and the secondary `Skill.Mana` (`:133`), named by
+    /// the teacher module at `BuildingModules.java:416` — come from
+    /// `world.worker.skill_levels`, the array the citizen tick fills for every
+    /// scene (`crate::wire_tick::citizen`). A researcher keeps its empty facts:
+    /// Java reads no skill level on that path.
     pub fn scene(&self, world: WorldFacts) -> EduScene {
-        EduScene::new(world, self.trade.job_facts())
+        let mut job = self.trade.job_facts();
+        if let EduJob::Teacher(facts) = &mut job {
+            facts.mana_level = world.worker.skill_levels[Skills::index(Skill::Mana)];
+            facts.knowledge_level =
+                world.worker.skill_levels[Skills::index(Skill::Knowledge)];
+            facts.intelligence_level =
+                world.worker.skill_levels[Skills::index(Skill::Intelligence)];
+        }
+        EduScene::new(world, job)
     }
 
     /// A scene on `world` and `job`. A researcher handed a teacher's facts answers

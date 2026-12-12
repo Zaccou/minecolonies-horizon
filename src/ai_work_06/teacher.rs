@@ -686,6 +686,53 @@ mod tests {
     }
 
     #[test]
+    fn a_teacher_scene_carries_the_colons_skill_levels() {
+        // `EduAi::scene` fills the teacher's three levels from the citizen's own
+        // skills on `world` — Intelligence (`EntityAIWorkTeacher.java:163`),
+        // Knowledge primary (`:165`) and Mana secondary (`:133`), the pair named
+        // at `BuildingModules.java:416`.
+        use crate::ai_work_06::{EduAi, EducationTrade};
+        use crate::entity::data::Skills;
+        use crate::jobs::Skill;
+
+        fn teacher_facts_at(intelligence: i32, knowledge: i32, mana: i32) -> TeacherFacts {
+            let mut world = WorldFacts::new();
+            world.worker.skill_levels[Skills::index(Skill::Intelligence)] = intelligence;
+            world.worker.skill_levels[Skills::index(Skill::Knowledge)] = knowledge;
+            world.worker.skill_levels[Skills::index(Skill::Mana)] = mana;
+            EduAi::new(EducationTrade::Teacher)
+                .scene(world)
+                .teacher()
+                .expect("a teacher scene carries teacher facts")
+                .clone()
+        }
+
+        let strong = teacher_facts_at(20, 10, 10);
+        assert_eq!(strong.intelligence_level, 20);
+        assert_eq!(strong.knowledge_level, 10);
+        assert_eq!(strong.mana_level, 10);
+        let strong_xp = teach_xp(
+            strong.intelligence_level,
+            strong.teaching_effect,
+            strong.knowledge_level,
+        );
+        assert_eq!(strong_xp, 9.0, "1.5 * (1 + 20/10) * (1 + 10/10)");
+        assert!(
+            max_sitting_ticks(strong.mana_level, 0) < max_sitting_ticks(0, 0),
+            "Mana 10 shortens the lesson below the level-zero sitting time"
+        );
+
+        let weak = teacher_facts_at(1, 1, 1);
+        let weak_xp = teach_xp(
+            weak.intelligence_level,
+            weak.teaching_effect,
+            weak.knowledge_level,
+        );
+        assert!(strong_xp > weak_xp, "a strong colon pays more than a weak one");
+        assert!(strong_xp >= 2.0 * weak_xp, "the lesson at least doubles");
+    }
+
+    #[test]
     fn the_registered_table_is_three_one_second_targets() {
         // `:77-79`.
         let mut machine: Machine<EduState, EduScene> =
