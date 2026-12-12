@@ -562,6 +562,56 @@ mod tests {
     }
 
     #[test]
+    fn a_swine_herder_scene_carries_the_colon_secondary_skill() {
+        // `AbstractEntityAIHerder.java:88` : `LIMIT_TO_FEED_CHILDREN = 10`, lu à
+        // `:548` : `toFeed.isBaby() && getSecondarySkillLevel() >= LIMIT_TO_FEED_CHILDREN`.
+        // Pour le porcher, la secondaire est Athletics et la primaire Strength
+        // (`src/jobs/employment.rs`, SwineHerder `(Strength, Athletics, true)`).
+        use crate::ai_work_09::facts::HerdAnimal;
+        use crate::ai_work_09::herder::age_up_order;
+        use crate::entity::data::Skills;
+        use crate::jobs::Skill;
+
+        let piglet = HerdAnimal {
+            id: 7,
+            at: Pos::new(0, 64, 0),
+            age: -600,
+            baby: true,
+            in_love: false,
+            can_fall_in_love: true,
+            alive: true,
+            can_see_sky: true,
+            can_mate: true,
+        };
+
+        let mut world = WorldFacts::new();
+        world.worker.skill_levels[Skills::index(Skill::Strength)] = 20;
+        world.worker.skill_levels[Skills::index(Skill::Athletics)] = 12;
+        let scene = super::super::TradeAi::new(super::super::Trade::SwineHerder).scene(world);
+        let facts = scene.swine().expect("faits porcher");
+        assert_eq!(facts.herd.primary_skill, 20, "Strength primaire");
+        assert_eq!(facts.herd.secondary_skill, 12, "Athletics secondaire");
+        assert_eq!(
+            age_up_order(piglet, facts.herd.secondary_skill),
+            Some(3),
+            "12 >= 10 : le porcelet grandit (30 * 0.1)"
+        );
+
+        let mut world = WorldFacts::new();
+        world.worker.skill_levels[Skills::index(Skill::Strength)] = 20;
+        world.worker.skill_levels[Skills::index(Skill::Athletics)] = 9;
+        let scene = super::super::TradeAi::new(super::super::Trade::SwineHerder).scene(world);
+        let facts = scene.swine().expect("faits porcher");
+        assert_eq!(facts.herd.primary_skill, 20, "Strength primaire");
+        assert_eq!(facts.herd.secondary_skill, 9);
+        assert_eq!(
+            age_up_order(piglet, facts.herd.secondary_skill),
+            None,
+            "9 < 10 : pas d'ordre de croissance"
+        );
+    }
+
+    #[test]
     fn the_cook_queues_are_fifo_and_can_be_cleared() {
         // `ArrayDeque.add` en queue et `poll` en tête (`EntityAIWorkCook.java:347`,
         // `:175`, `:225`).
