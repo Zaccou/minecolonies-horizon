@@ -2044,7 +2044,7 @@ impl JobAi {
             };
         }
         if let Some((_, ai)) = self.work03.as_mut() {
-            let mut work03_scene = ai.scene();
+            let mut work03_scene = ai.scene_from(scene.facts.clone());
             let outcome = ai.tick(&mut work03_scene);
             if let Some(base) = work03_base(outcome.state) {
                 self.work03_base = base;
