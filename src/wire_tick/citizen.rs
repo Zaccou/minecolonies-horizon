@@ -2272,7 +2272,7 @@ mod tests {
     /// tick écraserait le chemin (`hire.rs:193` est la forme copiée).
     #[test]
     fn une_cible_de_marche_nouvelle_emet_un_seul_move_to() {
-        use crate::harness::calls::Call;
+        use crate::harness::Call;
         use mod_api::prelude::ModStateHost;
 
         let mut host = SanteHost::new(Some(MAX_HEALTH));
@@ -2375,7 +2375,7 @@ mod tests {
     /// tick restent celles d'avant — `host_facts`).
     #[test]
     fn memoire_vide_n_emet_ni_marche_ni_destroy() {
-        use crate::harness::calls::Call;
+        use crate::harness::Call;
         use mod_api::prelude::ModStateHost;
 
         let mut host = SanteHost::new(Some(MAX_HEALTH));
