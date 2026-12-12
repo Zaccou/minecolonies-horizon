@@ -668,6 +668,43 @@ impl ServiceScene {
             _ => None,
         }
     }
+
+    /// L'expérience que les effets de ce tick portent, sommée.
+    ///
+    /// Cinq variants portent un `xp` : `Drained` (`XP_PER_DRAIN` =
+    /// 10, `EntityAIWorkEnchanter.java:88`, payé à `:427`), les trois
+    /// `Treated` du guérisseur (`BASE_XP_GAIN` = 2,
+    /// `EntityAIWorkHealer.java:43`, payés à `:336`, `:379`, `:433`) et les
+    /// deux soins à 1 (`addExperience(1)`, `:464` et `:501`) — soit
+    /// `HealedPlayer` et `HealedRemote` — et `Dug` (`XP_PER_DIG` = 7,5,
+    /// `UndertakerConstants.java:16`, accordé à
+    /// `EntityAIWorkUndertaker.java:270`). Tous les autres effets rendent 0,
+    /// et un `Drained` sans livre porte `xp: 0.0` (`:408-430`).
+    ///
+    /// `Dug` est sommé comme les autres parce que ce livre — « somme des
+    /// `xp` portés par `effects` » — ne distingue pas ; en Java cet `xp`
+    /// précis est un gain de Force (`addXpToSkill(getPrimarySkill(), …)`,
+    /// `:270`), pas l'expérience de métier : un appelant qui sépare les
+    /// deux doit le faire sur le variant, pas sur ce total.
+    ///
+    /// **Limite mesurée.** `ServiceAi::tick` prend les effets de la scène
+    /// dans `ServiceOutcome` (`mod.rs`, `core::mem::take`) : lu après un
+    /// tick complet, `awarded()` rend donc 0. Ce total se lit tant que les
+    /// effets sont sur la scène — pendant le tick, ou sur une scène à
+    /// laquelle une décision vient d'être posée.
+    pub fn awarded(&self) -> f64 {
+        self.effects
+            .iter()
+            .map(|effect| match effect {
+                super::Effect::Drained { xp, .. }
+                | super::Effect::Treated { xp, .. }
+                | super::Effect::HealedPlayer { xp, .. }
+                | super::Effect::HealedRemote { xp, .. }
+                | super::Effect::Dug { xp, .. } => *xp,
+                _ => 0.0,
+            })
+            .sum()
+    }
 }
 
 #[cfg(test)]
@@ -688,6 +725,52 @@ mod tests {
         assert!(scene.undertaker().is_none());
         assert!(scene.effects.is_empty());
         assert_eq!(scene.memory, ServiceMemory::default());
+    }
+
+    #[test]
+    fn awarded_sums_every_xp_the_effects_carry_and_nothing_else() {
+        // Les cinq montants Java : drain 10 (`EntityAIWorkEnchanter.java:88`,
+        // `:427`), `Treated` 2 (`EntityAIWorkHealer.java:43`, `:336`/`:379`/`:433`),
+        // joueur soigné 1 (`:464`), distant soigné 1 (`:501`), creusage 7,5
+        // (`UndertakerConstants.java:16`, `EntityAIWorkUndertaker.java:270`).
+        use crate::ai_work_12::Effect;
+        let mut scene = ServiceScene::default();
+        assert_eq!(scene.awarded(), 0.0, "aucun effet, aucun XP");
+        scene.effects = vec![
+            Effect::Drained {
+                xp: 10.0,
+                mana_gain: 1,
+                book_spent: true,
+            },
+            Effect::Treated {
+                patient: 11,
+                xp: 2.0,
+            },
+            Effect::HealedPlayer {
+                player: 5,
+                amount: 20.0,
+                xp: 1.0,
+            },
+            Effect::HealedRemote {
+                citizen: 9,
+                amount: 20.0,
+                xp: 1.0,
+            },
+            Effect::Dug {
+                at: Pos::new(3, 64, 3),
+                xp: 7.5,
+            },
+            // Sans livre le drain se termine à zéro (`:408-430`) ; les effets
+            // sans `xp` ne comptent pas.
+            Effect::Drained {
+                xp: 0.0,
+                mana_gain: 0,
+                book_spent: false,
+            },
+            Effect::WalkToHut,
+            Effect::HealedTen { patient: 11 },
+        ];
+        assert_eq!(scene.awarded(), 10.0 + 2.0 + 1.0 + 1.0 + 7.5);
     }
 
     #[test]

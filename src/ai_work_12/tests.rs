@@ -10,9 +10,13 @@
 
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::{Machine, WorkerState, ENTITY_AI_TICKRATE};
+use crate::ai_work_12::enchanter::{gather_and_drain, MAX_PROGRESS_TICKS, XP_PER_DRAIN};
 use crate::ai_work_12::facts::{
-    HealerFacts, Patient, PatientState, RemotePatient, ServiceJob, ServiceScene, UndertakerFacts,
+    CureStock, DrainWorker, HealerFacts, InjuredPlayer, Patient, PatientState, RemotePatient,
+    ServiceJob, ServiceMemory, ServiceScene, UndertakerFacts,
 };
+use crate::ai_work_12::healer::{cure, cure_player, BASE_XP_GAIN, XP_PER_PLAYER_HEAL};
+use crate::ai_work_12::undertaker::{dig_grave, XP_PER_DIG};
 use crate::ai_work_12::{
     at_hut, Effect, EnchanterFacts, ServiceAi, ServiceOutcome, ServiceRefusal, ServiceState,
     ServiceTrade,
@@ -529,4 +533,121 @@ fn scenes_without_a_reported_hut_keep_a_zero_building_level() {
             .building_level,
         0
     );
+}
+
+/// Pose les effets d'une décision sur une scène, comme le fait
+/// `service_action` pendant le tick de la machine (`mod.rs`) : c'est à cet
+/// instant — avant que `ServiceAi::tick` ne les prenne dans
+/// `ServiceOutcome` — que `awarded()` se lit.
+fn published(effects: Vec<Effect>) -> ServiceScene {
+    let mut scene = ServiceScene::default();
+    scene.effects = effects;
+    scene
+}
+
+#[test]
+fn the_healer_publishes_add_experience_after_curing_a_patient() {
+    // `cure()` (`EntityAIWorkHealer.java:340-382`) : les remèdes sont en poche,
+    // le patient en a besoin — `recordTreatmentStats` puis
+    // `addExperience(BASE_XP_GAIN)` (`:378-379`, constante `:43` = 2).
+    let facts = WorldFacts::new();
+    let trade = HealerFacts {
+        at_hospital: true,
+        at_target: true,
+        patients: vec![Patient::sick_of(
+            11,
+            PatientState::Requested,
+            Disease::INFLUENZA,
+        )],
+        worker_cures: vec![
+            CureStock::new("minecraft:carrot", 1),
+            CureStock::new("minecraft:potato", 1),
+        ],
+        ..HealerFacts::default()
+    };
+    let mut memory = ServiceMemory::default();
+    memory.healer.current_patient = Some(11);
+    let decision = cure(&facts, &trade, &mut memory);
+    assert!(decision.effects.contains(&Effect::Treated {
+        patient: 11,
+        xp: BASE_XP_GAIN
+    }));
+    assert_eq!(BASE_XP_GAIN, 2.0, "EntityAIWorkHealer.java:43");
+    assert_eq!(published(decision.effects).awarded(), BASE_XP_GAIN);
+
+    // Le soin d'un joueur de passage paie le `addExperience(1)` de `:464`,
+    // distinct des deux points de `BASE_XP_GAIN`.
+    let player_trade = HealerFacts {
+        players: vec![InjuredPlayer {
+            id: 5,
+            at: Pos::new(1, 64, 1),
+            health: 4.0,
+            max_health: 20.0,
+        }],
+        at_target: true,
+        at_hospital: true,
+        building_level: 2,
+        ..HealerFacts::default()
+    };
+    let mut memory = ServiceMemory::default();
+    memory.healer.player_to_heal = Some(5);
+    let decision = cure_player(&facts, &player_trade, &mut memory);
+    assert_eq!(XP_PER_PLAYER_HEAL, 1.0, "EntityAIWorkHealer.java:464");
+    assert_eq!(published(decision.effects).awarded(), XP_PER_PLAYER_HEAL);
+}
+
+#[test]
+fn the_enchanter_publishes_the_drain_xp_after_sixty_ticks_with_a_book() {
+    // `gatherAndDrain` (`EntityAIWorkEnchanter.java:374-430`) : soixante ticks
+    // de drain, un livre en main, puis `addExperience(XP_PER_DRAIN)` (`:427`,
+    // constante `:88` = 10).
+    let facts = WorldFacts::new();
+    let trade = EnchanterFacts {
+        at_drain_building: true,
+        drain_building_exists: true,
+        workers: vec![DrainWorker::present(3, Pos::new(1, 64, 1))],
+        book_in_hand: true,
+        ..EnchanterFacts::default()
+    };
+    let mut memory = ServiceMemory::default();
+    memory.enchanter.drain_target = Some(Pos::new(4, 64, 4));
+    memory.enchanter.drain_citizen = Some(3);
+    memory.enchanter.progress_ticks = MAX_PROGRESS_TICKS - 1;
+    let decision = gather_and_drain(&facts, &trade, &mut memory);
+    assert!(decision.effects.contains(&Effect::Drained {
+        xp: XP_PER_DRAIN,
+        mana_gain: 1,
+        book_spent: true
+    }));
+    assert_eq!(XP_PER_DRAIN, 10.0, "EntityAIWorkEnchanter.java:88");
+    assert_eq!(published(decision.effects).awarded(), XP_PER_DRAIN);
+}
+
+#[test]
+fn the_undertaker_publishes_the_dig_xp_once_the_grave_is_dug() {
+    // `digGrave` (`EntityAIWorkUndertaker.java:269-273`) :
+    // `addXpToSkill(getPrimarySkill(), XP_PER_DIG, …)` (`:270`) —
+    // `UndertakerConstants.java:16` = 7,5. En Java c'est un gain de Force,
+    // pas d'expérience de métier ; `awarded()` somme les `xp` des effets
+    // sans distinguer (voir son commentaire dans `facts.rs`).
+    let facts = WorldFacts::new();
+    let trade = UndertakerFacts {
+        at_grave: true,
+        at_burial: true,
+        grave_is_grave: true,
+        grave_to_work_on: Some(Pos::new(3, 64, 3)),
+        dig_done: true,
+        primary_skill: 25,
+        mana_level: 20,
+        building_level: 1,
+        ..UndertakerFacts::default()
+    };
+    let mut memory = ServiceMemory::default();
+    let decision = dig_grave(&facts, &trade, &mut memory);
+    assert!(decision.effects.contains(&Effect::Dug {
+        at: Pos::new(3, 64, 3),
+        xp: XP_PER_DIG
+    }));
+    assert_eq!(XP_PER_DIG, 7.5, "UndertakerConstants.java:16");
+    assert_eq!(published(decision.effects).awarded(), XP_PER_DIG);
 }
