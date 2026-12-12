@@ -3348,8 +3348,8 @@ mod agri_edu_experience_tests {
     /// comptait jamais — et rien n'écrivait `scene.memory.walk_to`, donc
     /// `play_memory_orders` ne faisait jamais marcher le citoyen. Ici, à trois
     /// blocs de sa terre, `compost` passe le garde d'arrivée (il compte son
-    /// action, `world.inventory.actions_done`) et la scène commune porte la
-    /// cible pendant que la machine est `FLORIST_COMPOST`.
+    /// action, `world.inventory.actions_done`) et, **au même tick**,
+    /// la scène commune porte encore la cible poussée avant le tick.
     #[test]
     fn a_florist_in_reach_of_its_compost_land_arrives_and_walks_to_it() {
         use crate::ai::facts::Pos;
@@ -3370,6 +3370,11 @@ mod agri_edu_experience_tests {
             }
             if let Some(AgriScene::Florist(florist)) = &ai.agri_scene {
                 if florist.world.inventory.actions_done > 0 {
+                    assert_eq!(
+                        scene.memory.walk_to,
+                        Some(target),
+                        "au tick où `compost` compte son action (garde `florist.rs:399` passée), la scène commune porte encore la cible poussée avant le tick"
+                    );
                     arrived = true;
                     break;
                 }
@@ -3393,13 +3398,14 @@ mod agri_edu_experience_tests {
 
     /// **Hors portée, la marche reste due.** À vingt blocs, `at_target` mesuré
     /// reste faux : `compost` refuse `NotAtTarget` et la machine reste
-    /// `FLORIST_COMPOST` tick après tick — mais `walk_to` garde la cible, pour
+    /// `FLORIST_COMPOST` tick après tick, compteur d'actions à zéro
+    /// (`florist.rs:408` suit le garde) — mais `walk_to` garde la cible, pour
     /// que `play_memory_orders` pousse le `move_to` qui la fera arriver
     /// (`walkToWorkPos`, `EntityAIWorkFlorist.java:223`).
     #[test]
     fn a_florist_out_of_reach_of_its_compost_land_keeps_walking_to_it_without_arriving() {
         use crate::ai::facts::Pos;
-        use crate::ai_work_08::AgriState;
+        use crate::ai_work_08::{AgriScene, AgriState};
 
         let target = Pos::new(20, 64, 0);
         let (mut ai, mut scene) = florist_job_with_compost_target(target);
@@ -3427,6 +3433,13 @@ mod agri_edu_experience_tests {
             scene.memory.walk_to,
             Some(target),
             "la marche reste due : `walk_to` garde la cible tant que le citoyen n'est pas arrivé"
+        );
+        let Some(AgriScene::Florist(florist)) = &ai.agri_scene else {
+            panic!("la scène conservée sur `JobAi` doit être celle du fleuriste");
+        };
+        assert_eq!(
+            florist.world.inventory.actions_done, 0,
+            "hors portée, le garde `!at_target` (`florist.rs:399`) refuse avant l'incrément (`florist.rs:408`) : le compteur d'actions ne bouge jamais"
         );
     }
 }
