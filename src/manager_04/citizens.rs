@@ -62,7 +62,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::building::Standing;
 use crate::building::behaviour::census;
+use crate::citizens::happiness::disease::DEFAULT_INITIAL_CITIZENS;
 use crate::citizens::is_guard;
+use crate::colony::Colony;
 use crate::jobs::Job;
 
 /// `Constants.java:21`.
@@ -247,6 +249,28 @@ pub struct Phase {
     pub citizens: i32,
     /// How many of them are women, counted before the newcomer (`:601-605`).
     pub females: i32,
+}
+
+impl Phase {
+    /// Derives a tick's [`Phase`] from the colony record (`onColonyTick`, `:584-637`):
+    /// `citizens` is the record's length, `females` counts its women **before** the
+    /// newcomer (`:601-605`), `town_hall_level` is [`Colony::level`], and `initial`
+    /// is [`DEFAULT_INITIAL_CITIZENS`].
+    ///
+    /// `has_town_hall` and `move_in` have **no source in the record** and are taken
+    /// as given: the slot knows whether it holds a town hall, and the port has no
+    /// reader for the stored `MOVE_IN` setting (`BuildingTownHall.java:64`).
+    #[must_use]
+    pub fn of(colony: &Colony, has_town_hall: bool, move_in: bool) -> Phase {
+        Phase {
+            has_town_hall,
+            town_hall_level: colony.level(),
+            move_in,
+            initial: DEFAULT_INITIAL_CITIZENS as i32,
+            citizens: colony.citizens.len() as i32,
+            females: colony.citizens.iter().filter(|c| c.female).count() as i32,
+        }
+    }
 }
 
 /// What one tick asks the caller to do. Java does it inline; every one of these needs an
@@ -605,6 +629,7 @@ impl Manager {
 mod tests {
     use super::*;
     use crate::building::{Building, Kind};
+    use crate::colony::Citizen;
 
     fn residence(level: i32) -> Standing {
         let mut standing = Standing::new();
@@ -612,6 +637,18 @@ mod tests {
         hut.complete(level).expect("a residence");
         standing.insert(hut);
         standing
+    }
+
+    fn colony_with(level: i32, females: &[bool]) -> Colony {
+        let mut colony = Colony::new(1, "colony", "minecraft:overworld", [0, 64, 0], 1);
+        colony.set_level(level);
+        for (index, female) in females.iter().enumerate() {
+            let id = index as i32 + 1;
+            let mut citizen = Citizen::new(id, "citizen");
+            citizen.female = *female;
+            colony.citizens.push(citizen);
+        }
+        colony
     }
 
     fn staffed(citizens: &[(i32, Option<Job>)]) -> Manager {
@@ -622,6 +659,32 @@ mod tests {
             manager.heads.insert(*id, head);
         }
         manager
+    }
+
+    #[test]
+    fn phase_of_derives_the_four_record_facts_and_passes_the_two_sourceless_booleans_through() {
+        let colony = colony_with(3, &[true, false, false]);
+        assert_eq!(
+            Phase::of(&colony, true, false),
+            Phase {
+                has_town_hall: true,
+                town_hall_level: 3,
+                move_in: false,
+                initial: 4,
+                citizens: 3,
+                females: 1,
+            }
+        );
+        // The two booleans have no source in the record: they are taken as given.
+        let flipped = Phase::of(&colony, false, true);
+        assert_eq!((flipped.has_town_hall, flipped.move_in), (false, true));
+    }
+
+    #[test]
+    fn phase_of_an_empty_record_is_zero_without_panicking() {
+        let colony = colony_with(1, &[]);
+        let phase = Phase::of(&colony, false, false);
+        assert_eq!((phase.citizens, phase.females), (0, 0));
     }
 
     #[test]
