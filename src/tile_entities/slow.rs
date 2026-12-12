@@ -27,7 +27,12 @@
 //! règle que le ticket fixe, et sa période est celle de `Step::Slow` — un test
 //! soude les deux nombres.
 //!
-//! **Cinq dispatchers, aucune règle nouvelle.** `Lifecycle::tick`
+//! **Six dispatchers, aucune règle nouvelle.** `advance_citizens` appelle
+//! `Manager::on_tick` (`CitizenManager.onColonyTick`, `Colony.java:489`)
+//! une fois par tranche due sur le gestionnaire passé en mémoire — il n'a
+//! aucun compound en Java, donc pas de relecture : il rentre en paramètre
+//! et ressort dans [`SlowWritten::citizen_manager`], et le slot le garde
+//! d'un passage à l'autre ; `Lifecycle::tick`
 //! (`EventManager.onColonyTick`, `Colony.java:493`) une fois par tranche due
 //! sur l'état des raids passé en mémoire ; `advance_visitors` appelle
 //! `Visitors::tick_plan` (`VisitorManager.onColonyTick`, `Colony.java:490`)
@@ -44,8 +49,8 @@
 //!
 //! **Le slot appelle [`tick_slow`].** Le slot de boucle
 //! (`src/loops/hut_tick.rs`) ramasse les compounds de la mairie, des tombes
-//! et de la taverne dans le monde, les lui remet avec les états de caserne
-//! et de raids qu'il porte, et recopie les compounds rendus dans les block
+//! et de la taverne dans le monde, les lui remet avec les états de caserne,
+//! de raids et du gestionnaire de citoyens qu'il porte, et recopie les compounds rendus dans les block
 //! entities.
 //! `advance_town_hall` y garde sa garde anti-double : une hutte visitée
 //! après la mairie dans le même tick retrouve une tranche à zéro et ne
@@ -59,6 +64,7 @@ use crate::colony::Colony;
 use crate::colony::colonie::KEY_CHILD_TIME;
 use crate::events::raid::{Lifecycle, RaidStep};
 use crate::events::trace::Trace;
+use crate::manager_04::citizens::{Effect as CitizenEffect, Manager as CitizenManager, Phase};
 use crate::manager_07::visitors::{TickPlan, Visitors};
 use crate::ui_window_08::spies::{State as BarracksState, Transition as BarracksTransition};
 use crate::visitors::tavern::{Refusal as TavernRefusal, Step as TavernStep, Tavern, reschedule};
@@ -299,6 +305,61 @@ fn advance_child_time(updated: &mut Compound, dues: u64) {
     );
 }
 
+/// Le pas `Citizens` (`CitizenManager.onColonyTick`, `Colony.java:489` :
+/// le premier pas de `worldTickSlow`, avant les visiteurs) : le
+/// gestionnaire — qui n'a aucun compound à relire ni à réécrire — est
+/// tické une fois par tranche due, en place, et ses effets sont rendus
+/// dans l'ordre des tranches. Zéro tranche due : aucun tick, l'état
+/// passé est rendu tel quel par l'appelant.
+///
+/// La [`Phase`] se construit par [`Phase::of`] sur le record du
+/// `colonyStore` rendu (premier record de la liste, ou record plat —
+/// les deux formes d'`advance_visitors`) : `has_town_hall` vient de la
+/// présence du magasin dans le compound de la mairie que le slot tient,
+/// `move_in` vaut `false` faute de source mesurée (pas de lecteur du
+/// `MOVE_IN` stocké, `BuildingTownHall.java:64`). Le pas `Spawn` reste
+/// donc éteint ; seul le premier bloc de Java — le compteur
+/// `entities` et le `Refresh` qu'il finit par rendre (`:587-591`) —
+/// tourne réellement : avec `move_in` faux, `on_tick` ne lit du record
+/// que `has_town_hall` (le niveau et les comptes n'influent que sur le
+/// pas éteint) — le slot ne porte qu'un gestionnaire, celui de la mairie
+/// qu'il a trouvée.
+fn advance_citizens(
+    manager: &mut CitizenManager,
+    town_hall: &Compound,
+    dues: u64,
+) -> Vec<CitizenEffect> {
+    if dues == 0 {
+        return Vec::new();
+    }
+    let has_town_hall = store_in(town_hall).is_some();
+    let colony = colony_of_town_hall(town_hall);
+    let phase = Phase::of(&colony, has_town_hall, false);
+    let mut effects = Vec::new();
+    for _ in 0..dues {
+        effects.extend(manager.on_tick(phase));
+    }
+    effects
+}
+
+/// Le record de colonie lu dans le `colonyStore` de la mairie, pour
+/// [`Phase::of`] : le premier record de la liste `colonies` quand le
+/// magasin porte la liste, sinon le magasin plat lui-même — les deux
+/// formes d'`advance_visitors`. Sans magasin, la mairie elle-même,
+/// relue à vide (aucune tranche n'est alors due).
+fn colony_of_town_hall(town_hall: &Compound) -> Colony {
+    let Some(store) = store_in(town_hall) else {
+        return Colony::from_compound(town_hall);
+    };
+    let colonies_key = crate::manager::persist::KEY_COLONIES;
+    if let Some(Tag::List(records)) = store.get(&colonies_key.into()) {
+        if let Some(Tag::Compound(record)) = records.first() {
+            return Colony::from_compound(record);
+        }
+    }
+    Colony::from_compound(store)
+}
+
 /// Le pas `Visitors` (`VisitorManager.onColonyTick`, `Colony.java:490`,
 /// `VisitorManager.java:327-336`) sur le record du `colonyStore`, sœur de
 /// [`advance_child_time`] : l'état des visiteurs est relu du record
@@ -482,9 +543,14 @@ const KEY_VISITOR: &str = "visitor";
 /// [`SlowWritten::barracks`] — c'est lui qui a été tické, pas un compound.
 /// Les raids rentrent de même par [`SlowWritten::raids`] : `EventManager`
 /// ne sérialise pas ses événements en cours en Java, donc aucun compound
-/// ne les porte et l'appelant garde l'état d'un passage à l'autre.
+/// ne les porte et l'appelant garde l'état d'un passage à l'autre. Le
+/// gestionnaire de citoyens rentre de même par
+/// [`SlowWritten::citizen_manager`] : `CitizenManager` ne sérialise en
+/// Java que la liste des citoyens (`:173-204`, portée par le record de
+/// colonie), pas ses deux compteurs, donc aucun compound ne les rend et
+/// l'appelant réinjecte l'état rendu au passage suivant.
 #[derive(Clone, Debug)]
-// exhaustif : les trois compounds écrits, les issues, les deux états en
+// exhaustif : les trois compounds écrits, les issues, les trois états en
 // mémoire et le plan visiteurs. Ni `PartialEq` ni `Eq` : `Lifecycle` ne les
 // porte pas.
 pub struct SlowWritten {
@@ -518,6 +584,17 @@ pub struct SlowWritten {
     /// Un pas par raid tické, dans l'ordre des tranches dues et, dans une
     /// tranche, de `Lifecycle::tick` ; vide sans raids ou sans tranche due.
     pub raid_steps: Vec<RaidStep>,
+    /// Le gestionnaire de citoyens après ses ticks, à réinjecter au
+    /// passage suivant : ses deux compteurs (`entities`, `spawn`) ne
+    /// vivent dans aucun compound en Java ni dans le port, donc aucun
+    /// compound ne les rend. `None` quand aucun gestionnaire n'était passé.
+    pub citizen_manager: Option<CitizenManager>,
+    /// Les effets du gestionnaire de citoyens, dans l'ordre des tranches
+    /// dues (`CitizenManager.java:587-591` : un `Refresh` quand le compteur
+    /// d'entités passe sous zéro) ; vide sans gestionnaire ou sans tranche
+    /// due. Le pas `Spawn` n'y paraît jamais tant que `move_in` n'a pas de
+    /// source (voir [`advance_citizens`]).
+    pub citizen_effects: Vec<CitizenEffect>,
     /// Le plan des visiteurs de la dernière tranche due
     /// (`Visitors::tick_plan`, `VisitorManager.java:327-336`) : `detach`
     /// les entités à lâcher, `respawn` les records à redemander. Vide sans
@@ -529,8 +606,10 @@ pub struct SlowWritten {
 /// **Le tick lent complet, pour le slot.** Avance la tranche de 500 par
 /// [`advance_town_hall`] sur le compound de la mairie, puis appelle les
 /// dispatchers sur les tranches dues, dans l'ordre de Java
-/// (`Colony.java:490`, `:493-495` : les visiteurs, puis les raids, puis les
-/// bâtiments — taverne et caserne —, puis les tombes) : `advance_visitors`
+/// (`Colony.java:489-495` : les citoyens, puis les visiteurs, puis les
+/// raids, puis les bâtiments — taverne et caserne —, puis les tombes) :
+/// `advance_citizens` une fois par tranche due sur le gestionnaire passé
+/// en mémoire, `advance_visitors`
 /// une fois par tranche due sur le record du `colonyStore` rendu (donc
 /// après `ChildTime`, déjà appliqué dedans par `advance_child_time` —
 /// le deuxième pas de `SlowStep::ALL`, `src/wire_tick/mod.rs:111`, est
@@ -558,12 +637,24 @@ pub fn tick_slow_with(
     tavern: Option<&Compound>,
     barracks: Option<BarracksState>,
     raids: Option<Lifecycle>,
+    citizen_manager: Option<CitizenManager>,
     citizens: i32,
     cap: i32,
     alive: &dyn Fn(i32) -> bool,
     draw: &mut dyn FnMut() -> i32,
 ) -> Result<SlowWritten, TavernRefusal> {
     let (mut town_hall, dues) = advance_town_hall_with(town_hall, game_time, watch);
+
+    // D'abord les citoyens (`Colony.java:489`, premier pas de
+    // `SlowStep::ALL`) : `advance_citizens` appelle `Manager::on_tick` une
+    // fois par tranche due sur le gestionnaire passé en mémoire ; ses
+    // effets (`Refresh` quand `entities` passe sous zéro) reviennent dans
+    // `SlowWritten` avec l'état tické, à réinjecter au passage suivant.
+    let mut citizen_state = citizen_manager;
+    let mut citizen_effects = Vec::new();
+    if let Some(manager) = citizen_state.as_mut() {
+        citizen_effects = advance_citizens(manager, &town_hall, dues);
+    }
 
     // Les visiteurs ensuite (`Colony.java:490`, deuxième pas de
     // `SlowStep::ALL` après `Citizens`) : `advance_visitors` relit
@@ -629,6 +720,8 @@ pub fn tick_slow_with(
         barracks_transitions,
         raids: raids_state,
         raid_steps,
+        citizen_manager: citizen_state,
+        citizen_effects,
         visitor_plan,
     })
 }
@@ -641,14 +734,25 @@ pub fn tick_slow(
     tavern: Option<&Compound>,
     barracks: Option<BarracksState>,
     raids: Option<Lifecycle>,
+    citizen_manager: Option<CitizenManager>,
     citizens: i32,
     cap: i32,
     alive: &dyn Fn(i32) -> bool,
     draw: &mut dyn FnMut() -> i32,
 ) -> Result<SlowWritten, TavernRefusal> {
     tick_slow_with(
-        town_hall, game_time, &Watch::none(), graves, tavern, barracks, raids, citizens, cap,
-        alive, draw,
+        town_hall,
+        game_time,
+        &Watch::none(),
+        graves,
+        tavern,
+        barracks,
+        raids,
+        citizen_manager,
+        citizens,
+        cap,
+        alive,
+        draw,
     )
 }
 
@@ -977,6 +1081,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             0,
             0,
             &|_: i32| false,
@@ -1027,6 +1132,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             0,
             0,
             &|_: i32| false,
@@ -1049,6 +1155,7 @@ mod tests {
             &hall,
             499,
             &[],
+            None,
             None,
             None,
             None,
@@ -1221,6 +1328,7 @@ mod tests {
             Some(&tavern),
             Some(barracks),
             None,
+            None,
             10,
             20,
             &everyone,
@@ -1250,6 +1358,7 @@ mod tests {
             &graves,
             Some(&tavern),
             Some(barracks),
+            None,
             None,
             10,
             20,
@@ -1291,6 +1400,7 @@ mod tests {
             &graves,
             Some(&tavern),
             Some(barracks),
+            None,
             None,
             10,
             20,
@@ -1335,6 +1445,7 @@ mod tests {
                 Some(&tavern),
                 Some(barracks),
                 None,
+                None,
                 0,
                 20,
                 &everyone,
@@ -1376,6 +1487,7 @@ mod tests {
             &graves,
             Some(&tavern),
             Some(barracks),
+            None,
             None,
             0,
             20,
@@ -1424,6 +1536,7 @@ mod tests {
             &graves,
             Some(&tavern),
             Some(barracks),
+            None,
             None,
             10,
             20,
@@ -1480,6 +1593,7 @@ mod tests {
             Some(&tavern),
             Some(barracks),
             None,
+            None,
             10,
             0,
             &everyone,
@@ -1499,8 +1613,10 @@ mod tests {
     fn tick_slow_sans_taverne_ni_caserne_ne_fabrique_rien() {
         let (hall, graves, _, _) = slow_scene();
         let mut draw = || 0;
-        let written =
-            tick_slow(&hall, 500, &graves, None, None, None, 0, 20, &everyone, &mut draw).unwrap();
+        let written = tick_slow(
+            &hall, 500, &graves, None, None, None, None, 0, 20, &everyone, &mut draw,
+        )
+        .unwrap();
         assert_eq!(written.dues, 1);
         assert_eq!(written.tavern, None);
         assert_eq!(written.barracks, None);
@@ -1532,6 +1648,7 @@ mod tests {
             None,
             None,
             Some(raids),
+            None,
             0,
             20,
             &everyone,
@@ -1561,6 +1678,7 @@ mod tests {
             None,
             None,
             Some(raids),
+            None,
             0,
             20,
             &everyone,
@@ -1595,6 +1713,7 @@ mod tests {
             None,
             None,
             Some(raids),
+            None,
             0,
             20,
             &everyone,
@@ -1621,6 +1740,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             0,
             20,
             &everyone,
@@ -1630,5 +1750,139 @@ mod tests {
         assert_eq!(written.dues, 1, "la tranche est due, mais sans raids");
         assert!(written.raids.is_none());
         assert!(written.raid_steps.is_empty());
+    }
+
+    /// Un gestionnaire à un tick du `Refresh` : douze `on_tick` directs
+    /// descendent `entities` de `ENTITY_TIMER` (6 000) à 0 par pas de
+    /// `TIER_TICK` (500), sans jamais passer sous zéro
+    /// (`CitizenManager.java:587-591`, `citizens.rs:541-545`). `move_in`
+    /// faux (défaut) : le pas `Spawn` ne bouge pas `spawn`.
+    fn citizen_manager_at_refresh() -> CitizenManager {
+        let mut manager = CitizenManager::new();
+        let phase = Phase {
+            has_town_hall: true,
+            ..Phase::default()
+        };
+        for _ in 0..12 {
+            assert!(manager.on_tick(phase).is_empty());
+        }
+        manager
+    }
+
+    #[test]
+    fn tick_slow_tranche_due_rend_exactement_un_refresh_et_avance_entities() {
+        let (hall, graves, _, _) = slow_scene();
+        let mut draw = || 0;
+        let primed = citizen_manager_at_refresh();
+        let mut expected = primed.clone();
+        assert_eq!(
+            expected.on_tick(Phase {
+                has_town_hall: true,
+                ..Phase::default()
+            }),
+            vec![CitizenEffect::Refresh],
+            "le tick manuel depuis entities == 0 sort le Refresh (:587-591)"
+        );
+        let written = tick_slow(
+            &hall,
+            500,
+            &graves,
+            None,
+            None,
+            None,
+            Some(primed),
+            0,
+            0,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 1, "500 : une tranche due");
+        assert_eq!(
+            written.citizen_effects,
+            vec![CitizenEffect::Refresh],
+            "exactement un Refresh pour une tranche due"
+        );
+        assert_eq!(
+            written.citizen_manager,
+            Some(expected),
+            "entities a subi exactement un pas de TIER_TICK : les champs sont \
+             privés, l'égalité au gestionnaire tické manuellement une fois \
+             en est la preuve observable"
+        );
+    }
+
+    #[test]
+    fn tick_slow_zero_tranche_ne_touche_pas_le_gestionnaire() {
+        let (hall, graves, _, _) = slow_scene();
+        let mut draw = || 0;
+        let primed = citizen_manager_at_refresh();
+        let written = tick_slow(
+            &hall,
+            499,
+            &graves,
+            None,
+            None,
+            None,
+            Some(primed.clone()),
+            0,
+            0,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 0, "499 : aucune tranche due");
+        assert!(
+            written.citizen_effects.is_empty(),
+            "aucun effet sans tranche due"
+        );
+        assert_eq!(
+            written.citizen_manager,
+            Some(primed),
+            "état rendu identique : un tick depuis entities == 0 aurait \
+             rendu Refresh et réarmé le compteur"
+        );
+    }
+
+    #[test]
+    fn tick_slow_gestionnaire_reinjecte_continue_de_compter_sans_repartir_a_zero() {
+        let (mut hall, graves, _, _) = slow_scene();
+        let mut draw = || 0;
+        let mut manager = Some(CitizenManager::new());
+        let mut all_effects = Vec::new();
+        for step in 1..=13u64 {
+            let written = tick_slow(
+                &hall,
+                step * 500,
+                &graves,
+                None,
+                None,
+                None,
+                manager,
+                0,
+                0,
+                &everyone,
+                &mut draw,
+            )
+            .unwrap();
+            assert_eq!(written.dues, 1, "passage {step} : une tranche due");
+            all_effects.extend(written.citizen_effects.iter().copied());
+            hall = written.town_hall;
+            manager = written.citizen_manager;
+        }
+        assert_eq!(
+            all_effects,
+            vec![CitizenEffect::Refresh],
+            "le Refresh ne sort qu'au 13e passage (13 × 500 = 6 500) : si \
+             l'état repartait de Manager::default() à chaque passage, \
+             entities redescendrait de 6 000 à 5 500 sans jamais passer \
+             sous zéro"
+        );
+        assert_eq!(
+            manager,
+            Some(CitizenManager::new()),
+            "après le Refresh, entities est réarmé à ENTITY_TIMER \
+             (citizens.rs:542-544) : égalité au gestionnaire neuf"
+        );
     }
 }
