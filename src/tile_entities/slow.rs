@@ -27,9 +27,12 @@
 //! règle que le ticket fixe, et sa période est celle de `Step::Slow` — un test
 //! soude les deux nombres.
 //!
-//! **Quatre dispatchers, aucune règle nouvelle.** `Lifecycle::tick`
+//! **Cinq dispatchers, aucune règle nouvelle.** `Lifecycle::tick`
 //! (`EventManager.onColonyTick`, `Colony.java:493`) une fois par tranche due
-//! sur l'état des raids passé en mémoire ; [`tick_grave`] appelle
+//! sur l'état des raids passé en mémoire ; `advance_visitors` appelle
+//! `Visitors::tick_plan` (`VisitorManager.onColonyTick`, `Colony.java:490`)
+//! une fois par tranche due sur l'état relu du record de colonie, et réécrit
+//! `visitManager` dedans ; [`tick_grave`] appelle
 //! `Grave::on_colony_tick(500.0)` une fois par tranche due (troncature de Java
 //! comprise, dans `grave.rs`) ; [`tick_tavern`] appelle `Tavern::tick` une
 //! fois par tranche (le compte à rebours d'arrivée perd 500 à chaque appel) ;
@@ -56,6 +59,7 @@ use crate::colony::Colony;
 use crate::colony::colonie::KEY_CHILD_TIME;
 use crate::events::raid::{Lifecycle, RaidStep};
 use crate::events::trace::Trace;
+use crate::manager_07::visitors::{TickPlan, Visitors};
 use crate::ui_window_08::spies::{State as BarracksState, Transition as BarracksTransition};
 use crate::visitors::tavern::{Refusal as TavernRefusal, Step as TavernStep, Tavern, reschedule};
 use crate::wire_tick::child_time::update_child_time;
@@ -295,6 +299,96 @@ fn advance_child_time(updated: &mut Compound, dues: u64) {
     );
 }
 
+/// Le pas `Visitors` (`VisitorManager.onColonyTick`, `Colony.java:490`,
+/// `VisitorManager.java:327-336`) sur le record du `colonyStore`, sœur de
+/// [`advance_child_time`] : l'état des visiteurs est relu du record
+/// (`Visitors::read`, clé `visitManager`), `Visitors::tick_plan` est appelé
+/// une fois par tranche due avec `alive` pour `usable`, et `visitManager`
+/// est réécrit dans le record — les autres clés ne sont pas touchées. Le
+/// plan de la dernière tranche due est rendu à l'appelant.
+///
+/// Sans mairie — pas de `colonyStore`, même garde que
+/// [`advance_town_hall_with`] — rien n'est lu ni écrit, comme le `:329` de
+/// Java (`has_town_hall` faux : aucun record n'est touché). Zéro tranche
+/// due : aucun tick, aucun plan, et le record n'est pas renormalisé par un
+/// aller-retour `read`/`write`. Les deux formes de magasin sont celles
+/// d'`advance_child_time` : liste `colonies` (plans fusionnés dans l'ordre
+/// des records) ou record plat.
+///
+/// Les plans des tranches dues successives portent les mêmes `respawn` :
+/// l'état est relu neuf à ce passage et garde peu d'entités persistées
+/// (`read` remet `entity` à `None`), donc rendre chaque tranche doublerait
+/// les demandes d'entité. On rend le plan de la dernière tranche due.
+fn advance_visitors(
+    updated: &mut Compound,
+    dues: u64,
+    alive: &dyn Fn(i32) -> bool,
+) -> TickPlan {
+    if dues == 0 {
+        return TickPlan::default();
+    }
+    let Some(store) = store_in(updated).cloned() else {
+        return TickPlan::default();
+    };
+    let has_town_hall = store_in(updated).is_some();
+    let colonies_key = crate::manager::persist::KEY_COLONIES;
+    let colonies = match store.get(&colonies_key.into()) {
+        Some(Tag::List(records)) => Some(records.clone()),
+        _ => None,
+    };
+    if let Some(records) = colonies {
+        let mut plan = TickPlan::default();
+        let written_records: Vec<Tag> = records
+            .iter()
+            .map(|tag| {
+                let Tag::Compound(record) = tag else {
+                    return tag.clone();
+                };
+                let (record_plan, written_record) =
+                    tick_visitors_of_record(record, dues, has_town_hall, alive);
+                plan.detach.extend(record_plan.detach);
+                plan.respawn.extend(record_plan.respawn);
+                Tag::Compound(written_record)
+            })
+            .collect();
+        let mut written = store;
+        written.insert(colonies_key.into(), Tag::List(written_records));
+        updated.insert(
+            crate::wire_founding::KEY_STORE.into(),
+            Tag::Compound(written),
+        );
+        return plan;
+    }
+    let (plan, written) = tick_visitors_of_record(&store, dues, has_town_hall, alive);
+    updated.insert(
+        crate::wire_founding::KEY_STORE.into(),
+        Tag::Compound(written),
+    );
+    plan
+}
+
+/// Un record de colonie passé par le pas `Visitors` : relu
+/// (`Visitors::read` avec l'`id` et la `dimension` du record), tické une
+/// fois par tranche due via `Visitors::tick_plan`, et `visitManager`
+/// réécrit dans une copie du record — toutes les autres clés intactes.
+fn tick_visitors_of_record(
+    record: &Compound,
+    dues: u64,
+    has_town_hall: bool,
+    alive: &dyn Fn(i32) -> bool,
+) -> (TickPlan, Compound) {
+    let colony = Colony::from_compound(record);
+    let mut visitors = Visitors::new();
+    visitors.read(record, colony.id, &colony.dimension);
+    let mut plan = TickPlan::default();
+    for _ in 0..dues {
+        plan = visitors.tick_plan(has_town_hall, alive);
+    }
+    let mut written = record.clone();
+    written.extend(visitors.write());
+    (plan, written)
+}
+
 /// Les tranches dues appliquées à une tombe : `on_colony_tick(500.0)` une
 /// fois par tranche (`GraveManager.java:127` passe `MAX_TICKRATE`), dans
 /// l'ordre. Rend la dernière issue, ou `None` quand rien n'était dû. Une
@@ -380,7 +474,7 @@ pub const KEY_VISITORS: &str = "visitors";
 const KEY_VISITOR: &str = "visitor";
 
 /// Les compounds écrits par un passage du tick lent, plus les issues de
-/// chaque dispatcher, dans l'ordre des tranches dues.
+/// chaque dispatcher, dans l'ordre des tranches dues, et le plan visiteurs.
 ///
 /// `graves` est parallèle au `graves` passé à [`tick_slow`] (même ordre,
 /// même nombre) ; `tavern` est le compound réécrit de la taverne quand une
@@ -390,8 +484,9 @@ const KEY_VISITOR: &str = "visitor";
 /// ne sérialise pas ses événements en cours en Java, donc aucun compound
 /// ne les porte et l'appelant garde l'état d'un passage à l'autre.
 #[derive(Clone, Debug)]
-// exhaustif : les trois compounds écrits, les issues et les deux états en
-// mémoire. Ni `PartialEq` ni `Eq` : `Lifecycle` ne les porte pas.
+// exhaustif : les trois compounds écrits, les issues, les deux états en
+// mémoire et le plan visiteurs. Ni `PartialEq` ni `Eq` : `Lifecycle` ne les
+// porte pas.
 pub struct SlowWritten {
     /// Le compound de la mairie après [`advance_town_hall`] (garde et
     /// tranche `slowTick` rangées dedans, T-0117).
@@ -423,14 +518,24 @@ pub struct SlowWritten {
     /// Un pas par raid tické, dans l'ordre des tranches dues et, dans une
     /// tranche, de `Lifecycle::tick` ; vide sans raids ou sans tranche due.
     pub raid_steps: Vec<RaidStep>,
+    /// Le plan des visiteurs de la dernière tranche due
+    /// (`Visitors::tick_plan`, `VisitorManager.java:327-336`) : `detach`
+    /// les entités à lâcher, `respawn` les records à redemander. Vide sans
+    /// tranche due ou sans mairie ; l'état relu et réécrit vit dans
+    /// `visitManager` du record de colonie, au sein de [`SlowWritten::town_hall`].
+    pub visitor_plan: TickPlan,
 }
 
 /// **Le tick lent complet, pour le slot.** Avance la tranche de 500 par
 /// [`advance_town_hall`] sur le compound de la mairie, puis appelle les
 /// dispatchers sur les tranches dues, dans l'ordre de Java
-/// (`Colony.java:493-495` : les raids, puis les bâtiments — taverne et
-/// caserne —, puis les tombes) : `Lifecycle::tick` une fois par tranche
-/// due sur l'état des raids passé, [`tick_tavern`] sur le compound de la
+/// (`Colony.java:490`, `:493-495` : les visiteurs, puis les raids, puis les
+/// bâtiments — taverne et caserne —, puis les tombes) : `advance_visitors`
+/// une fois par tranche due sur le record du `colonyStore` rendu (donc
+/// après `ChildTime`, déjà appliqué dedans par `advance_child_time` —
+/// le deuxième pas de `SlowStep::ALL`, `src/wire_tick/mod.rs:111`, est
+/// cité ici plutôt qu'un ordre inventé), `Lifecycle::tick` une fois par
+/// tranche due sur l'état des raids passé, [`tick_tavern`] sur le compound de la
 /// taverne reconstruit par [`tavern_from_compound`] et réécrit par
 /// [`tavern_merge`], [`tick_barracks`] sur l'état passé, [`tick_grave`] sur
 /// chaque compound de tombe relu et refusionné.
@@ -458,9 +563,15 @@ pub fn tick_slow_with(
     alive: &dyn Fn(i32) -> bool,
     draw: &mut dyn FnMut() -> i32,
 ) -> Result<SlowWritten, TavernRefusal> {
-    let (town_hall, dues) = advance_town_hall_with(town_hall, game_time, watch);
+    let (mut town_hall, dues) = advance_town_hall_with(town_hall, game_time, watch);
 
-    // Les raids d'abord (`Colony.java:493`) : une passe de
+    // Les visiteurs ensuite (`Colony.java:490`, deuxième pas de
+    // `SlowStep::ALL` après `Citizens`) : `advance_visitors` relit
+    // `visitManager` du record rendu, le tique une fois par tranche due
+    // et le réécrit dedans ; le plan revient dans `SlowWritten`.
+    let visitor_plan = advance_visitors(&mut town_hall, dues, alive);
+
+    // Puis les raids (`Colony.java:493`) : une passe de
     // `EventManager.onColonyTick` par tranche due, les pas dans l'ordre.
     let mut raids_state = raids;
     let mut raid_steps = Vec::new();
@@ -518,6 +629,7 @@ pub fn tick_slow_with(
         barracks_transitions,
         raids: raids_state,
         raid_steps,
+        visitor_plan,
     })
 }
 
@@ -831,6 +943,129 @@ mod tests {
     fn child_time_of(data: &Compound) -> i32 {
         Colony::from_compound(store_in(data).expect("la mairie porte colonyStore"))
             .additional_child_time
+    }
+
+    /// Une mairie amorcée à 0 dont le record plat porte deux visiteurs
+    /// (`visitManager` écrit par un vrai `Visitors`) ; rend leurs ids.
+    fn primed_hall_with_two_visitors() -> (Compound, Vec<i32>) {
+        let mut visitors = Visitors::new();
+        let first = visitors
+            .create(7, "minecraft:overworld")
+            .expect("un compteur neuf distribue un id");
+        let second = visitors
+            .create(7, "minecraft:overworld")
+            .expect("le compteur descend encore");
+        let mut record = record_colony(&[], 0).to_compound();
+        record.extend(visitors.write());
+        let mut data = crate::hut::initial_data();
+        data.extend(crate::hut::with_colony(7, [10, 64, -10]));
+        data.insert(
+            crate::wire_founding::KEY_STORE.into(),
+            Tag::Compound(record),
+        );
+        (advance_town_hall(&data, 0).0, vec![first, second])
+    }
+
+    #[test]
+    fn les_visiteurs_morts_sont_redemandes_sur_les_tranches_dues() {
+        let (hall, ids) = primed_hall_with_two_visitors();
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            1_000,
+            &[],
+            None,
+            None,
+            None,
+            0,
+            0,
+            &|_: i32| false,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 2, "deux tranches dues entre 0 et 1 000");
+        let mut expected = ids.clone();
+        expected.sort_unstable();
+        assert_eq!(
+            written.visitor_plan.respawn, expected,
+            "deux visiteurs sans entité vivante : deux respawn, sans doublon \
+             par tranche (VisitorManager.java:327-336)"
+        );
+        assert!(
+            written.visitor_plan.detach.is_empty(),
+            "après relecture, aucune entité n'est attachée à détacher"
+        );
+        let store = store_in(&written.town_hall).expect("la mairie rendue garde colonyStore");
+        assert_eq!(
+            store.get(&crate::manager_07::visitors::TAG_VISIT_MANAGER.into()),
+            store_in(&hall).and_then(|before| {
+                before.get(&crate::manager_07::visitors::TAG_VISIT_MANAGER.into())
+            }),
+            "visitManager est réécrit dans le record rendu"
+        );
+        let colony = Colony::from_compound(store);
+        assert_eq!(colony.id, 7, "le reste du record est intact");
+        let mut reread = Visitors::new();
+        reread.read(store, colony.id, &colony.dimension);
+        for id in &ids {
+            assert!(
+                reread.get(*id).is_some(),
+                "le visiteur {id} survit à l'aller-retour d'écriture"
+            );
+        }
+    }
+
+    #[test]
+    fn sans_mairie_aucun_plan_visiteurs_ni_ecriture() {
+        let mut hut = crate::hut::initial_data();
+        hut.extend(crate::hut::with_colony(7, [10, 64, -10]));
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hut,
+            1_000,
+            &[],
+            None,
+            None,
+            None,
+            0,
+            0,
+            &|_: i32| false,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(
+            written.visitor_plan,
+            TickPlan::default(),
+            "sans colonyStore, pas de mairie : aucun plan (VisitorManager.java:329)"
+        );
+        assert_eq!(written.town_hall, hut, "le compound n'est pas touché");
+    }
+
+    #[test]
+    fn zero_tranche_due_ne_touche_pas_visit_manager() {
+        let (hall, _ids) = primed_hall_with_two_visitors();
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            499,
+            &[],
+            None,
+            None,
+            None,
+            0,
+            0,
+            &|_: i32| false,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 0, "499 : aucune tranche due");
+        assert_eq!(written.visitor_plan, TickPlan::default());
+        let key = crate::manager_07::visitors::TAG_VISIT_MANAGER.into();
+        assert_eq!(
+            store_in(&written.town_hall).and_then(|store| store.get(&key)),
+            store_in(&hall).and_then(|store| store.get(&key)),
+            "zéro tranche due : pas de relecture ni de renormalisation"
+        );
     }
 
     #[test]
