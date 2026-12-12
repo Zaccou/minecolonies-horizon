@@ -17,16 +17,18 @@
 //! | what order the entries go in | `:143-161` (`compare`) |
 //! | the total, and the per-tab subtotals | `:180-192` (`calcRequiredSlots`) |
 //!
-//! # What is not ported, and why it cannot be
+//! # The push, now that an inventory handle exists
 //!
-//! `pushIntoInv` (`:90-134`) walks the inventory with an `AtomicInteger` slot
-//! cursor, retries an insertion five times ("`Could not insert full stack into
-//! slot`", `:108-117`) and then *jumps* the cursor to the last index of the
-//! current tab when two ratios say the tab is worth abandoning (`:123-133`). Both
-//! ratios are made of `inv.getLastIndex(...)` and the running slot count — with no
-//! inventory, the loop has nothing to read and nothing to write. What survives is
-//! its bookkeeping, which [`slots_per_tab`] already answers: the heuristic exists
-//! to know *when a tab is finished*, and that is `slots_per_tab[tab] <= 0`.
+//! `pushIntoInv` (`:90-134`) is ported as [`push_into`]: it walks the inventory
+//! with a slot cursor, retries an insertion five times ("`Could not insert full
+//! stack into slot`", `:108-117`) and then *jumps* the cursor to the last index
+//! of the current tab when two ratios say the tab is worth abandoning
+//! (`:123-133`). Two stated deviations: the port's
+//! [`CombinedItemHandler::insert_item`] spills across every handler, so the
+//! per-slot insert Java calls is spelled out here over `get_stack_in_slot` /
+//! `set_stack_in_slot` / `locate`; and after five failed attempts Java logs and
+//! silently drops the chunk, where this port returns [`PushRefusal`] naming the
+//! first slot it tried for that chunk.
 //!
 //! # Two numbers the caller supplies, and why they are numbers
 //!
@@ -41,6 +43,8 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+
+use crate::inventory::{CombinedItemHandler, Stack};
 
 /// One exact stack after the merge: what Java's `ExactMatchItemStorage` keys on,
 /// plus the three numbers `compare` reads.
@@ -175,6 +179,225 @@ pub fn slots_per_tab(entries: impl IntoIterator<Item = SortEntry>) -> Option<BTr
 /// order they came in, which for a `BTreeMap` source means their key order.
 pub fn sort_order(entries: &mut [SortEntry]) {
     entries.sort_by(compare);
+}
+
+/// Why [`push_into`] refused: the port's own refusal set, closed on purpose,
+/// like `CombinedNbtRefusal` in the inventory layer.
+///
+/// Java (`SortingUtils.java:108-117`) only logs "`Could not insert full stack
+/// into slot, remaining:<stack>`" five times and then abandons the chunk: the
+/// caller is never told which slot was faulty, or that anything was lost.
+/// [`PushRefusal::CouldNotInsert`] names the first slot tried for the chunk and
+/// hands back what is left of it, so a caller can stop, roll back, or report —
+/// the same rollback `sort` already does on any exception (`:72-76`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PushRefusal {
+    /// Five attempts at five successive slots each left a remainder
+    /// (`SortingUtils.java:108-117`): `first_slot` is the first slot tried for
+    /// this chunk, `remaining` what is left of it after the fifth attempt.
+    CouldNotInsert {
+        /// The first slot the cursor tried for the chunk that would not land.
+        first_slot: usize,
+        /// What is left of the chunk after the fifth attempt.
+        remaining: Stack,
+    },
+    /// `entry.max_stack == 0`: Java would build a zero-sized chunk, subtract
+    /// nothing, and spin in the `while (tempSize > 0)` loop forever
+    /// (`:102-106`). [`required_slots`] already refuses the same zero.
+    ZeroMaxStackSize,
+}
+
+impl PushRefusal {
+    /// A stable name, for a log line or a test, namespaced like a registry
+    /// entry. Port-only vocabulary: Java defines no refusal type here.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::CouldNotInsert { .. } => "sorting.push.could_not_insert",
+            Self::ZeroMaxStackSize => "sorting.push.zero_max_stack_size",
+        }
+    }
+}
+
+impl std::fmt::Display for PushRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CouldNotInsert {
+                first_slot,
+                remaining,
+            } => write!(
+                f,
+                "could not insert full stack into slot {first_slot}, remaining: {}x{}",
+                remaining.count(),
+                remaining.item()
+            ),
+            Self::ZeroMaxStackSize => f.write_str(self.name()),
+        }
+    }
+}
+
+impl std::error::Error for PushRefusal {}
+
+/// One-slot insert, the port of Java's `inv.insertItem(slot, stack, false)`
+/// (`SortingUtils.java:110`; `CombinedItemHandler.java:237-252`).
+///
+/// The port's [`CombinedItemHandler::insert_item`] instead walks every handler
+/// and spills (`combined.rs` module doc): using it here would land a chunk in
+/// whichever handler had room, not in the cursor's slot, and the tab-jump
+/// arithmetic would be reading a cursor that no longer means anything. So the
+/// slot is read, merged into at most `cap` (the entry's `max_stack`, the chunk
+/// size Java built at `:105`), and written back; `None` is the empty remainder
+/// Java tests with `tempStack.isEmpty()` (`:111`).
+///
+/// `Some(incoming)` whole when the slot is past the end, holds another item,
+/// is already at `cap`, or refuses the write — a handler limit below `cap`
+/// included: `CombinedItemHandler` exposes no per-slot limit to ask, so a
+/// too-big-for-this-handler stack is refused whole rather than split here.
+fn insert_at_slot(
+    inv: &mut CombinedItemHandler,
+    slot: usize,
+    incoming: &Stack,
+    cap: u32,
+) -> Option<Stack> {
+    match inv.get_stack_in_slot(slot).cloned() {
+        None => {
+            if inv.locate(slot).is_none() {
+                return Some(incoming.clone());
+            }
+            if inv.set_stack_in_slot(slot, Some(incoming.clone())) {
+                None
+            } else {
+                Some(incoming.clone())
+            }
+        }
+        Some(mut held) => {
+            let (moved, rest) = held.merge(incoming.clone(), cap);
+            if moved == 0 {
+                return rest;
+            }
+            if inv.set_stack_in_slot(slot, Some(held)) {
+                rest
+            } else {
+                Some(incoming.clone())
+            }
+        }
+    }
+}
+
+/// Push one entry's amount into `inv`, slot by slot: `pushIntoInv`
+/// (`SortingUtils.java:90-134`), the loop `sort` drives entry by entry
+/// (`:68-69`).
+///
+/// ```java
+/// while (tempSize > 0) {
+///     tempStack.setCount(Math.min(tempSize, tempStack.getMaxStackSize()));
+///     slotLimit = inv.getLastIndex(currentSlot.get());
+///     for (int i = 0; i < 5; i++) {
+///         tempStack = inv.insertItem(currentSlot.getAndIncrement(), tempStack, false);
+///         if (tempStack.isEmpty()) break;
+///         Log.getLogger().error("Could not insert full stack into slot, remaining:" + tempStack);
+///     }
+///     requiredSlots.decrementAndGet();
+///     creativeTabs.put(creativeTabId, creativeTabs.get(creativeTabId) - 1);
+/// }
+/// ```
+///
+/// - `prototype` is the entry's stack (`entry.getKey().getItemStack()`, `:100`):
+///   only its item is read; each chunk's count is `min(remaining, entry.max_stack)`.
+/// - `current_slot` is Java's `AtomicInteger` cursor: it advances on **every**
+///   attempt, successful or not (`getAndIncrement`, `:110`), and it is the
+///   value the tab jump at `:131` may move backwards to `slotLimit`.
+/// - `required_slots` and `creative_tabs` are the countdowns `calcRequiredSlots`
+///   built (`:180-192`, see [`required_slot_total`] / [`slots_per_tab`]): each
+///   landed chunk decrements both by one (`:119-120`), saturating at zero
+///   instead of going negative the way Java's `int` can. `total_requirement`
+///   is the `required_slots` the caller started from (`totalReq`, `:67`), taken
+///   as a plain `u32` because nothing here mutates it.
+/// - The total slot count of the ratios is `inv.total_slots()`: the caller's
+///   `totalSlots` is `inv.getSlots()` (`:66`), so it is read off the handle
+///   rather than passed twice.
+///
+/// The jump (`:123-133`), after every chunk of the entry has landed: when the
+/// entry's tab is spent (`creativeTabs[tab] <= 0`) **and** the slots from
+/// `slotLimit` to the end could still hold what is required, two `double`
+/// ratios decide — `usageFactor = totalSlots / (totalRequirement -
+/// requiredSlots)`, how much of the inventory the dumped slots represent, and
+/// `theoreticalJumpFactor = (totalSlots - slotLimit) / requiredSlots`, how
+/// much empty room jumping would skip per slot still required. If
+/// `theoretical <= usage || theoretical > 4`, the cursor jumps to `slotLimit`,
+/// the last index of the handler the last chunk started in (`:107`), i.e. the
+/// next tab starts after this handler instead of peppering its empty slots.
+/// The ratios are `f64` exactly as Java's are `double`, division by zero
+/// included (`Infinity`/`NaN` compare false, as in Java).
+///
+/// On [`PushRefusal::CouldNotInsert`] the chunk's counts are **not**
+/// decremented — Java decrements unconditionally after the five attempts
+/// (`:119-120`) because it has already written the chunk off — and the cursor
+/// is left past the five slots it tried. A part of the chunk an earlier
+/// attempt merged into its slot stays there; `remaining` is only what no
+/// attempt took, so a caller treating the refusal as fatal rolls the whole
+/// sort back, as `sort` does on any exception (`:72-76`).
+pub fn push_into(
+    current_slot: &mut usize,
+    prototype: &Stack,
+    entry: &SortEntry,
+    inv: &mut CombinedItemHandler,
+    required_slots: &mut u32,
+    total_requirement: u32,
+    creative_tabs: &mut BTreeMap<i32, u32>,
+) -> Result<(), PushRefusal> {
+    if entry.max_stack == 0 {
+        return Err(PushRefusal::ZeroMaxStackSize);
+    }
+    let total_slots = inv.total_slots() as f64;
+    let mut slot_limit = 0usize;
+    let mut temp_size = entry.amount;
+    while temp_size > 0 {
+        let chunk_count = temp_size.min(entry.max_stack);
+        temp_size -= chunk_count;
+        // chunk_count > 0 here (temp_size > 0 and max_stack > 0), so the
+        // "never empty" invariant cannot fire.
+        let mut temp = Stack::new(prototype.item().clone(), chunk_count)
+            .expect("a chunk built from a positive remainder is never empty");
+        slot_limit = inv.get_last_index(*current_slot);
+        let first_slot = *current_slot;
+        let mut inserted = false;
+        for _ in 0..5 {
+            let slot = *current_slot;
+            *current_slot = current_slot.saturating_add(1);
+            match insert_at_slot(inv, slot, &temp, entry.max_stack) {
+                None => {
+                    inserted = true;
+                    break;
+                }
+                Some(rest) => temp = rest,
+            }
+        }
+        if !inserted {
+            return Err(PushRefusal::CouldNotInsert {
+                first_slot,
+                remaining: temp,
+            });
+        }
+        *required_slots = required_slots.saturating_sub(1);
+        let held = creative_tabs.entry(entry.creative_tab).or_insert(0);
+        *held = held.saturating_sub(1);
+    }
+
+    let tab_spent = creative_tabs
+        .get(&entry.creative_tab)
+        .copied()
+        .unwrap_or(0)
+        == 0;
+    if tab_spent && (total_slots - slot_limit as f64) >= *required_slots as f64 {
+        let dumped_slots = total_requirement as f64 - *required_slots as f64;
+        let usage_factor = total_slots / dumped_slots;
+        let theoretical_jump_factor =
+            (total_slots - slot_limit as f64) / *required_slots as f64;
+        if theoretical_jump_factor <= usage_factor || theoretical_jump_factor > 4.0 {
+            *current_slot = slot_limit;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -326,5 +549,145 @@ mod tests {
         assert_eq!(required_slot_total([broken]), None);
         assert_eq!(slots_per_tab([broken]), None);
         assert_eq!(required_slot_total([entry(1, 64, 1, 1, 0), broken]), None);
+    }
+
+    fn planks() -> crate::inventory::ItemName {
+        crate::inventory::ItemName::new("minecraft:oak_planks").expect("a valid name")
+    }
+
+    fn stack(count: u32) -> Stack {
+        Stack::new(planks(), count).expect("a nonzero stack")
+    }
+
+    fn combined<'a>(
+        sizes: &[usize],
+        limits: &'a crate::inventory::SingleLimit,
+    ) -> CombinedItemHandler<'a> {
+        CombinedItemHandler::new(
+            "test",
+            sizes
+                .iter()
+                .map(|&slots| crate::inventory::Inventory::new(slots, limits))
+                .collect(),
+        )
+    }
+
+    fn counts(inv: &CombinedItemHandler, slots: usize) -> Vec<Option<u32>> {
+        (0..slots)
+            .map(|slot| inv.get_stack_in_slot(slot).map(Stack::count))
+            .collect()
+    }
+
+    /// An inventory that holds the entry in one pass: the chunks land in
+    /// successive slots (`64 + 64 + 2` for 130 of a 64-stack), both countdowns
+    /// reach zero, and the cursor is left just past the last chunk.
+    #[test]
+    fn an_inventory_that_fits_in_one_pass_is_filled_slot_by_slot() {
+        let limits = crate::inventory::SingleLimit(64);
+        let mut inv = combined(&[3, 3], &limits);
+        let entry = entry(130, 64, 1, 1, 0);
+        let mut required = required_slot_total([entry]).expect("a bounded entry");
+        let mut tabs = slots_per_tab([entry]).expect("a bounded entry");
+        let mut cursor = 0usize;
+
+        let pushed = push_into(
+            &mut cursor,
+            &stack(1),
+            &entry,
+            &mut inv,
+            &mut required,
+            3,
+            &mut tabs,
+        );
+
+        assert_eq!(pushed, Ok(()));
+        assert_eq!(
+            counts(&inv, 6),
+            vec![Some(64), Some(64), Some(2), None, None, None],
+            "one chunk per slot, in cursor order, never spilling a chunk across handlers"
+        );
+        assert_eq!(cursor, 3, "the cursor advanced once per landed chunk");
+        assert_eq!(required, 0, "three chunks counted required_slots down to zero");
+        assert_eq!(tabs.get(&1), Some(&0), "and the tab's subtotal with it");
+    }
+
+    /// A tab whose last slot is spent is jumped over: once the tab-1 chunk
+    /// lands in slot 0 of a 3-slot handler, the ratios (`:123-133`) send the
+    /// cursor to that handler's last index (3), leaving its other two slots
+    /// empty for the next tab instead of peppering them.
+    #[test]
+    fn a_spent_tab_is_skipped_by_the_ratio_jump() {
+        let limits = crate::inventory::SingleLimit(64);
+        let mut inv = combined(&[3, 5], &limits);
+        let entry = entry(64, 64, 1, 1, 0);
+        // Four slots required in all: this tab's one, and three more behind it.
+        let mut required = 4u32;
+        let mut tabs: BTreeMap<i32, u32> = [(1, 1), (2, 3)].into_iter().collect();
+        let mut cursor = 0usize;
+
+        let pushed = push_into(
+            &mut cursor,
+            &stack(64),
+            &entry,
+            &mut inv,
+            &mut required,
+            4,
+            &mut tabs,
+        );
+
+        assert_eq!(pushed, Ok(()));
+        assert_eq!(
+            counts(&inv, 8),
+            vec![Some(64), None, None, None, None, None, None, None],
+            "only the chunk's own slot was filled; the rest of tab 1's handler is skipped"
+        );
+        // After the chunk: required 3, tab 1 spent, (8 - 3) >= 3, dumped 1,
+        // usage 8/1 = 8, theoretical (8 - 3)/3 = 1.67 <= 8 — so the jump fires.
+        assert_eq!(cursor, 3, "the cursor jumped to the last index of the tab's handler");
+        assert_eq!(required, 3, "the three slots behind the jump are still required");
+        assert_eq!(tabs.get(&1), Some(&0));
+        assert_eq!(tabs.get(&2), Some(&3), "the next tab's count is untouched");
+    }
+
+    /// An insertion that will not land anywhere is retried five times, once
+    /// per successive slot, and then refused naming the first slot tried —
+    /// with the chunk's counts un-decremented and nothing placed.
+    #[test]
+    fn an_insertion_that_fails_five_times_returns_the_faulty_slot() {
+        // Handlers that take 8 of an item, handed a 64-chunk (the entry's own
+        // max_stack): every slot refuses the write whole, all five times.
+        let limits = crate::inventory::SingleLimit(8);
+        let mut inv = combined(&[2, 2], &limits);
+        let entry = entry(64, 64, 1, 1, 0);
+        let mut required = 1u32;
+        let mut tabs: BTreeMap<i32, u32> = [(1, 1)].into_iter().collect();
+        let mut cursor = 0usize;
+
+        let pushed = push_into(
+            &mut cursor,
+            &stack(64),
+            &entry,
+            &mut inv,
+            &mut required,
+            1,
+            &mut tabs,
+        );
+
+        assert_eq!(
+            pushed,
+            Err(PushRefusal::CouldNotInsert {
+                first_slot: 0,
+                remaining: stack(64),
+            }),
+            "the refusal names the first slot tried for the chunk and its remainder"
+        );
+        assert_eq!(cursor, 5, "five attempts advanced the cursor five slots");
+        assert_eq!(required, 1, "the failed chunk was not counted down");
+        assert_eq!(tabs.get(&1), Some(&1), "nor was its tab");
+        assert_eq!(
+            counts(&inv, 4),
+            vec![None, None, None, None],
+            "nothing was placed by parts"
+        );
     }
 }
