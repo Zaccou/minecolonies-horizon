@@ -30,6 +30,8 @@
 //! [`StudyFacts::items`] is the caller's observed order — the port does not invent
 //! one.
 
+use mod_api::{Compound, Tag};
+
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::worker::Memory;
 
@@ -257,6 +259,86 @@ pub struct StudyMemory {
     pub walk_delay: i32,
 }
 
+/// The version of the compound [`StudyMemory::to_compound`] writes.
+const STUDY_MEMORY_VERSION: i32 = 1;
+
+/// The version key of the study-memory compound.
+const KEY_STUDY_MEMORY_VERSION: &str = "version";
+
+impl StudyMemory {
+    /// The student's memory in a compound: a `version` key, then one field
+    /// per Java name (`studyPos`, `walkDelay`: `EntityAIStudy.java:59` and
+    /// `:64`). `studyPos` is written only when it is `Some`, as a position
+    /// ([`crate::hut::position`]); absent reads back `None`.
+    ///
+    /// **`base` is not written.** The shared scene already carries the same
+    /// [`Memory`] and `crate::wire_tick::citizen` persists it under
+    /// `KEY_MEMORY`: writing it here too would create two truths that
+    /// diverge. A decoded memory therefore restarts with
+    /// `base: Memory::default()`, for the caller to fill from the shared
+    /// memory — exactly as `ServiceMemory` does.
+    pub fn to_compound(&self) -> Compound {
+        let mut data = Compound::from([
+            (
+                KEY_STUDY_MEMORY_VERSION.into(),
+                Tag::Int(STUDY_MEMORY_VERSION),
+            ),
+            ("walkDelay".into(), Tag::Int(self.walk_delay)),
+        ]);
+        if let Some(pos) = self.study_pos {
+            data.insert(
+                "studyPos".into(),
+                crate::hut::position([pos.x, pos.y, pos.z]),
+            );
+        }
+        data
+    }
+
+    /// The student's memory read back from a [`StudyMemory::to_compound`]
+    /// compound, field by field and tolerant: a missing key or a tag of the
+    /// wrong type leaves its field at the default and keeps the others — an
+    /// empty compound (a citizen from before this codec) reads as the
+    /// defaults, never as a refusal. `base` restarts at
+    /// [`Memory::default()`]: it is not in the compound (see
+    /// [`StudyMemory::to_compound`]).
+    ///
+    /// `None` only when the compound carries a readable `version` this
+    /// codec cannot read (≠ 1). A version of the wrong tag counts as an
+    /// absent version, like every other field.
+    pub fn from_compound(data: &Compound) -> Option<StudyMemory> {
+        if let Some(version) = study_int(data, KEY_STUDY_MEMORY_VERSION) {
+            if version != STUDY_MEMORY_VERSION {
+                return None;
+            }
+        }
+        let defaults = StudyMemory::default();
+        Some(StudyMemory {
+            base: Memory::default(),
+            study_pos: study_position(data, "studyPos"),
+            walk_delay: study_int(data, "walkDelay").unwrap_or(defaults.walk_delay),
+        })
+    }
+}
+
+/// An integer read back from the compound, in whichever width it was
+/// written, as `CompoundTag.getInt` accepts all of them; any other tag is
+/// unreadable (`None`), never a panic.
+fn study_int(data: &Compound, key: &str) -> Option<i32> {
+    match data.get(&key.into())? {
+        Tag::Byte(value) => Some(i32::from(*value)),
+        Tag::Short(value) => Some(i32::from(*value)),
+        Tag::Int(value) => Some(*value),
+        Tag::Long(value) => i32::try_from(*value).ok(),
+        _ => None,
+    }
+}
+
+/// A position read back from the compound ([`crate::hut::position_in`]):
+/// absent or unreadable, `None` — no guessed position.
+fn study_position(data: &Compound, key: &str) -> Option<Pos> {
+    crate::hut::position_in(data, key).map(|[x, y, z]| Pos::new(x, y, z))
+}
+
 /// The whole scene one student decision reads: the base facts, the job facts, the
 /// AI's memory, and the two channels out.
 ///
@@ -418,5 +500,87 @@ mod tests {
         let scene = StudyScene::default();
         assert!(scene.effects.is_empty());
         assert!(scene.refusal.is_none());
+    }
+
+    #[test]
+    fn study_memory_round_trips_through_its_compound() {
+        let memory = StudyMemory {
+            base: Memory::default(),
+            study_pos: Some(Pos::new(3, 64, -5)),
+            walk_delay: 40,
+        };
+        assert_eq!(
+            StudyMemory::from_compound(&memory.to_compound()),
+            Some(memory),
+        );
+    }
+
+    #[test]
+    fn study_memory_does_not_encode_the_shared_base() {
+        // `base` is already persisted by the shared scene under `KEY_MEMORY`
+        // (`crate::wire_tick::citizen`): writing it here would make two
+        // truths. A non-default `base` therefore does not survive the
+        // round trip — it reads back as `Memory::default()` — while the
+        // student's own fields do.
+        let mut memory = StudyMemory::default();
+        memory.base.delay = 123;
+        memory.study_pos = Some(Pos::new(3, 64, -5));
+        memory.walk_delay = 20;
+        let data = memory.to_compound();
+        assert!(data.get(&"base".into()).is_none());
+        let decoded = StudyMemory::from_compound(&data).expect("the written compound reads back");
+        assert_eq!(decoded.base, Memory::default());
+        assert_eq!(decoded.study_pos, Some(Pos::new(3, 64, -5)));
+        assert_eq!(decoded.walk_delay, 20);
+    }
+
+    #[test]
+    fn the_default_study_memory_reads_back_as_the_default() {
+        let memory = StudyMemory::default();
+        let data = memory.to_compound();
+        assert!(
+            data.get(&"studyPos".into()).is_none(),
+            "a `None` study position is not written"
+        );
+        assert_eq!(StudyMemory::from_compound(&data), Some(memory));
+    }
+
+    #[test]
+    fn study_memory_reads_an_empty_compound_as_the_defaults() {
+        assert_eq!(
+            StudyMemory::from_compound(&Compound::new()),
+            Some(StudyMemory::default()),
+        );
+    }
+
+    #[test]
+    fn a_study_memory_from_an_unknown_version_is_not_readable() {
+        // The only `None`: a readable version this codec cannot read.
+        let data = Compound::from([("version".into(), Tag::Int(2))]);
+        assert_eq!(StudyMemory::from_compound(&data), None);
+    }
+
+    #[test]
+    fn a_version_of_the_wrong_tag_reads_as_an_absent_version() {
+        let data = Compound::from([
+            ("version".into(), Tag::String("one".into())),
+            ("walkDelay".into(), Tag::Int(20)),
+        ]);
+        let decoded =
+            StudyMemory::from_compound(&data).expect("an unreadable version is tolerated");
+        assert_eq!(decoded.walk_delay, 20);
+        assert_eq!(decoded.study_pos, None);
+    }
+
+    #[test]
+    fn a_field_of_the_wrong_tag_keeps_its_default_and_the_others_survive() {
+        let data = Compound::from([
+            ("version".into(), Tag::Int(1)),
+            ("studyPos".into(), crate::hut::position([3, 64, -5])),
+            ("walkDelay".into(), Tag::String("soon".into())),
+        ]);
+        let decoded = StudyMemory::from_compound(&data).expect("one bad field refuses nothing");
+        assert_eq!(decoded.study_pos, Some(Pos::new(3, 64, -5)));
+        assert_eq!(decoded.walk_delay, 0, "the unreadable field is the default");
     }
 }
