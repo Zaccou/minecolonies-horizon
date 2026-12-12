@@ -1967,7 +1967,7 @@ impl JobAi {
             };
         }
         if let Some((_, ai)) = self.work05.as_mut() {
-            if let Some(base) = ai.tick() {
+            if let Some(base) = ai.tick_with(&scene.facts) {
                 self.work05_base = base;
             }
             return Outcome {

@@ -616,3 +616,63 @@ fn a_pupil_facts_change_of_trade_does_not_leak_into_the_machine() {
     let seen = trail(&mut ai, &mut scene, 4);
     assert_eq!(seen, vec!["START_WORKING", "STUDY", "DECIDE", "STUDY"]);
 }
+
+#[test]
+fn a_stonemason_cuts_at_the_speed_of_its_creativity_level() {
+    // `AbstractEntityAICrafting.java:734-738` lit le niveau de la compétence de
+    // taille à chaque recette. Pour le tailleur de pierre, la forme à cinq
+    // arguments de `BuildingModules.java:367` pose Creativity en primaire et
+    // `CraftingWorkerBuildingModule.java:41-42` pose `craftingSpeedSkill =
+    // primary` : c'est donc Creativity qui compte, pas Dexterity.
+    use crate::ai_build::work_time::craft_hits;
+    use crate::entity::data::Skills;
+    use crate::jobs::Skill;
+
+    use super::trade_ai::{craft_speed_level, TradeAi};
+
+    let world_with = |creativity: i32, dexterity: i32| {
+        let mut world = crate::ai::facts::WorldFacts::default();
+        world.worker.skill_levels[Skills::index(Skill::Creativity)] = creativity;
+        world.worker.skill_levels[Skills::index(Skill::Dexterity)] = dexterity;
+        world
+    };
+
+    // Les deux sens : Creativity 20 fait tomber la recette à
+    // `craft_hits(20) == 0` coups, Creativity 0 garde les 30 du défaut.
+    for (creativity, speed, hits) in [(20, 20, 0), (0, 0, 30)] {
+        let world = world_with(creativity, 0);
+        assert_eq!(
+            craft_speed_level(Trade::Stonemason, &world),
+            speed,
+            "Creativity {creativity}"
+        );
+        assert_eq!(craft_hits(speed), Ok(hits), "Creativity {creativity}");
+        // Le même monde tiqué par la porte : la machine reste celle du tailleur
+        // de pierre sans tâche en file (`IDLE`, comme le `tick()` par défaut).
+        let mut ai = TradeAi::new(Trade::Stonemason);
+        assert_eq!(
+            ai.tick_with(&world),
+            Some(WorkerState::Idle),
+            "Creativity {creativity}"
+        );
+    }
+
+    // Dexterity 20 et Creativity 0 : le niveau de taille reste à zéro — la
+    // secondaire ne pilote pas la vitesse.
+    let world = world_with(0, 20);
+    assert_eq!(craft_speed_level(Trade::Stonemason, &world), 0);
+    assert_eq!(craft_hits(0), Ok(30));
+
+    // Un niveau négatif sur la feuille est borné à zéro avant `craft_hits`,
+    // qui refuse un négatif (`src/ai_build/work_time.rs:312`).
+    let world = world_with(-5, 0);
+    assert_eq!(craft_speed_level(Trade::Stonemason, &world), 0);
+    assert_eq!(craft_hits(0), Ok(30));
+
+    // La pierre taillée, elle, ne lit pas la feuille ici : `tick_with` la laisse
+    // sur sa scène par défaut (`IDLE` sans tâche).
+    let world = world_with(20, 0);
+    assert_eq!(craft_speed_level(Trade::StoneSmeltery, &world), 0);
+    let mut ai = TradeAi::new(Trade::StoneSmeltery);
+    assert_eq!(ai.tick_with(&world), Some(WorkerState::Idle));
+}

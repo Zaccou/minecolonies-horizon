@@ -18,16 +18,21 @@
 //!
 //! ## Ce que la porte ne fait pas encore
 //!
-//! [`TradeAi::tick`] construit la scène du métier aux valeurs par défaut et tique la
-//! machine une fois. L'appelant qui connaît les vrais faits n'existe pas encore :
+//! [`TradeAi::tick_with`] construit la scène du métier aux valeurs par défaut —
+//! sauf le `craft_speed_level` du tailleur de pierre, lu sur la feuille du colon
+//! (`world.worker.skill_levels`, Creativity) — et tique la machine une fois ;
+//! `TradeAi::tick` délègue avec `WorldFacts::default()`. Les autres faits du
+//! monde n'existent pas encore :
 //! `crate::ai::facts::JobFacts` n'a pas de variante pour ces trois métiers et ce
 //! fichier n'est pas à ce ticket. **Cette porte ne branche pas le métier dans
 //! `JobAi`** : `for_job` (`src/ai/worker.rs:721`) continue de refuser les trois
 //! métiers (`:762`). Elle rend la machine atteignable, tiquable et nommable, rien de
 //! plus.
 
-use crate::ai::{Machine, WorkerState};
+use crate::ai::{Machine, WorkerState, WorldFacts};
 use crate::ai_build::crafter::{CraftFacts, CraftState};
+use crate::entity::data::Skills;
+use crate::jobs::Skill;
 use crate::ai_work_02::{Scene, SmelterFacts, WorkState};
 
 use super::Trade;
@@ -156,25 +161,40 @@ impl TradeAi {
     }
 
     /// Un tick du métier, rendu comme un état de base qu'un [`crate::ai::JobAi`]
-    /// peut nommer.
+    /// peut nommer — la scène d'un colon sans feuille.
     ///
-    /// La scène est construite pour ce tick — `CraftFacts::default()` pour le
-    /// tailleur de pierre, `Scene::chef(SmelterFacts::default())` pour la pierre
-    /// taillée, `PupilScene::new(PupilFacts::default())` pour l'écolier. Aucune
-    /// observation n'est inventée : les défauts sont ce qu'un métier voit avant que
-    /// l'appelant ne fournisse quoi que ce soit, et fournir ces faits est le travail
-    /// du ticket suivant.
+    /// Délègue à [`TradeAi::tick_with`] avec `WorldFacts::default()` : tous les
+    /// niveaux de compétences à zéro, donc `craft_speed_level` à zéro pour le
+    /// tailleur de pierre.
+    pub fn tick(&mut self) -> Option<WorkerState> {
+        self.tick_with(&WorldFacts::default())
+    }
+
+    /// Un tick du métier, avec le monde du colon sous la main.
+    ///
+    /// La scène reste construite pour ce tick aux valeurs par défaut —
+    /// `CraftFacts::default()` pour le tailleur de pierre,
+    /// `Scene::chef(SmelterFacts::default())` pour la pierre taillée,
+    /// `PupilScene::new(PupilFacts::default())` pour l'écolier — avec une
+    /// exception : le `craft_speed_level` du tailleur de pierre est lu sur la
+    /// feuille du colon (`world.worker.skill_levels`), par [`craft_speed_level`].
+    /// Java lit ce niveau à chaque recette (`AbstractEntityAICrafting.java:734-738`) ;
+    /// le défaut le figeait à zéro, donc trente coups par recette quel que soit
+    /// le colon. Les deux autres métiers ne lisent rien dans `world` : leurs
+    /// scènes par défaut sont inchangées.
     ///
     /// `None` signifie que la machine se tient maintenant dans un état que la table
     /// de base ne nomme pas — les trois pas d'atelier (`QUERY_ITEMS`, `GET_RECIPE`,
     /// `CRAFT`), les cinq états de four, `STUDY` et `RECESS` — donc l'appelant garde
     /// le dernier état de base qu'il avait. `Some` est cet état de base, rendu par les
     /// fonctions de conversion ci-dessous.
-    pub fn tick(&mut self) -> Option<WorkerState> {
+    pub fn tick_with(&mut self, world: &WorldFacts) -> Option<WorkerState> {
         match self.trade {
             Trade::Stonemason => {
+                let speed = craft_speed_level(self.trade, world);
                 let machine = self.stonemason.as_mut()?;
                 let mut facts = CraftFacts::default();
+                facts.craft_speed_level = speed;
                 let _ = machine.tick(&mut facts);
             }
             Trade::StoneSmeltery => {
@@ -189,6 +209,33 @@ impl TradeAi {
             }
         }
         self.state()
+    }
+}
+
+/// Le niveau de la compétence de taille du métier, lu sur la feuille du colon
+/// (`world.worker.skill_levels`, dans l'ordre de `Skill::ALL`, indexé par
+/// `Skills::index`).
+///
+/// Java : le tailleur de pierre est déclaré dans la forme à cinq arguments de
+/// `BuildingModules.java:367`
+/// (`new CraftingWorkerBuildingModule(ModJobs.stoneMason.get(), Skill.Creativity, Skill.Dexterity, false, b -> 1)`),
+/// et cette forme pose `craftingSpeedSkill = primary`
+/// (`CraftingWorkerBuildingModule.java:41-42`) — la compétence de taille du
+/// tailleur de pierre est donc Creativity, pas Dexterity. La formule qui lit
+/// ce niveau (`AbstractEntityAICrafting.java:734-738`) est portée par
+/// `crate::ai_build::work_time::craft_hits`.
+///
+/// Seul `Trade::Stonemason` a un `craft_speed_level` à remplir ici ; les deux
+/// autres métiers de la porte rendent zéro (la pierre taillée passe par
+/// `SmelterFacts`, hors de ce ticket). Un niveau négatif — feuille corrompue —
+/// est borné à zéro avant usage : `craft_hits` refuse un négatif
+/// (`src/ai_build/work_time.rs:312`).
+pub(super) fn craft_speed_level(trade: Trade, world: &WorldFacts) -> i32 {
+    match trade {
+        Trade::Stonemason => {
+            world.worker.skill_levels[Skills::index(Skill::Creativity)].max(0)
+        }
+        Trade::StoneSmeltery | Trade::Pupil => 0,
     }
 }
 
