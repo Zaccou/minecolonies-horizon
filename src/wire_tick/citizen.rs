@@ -402,6 +402,22 @@ pub const KEY_SKILLS: &str = "skills";
 /// cadencée à chaque passage. Absente (citoyen d'avant ce ticket), [`TransitionDelays`]
 /// repart vide — donc à zéro une fois la table reconstruite.
 pub const KEY_TRANSITION_DELAYS: &str = "transitionDelays";
+/// La pause du citoyen ([`Saved::paused`]) : `paused` de `CitizenData`
+/// (`TAG_PAUSED`, `NbtTagConstants.java:81`, écrit `CitizenData.java:1326`,
+/// relu `:1429`), sous une clé propre à ce compound comme [`KEY_WORKER`] —
+/// même nom, parce que le nom est celui de Java et qu'aucune autre clé de ce
+/// compound plat ne le prend. Absente (citoyen d'avant ce ticket), `false` se
+/// relit : le citoyen repart non en pause, comme `getBoolean` sur une clé
+/// absente.
+pub const KEY_PAUSED: &str = "paused";
+/// Le redémarrage propre demandé ([`Saved::should_restart`]) : le champ
+/// `restartScheduled` de `CitizenData.java:148`, posé par `scheduleRestart`
+/// (`:1265-1269`) et lu par `shouldRestart` (`:1273-1275`), sous le nom de la
+/// règle de la table de base (`shouldRestart`, `ai/worker.rs:2561`) — Java ne
+/// le persiste pas dans `serializeNBT`, mais ce compound est celui du port et
+/// un redémarrage demandé ne doit pas se perdre à un rechargement de chunk.
+/// Absente (citoyen d'avant ce ticket), `false` se relit.
+pub const KEY_SHOULD_RESTART: &str = "shouldRestart";
 
 /// Le plus long tableau de base sauvegardable : la table du constructeur en
 /// compte 23 (`register_base`, 14 cibles, `ai/worker.rs`, + les 9 de
@@ -554,6 +570,20 @@ pub struct Saved {
     /// lieu de repartir à zéro — sans elle, tout niveau gagné entre deux
     /// sauvegardes serait perdu.
     pub skills: Skills,
+    /// La pause du citoyen, persistée sous [`KEY_PAUSED`] :
+    /// `citizenData.isPaused()` (`AbstractEntityAIBasic.java:1833`), basculée
+    /// par `PauseCitizenMessage` (`citizen.setPaused(!citizen.isPaused())`) et
+    /// levée à l'embauche (`HireFireMessage.java:88`). Recopiée dans les faits
+    /// du tick ([`Saved::hut_facts`]) : tant qu'elle est fausse, aucune donnée
+    /// ne pouvait rendre la règle `bePaused` vraie.
+    pub paused: bool,
+    /// Le redémarrage propre demandé, persisté sous [`KEY_SHOULD_RESTART`] :
+    /// `citizenData.shouldRestart()` rend le champ `restartScheduled`
+    /// (`CitizenData.java:1273-1275`), posé par `scheduleRestart` (`:1265`).
+    /// Recopiée dans les faits du tick avec [`Saved::paused`] : la table de
+    /// base ne redémarre proprement que si les deux sont vrais
+    /// (`should_restart && paused`, `ai/worker.rs:2637`).
+    pub should_restart: bool,
 }
 
 impl Default for Saved {
@@ -580,6 +610,8 @@ impl Saved {
             until_heal_check: HEAL_CITIZENS_AFTER,
             health: MAX_HEALTH,
             skills: Skills::new(),
+            paused: false,
+            should_restart: false,
         }
     }
 
@@ -605,6 +637,27 @@ impl Saved {
             hut_level: Some(crate::hut::clamp_level(level)),
             ..Saved::new()
         }
+    }
+
+    /// Met le citoyen en pause — ou l'en sort : `CitizenData.setPaused`
+    /// (`CitizenData.java:830-834`), l'écrivain que `PauseCitizenMessage.java:69`
+    /// appelle (`setPaused(!isPaused())`). C'est le site que le futur routeur du
+    /// message appellera ; il ne touche que [`Saved::paused`], comme Java ne
+    /// touche que son champ — lever la pause ne désarme pas un redémarrage
+    /// déjà demandé, et l'embauche (`HireFireMessage.java:88`) passe par ce
+    /// même `set_paused(false)`.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// Demande un redémarrage propre au prochain passage en pause :
+    /// `CitizenData.scheduleRestart` (`CitizenData.java:1265-1270`) pose son
+    /// champ `restartScheduled`, que `shouldRestart` (`:1273-1275`) rend et que
+    /// la table de base lit sous [`Saved::should_restart`]. Sans pause, la
+    /// règle ne tire pas (`should_restart && paused`, `ai/worker.rs:2637`) —
+    /// la demande attend, elle ne démarre pas un citoyen qui travaille.
+    pub fn schedule_restart(&mut self) {
+        self.should_restart = true;
     }
 
     /// Une passe de [`tick`], lue et réécrite dans l'état persisté.
@@ -708,7 +761,9 @@ impl Saved {
     /// (limite nommée dans la doc de `at`).
     ///
     /// **La scène de cet appel est celle des défauts** (`WorldFacts::default()`
-    /// — un ouvrier embauché, non pausé, du bon métier, `ai/facts.rs:260-277`) :
+    /// — un ouvrier embauché, du bon métier, `ai/facts.rs:260-277`, avec la pause
+    /// et le redémarrage de ce `Saved` recopiés par [`Saved::hut_facts`] — faux
+    /// pour un citoyen neuf) :
     /// c'est la forme hors hook. Le hook, lui, lit le monde sur l'hôte
     /// (`host_facts`, plus bas) et passe ces faits à
     /// [`Saved::advance_with_facts`] : la position y est celle du citoyen.
@@ -759,7 +814,18 @@ impl Saved {
     /// scène dans l'ordre `Skill::ALL`, aux indices de la feuille
     /// (`Skills::index`) ; un `Saved::new()` rend donc 1 partout, jamais le
     /// zéro « aucune feuille rapportée » du défaut de `WorkerFacts`.
+    ///
+    /// La pause ([`Saved::paused`]) et le redémarrage demandé
+    /// ([`Saved::should_restart`]) voyagent de même, **inconditionnellement** et
+    /// avant les niveaux : ce sont des faits du citoyen, pas de sa hutte
+    /// (`worker.getCitizenData().isPaused()`, `AbstractEntityAIBasic.java:1833` ;
+    /// `shouldRestart()`, `:1879`). Sans hutte, un citoyen en pause rend donc
+    /// quand même `paused == true` — les six lecteurs de la table de base
+    /// (`ai/worker.rs:2573` et suivants) ne dépendent plus d'un défaut `false`
+    /// que rien ne pouvait rendre vrai.
     fn hut_facts(&self, mut facts: WorldFacts) -> WorldFacts {
+        facts.worker.paused = self.paused;
+        facts.worker.should_restart = self.should_restart;
         for skill in Skill::ALL {
             facts.worker.skill_levels[Skills::index(skill)] = self.skills.level(skill);
         }
@@ -888,8 +954,10 @@ pub static CITIZEN: AttachmentType<Saved> = AttachmentType {
 /// base sous [`KEY_TRANSITION_DELAYS`], le métier sous [`KEY_JOB_TYPE`] quand
 /// il y en a
 /// un, la hutte qui l'a embauché sous [`KEY_HUT`] / [`KEY_HUT_LEVEL`] quand elle
-/// est là, le compteur de soin sous [`KEY_UNTIL_HEAL_CHECK`] et les compétences
-/// sous [`KEY_SKILLS`], le `refusal` de la mémoire jamais écrit
+/// est là, le compteur de soin sous [`KEY_UNTIL_HEAL_CHECK`], les compétences
+/// sous [`KEY_SKILLS`], la pause sous [`KEY_PAUSED`] et le redémarrage demandé
+/// sous [`KEY_SHOULD_RESTART`] (des octets, comme les booléens de la mémoire),
+/// le `refusal` de la mémoire jamais écrit
 /// ([`Saved::memory`]). La santé n'y est jamais écrite ([`Saved::health`]).
 ///
 /// Un citoyen sans métier n'écrit pas la clé du métier, un citoyen sans hutte
@@ -944,6 +1012,14 @@ pub fn to_compound(saved: &Saved) -> Compound {
         KEY_TRANSITION_DELAYS.into(),
         Tag::IntArray(saved.delays.as_slice().to_vec()),
     );
+    data.insert(
+        KEY_PAUSED.into(),
+        Tag::Byte(if saved.paused { 1 } else { 0 }),
+    );
+    data.insert(
+        KEY_SHOULD_RESTART.into(),
+        Tag::Byte(if saved.should_restart { 1 } else { 0 }),
+    );
     data
 }
 
@@ -972,6 +1048,11 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// La mémoire se relit sous [`KEY_MEMORY`] ([`memory_of`]) : absente ou
 /// illisible, [`Memory::default()`] — un citoyen d'avant ce ticket, sans
 /// panique. `refusal` n'y est jamais écrit et repart à `None` ([`Saved::memory`]).
+///
+/// La pause et le redémarrage demandé se relisent sous [`KEY_PAUSED`] et
+/// [`KEY_SHOULD_RESTART`] ([`bool_of`]) : absents ou illisibles, `false` — un
+/// citoyen d'avant ce ticket repart non en pause, sans redémarrage demandé,
+/// comme `getBoolean` sur une clé absente.
 ///
 /// Les compteurs de transition se relisent sous [`KEY_TRANSITION_DELAYS`]
 /// ([`delays_of`]) : absents ou illisibles, vide — la table reconstruite repart
@@ -1006,6 +1087,8 @@ pub fn from_compound(data: &Compound) -> Saved {
         until_heal_check: heal_counter_of(data),
         health: MAX_HEALTH,
         skills: skills_of(data),
+        paused: bool_of(data, KEY_PAUSED).unwrap_or(false),
+        should_restart: bool_of(data, KEY_SHOULD_RESTART).unwrap_or(false),
     }
 }
 
@@ -2249,6 +2332,112 @@ mod tests {
             facts.building.max_equipment_level, 1,
             "le plafond par défaut, inchangé sans hutte"
         );
+    }
+
+    /// **La pause et le redémarrage demandé survivent au compound.** Posés par
+    /// les deux règles (`set_paused`, `schedule_restart` — les sites de
+    /// `CitizenData.java:830` et `:1265`), ils s'écrivent sous [`KEY_PAUSED`] et
+    /// [`KEY_SHOULD_RESTART`] en octets et se relisent à l'identique ; un
+    /// compound d'avant ces clés rend `false`/`false`, jamais un refus.
+    #[test]
+    fn la_pause_et_le_redemarrage_survivent_a_une_relecture_du_compound() {
+        let mut saved = Saved::new();
+        assert!(!saved.paused && !saved.should_restart, "neuf : ni pause ni restart");
+        saved.set_paused(true);
+        saved.schedule_restart();
+        assert!(saved.paused && saved.should_restart, "les règles posent les champs");
+
+        let data = to_compound(&saved);
+        assert_eq!(data.get(&KEY_PAUSED.into()), Some(&Tag::Byte(1)));
+        assert_eq!(data.get(&KEY_SHOULD_RESTART.into()), Some(&Tag::Byte(1)));
+        let back = from_compound(&data);
+        assert_eq!(back, saved, "même pause, même redémarrage demandé");
+        assert!(back.paused && back.should_restart);
+
+        saved.set_paused(false);
+        let data = to_compound(&saved);
+        assert_eq!(data.get(&KEY_PAUSED.into()), Some(&Tag::Byte(0)));
+        let back = from_compound(&data);
+        assert!(!back.paused, "lever la pause s'écrit aussi");
+        assert!(back.should_restart, "lever la pause ne désarme pas le restart posé");
+
+        // Un citoyen d'avant ces clés, ou des valeurs illisibles : faux, sans refus.
+        let old = Compound::from([(KEY_STATE.into(), Tag::String("IDLE".into()))]);
+        let back = from_compound(&old);
+        assert!(!back.paused && !back.should_restart, "pas de clé, pas de pause");
+        let broken = Compound::from([
+            (KEY_PAUSED.into(), Tag::String("oui".into())),
+            (KEY_SHOULD_RESTART.into(), Tag::String("oui".into())),
+        ]);
+        let back = from_compound(&broken);
+        assert!(!back.paused && !back.should_restart, "illisible, faux");
+    }
+
+    /// **Les faits du tick portent la pause et le redémarrage, hutte ou non.**
+    /// `hut_facts` les recopie dans `facts.worker` sans condition — ce sont des
+    /// faits du citoyen (`isPaused`, `AbstractEntityAIBasic.java:1833`) — et ils
+    /// écrasent ce que la scène d'entrée portait : un `Saved` non en pause rend
+    /// `false` même sur des faits qui disaient le contraire.
+    #[test]
+    fn les_faits_renvoient_la_pause_et_le_redemarrage_du_citoyen() {
+        let mut saved = Saved::new();
+        saved.set_paused(true);
+        saved.schedule_restart();
+        let mut entered = WorldFacts::default();
+        entered.worker.paused = false;
+        entered.worker.should_restart = false;
+        let facts = saved.hut_facts(entered);
+        assert!(facts.worker.paused, "la pause du Saved arrive dans les faits");
+        assert!(facts.worker.should_restart, "le restart demandé aussi");
+
+        let mut entered = WorldFacts::default();
+        entered.worker.paused = true;
+        entered.worker.should_restart = true;
+        let facts = Saved::new().hut_facts(entered);
+        assert!(!facts.worker.paused, "un Saved non en pause rend faux, hutte ou non");
+        assert!(!facts.worker.should_restart);
+    }
+
+    /// **En jeu : en pause, la table de base rend `PAUSED` au lieu de travailler.**
+    /// Le compound dit `paused = true` (relu par [`from_compound`], comme après
+    /// un rechargement) : la scène du passage porte le fait, et les passages
+    /// suivants rendent [`WorkerState::Paused`] — par `afterDump`
+    /// (`ai/worker.rs:2743`, `PAUSED` avant `IDLE`). Le même citoyen compound
+    /// `paused = false` ne la rend jamais sur les mêmes passages. Le métier est
+    /// le composteur, dont le profil est celui de la base (`..BASE`,
+    /// `after_dump: None`, `ai/worker.rs:445-448`) : celui du constructeur force
+    /// `PICK_UP` après chaque vidage (`:455`) et masquerait la branche `2743`.
+    #[test]
+    fn un_citoyen_en_pause_rend_paused_au_lieu_de_travailler() {
+        let mut paused = Saved::with_job(Job::Composter);
+        paused.set_paused(true);
+        let mut paused = from_compound(&to_compound(&paused));
+        assert!(paused.paused, "le compound relu dit la pause");
+        paused.worker = WorkerState::Idle;
+        let mut seen_paused = Vec::new();
+        for _ in 0..4 {
+            seen_paused.push(paused.job_ai(paused.job));
+            if paused.worker == WorkerState::Paused {
+                break;
+            }
+        }
+        assert!(
+            seen_paused.contains(&JobAiStep::Ticked(WorkerState::Paused)),
+            "en pause, la table de base rend PAUSED : {seen_paused:?}"
+        );
+
+        let mut awake = Saved::with_job(Job::Composter);
+        awake.set_paused(false);
+        let mut awake = from_compound(&to_compound(&awake));
+        assert!(!awake.paused, "le compound relu dit l'absence de pause");
+        awake.worker = WorkerState::Idle;
+        for _ in 0..4 {
+            assert_ne!(
+                awake.job_ai(awake.job),
+                JobAiStep::Ticked(WorkerState::Paused),
+                "sans pause, la table ne rend pas PAUSED"
+            );
+        }
     }
 
     /// **Le tick du hook ne perd pas la hutte.** `entity_tick` lit le `Saved`,
