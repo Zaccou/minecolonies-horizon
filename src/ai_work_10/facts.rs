@@ -949,7 +949,46 @@ mod tests {
         );
         assert!(
             scene.pen.nearby_horses.is_empty() && scene.pen.ground_items.is_empty(),
-            "les deux autres listes restent vides (ticket suivant)"
+            "les deux autres listes, non fournies, restent vides"
+        );
+    }
+
+    /// **`by_id` rend l'animal de l'enclos d'abord, puis celui des environs**
+    /// (`impl PenFacts:292`, `animals` chaîné avant `nearby_horses`) : la même
+    /// bête suivie (`horseToRetrieve`, `EntityAIWorkStablemaster.java:78-80`)
+    /// présente dans les deux listes — ici distinguable par sa position — rend
+    /// celle de l'enclos ; une bête qui n'est que dans les environs (sortie du
+    /// rayon de l'enclos) reste retrouvable par son id.
+    #[test]
+    fn by_id_rend_d_abord_l_animal_de_l_enclos_puis_celui_des_environs() {
+        let pen = PenFacts {
+            animals: vec![PenAnimal::horse(7, Pos::new(11, 64, -9))],
+            nearby_horses: vec![
+                PenAnimal::horse(7, Pos::new(40, 64, -10)),
+                PenAnimal::cavalry(9, Pos::new(25, 64, -10)),
+            ],
+            ground_items: vec![Pos::new(12, 64, -10)],
+            ..PenFacts::default()
+        };
+        assert_eq!(
+            pen.by_id(7).map(|animal| animal.at),
+            Some(Pos::new(11, 64, -9)),
+            "le cheval 7 de l'enclos prime sur le même id des environs"
+        );
+        assert_eq!(
+            pen.by_id(9).map(|animal| animal.kind),
+            Some(AnimalKind::CavalryMount),
+            "le cheval 9, qui n'est que dans les environs, se retrouve ensuite"
+        );
+        assert_eq!(
+            pen.by_id(99),
+            None,
+            "un id inconnu des deux listes rend None"
+        );
+        assert_eq!(
+            pen.ground_items,
+            vec![Pos::new(12, 64, -10)],
+            "l'item au sol fourni est porté tel quel"
         );
     }
 

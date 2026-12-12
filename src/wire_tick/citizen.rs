@@ -1311,11 +1311,30 @@ fn barrel_done_working(
 /// quel — [`crate::ai_work_10::PenFacts::animals`] documente que
 /// `gatherMounts` prend le premier (`:263-266` du module d'enclos).
 ///
+/// Deux autres listes voyagent dans le même [`crate::ai_work_10::PenFacts`],
+/// chacune sa requête Java distincte :
+///
+/// - `nearby_horses`, `findNearbyUnstabledHorses`
+///   (`EntityAIWorkStablemaster.java:733-755`) : une **seconde** lecture
+///   `LevelRef::entities_in`, la boîte de `ROUNDUP_RADIUS` (30, `:737` —
+///   [`crate::ai_work_10::stablemaster::ROUNDUP_RADIUS`] porte la source)
+///   centrée sur la hutte. Le slot filtre la classe
+///   (`AnimalKind::is_horse`, le `getEntitiesOfClass(AbstractHorse.class`,
+///   `:746`) et la distance sphérique (`distanceToSqr <= r2`, `:754`, mesurée
+///   sur le bloc de la bête comme le fait l'aval : l'écart d'un demi-bloc
+///   par axe ne déplace la réponse qu'à la borne exacte). Vivant, retiré,
+///   cavalier et écurie (`:749-753`) se relisent en aval sur les champs de
+///   `PenAnimal` (`stablemaster::find_nearby_unstabled_horses`). Sans liste
+///   large lisible, `nearby_horses` reste vide, les deux autres listes
+///   gardent leur valeur.
+/// - `ground_items`, `searchForItemsInArea` (`:611-614`) : les positions des
+///   entités `ItemEntity` de la **même boîte** que `animals` — Java prend pour
+///   les deux la boîte du bâtiment (`:598`, `:613`), le slot tient la boîte
+///   de [`pen_facts`] ci-dessus pour les deux. Une entité item n'est pas un
+///   bloc : sa position se lit, son type se compare à `item`.
+///
 /// Sans hôte, sans niveau pour `dimension` ou sans liste d'entités
 /// lisible, le repli est l'enclos vide : on n'invente pas un troupeau.
-/// `nearby_horses` et `ground_items` restent vides — un ticket suivant
-/// s'en charge (les requêtes Java distinctes de trente blocs et
-/// `searchForItemsInArea`).
 fn pen_facts(
     host: Option<&dyn ServerHost>,
     dimension: &str,
@@ -1341,13 +1360,76 @@ fn pen_facts(
     let Some(entities) = level.entities_in(host, min, max) else {
         return crate::ai_work_10::PenFacts::default();
     };
+    // `findNearbyUnstabledHorses` (`EntityAIWorkStablemaster.java:737-754`) :
+    // la boîte cube de trente blocs, puis le prédicat de classe et de
+    // distance sphérique — l'appelant filtre, `entities_in` ne filtre pas.
+    let radius = crate::ai_work_10::stablemaster::ROUNDUP_RADIUS;
+    let wide_min = [
+        f64::from(pos[0]) - radius,
+        f64::from(pos[1]) - radius,
+        f64::from(pos[2]) - radius,
+    ];
+    let wide_max = [
+        f64::from(pos[0]) + radius,
+        f64::from(pos[1]) + radius,
+        f64::from(pos[2]) + radius,
+    ];
+    let nearby_horses = level
+        .entities_in(host, wide_min, wide_max)
+        .map(|wide| {
+            wide.iter()
+                .filter_map(|entity| pen_animal(host, *entity))
+                .filter(|animal| animal.kind.is_horse())
+                .filter(|animal| {
+                    let dx = f64::from(animal.at.x - pos[0]);
+                    let dy = f64::from(animal.at.y - pos[1]);
+                    let dz = f64::from(animal.at.z - pos[2]);
+                    dx * dx + dy * dy + dz * dz <= radius * radius
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     crate::ai_work_10::PenFacts {
         animals: entities
             .iter()
             .filter_map(|entity| pen_animal(host, *entity))
             .collect(),
+        nearby_horses,
+        ground_items: entities
+            .iter()
+            .filter_map(|entity| ground_item_position(host, *entity))
+            .collect(),
         ..crate::ai_work_10::PenFacts::default()
     }
+}
+
+/// **L'espèce d'une entité du monde**, le nom canonique du type
+/// (`EntityRef::kind` puis `EntityTypeKey::id`, namespace écarté) — la
+/// lecture que [`pen_animal`] et [`ground_item_position`] partagent.
+fn entity_species(host: &dyn ServerHost, entity: EntityRef) -> Option<String> {
+    let type_id = entity.kind(host)?.id(host);
+    Some(
+        type_id
+            .rsplit(':')
+            .next()
+            .unwrap_or(&type_id)
+            .to_owned(),
+    )
+}
+
+/// **La position d'un item au sol.** `minecraft:item` est le type de
+/// `ItemEntity` (`searchForItemsInArea`, `AbstractEntityAIHerder.java:613`) :
+/// seule cette espèce rend sa position (`block_position`), toute autre
+/// entité — et un item dont la position ne se lit pas — rend `None`.
+fn ground_item_position(
+    host: &dyn ServerHost,
+    entity: EntityRef,
+) -> Option<crate::ai::Pos> {
+    if entity_species(host, entity)? != "item" {
+        return None;
+    }
+    let at = entity.block_position(host)?;
+    Some(crate::ai::Pos::new(at[0], at[1], at[2]))
 }
 
 /// **Une entité du monde devient un animal d'enclos.** `id`
@@ -1372,12 +1454,11 @@ fn pen_animal(
     host: &dyn ServerHost,
     entity: EntityRef,
 ) -> Option<crate::ai_work_10::PenAnimal> {
-    let type_id = entity.kind(host)?.id(host);
-    let species = type_id.rsplit(':').next().unwrap_or(&type_id);
+    let species = entity_species(host, entity)?;
     let at = entity.block_position(host)?;
     let at = crate::ai::Pos::new(at[0], at[1], at[2]);
     let id = entity.id();
-    let mut animal = match species {
+    let mut animal = match species.as_str() {
         "sheep" => crate::ai_work_10::PenAnimal::sheep(id, at),
         "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" => {
             crate::ai_work_10::PenAnimal::horse(id, at)
