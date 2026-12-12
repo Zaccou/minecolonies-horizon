@@ -319,6 +319,11 @@ pub struct Colony {
     /// [`KEY_CHILD_TIME`] (`:765`, `:925`). The slow step that advances and
     /// spends it is `crate::wire_tick::child_time`, not this record.
     pub additional_child_time: i32,
+    /// The players visiting the colony (`visitingPlayers`, `Colony.java:272`):
+    /// entered and left through [`Colony::add_visiting_player`] and
+    /// [`Colony::remove_visiting_player`]. **Never saved**: Java writes no NBT
+    /// for this list, so a colony read back starts with nobody visiting.
+    pub visiting_players: Vec<u128>,
 }
 
 impl Colony {
@@ -337,6 +342,7 @@ impl Colony {
             last_order_id: 0,
             members: Members::with_owner(founder),
             additional_child_time: 0,
+            visiting_players: Vec::new(),
         }
     }
 
@@ -380,6 +386,28 @@ impl Colony {
     /// May `actor` take `target` out? See [`Members::may_expel`].
     pub fn may_expel(&self, actor: u128, target: u128) -> Result<(), Refusal> {
         self.members.may_expel(actor, target)
+    }
+
+    /// A player entering the colony becomes a visitor (`addVisitingPlayer`,
+    /// `Colony.java:1630-1634`): only a non-manager, only once, and only when
+    /// the `ENTER_LEAVE_MESSAGES` setting is on — the caller carries that
+    /// setting in as `enter_leave_messages`, as nothing here stores it.
+    pub fn add_visiting_player(&mut self, player: u128, enter_leave_messages: bool) {
+        if enter_leave_messages
+            && !self.members.rank_of(player).is_manager()
+            && !self.visiting_players.contains(&player)
+        {
+            self.visiting_players.push(player);
+        }
+    }
+
+    /// A player leaving the colony stops visiting (`removeVisitingPlayer`,
+    /// `Colony.java:1651-1655`): the same setting gates the exit, so with it
+    /// off a visitor stays listed.
+    pub fn remove_visiting_player(&mut self, player: u128, enter_leave_messages: bool) {
+        if enter_leave_messages {
+            self.visiting_players.retain(|visitor| *visitor != player);
+        }
     }
 
     /// A building by position, which is how Java identifies one.
@@ -608,6 +636,9 @@ impl Colony {
             // Java's `getInt` is 0 for an absent key (`:765`): a record saved
             // before the counter existed reads back at zero, like a new colony.
             additional_child_time: nbt::int(data, KEY_CHILD_TIME).unwrap_or(0),
+            // Never read back: Java saves no visitors (`Colony.java` writes no
+            // NBT for `visitingPlayers`), so a read colony starts visit-less.
+            visiting_players: Vec::new(),
         };
         colony.set_level(nbt::int(data, KEY_LEVEL).unwrap_or(LEVEL_MIN));
         colony.release_orphan_claims();
@@ -622,6 +653,7 @@ mod tests {
 
     const OWNER: u128 = 1;
     const FRIEND: u128 = 2;
+    const OFFICER: u128 = 3;
     const HUT: [i32; 3] = [10, 64, 10];
     const HUT_KIND: &str = "minecolonies:blockhutbuilder";
 
@@ -976,6 +1008,83 @@ mod tests {
         ]))
         .expect("id and name suffice");
         assert!(only_female.female && !only_female.child);
+    }
+
+    #[test]
+    fn a_friend_entering_with_the_messages_on_becomes_a_visitor_once() {
+        let mut colony = colony();
+        colony.add_visiting_player(FRIEND, true);
+        assert_eq!(
+            colony.visiting_players,
+            vec![FRIEND],
+            "a non-manager entering is a visitor (`Colony.java:1632-1634`)"
+        );
+        colony.add_visiting_player(FRIEND, true);
+        assert_eq!(
+            colony.visiting_players,
+            vec![FRIEND],
+            "entering twice is still one visit (`!visitingPlayers.contains(player)`)"
+        );
+    }
+
+    #[test]
+    fn a_manager_never_becomes_a_visitor() {
+        let mut colony = colony();
+        colony.members.set(OFFICER, Rank::Officer);
+        colony.add_visiting_player(OFFICER, true);
+        colony.add_visiting_player(OWNER, true);
+        assert!(
+            colony.visiting_players.is_empty(),
+            "managers are excluded even with the messages on (`!rank.isColonyManager()`)"
+        );
+    }
+
+    #[test]
+    fn with_the_messages_off_nobody_enters_and_nobody_leaves() {
+        let mut colony = colony();
+        colony.add_visiting_player(FRIEND, false);
+        assert!(
+            colony.visiting_players.is_empty(),
+            "the setting off, an entry adds nobody (`Colony.java:1632`)"
+        );
+        colony.add_visiting_player(FRIEND, true);
+        colony.remove_visiting_player(FRIEND, false);
+        assert_eq!(
+            colony.visiting_players,
+            vec![FRIEND],
+            "the setting off, an exit removes nobody (`Colony.java:1653`)"
+        );
+        colony.remove_visiting_player(FRIEND, true);
+        assert!(
+            colony.visiting_players.is_empty(),
+            "with the setting on, leaving takes the player out (`:1655`)"
+        );
+        colony.remove_visiting_player(FRIEND, true);
+        assert!(
+            colony.visiting_players.is_empty(),
+            "leaving when not visiting changes nothing"
+        );
+    }
+
+    #[test]
+    fn the_visitors_are_never_saved() {
+        let mut colony = colony();
+        colony.add_visiting_player(FRIEND, true);
+        assert_eq!(colony.visiting_players, vec![FRIEND]);
+        let record = colony.to_compound();
+        assert!(
+            record.get(&"visitingPlayers".into()).is_none(),
+            "Java writes no NBT for `visitingPlayers` (`Colony.java:272`)"
+        );
+        assert!(
+            record.get(&"visitors".into()).is_none(),
+            "nor under `TAG_VISITORS`, which is the tavern's (`NbtTagConstants.java:20`)"
+        );
+        let read = Colony::from_compound(&record);
+        assert!(
+            read.visiting_players.is_empty(),
+            "a colony read from a compound has nobody visiting"
+        );
     }
 
     #[test]
