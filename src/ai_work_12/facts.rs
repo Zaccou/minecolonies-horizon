@@ -20,6 +20,8 @@
 //! jamais : une décision qu'on ne peut pas rejouer ne peut pas être testée, donc
 //! l'appelant fournit le nombre et le champ nomme l'appel qu'il remplace.
 
+use mod_api::{Compound, Tag};
+
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::worker::Memory;
 use crate::ai_build::crafter::CraftFacts;
@@ -615,6 +617,222 @@ pub struct ServiceMemory {
     pub undertaker: UndertakerMemory,
 }
 
+/// La version du compound écrit par [`ServiceMemory::to_compound`].
+const SERVICE_MEMORY_VERSION: i32 = 1;
+
+/// La clé de version du compound de mémoire de service.
+const KEY_SERVICE_MEMORY_VERSION: &str = "version";
+
+impl ServiceMemory {
+    /// La mémoire de service en compound : une clé `version`, puis un
+    /// sous-compound par métier (`enchanter`, `healer`, `undertaker`), chaque
+    /// champ sous son nom de Java (`progressTicks`, `currentPatient`,
+    /// `posToDrainFrom`, `burialPos`, …), une position en `{x, y, z}`
+    /// ([`crate::hut::position`]), un `Option` écrit seulement quand il est
+    /// `Some` — absent se relit `None`, comme `walkTo` de
+    /// `crate::wire_tick::citizen`.
+    ///
+    /// **`base` n'est pas écrit.** La scène commune porte déjà la même
+    /// [`Memory`] et `crate::wire_tick::citizen` la persiste sous `KEY_MEMORY` :
+    /// l'écrire ici aussi créerait deux vérités. Un compound relu repart donc
+    /// avec `base: Memory::default()`, à remplir par l'appelant depuis la
+    /// mémoire commune — exactement comme un citoyen d'avant ce ticket.
+    pub fn to_compound(&self) -> Compound {
+        Compound::from([
+            (
+                KEY_SERVICE_MEMORY_VERSION.into(),
+                Tag::Int(SERVICE_MEMORY_VERSION),
+            ),
+            (
+                "enchanter".into(),
+                Tag::Compound(enchanter_compound(&self.enchanter)),
+            ),
+            (
+                "healer".into(),
+                Tag::Compound(healer_compound(&self.healer)),
+            ),
+            (
+                "undertaker".into(),
+                Tag::Compound(undertaker_compound(&self.undertaker)),
+            ),
+        ])
+    }
+
+    /// La mémoire relue d'un compound de [`ServiceMemory::to_compound`], champ
+    /// par champ et tolérant : une clé absente ou d'un tag du mauvais type
+    /// laisse son champ au défaut et garde les autres — un compound d'avant ce
+    /// ticket (ni version, ni sous-compound) rend les défauts, jamais un refus
+    /// qui jetterait le patient. `base` repart à [`Memory::default()`] : elle
+    /// n'est pas dans le compound (voir [`ServiceMemory::to_compound`]).
+    ///
+    /// `None` seulement si le compound porte une `version` lisible que ce
+    /// codec ne sait pas lire (≠ 1) : il n'est alors pas exploitable comme
+    /// compound de mémoire de service. Une version illisible (mauvais tag)
+    /// vaut une version absente — tolérance comme les autres champs.
+    pub fn from_compound(data: &Compound) -> Option<ServiceMemory> {
+        if let Some(version) = service_int(data, KEY_SERVICE_MEMORY_VERSION) {
+            if version != SERVICE_MEMORY_VERSION {
+                return None;
+            }
+        }
+        Some(ServiceMemory {
+            base: Memory::default(),
+            enchanter: enchanter_of(data),
+            healer: healer_of(data),
+            undertaker: undertaker_of(data),
+        })
+    }
+}
+
+/// L'enchanteur en compound : `progressTicks` et `waitingTicks` toujours,
+/// `posToDrainFrom` et `citizenToGatherFrom` seulement quand ils sont là.
+fn enchanter_compound(memory: &EnchanterMemory) -> Compound {
+    let mut inner = Compound::from([
+        ("progressTicks".into(), Tag::Int(memory.progress_ticks)),
+        ("waitingTicks".into(), Tag::Int(memory.waiting_ticks)),
+    ]);
+    if let Some(pos) = memory.drain_target {
+        inner.insert(
+            "posToDrainFrom".into(),
+            crate::hut::position([pos.x, pos.y, pos.z]),
+        );
+    }
+    if let Some(id) = memory.drain_citizen {
+        inner.insert(
+            "citizenToGatherFrom".into(),
+            Tag::Int(i32::try_from(id).unwrap_or(i32::MAX)),
+        );
+    }
+    inner
+}
+
+/// Le guérisseur en compound : `progressTicks` toujours, `currentPatient`,
+/// `playerToHeal` et `remotePatient` seulement quand ils sont là.
+fn healer_compound(memory: &HealerMemory) -> Compound {
+    let mut inner = Compound::from([(
+        "progressTicks".into(),
+        Tag::Int(memory.progress_ticks),
+    )]);
+    for (key, id) in [
+        ("currentPatient", memory.current_patient),
+        ("playerToHeal", memory.player_to_heal),
+        ("remotePatient", memory.remote_patient),
+    ] {
+        if let Some(id) = id {
+            inner.insert(
+                key.into(),
+                Tag::Int(i32::try_from(id).unwrap_or(i32::MAX)),
+            );
+        }
+    }
+    inner
+}
+
+/// Le croque-mort en compound : `effortCounter` et `shouldDumpInventory`
+/// (un octet, comme les booléens de la mémoire commune) toujours,
+/// `burialPos` seulement quand elle est là.
+fn undertaker_compound(memory: &UndertakerMemory) -> Compound {
+    let mut inner = Compound::from([
+        ("effortCounter".into(), Tag::Int(memory.effort_counter)),
+        (
+            "shouldDumpInventory".into(),
+            Tag::Byte(if memory.should_dump_inventory {
+                1
+            } else {
+                0
+            }),
+        ),
+    ]);
+    if let Some(pos) = memory.burial_pos {
+        inner.insert(
+            "burialPos".into(),
+            crate::hut::position([pos.x, pos.y, pos.z]),
+        );
+    }
+    inner
+}
+
+/// Le sous-compound d'un métier, ou `None` — absent ou d'un autre tag, le
+/// métier entier repart au défaut sans toucher les deux autres.
+fn service_sub<'a>(data: &'a Compound, key: &str) -> Option<&'a Compound> {
+    match data.get(&key.into()) {
+        Some(Tag::Compound(inner)) => Some(inner),
+        _ => None,
+    }
+}
+
+/// L'enchanteur relu du compound : absent ou illisible, le défaut, champ par
+/// champ — jamais un refus en bloc.
+fn enchanter_of(data: &Compound) -> EnchanterMemory {
+    let defaults = EnchanterMemory::default();
+    let Some(inner) = service_sub(data, "enchanter") else {
+        return defaults;
+    };
+    EnchanterMemory {
+        progress_ticks: service_int(inner, "progressTicks").unwrap_or(defaults.progress_ticks),
+        waiting_ticks: service_int(inner, "waitingTicks").unwrap_or(defaults.waiting_ticks),
+        drain_target: service_pos(inner, "posToDrainFrom"),
+        drain_citizen: service_id(inner, "citizenToGatherFrom"),
+    }
+}
+
+/// Le guérisseur relu du compound : absent ou illisible, le défaut, champ par
+/// champ — le patient survit à un `progressTicks` illisible.
+fn healer_of(data: &Compound) -> HealerMemory {
+    let defaults = HealerMemory::default();
+    let Some(inner) = service_sub(data, "healer") else {
+        return defaults;
+    };
+    HealerMemory {
+        current_patient: service_id(inner, "currentPatient"),
+        progress_ticks: service_int(inner, "progressTicks").unwrap_or(defaults.progress_ticks),
+        player_to_heal: service_id(inner, "playerToHeal"),
+        remote_patient: service_id(inner, "remotePatient"),
+    }
+}
+
+/// Le croque-mort relu du compound : absent ou illisible, le défaut, champ par
+/// champ — jamais un refus en bloc.
+fn undertaker_of(data: &Compound) -> UndertakerMemory {
+    let defaults = UndertakerMemory::default();
+    let Some(inner) = service_sub(data, "undertaker") else {
+        return defaults;
+    };
+    UndertakerMemory {
+        effort_counter: service_int(inner, "effortCounter")
+            .unwrap_or(defaults.effort_counter),
+        should_dump_inventory: service_int(inner, "shouldDumpInventory")
+            .map(|value| value != 0)
+            .unwrap_or(defaults.should_dump_inventory),
+        burial_pos: service_pos(inner, "burialPos"),
+    }
+}
+
+/// Un entier relu du compound, dans la largeur où il a été écrit, comme
+/// `CompoundTag.getInt` les accepte toutes ; un autre tag est illisible
+/// (`None`), jamais une panique.
+fn service_int(data: &Compound, key: &str) -> Option<i32> {
+    match data.get(&key.into())? {
+        Tag::Byte(value) => Some(i32::from(*value)),
+        Tag::Short(value) => Some(i32::from(*value)),
+        Tag::Int(value) => Some(*value),
+        Tag::Long(value) => i32::try_from(*value).ok(),
+        _ => None,
+    }
+}
+
+/// Un identifiant d'entité relu du compound : absent, illisible ou négatif,
+/// `None` — pas d'entité devinée.
+fn service_id(data: &Compound, key: &str) -> Option<u32> {
+    service_int(data, key).and_then(|value| u32::try_from(value).ok())
+}
+
+/// Une position relue du sous-compound ([`crate::hut::position_in`]) :
+/// absente ou illisible, `None` — pas de position devinée.
+fn service_pos(data: &Compound, key: &str) -> Option<Pos> {
+    crate::hut::position_in(data, key).map(|[x, y, z]| Pos::new(x, y, z))
+}
+
 /// La scène qu'une décision lit : les faits de base, les faits du métier, la mémoire, et
 /// les deux sorties.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -941,5 +1159,88 @@ mod tests {
         assert_eq!(UndertakerFacts::efforts()[2].1, 400);
         assert_eq!(UndertakerFacts::grave_walk_range(), 3);
         assert_eq!(PLAYER_RANGE, 50);
+    }
+
+    #[test]
+    fn service_memory_round_trips_every_trade_field() {
+        // Patient 42, `progress_ticks` 7, une position de drain, une autre de
+        // tombe — et, au-delà du minimum du ticket, chaque champ des trois
+        // mémoires, les deux `progressTicks` à des valeurs distinctes.
+        let memory = ServiceMemory {
+            base: Memory::default(),
+            enchanter: EnchanterMemory {
+                progress_ticks: 7,
+                waiting_ticks: 3,
+                drain_target: Some(Pos::new(1, 64, -2)),
+                drain_citizen: Some(9),
+            },
+            healer: HealerMemory {
+                current_patient: Some(42),
+                progress_ticks: 13,
+                player_to_heal: Some(5),
+                remote_patient: Some(11),
+            },
+            undertaker: UndertakerMemory {
+                effort_counter: 100,
+                should_dump_inventory: true,
+                burial_pos: Some(Pos::new(4, 64, 4)),
+            },
+        };
+        assert_eq!(
+            ServiceMemory::from_compound(&memory.to_compound()),
+            Some(memory),
+        );
+    }
+
+    #[test]
+    fn service_memory_reads_an_empty_compound_as_the_defaults() {
+        assert_eq!(
+            ServiceMemory::from_compound(&Compound::new()),
+            Some(ServiceMemory::default()),
+        );
+    }
+
+    #[test]
+    fn an_unreadable_progress_ticks_leaves_the_patient_alive() {
+        // Le test qui interdit la lecture en bloc : `progressTicks` en
+        // `Tag::String` repart au défaut, le patient survit.
+        let data = Compound::from([
+            ("version".into(), Tag::Int(1)),
+            (
+                "healer".into(),
+                Tag::Compound(Compound::from([
+                    ("currentPatient".into(), Tag::Int(42)),
+                    ("progressTicks".into(), Tag::String("seven".into())),
+                ])),
+            ),
+        ]);
+        let decoded = ServiceMemory::from_compound(&data).expect("un champ illisible ne refuse pas tout le compound");
+        assert_eq!(decoded.healer.current_patient, Some(42), "le patient survit");
+        assert_eq!(
+            decoded.healer.progress_ticks, 0,
+            "le champ illisible repart au défaut",
+        );
+    }
+
+    #[test]
+    fn service_memory_does_not_encode_the_shared_base() {
+        // `base` est déjà persistée par la scène commune sous `KEY_MEMORY`
+        // (`crate::wire_tick::citizen`) : l'écrire ici ferait deux vérités.
+        let mut memory = ServiceMemory::default();
+        memory.base.delay = 123;
+        memory.healer.current_patient = Some(42);
+        let data = memory.to_compound();
+        assert!(data.get(&"base".into()).is_none());
+        let decoded =
+            ServiceMemory::from_compound(&data).expect("le compound écrit par to_compound se relit");
+        assert_eq!(decoded.base, Memory::default());
+        assert_eq!(decoded.healer.current_patient, Some(42));
+    }
+
+    #[test]
+    fn a_service_memory_from_another_version_is_not_readable() {
+        // Seul cas de `None` : une version lisible que ce codec ne sait pas lire.
+        let data = Compound::from([("version".into(), Tag::Int(2))]);
+        assert_eq!(ServiceMemory::from_compound(&data), None);
     }
 }
