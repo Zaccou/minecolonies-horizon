@@ -27,12 +27,25 @@
 //! `getCompatibilityManager()` (`:179-185`), un registre du jeu que le SDK
 //! n'expose pas. `MANQUANT.md` porte cette ligne.
 
-use mod_api::{Compound, Tag};
+use mod_api::{
+    BlockEntityEvent, BlockEntityPart, BlockEntityTicksEvent, BlockPart, Compound, Host, LevelSide,
+    Tag,
+};
 
 use super::nbt;
 
 /// L'identifiant d'enregistrement (`TileEntityInitializer.java:21`).
 pub const TYPE_ID: &str = "minecolonies:barrel";
+
+/// Le bloc qui porte ce type (`ModBlocks.blockBarrel`, `BlockBarrel.java:42`),
+/// par son nom complet de registre. Ce n'est **pas** [`TYPE_ID`] : `.blocks(...)`
+/// prend des identifiants de bloc, et « `minecolonies:barrel` » en nommerait un
+/// qui n'existe pas.
+pub const BLOCK_ID: &str = "minecolonies:barrel_block";
+
+/// Les blocs dont ce type porte le block entity : un seul, sur le patron de
+/// `hut::BLOCK_IDS`.
+pub const BLOCK_IDS: [&str; 1] = [BLOCK_ID];
 
 /// Ce qu'il faut d'unités de compost pour lancer la fermentation
 /// (`AbstractTileEntityBarrel.java:14`).
@@ -216,6 +229,41 @@ impl Barrel {
     }
 }
 
+/// Le Part du block entity du tonneau, sur le patron de `hut::Hut`
+/// (`src/hut.rs:147-172`) : le compound initial et la déclaration de tick.
+/// Il répond `true` pour [`BLOCK_ID`] seul et ne touche à rien d'autre ; sans
+/// cette déclaration, le jeu ne met jamais un tonneau dans la liste que
+/// `block_entities.tick` parcourt, et la règle `Rule::Barrel`
+/// (`src/tile_entities/tick.rs:51-59`) ne serait jamais visitée.
+pub struct BarrelBlockEntity;
+
+#[mod_api::horizon_part]
+impl BlockPart for BarrelBlockEntity {}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for BarrelBlockEntity {
+    /// Le compound d'un tonneau neuf : les trois clés de [`Barrel::merge`]
+    /// (`items`, `timer`, `done`), aux valeurs zéro de [`Barrel::new`]. Clé sur
+    /// le **bloc** ([`BLOCK_ID`]), comme la hutte : un autre bloc ne reçoit pas
+    /// le compound d'un tonneau.
+    fn block_entity(&self, _: LevelSide<'_>, event: &mut BlockEntityEvent<'_>) -> Option<Compound> {
+        if event.block == BLOCK_ID {
+            Some(Barrel::new().merge())
+        } else {
+            None
+        }
+    }
+
+    /// La déclaration qui fait ticker le tonneau : `true` pour
+    /// `minecolonies:barrel_block`, posé et jamais retiré — une réponse
+    /// antérieure d'un autre mod n'est pas à défaire, sur le patron de la hutte.
+    fn block_entity_ticks(&self, _: &dyn Host, event: &mut BlockEntityTicksEvent<'_>) {
+        if event.block == BLOCK_ID {
+            event.ticks = true;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +394,41 @@ mod tests {
         }
         assert_eq!(second.harvest(1.5), Some(9));
         assert_eq!(second.harvest(-1.0), None, "déjà récolté");
+    }
+
+    /// `EntityBlock.getTicker`, sur le patron du test de la hutte
+    /// (`src/hut.rs:470-505`) : sans cette réponse, le jeu ne ticke jamais un
+    /// tonneau et la règle déjà testée reste morte. La réponse porte sur le
+    /// **bloc** (`minecolonies:barrel_block`), pas sur le type ([`TYPE_ID`]),
+    /// et elle pose `true` sans jamais le retirer.
+    #[test]
+    fn le_tonneau_declare_son_block_entity_comme_tiquant_et_les_autres_non() {
+        let host = crate::harness::FakeHost::new();
+        let mut declared = BlockEntityTicksEvent {
+            block: BLOCK_ID,
+            ticks: false,
+        };
+        BarrelBlockEntity.block_entity_ticks(&host, &mut declared);
+        assert!(
+            declared.ticks,
+            "un tonneau déclare son block entity tiquant"
+        );
+        assert_eq!(BLOCK_ID, "minecolonies:barrel_block");
+
+        for block in [TYPE_ID, "minecolonies:blockhutbuilder"] {
+            let mut other = BlockEntityTicksEvent {
+                block,
+                ticks: false,
+            };
+            BarrelBlockEntity.block_entity_ticks(&host, &mut other);
+            assert!(!other.ticks, "{block} n'est pas le bloc du tonneau");
+        }
+
+        let mut already = BlockEntityTicksEvent {
+            block: BLOCK_ID,
+            ticks: true,
+        };
+        BarrelBlockEntity.block_entity_ticks(&host, &mut already);
+        assert!(already.ticks, "une réponse antérieure n'est jamais retirée");
     }
 }
