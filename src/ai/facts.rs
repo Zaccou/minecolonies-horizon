@@ -979,8 +979,8 @@ impl BuilderFacts {
 /// A job whose AI is not ported gets [`JobFacts::Unported`], not an empty
 /// [`JobFacts::Composter`]: the difference between "this worker has no barrels
 /// today" and "this port cannot say what this worker does" must not be lost.
-#[derive(Clone, Debug, PartialEq, Eq)]
-// exhaustive: the five jobs this slice gives a table to, plus "not ported"
+#[derive(Clone, Debug, PartialEq)]
+// exhaustive: the six jobs this slice gives a table to, plus "not ported"
 pub enum JobFacts {
     /// A composter's hut and barrels.
     Composter(ComposterFacts),
@@ -994,6 +994,10 @@ pub enum JobFacts {
     /// A smelter's furnaces, counts and ore module
     /// (`AbstractEntityAIUsesFurnace.java` + `EntityAIWorkSmelter.java`).
     Smelter(crate::ai_work_04::SmelterFacts),
+    /// A herder's pen: the animals inside its hut's box
+    /// (`AbstractEntityAIHerder.searchForAnimals`, `WorldUtil.getEntitiesWithinBuilding`).
+    /// Carries no `Eq`: `PenFacts` reads `f32` healths.
+    Pen(crate::ai_work_10::PenFacts),
     /// This job's AI is not ported; the base table still runs, and this is how a
     /// caller knows not to expect a trade-specific goal.
     Unported,
@@ -1010,7 +1014,7 @@ impl Default for JobFacts {
 /// This is the port's `WorldFacts`: a worker, its inventory, its hut, its blocks, and
 /// the facts of its trade. [`Scene`] in `worker` pairs it with the AI's own working
 /// memory, which is not a fact about the world.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorldFacts {
     /// The citizen.
     pub worker: WorkerFacts,
@@ -1067,6 +1071,14 @@ impl WorldFacts {
     pub fn smelter(&self) -> Option<&crate::ai_work_04::SmelterFacts> {
         match &self.job {
             JobFacts::Smelter(facts) => Some(facts),
+            _ => None,
+        }
+    }
+
+    /// The herder's pen, if this is a herder.
+    pub fn pen(&self) -> Option<&crate::ai_work_10::PenFacts> {
+        match &self.job {
+            JobFacts::Pen(facts) => Some(facts),
             _ => None,
         }
     }

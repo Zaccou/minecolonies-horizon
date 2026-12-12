@@ -70,8 +70,8 @@
 //! ce fichier, et leurs 34 états internes sont le sujet de `crate::citizens`.
 
 use mod_api::{
-    AttachmentCodec, AttachmentError, AttachmentType, Compound, EntityTickPreEvent, Holder,
-    ServerHost, Tag,
+    AttachmentCodec, AttachmentError, AttachmentType, Compound, EntityRef, EntityTickPreEvent,
+    Holder, ServerHost, Tag,
 };
 
 use crate::ai::state::ENTITY_AI_TICKRATE;
@@ -983,13 +983,24 @@ impl Saved {
     /// inventé, jamais `new()`) et seul `primary_skill_level` est posé,
     /// par le même chemin (`skills_of`, la primaire,
     /// `AbstractEntityAIRequestSmelter.java:122`). Tout autre métier
-    /// laisse `Unported`. L'arrivée à la hutte est mesurée, pas supposée :
+    /// hors les trois éleveurs (paragraphe suivant) laisse `Unported`.
+    /// L'arrivée à la hutte est mesurée, pas supposée :
     /// `at_building` vaut `worker.at` à `BUILDING_REACH_DIST` (4) de
     /// `building.position` ou moins, arrivée inclusive — la règle des
     /// modules frères (`ai_work_12/mod.rs:769`). Hors de portée, le tick
     /// pose la marche vers la hutte après la recopie de la mémoire
     /// (`job_ai_reporting`, plus bas) ; la seule position utilisée est
     /// celle de la hutte.
+    ///
+    /// **Les trois éleveurs trouvent leur enclos.** Quand le métier est
+    /// `Job::Shepherd`, `Job::RabbitHerder` ou `Job::Stablemaster` et que
+    /// la hutte est posée, leurs faits portent `JobFacts::Pen` : les
+    /// animaux de la boîte centrée sur la position de la hutte, lue dans
+    /// le monde par [`pen_facts`] quand `host` est là — le chemin du hook
+    /// (`AbstractEntityAIHerder.searchForAnimals`, `WorldUtil.java:321-337`).
+    /// Sans hôte, sans niveau ou sans liste d'entités lisible, l'enclos
+    /// reste vide : on n'invente pas un troupeau. Sans hutte, aucun
+    /// enclos n'est posé et les faits restent `Unported`.
     ///
     /// **Le baril mûr se lit dans sa block entity.** `done` (`isDone()`) et
     /// `working` (`checkIfWorking()`, soit `items == MAX_ITEMS`) viennent du
@@ -1073,6 +1084,13 @@ impl Saved {
                 smelter.primary_skill_level = u8::try_from(level).unwrap_or(u8::MAX);
                 smelter.at_building = at_building;
                 facts.job = JobFacts::Smelter(smelter);
+            } else if matches!(
+                self.job,
+                Some(Job::Shepherd | Job::RabbitHerder | Job::Stablemaster)
+            ) {
+                // `searchForAnimals` (`AbstractEntityAIHerder.java:596-599`) : les
+                // animaux de la boîte de la hutte, dans l'ordre du monde.
+                facts.job = JobFacts::Pen(pen_facts(host, dimension, pos));
             }
         }
         if let Some(level) = self.hut_level {
@@ -1279,6 +1297,110 @@ fn barrel_done_working(
     };
     let tile = crate::tile_entities::barrel::Barrel::from_compound(&data);
     (tile.is_done(), tile.is_working())
+}
+
+/// **L'enclos d'un éleveur, lu dans le monde.** Les animaux de la boîte
+/// centrée sur la position de la hutte (`pos`, rayon `BUILDING_REACH_DIST`),
+/// énumérés par `LevelRef::entities_in` dans le niveau de `dimension` et
+/// convertis par [`pen_animal`] — `searchForAnimals`
+/// (`AbstractEntityAIHerder.java:596-599`), dont Java prend la boîte des
+/// coins du bâtiment (`WorldUtil.getEntitiesWithinBuilding`, `:321-337`) :
+/// le slot ne tient que la position de la hutte, pas les coins du schéma,
+/// donc la portée déjà mesurée au slot pour l'arrivée
+/// (`BUILDING_REACH_DIST`, 4). L'ordre rendu par le monde est gardé tel
+/// quel — [`crate::ai_work_10::PenFacts::animals`] documente que
+/// `gatherMounts` prend le premier (`:263-266` du module d'enclos).
+///
+/// Sans hôte, sans niveau pour `dimension` ou sans liste d'entités
+/// lisible, le repli est l'enclos vide : on n'invente pas un troupeau.
+/// `nearby_horses` et `ground_items` restent vides — un ticket suivant
+/// s'en charge (les requêtes Java distinctes de trente blocs et
+/// `searchForItemsInArea`).
+fn pen_facts(
+    host: Option<&dyn ServerHost>,
+    dimension: &str,
+    pos: [i32; 3],
+) -> crate::ai_work_10::PenFacts {
+    let Some(host) = host else {
+        return crate::ai_work_10::PenFacts::default();
+    };
+    let Some(level) = host.level(dimension) else {
+        return crate::ai_work_10::PenFacts::default();
+    };
+    let reach = f64::from(crate::ai::worker::BUILDING_REACH_DIST);
+    let min = [
+        f64::from(pos[0]) - reach,
+        f64::from(pos[1]) - reach,
+        f64::from(pos[2]) - reach,
+    ];
+    let max = [
+        f64::from(pos[0]) + reach,
+        f64::from(pos[1]) + reach,
+        f64::from(pos[2]) + reach,
+    ];
+    let Some(entities) = level.entities_in(host, min, max) else {
+        return crate::ai_work_10::PenFacts::default();
+    };
+    crate::ai_work_10::PenFacts {
+        animals: entities
+            .iter()
+            .filter_map(|entity| pen_animal(host, *entity))
+            .collect(),
+        ..crate::ai_work_10::PenFacts::default()
+    }
+}
+
+/// **Une entité du monde devient un animal d'enclos.** `id`
+/// (`EntityRef::id`, l'identifiant d'événement), `at`
+/// (`block_position`), l'espèce par le nom canonique du type
+/// (`EntityRef::kind` puis `EntityTypeKey::id`, le patron de
+/// `src/permissions_api/explosions.rs:268-274`, namespace écarté) et,
+/// quand l'entité se lit vivante (`host.living`), `baby`, `alive`,
+/// `health` et `max_health` (`LivingRef`).
+///
+/// Seules les espèces que [`crate::ai_work_10::AnimalKind`] nomme
+/// entrent dans l'enclos : `sheep`, les chevaux vanilla (`horse`,
+/// `donkey`, `mule`, `skeleton_horse`, `zombie_horse`),
+/// `cavalry_horse` et `rabbit` — Java filtre par `module::isCompatible`
+/// (`AbstractEntityAIHerder.java:210`), le port par cette table. Toute
+/// autre espèce, et toute entité dont le type ou la position ne se lit
+/// pas, rend `None` : elle n'entre pas dans le troupeau. Les autres
+/// champs gardent les défauts des constructeurs `PenAnimal` (`age`,
+/// `removed`, `in_love`, `sheared`, `dye`, tempérament… : aucune API
+/// hôte ne les lit encore) — voir `.bureau/report.md`.
+fn pen_animal(
+    host: &dyn ServerHost,
+    entity: EntityRef,
+) -> Option<crate::ai_work_10::PenAnimal> {
+    let type_id = entity.kind(host)?.id(host);
+    let species = type_id.rsplit(':').next().unwrap_or(&type_id);
+    let at = entity.block_position(host)?;
+    let at = crate::ai::Pos::new(at[0], at[1], at[2]);
+    let id = entity.id();
+    let mut animal = match species {
+        "sheep" => crate::ai_work_10::PenAnimal::sheep(id, at),
+        "horse" | "donkey" | "mule" | "skeleton_horse" | "zombie_horse" => {
+            crate::ai_work_10::PenAnimal::horse(id, at)
+        }
+        "cavalry_horse" => crate::ai_work_10::PenAnimal::cavalry(id, at),
+        "rabbit" => crate::ai_work_10::PenAnimal::other(id, at),
+        _ => return None,
+    };
+    if let Some(living) = host.living(entity) {
+        if let Some(baby) = living.baby(host) {
+            animal.baby = baby;
+        }
+        if let Some(alive) = living.alive(host) {
+            animal.alive = alive;
+        }
+        if let Some(health) = living.health(host) {
+            animal.health = health;
+        }
+        if let Some(max_health) = living.max_health(host) {
+            animal.max_health = max_health;
+        }
+    }
+    Some(animal)
 }
 
 /// **La concordance métier/hutte, lue dans le blueprint.** Vrai ssi le métier

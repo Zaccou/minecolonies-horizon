@@ -736,8 +736,9 @@ impl Default for HerdMemory {
 ///
 /// [`WorldFacts`] est *la même valeur* que prennent les tables de `crate::ai` — rien n'en
 /// est copié — donc un appelant qui fait aussi tourner `crate::ai::worker::JobAi` peut
-/// donner à chacun celle qu'il a déjà remplie. Le champ `job` de [`WorldFacts`] n'est pas
-/// lu par ce module : les faits du métier sont [`HerdScene::job`].
+/// donner à chacun celle qu'il a déjà remplie. Seul le variant `JobFacts::Pen` de son
+/// champ `job` est lu par ce module : il devient [`HerdScene::pen`] ; les faits du
+/// métier restent [`HerdScene::job`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct HerdScene {
     /// Le métier de cette scène.
@@ -837,10 +838,11 @@ impl HerdScene {
     pub fn new(facts: WorldFacts, trade: super::HerdTrade) -> HerdScene {
         let job =
             Self::job_facts_with_skills(trade, &facts.worker.skill_levels, facts.building.level);
+        let pen = facts.pen().cloned().unwrap_or_default();
         HerdScene {
             trade,
             facts,
-            pen: PenFacts::default(),
+            pen,
             draws: Draws::default(),
             job,
             memory: HerdMemory::default(),
@@ -908,5 +910,56 @@ impl HerdScene {
     /// L'état de la machine après un tick, quand elle est dans un état de cette tranche.
     pub fn enters(&self, state: HerdState) -> bool {
         !state.is_traversed() && !state.belongs_to_other_trade(self.trade)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::facts::JobFacts;
+
+    /// **L'enclos fourni dans les faits devient l'enclos de la scène**
+    /// (`JobFacts::Pen`, lu par `HerdScene::new`) : deux brebis posées par
+    /// l'appelant restent dans `scene.pen`, dans l'ordre écrit, et la règle
+    /// qui les lit (`shearable_sheep`, `by_id` — `impl PenFacts`) les voit.
+    /// Avant, `new` posait `PenFacts::default()` et le troupeau était vide
+    /// à chaque tick.
+    #[test]
+    fn deux_moutons_des_faits_deviennent_l_enclos_de_la_scene() {
+        let mut facts = WorldFacts::default();
+        facts.job = JobFacts::Pen(PenFacts {
+            animals: vec![
+                PenAnimal::sheep(7, Pos::new(11, 64, -9)),
+                PenAnimal::sheep(9, Pos::new(12, 64, -10)),
+            ],
+            ..PenFacts::default()
+        });
+        let scene = HerdScene::new(facts, super::super::HerdTrade::Shepherd);
+        let ids: Vec<u32> = scene.pen.animals.iter().map(|animal| animal.id).collect();
+        assert_eq!(ids, vec![7, 9], "l'ordre fourni est gardé, rien n'est trié");
+        assert_eq!(
+            scene.pen.shearable_sheep().map(|sheep| sheep.id),
+            Some(7),
+            "la première brebis non tondue et adulte (`EntityAIWorkShepherd.java:99-103`)"
+        );
+        assert_eq!(
+            scene.pen.by_id(9).map(|animal| animal.kind),
+            Some(AnimalKind::Sheep),
+            "la seconde brebis se retrouve par son id"
+        );
+        assert!(
+            scene.pen.nearby_horses.is_empty() && scene.pen.ground_items.is_empty(),
+            "les deux autres listes restent vides (ticket suivant)"
+        );
+    }
+
+    /// **Sans variant enclos dans les faits, la scène garde l'enclos vide**
+    /// d'aujourd'hui : aucune régression pour les appelants qui ne
+    /// fournissent pas de `JobFacts::Pen`.
+    #[test]
+    fn sans_enclos_dans_les_faits_la_scene_garde_l_enclos_vide() {
+        let scene = HerdScene::new(WorldFacts::default(), super::super::HerdTrade::Shepherd);
+        assert_eq!(scene.pen, PenFacts::default());
+        assert!(scene.pen.is_empty());
     }
 }
