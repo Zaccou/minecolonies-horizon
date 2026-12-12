@@ -13,10 +13,11 @@
 //! seulement) la **vérifie**, une fonction par action, et [`policy`] ne lit le masque que
 //! par `Rank::allows`.
 //!
-//! `IPermissions` (191 lignes) et `Explosions` (9 lignes) n'avaient en revanche aucune
-//! occurrence dans le port. Et surtout `ColonyPermissionEventHandler` (632 lignes) —
-//! la classe qui annule les gestes d'un joueur dans une colonie — n'en avait aucune :
-//! c'est le cœur de [`policy`].
+//! `IPermissions` (191 lignes) est portée par [`interface`] : le trait des 24 membres,
+//! adossé à `colony::permissions`, délègue là où la règle existe et nomme un refus là
+//! où elle n'existe pas. `Explosions` (9 lignes) vit dans [`explosions`]. Et surtout
+//! `ColonyPermissionEventHandler` (632 lignes) — la classe qui annule les gestes d'un
+//! joueur dans une colonie — est le cœur de [`policy`].
 //!
 //! # Les trois clauses que `Members::may` ne peut pas dire
 //!
@@ -67,6 +68,7 @@
 //! | [`items`] | un objet jeté, un objet ramassé : quel joueur, quelle position, est-ce le sien ? | `:509-530` |
 //! | [`entities`] | un clic sur une entité, un coup porté : quelle cible, quelle sorte, quel droit ? | `:429-447`, `:491-507`, `:595-641` |
 //! | [`explosions`] | ce que le réglage de la colonie épargne, et quand une explosion ne démarre pas | `Explosions` 9, `:276-329` |
+//! | [`interface`] | le trait `IPermissions` et sa délégation à `colony::permissions`, refus nommés à l'appui | `IPermissions` 191 |
 //! | [`damage`] | une flèche tirée, un citoyen qui blesse, une explosion amorcée : les trois refus qui restent, et ce que leurs hôtes ne savent pas lire | `:321-329`, `:562-586` |
 //! | [`actions`] | les 27 actions × les 5 rangs, valeur par valeur | `Permissions.java:173-219` |
 //! | `MANQUANT.md` | ce que le SDK ne peut pas exprimer, et ce que ça coûte | — |
@@ -77,6 +79,7 @@ pub mod damage;
 pub mod entities;
 pub mod explosions;
 pub mod gestures;
+pub mod interface;
 pub mod items;
 pub mod policy;
 
@@ -96,6 +99,7 @@ mod gesture_hook;
 mod item_hook;
 
 pub use explosions::{stops_explosion, Explosions, Victim};
+pub use interface::{IPermissions, Missing};
 pub use policy::{Allowance, Attempt, Config, Decision, Denial, Grant, Held, Prey, Rules, Touch};
 pub use policy::{abandoned_allows, citizen_hurts_player, fully_abandoned, op_allows};
 
