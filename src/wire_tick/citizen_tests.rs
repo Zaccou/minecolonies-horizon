@@ -1089,16 +1089,149 @@
         );
     }
 
+    /// **Le crible trouve ses faits, avec sa secondaire.** Un `Saved`
+    /// crible avec une hutte rend `JobFacts::Sifter` dont
+    /// `secondary_skill_level` est le niveau Strength de sa feuille
+    /// (`EntityAIWorkSifter.java:188`, la secondaire de `skills_of`) —
+    /// posé à 42 pendant que la primaire Focus vaut 7, pour que ce soit
+    /// bien la secondaire qui parle. À la hutte, `at_building` est mesuré
+    /// vrai, pas hérité du défaut `true` de `CraftFacts`.
+    #[test]
+    fn le_crible_avec_hutte_lit_sa_competence_secondaire_dans_ses_faits() {
+        let mut saved = Saved::with_hut(Job::Sifter, [10, 64, -10], 1);
+        saved
+            .skills
+            .set(Skill::Strength, 42, 0.0)
+            .expect("une expérience positive se pose sur la feuille");
+        saved
+            .skills
+            .set(Skill::Focus, 7, 0.0)
+            .expect("une expérience positive se pose sur la feuille");
+        let mut at_hut = WorldFacts::default();
+        at_hut.worker.at = crate::ai::Pos::new(10, 64, -10);
+        let facts = saved.hut_facts(at_hut);
+        let sift = facts
+            .sifter()
+            .expect("un crible avec hutte rend JobFacts::Sifter, pas Unported");
+        assert_eq!(
+            sift.secondary_skill_level, 42,
+            "le niveau Strength de la feuille, pas la primaire Focus"
+        );
+        assert!(sift.craft.at_building, "à la hutte : arrivée mesurée vraie");
+    }
+
+    /// **Le fondeur trouve ses faits, sans four inventé.** Un `Saved`
+    /// fondeur avec une hutte rend `JobFacts::Smelter` parti de
+    /// `SmelterFacts::default()` : `furnaces` vide, aucun four à (1, 65, 1)
+    /// de `SmelterFacts::new()`. Seul `primary_skill_level` est posé, au
+    /// niveau Athletics de sa feuille (`AbstractEntityAIRequestSmelter
+    /// .java:122`, la primaire de `skills_of`) — 33 pendant que la
+    /// secondaire Strength vaut 9.
+    #[test]
+    fn le_fondeur_avec_hutte_n_invente_aucun_four_et_lit_sa_primaire() {
+        let mut saved = Saved::with_hut(Job::Smelter, [10, 64, -10], 1);
+        saved
+            .skills
+            .set(Skill::Athletics, 33, 0.0)
+            .expect("une expérience positive se pose sur la feuille");
+        saved
+            .skills
+            .set(Skill::Strength, 9, 0.0)
+            .expect("une expérience positive se pose sur la feuille");
+        let mut at_hut = WorldFacts::default();
+        at_hut.worker.at = crate::ai::Pos::new(10, 64, -10);
+        let facts = saved.hut_facts(at_hut);
+        let smelt = facts
+            .smelter()
+            .expect("un fondeur avec hutte rend JobFacts::Smelter, pas Unported");
+        assert!(
+            smelt.furnaces.is_empty(),
+            "aucun four inventé : pas de four à (1, 65, 1)"
+        );
+        assert_eq!(
+            smelt.primary_skill_level, 33,
+            "le niveau Athletics de la feuille, pas la secondaire Strength"
+        );
+        assert!(smelt.at_building, "à la hutte : arrivée mesurée vraie");
+    }
+
+    /// **Le scieur trouve ses faits.** Un `Saved` scieur avec une hutte
+    /// rend `JobFacts::Sawmill` (les `CraftFacts` que sa table lit
+    /// directement), et non plus `Unported` ; à la hutte, `at_building`
+    /// est mesuré vrai.
+    #[test]
+    fn le_scieur_avec_hutte_trouve_ses_faits() {
+        let saved = Saved::with_hut(Job::Sawmill, [10, 64, -10], 1);
+        let mut at_hut = WorldFacts::default();
+        at_hut.worker.at = crate::ai::Pos::new(10, 64, -10);
+        let facts = saved.hut_facts(at_hut);
+        let craft = facts
+            .sawmill()
+            .expect("un scieur avec hutte rend JobFacts::Sawmill, pas Unported");
+        assert!(craft.at_building, "à la hutte : arrivée mesurée vraie");
+    }
+
+    /// **Le crible loin de sa hutte marche vers elle, puis arrive.** À
+    /// 10 blocs, `at_building` est faux et le tick pose
+    /// `memory.walk_to` sur la hutte (après la recopie de la mémoire,
+    /// sinon elle l'écraserait) ; à 3 blocs, `at_building` est vrai et
+    /// la cible de hutte du passage précédent est effacée.
+    #[test]
+    fn un_crible_loin_de_sa_hutte_marche_vers_elle_puis_arrive_a_portee() {
+        let hut = crate::ai::Pos::new(10, 64, -10);
+        let mut saved = Saved::with_hut(Job::Sifter, [10, 64, -10], 1);
+
+        let mut far = WorldFacts::default();
+        far.worker.at = crate::ai::Pos::new(20, 64, -10);
+        let probe = saved.hut_facts(far);
+        assert!(
+            !probe
+                .sifter()
+                .expect("un crible avec hutte rend ses faits")
+                .craft
+                .at_building,
+            "à 10 blocs de sa hutte : pas arrivé"
+        );
+        let mut far = WorldFacts::default();
+        far.worker.at = crate::ai::Pos::new(20, 64, -10);
+        saved.job_ai_reporting(saved.job, far, &Situation::default());
+        assert_eq!(
+            saved.memory.walk_to,
+            Some(hut),
+            "à 10 blocs : la marche vers la hutte est posée"
+        );
+
+        let mut near = WorldFacts::default();
+        near.worker.at = crate::ai::Pos::new(13, 64, -10);
+        let probe = saved.hut_facts(near);
+        assert!(
+            probe
+                .sifter()
+                .expect("un crible avec hutte rend ses faits")
+                .craft
+                .at_building,
+            "à 3 blocs de sa hutte : arrivé"
+        );
+        let mut near = WorldFacts::default();
+        near.worker.at = crate::ai::Pos::new(13, 64, -10);
+        saved.job_ai_reporting(saved.job, near, &Situation::default());
+        assert_eq!(
+            saved.memory.walk_to, None,
+            "à 3 blocs : la cible de marche de la hutte est effacée"
+        );
+    }
+
     /// **Un autre métier laisse les faits non portés.** Un constructeur
-    /// avec une hutte ne construit pas les faits du composteur : les
-    /// variantes des autres métiers sont un autre ticket.
+    /// avec une hutte ne construit ni les faits du composteur, ni ceux
+    /// du scieur, du crible ou du fondeur : hors ces quatre métiers, les
+    /// faits restent `Unported`.
     #[test]
     fn un_constructeur_avec_hutte_laisse_les_faits_non_portes() {
         let saved = Saved::with_hut(Job::Builder, [10, 64, -10], 1);
         assert_eq!(
             saved.hut_facts(WorldFacts::default()).job,
             JobFacts::Unported,
-            "un autre métier que le composteur laisse JobFacts::Unported"
+            "un métier hors composteur, scieur, crible et fondeur laisse Unported"
         );
     }
 

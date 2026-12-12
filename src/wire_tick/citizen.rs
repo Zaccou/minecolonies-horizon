@@ -874,10 +874,28 @@ impl Saved {
     /// (`jobs/kinds/ferme.rs:196` : `place(Spot::Hut, None,
     /// "BuildingComposter.java:120")`, « one per barrel of its own
     /// schematic »). Sans hutte, aucun baril n'est inventé et les faits
-    /// restent `Unported` ; tout autre métier laisse aussi `Unported`.
+    /// restent `Unported`.
     /// `primary_skill` est le niveau Stamina des onze niveaux déjà posés
     /// ci-dessus (`employment.rs:351` : la compétence primaire du
     /// composteur), saturé en `u8` comme le plafond de la hutte.
+    ///
+    /// Le scieur, le crible et le fondeur trouvent aussi leurs faits quand
+    /// la hutte est posée : `JobFacts::Sawmill`, `JobFacts::Sifter` ou
+    /// `JobFacts::Smelter`. Pour le scieur et le crible, le calcul est
+    /// celui de référence de `Trade::job_facts_with_levels`
+    /// (`ai_work_04/mod.rs:226`, lu sur les onze niveaux ci-dessus : la
+    /// secondaire du crible, `EntityAIWorkSifter.java:188`) ; pour le
+    /// fondeur, les faits partent de `SmelterFacts::default()` (aucun four
+    /// inventé, jamais `new()`) et seul `primary_skill_level` est posé,
+    /// par le même chemin (`skills_of`, la primaire,
+    /// `AbstractEntityAIRequestSmelter.java:122`). Tout autre métier
+    /// laisse `Unported`. L'arrivée à la hutte est mesurée, pas supposée :
+    /// `at_building` vaut `worker.at` à `BUILDING_REACH_DIST` (4) de
+    /// `building.position` ou moins, arrivée inclusive — la règle des
+    /// modules frères (`ai_work_12/mod.rs:769`). Hors de portée, le tick
+    /// pose la marche vers la hutte après la recopie de la mémoire
+    /// (`job_ai_reporting`, plus bas) ; la seule position utilisée est
+    /// celle de la hutte.
     ///
     /// **Limite** : `done` et `working` sont posés à `false`. Ils disent si
     /// le baril est mûr et s'il fermente déjà (`TileEntityBarrel.isDone()` /
@@ -897,6 +915,10 @@ impl Saved {
         }
         if let Some(pos) = self.hut_pos {
             facts.building.position = crate::ai::Pos::new(pos[0], pos[1], pos[2]);
+            let at_building = facts.worker.at.is_within_reach(
+                facts.building.position,
+                crate::ai::worker::BUILDING_REACH_DIST,
+            );
             if self.job == Some(Job::Composter) {
                 facts.job = JobFacts::Composter(ComposterFacts {
                     barrels: vec![Barrel {
@@ -911,6 +933,30 @@ impl Saved {
                     )
                     .unwrap_or(u8::MAX),
                 });
+            } else if self.job == Some(Job::Sawmill) || self.job == Some(Job::Sifter) {
+                let trade = if self.job == Some(Job::Sawmill) {
+                    crate::ai_work_04::Trade::Sawmill
+                } else {
+                    crate::ai_work_04::Trade::Sifter
+                };
+                facts.job = trade.job_facts_with_levels(&facts.worker.skill_levels);
+                match &mut facts.job {
+                    JobFacts::Sawmill(craft) => craft.at_building = at_building,
+                    JobFacts::Sifter(sift) => sift.craft.at_building = at_building,
+                    _ => {}
+                }
+            } else if self.job == Some(Job::Smelter) {
+                let mut smelter = crate::ai_work_04::SmelterFacts::default();
+                let level = crate::jobs::kinds::skills_of(Job::Smelter)
+                    .map(|(primary, _)| {
+                        facts.worker.skill_levels[Skills::index(primary)]
+                            .clamp(0, crate::jobs::MAX_CITIZEN_LEVEL)
+                    })
+                    .unwrap_or(0);
+                // Déjà borné à 0..=99 ci-dessus : la conversion ne peut pas échouer.
+                smelter.primary_skill_level = u8::try_from(level).unwrap_or(u8::MAX);
+                smelter.at_building = at_building;
+                facts.job = JobFacts::Smelter(smelter);
             }
         }
         if let Some(level) = self.hut_level {
@@ -948,6 +994,25 @@ impl Saved {
                 let outcome = ai.tick(&mut scene);
                 self.credit_scene_experience(Some(job), scene.experience, situation);
                 self.memory = scene.memory;
+                // Hors de portée de sa hutte, ces trois métiers marchent
+                // vers elle : la marche se pose après la recopie, qu'elle
+                // aurait écrasée, et vise la seule position de la hutte.
+                // Arrivé, la cible de hutte posée au passage précédent
+                // s'efface ; une autre cible du tick n'est pas touchée.
+                if matches!(job, Job::Sawmill | Job::Sifter | Job::Smelter)
+                    && scene.facts.building.exists
+                {
+                    let hut = scene.facts.building.position;
+                    let at_building = scene.facts.worker.at.is_within_reach(
+                        hut,
+                        crate::ai::worker::BUILDING_REACH_DIST,
+                    );
+                    if !at_building {
+                        self.memory.walk_to = Some(hut);
+                    } else if self.memory.walk_to == Some(hut) {
+                        self.memory.walk_to = None;
+                    }
+                }
                 self.actions_done = scene.facts.inventory.actions_done;
                 self.memory.refusal = None;
                 self.delays = TransitionDelays::from_counters(ai.counters());
