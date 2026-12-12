@@ -699,3 +699,84 @@ fn add_fuel_action(scene: &mut Scene, state: TradeState) -> Option<TradeState> {
     let decision = add_fuel(scene);
     super::apply(scene, state, decision)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::ai::WorldFacts;
+    use crate::ai_build::materials::NeedKey;
+    use crate::jobs::Skill;
+
+    use super::super::TradeAi;
+    use super::super::facts::{FurnaceStack, Trade};
+    use super::*;
+
+    /// Trois fours garnis dont deux en marche, une recette de cuisson chargée, et
+    /// une scène venue de faits dont la compétence primaire — relue au métier,
+    /// jamais nommée ici — vaut `primary_level`.
+    fn scene_with_primary_level(primary_level: i32) -> Scene {
+        let trade = Trade::Glassblower;
+        let primary = trade.primary_skill().expect("the glassblower is employed");
+        let slot = Skill::ALL
+            .iter()
+            .position(|skill| *skill == primary)
+            .expect("the primary skill is one of the eleven");
+        let mut levels = [0; 11];
+        levels[slot] = primary_level;
+        let mut world = WorldFacts::new();
+        world.worker.skill_levels = levels;
+
+        let mut scene = TradeAi::new(trade).scene_from(world);
+        scene.base.has_recipe = true;
+        scene.base.has_request = true;
+
+        let coal = || FurnaceStack::new(NeedKey::plain("minecraft:coal"), 8);
+        let sand = || FurnaceStack::new(NeedKey::plain("minecraft:sand"), 3);
+        // Deux fours qui brûlent : allumés, entrée de la recette, carburant posé.
+        let mut burning_a = Furnace::empty(Pos::new(1, 64, 1));
+        burning_a.lit = true;
+        burning_a.fuel = Some(coal());
+        burning_a.smeltable = Some(sand());
+        let mut burning_b = Furnace::empty(Pos::new(2, 64, 1));
+        burning_b.lit = true;
+        burning_b.fuel = Some(coal());
+        burning_b.smeltable = Some(sand());
+        // Le troisième est garni et froid : ni sortie, ni entrée étrangère, ni
+        // four sans carburant ne détourne la décision avant le plafond (`:486`).
+        let mut idle_fuelled = Furnace::empty(Pos::new(3, 64, 1));
+        idle_fuelled.fuel = Some(coal());
+        idle_fuelled.smeltable = Some(sand());
+
+        let facts = scene
+            .smelter
+            .as_mut()
+            .expect("a glassblower scene carries furnace facts");
+        facts.intermediate_is_furnace = true;
+        facts.smeltable = Some(NeedKey::plain("minecraft:sand"));
+        facts.output = Some(NeedKey::plain("minecraft:glass"));
+        facts.fuel_list = vec![NeedKey::plain("minecraft:coal")];
+        facts.furnaces = vec![burning_a, burning_b, idle_fuelled];
+        scene
+    }
+
+    #[test]
+    fn the_furnace_cap_reads_the_primary_skill_from_the_world_facts() {
+        // `AbstractEntityAIRequestSmelter.java:486-490` : `burning >= primaire / 10 + 1`
+        // (`:675`). À 0 dans les faits — borné à 1, le plancher du citoyen — le
+        // plafond est un four et deux fours qui brûlent saturent la hutte ; à 20,
+        // le plafond est trois et le même jeu ne refuse plus rien.
+        let primary = Trade::Glassblower
+            .primary_skill()
+            .expect("the glassblower is employed");
+
+        let mut scene = scene_with_primary_level(0);
+        assert_eq!(scene.level(primary), 1, "0 dans les faits, plancher 1");
+        let decision = execute_crafting_action(&mut scene);
+        assert_eq!(decision, Decision::refuse(TradeRefusal::AllFurnacesBusy));
+
+        let mut scene = scene_with_primary_level(20);
+        assert_eq!(scene.level(primary), 20);
+        let decision = execute_crafting_action(&mut scene);
+        assert_ne!(decision, Decision::refuse(TradeRefusal::AllFurnacesBusy));
+        assert_eq!(decision.refusal, None);
+    }
+}
