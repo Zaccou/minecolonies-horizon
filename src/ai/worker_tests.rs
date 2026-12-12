@@ -1710,18 +1710,16 @@
     }
 
     /// **Le fondeur tique les faits que son `WorldFacts` porte.** Le premier tick
-    /// est inconditionnel (`IDLE → START_WORKING`, `:77`) ; au second, les défauts
-    /// cueillent le minerai à fondre (`:249-253`) là où des poches pleines
+    /// est inconditionnel (`IDLE → START_WORKING`, `:77`) ; au second, sans faits
+    /// portés (`Unported`, donc le repli vide : pas à la hutte) il reste en
+    /// `START_WORKING` (refus `Walking`, `:184`) là où des poches pleines
     /// (`!hasSpace`, `:162-165`) partent vider l'inventaire.
     #[test]
     fn a_smelter_ticks_on_the_facts_its_job_carries() {
-        let mut default = JobAi::for_job(Job::Smelter).expect("porté par ai_work_04");
-        let mut scene = default.scene(WorldFacts::new());
-        assert_eq!(default.tick(&mut scene).state, WorkerState::StartWorking);
-        assert_eq!(
-            default.tick(&mut scene).state,
-            WorkerState::GatheringRequiredMaterials
-        );
+        let mut bare = JobAi::for_job(Job::Smelter).expect("porté par ai_work_04");
+        let mut scene = bare.scene(WorldFacts::new());
+        assert_eq!(bare.tick(&mut scene).state, WorkerState::StartWorking);
+        assert_eq!(bare.tick(&mut scene).state, WorkerState::StartWorking);
 
         let mut full = JobAi::for_job(Job::Smelter).expect("porté par ai_work_04");
         let facts = WorldFacts {
@@ -1737,6 +1735,54 @@
         assert_eq!(full.state(), WorkerState::InventoryFull);
         full.reset();
         assert_eq!(full.state(), WorkerState::Idle);
+    }
+
+    /// **Sans faits portés, le fondeur n'a aucun four à cueillir.** Quand
+    /// `scene.facts.job` n'est pas `JobFacts::Smelter` (`Unported` ici), le repli
+    /// de la branche `work04` rend `SmelterFacts::default()` : `furnaces` vide,
+    /// jamais le four fabriqué de `SmelterFacts::new()` à `(1, 65, 1)`. La scène
+    /// que la branche construit est jetée après le tick, donc l'absence de four
+    /// se lit dans le comportement : les faits fabriqués mettaient le fondeur en
+    /// `GATHERING_REQUIRED_MATERIALS` dès le second tick (le témoin ci-dessous) ;
+    /// les faits vides le laissent en `START_WORKING`, refus `Walking`
+    /// (`AbstractEntityAIUsesFurnace.java:184`) faute d'être à la hutte.
+    #[test]
+    fn a_smelter_without_carried_facts_has_no_furnace() {
+        assert!(
+            crate::ai_work_04::SmelterFacts::default()
+                .furnaces
+                .is_empty(),
+            "le repli vide ne porte aucun four"
+        );
+        let mut bare = JobAi::for_job(Job::Smelter).expect("porté par ai_work_04");
+        let facts = WorldFacts {
+            job: JobFacts::Unported,
+            ..WorldFacts::new()
+        };
+        let mut scene = bare.scene(facts);
+        assert_eq!(bare.tick(&mut scene).state, WorkerState::StartWorking);
+        assert_eq!(
+            bare.tick(&mut scene).state,
+            WorkerState::StartWorking,
+            "aucun four fabriqué ne doit mener à cueillir le minerai à fondre"
+        );
+
+        // Témoin : les mêmes deux ticks sur les faits fabriqués de `new()`
+        // franchissent ce pas — la différence vient du repli, pas de la machine.
+        let mut witnessed = JobAi::for_job(Job::Smelter).expect("porté par ai_work_04");
+        let facts = WorldFacts {
+            job: JobFacts::Smelter(crate::ai_work_04::SmelterFacts::new()),
+            ..WorldFacts::new()
+        };
+        let mut scene = witnessed.scene(facts);
+        assert_eq!(
+            witnessed.tick(&mut scene).state,
+            WorkerState::StartWorking
+        );
+        assert_eq!(
+            witnessed.tick(&mut scene).state,
+            WorkerState::GatheringRequiredMaterials
+        );
     }
 
     // ------------------------------------------------ les deux métiers de ai_work_05

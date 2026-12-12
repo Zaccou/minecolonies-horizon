@@ -2043,7 +2043,7 @@ impl JobAi {
                 crate::ai_work_04::Trade::Smelter => {
                     let smelt = match &scene.facts.job {
                         super::facts::JobFacts::Smelter(smelt) => smelt.clone(),
-                        _ => crate::ai_work_04::facts::SmelterFacts::new(),
+                        _ => crate::ai_work_04::facts::SmelterFacts::default(),
                     };
                     let mut work04_scene = crate::ai_work_04::facts::Scene::new(smelt);
                     if let Some(machine) = ai.smelter() {
