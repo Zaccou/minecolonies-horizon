@@ -1068,6 +1068,97 @@
         a_workshop_tick_advances(Job::Blacksmith);
     }
 
+    /// The two skills of the alchemist scene `ai` kept after its last tick.
+    fn alchemist_work_skills(ai: &JobAi) -> (u8, u8) {
+        let kept = ai
+            .work_scene
+            .as_ref()
+            .expect("la scène gardée de l'alchimiste");
+        match &kept.job {
+            crate::ai_work_01::facts::TradeFacts::Alchemist(facts) => {
+                (facts.primary_skill, facts.secondary_skill)
+            }
+            other => panic!("un alchimiste, pas {other:?}"),
+        }
+    }
+
+    /// **Un tick de `JobAi` porte les niveaux du colon dans la scène tickée.**
+    /// L'alchimiste lit sa primaire (Dexterity, `BuildingModules.java:252`,
+    /// plafond `EntityAIWorkAlchemist.java:644`) et sa secondaire (Mana,
+    /// accélération `:473`) dans les faits du tick : Dexterity 90 et Mana 90
+    /// donnent (90, 90), Dexterity 90 seul donne (90, 0) — jamais un
+    /// `Skill::Mana` écrit en dur pour la primaire — et les mêmes faits à 0
+    /// donnent (0, 0).
+    #[test]
+    fn an_alchemist_tick_carries_the_citizen_levels_into_its_work_scene() {
+        let cases = [
+            (90, 90, 90, 90),
+            (90, 0, 90, 0),
+            (0, 0, 0, 0),
+        ];
+        for (dexterity, mana, primary, secondary) in cases {
+            let mut ai = JobAi::for_job(Job::Alchemist).expect("porté par ai_work_01");
+            let mut common = scene();
+            common.facts.worker.skill_levels
+                [crate::entity::data::Skills::index(crate::jobs::Skill::Dexterity)] =
+                dexterity;
+            common.facts.worker.skill_levels
+                [crate::entity::data::Skills::index(crate::jobs::Skill::Mana)] = mana;
+            ai.tick(&mut common);
+            assert_eq!(
+                alchemist_work_skills(&ai),
+                (primary, secondary),
+                "Dexterity {dexterity}, Mana {mana}"
+            );
+        }
+    }
+
+    /// **Un niveau qui monte (ou tombe) entre deux ticks est vu au tick
+    /// suivant, sans reconstruire la scène.** Le même `JobAi` tique à 90 puis
+    /// les faits retombent à 0 : le second tick voit 0, et l'alambic posé dans
+    /// les faits gardés survit — la scène a été mutée, pas reconstruite
+    /// (`scene_with_levels` rendrait des faits vides).
+    #[test]
+    fn an_alchemist_work_scene_sees_a_level_change_on_the_next_tick() {
+        use crate::ai_work_01::facts::{Stand, TradeFacts};
+
+        let mut ai = JobAi::for_job(Job::Alchemist).expect("porté par ai_work_01");
+        let kept = ai
+            .work_scene
+            .as_mut()
+            .expect("la scène gardée de l'alchimiste");
+        match &mut kept.job {
+            TradeFacts::Alchemist(facts) => {
+                facts
+                    .stands
+                    .push(Stand::new(crate::ai::Pos::new(1, 64, 1)));
+            }
+            other => panic!("un alchimiste, pas {other:?}"),
+        }
+        let mut common = scene();
+        let dexterity =
+            crate::entity::data::Skills::index(crate::jobs::Skill::Dexterity);
+        let mana = crate::entity::data::Skills::index(crate::jobs::Skill::Mana);
+        common.facts.worker.skill_levels[dexterity] = 90;
+        common.facts.worker.skill_levels[mana] = 90;
+        ai.tick(&mut common);
+        assert_eq!(alchemist_work_skills(&ai), (90, 90));
+        common.facts.worker.skill_levels[dexterity] = 0;
+        common.facts.worker.skill_levels[mana] = 0;
+        ai.tick(&mut common);
+        assert_eq!(alchemist_work_skills(&ai), (0, 0));
+        let kept = ai
+            .work_scene
+            .as_ref()
+            .expect("la scène gardée de l'alchimiste");
+        match &kept.job {
+            TradeFacts::Alchemist(facts) => {
+                assert_eq!(facts.stands.len(), 1, "la scène gardée n'est pas reconstruite");
+            }
+            other => panic!("un alchimiste, pas {other:?}"),
+        }
+    }
+
     // ------------------------------------------------ les trois métiers de ai_work_09
 
     /// **Les trois métiers de `ai_work_09` cessent d'être refusés.** `for_job` rendait

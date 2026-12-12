@@ -1999,13 +1999,17 @@ impl JobAi {
                 refusal: None,
             };
         }
-        if let Some((_, ai)) = self.work.as_mut() {
+        if let Some((trade, ai)) = self.work.as_mut() {
             // The scene is kept on `JobAi`: its memory and trade facts carry over
             // between ticks (`walkTo`, `EntityAIWorkAlchemist.java:91`).
             let mut work_scene = match self.work_scene.take() {
                 Some(kept) => kept,
-                None => ai.scene(),
+                None => ai.scene_with_levels(&scene.facts.worker.skill_levels),
             };
+            // Only the two trade skills are refreshed from this tick's citizen
+            // levels: the kept scene (its memory included) is mutated in place,
+            // never rebuilt, so a level gained between ticks is seen on the next.
+            refresh_work_skills(&mut work_scene, *trade, &scene.facts.worker.skill_levels);
             let outcome = ai.tick(&mut work_scene);
             // `addExperience(BASE_XP_GAIN)` per potion slot extracted
             // (`EntityAIWorkAlchemist.java:842`), written into the trade scene's
@@ -2489,6 +2493,52 @@ fn craft_base(state: crate::ai_work_02::WorkState) -> Option<WorkerState> {
         crate::ai_build::crafter::CraftState::QueryItems
         | crate::ai_build::crafter::CraftState::GetRecipe
         | crate::ai_build::crafter::CraftState::Craft => None,
+    }
+}
+
+/// Copy this tick's citizen skill levels into the kept workshop scene's two
+/// trade skills — and nothing else, so the scene's memory (`walkTo`,
+/// `EntityAIWorkAlchemist.java:91`) survives.
+///
+/// The skills are read through the trade's employment (`getModuleForJob()`,
+/// `AbstractEntityAIRequestSmelter.java:122`, `:675`), as
+/// `WorkAi::scene_with_levels` reads them (`src/ai_work_01/mod.rs:300`): the
+/// alchemist's primary is Dexterity and its secondary Mana
+/// (`BuildingModules.java:252`), the baker's are Knowledge and Dexterity. A
+/// level is bounded to `0..=99` before the `u8` conversion, never truncated.
+/// The blacksmith's facts carry no skill (`TradeFacts::Blacksmith`): nothing
+/// to fill.
+fn refresh_work_skills(
+    work_scene: &mut crate::ai_work_01::state::Scene,
+    trade: crate::ai_work_01::Trade,
+    levels: &[i32; 11],
+) {
+    let job = match trade {
+        crate::ai_work_01::Trade::Alchemist => Job::Alchemist,
+        crate::ai_work_01::Trade::Baker => Job::Baker,
+        crate::ai_work_01::Trade::Blacksmith => Job::Blacksmith,
+    };
+    if let Some((primary, secondary)) =
+        job.employments().find_map(|employment| employment.skills())
+    {
+        let bounded = |skill: crate::jobs::Skill| -> u8 {
+            u8::try_from(
+                levels[crate::entity::data::Skills::index(skill)]
+                    .clamp(0, crate::jobs::MAX_CITIZEN_LEVEL),
+            )
+            .unwrap_or(0)
+        };
+        match &mut work_scene.job {
+            crate::ai_work_01::facts::TradeFacts::Alchemist(facts) => {
+                facts.primary_skill = bounded(primary);
+                facts.secondary_skill = bounded(secondary);
+            }
+            crate::ai_work_01::facts::TradeFacts::Baker(facts) => {
+                facts.primary_skill = bounded(primary);
+                facts.secondary_skill = bounded(secondary);
+            }
+            crate::ai_work_01::facts::TradeFacts::Blacksmith => {}
+        }
     }
 }
 
