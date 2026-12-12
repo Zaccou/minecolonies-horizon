@@ -537,6 +537,31 @@ pub enum Effect {
     WalkToHut,
 }
 
+impl Effect {
+    /// L'expérience de métier que ce geste paie, en `addExperience(...)` Java :
+    /// `XP_PER_DRAIN` pour [`Effect::Drained`] (`EntityAIWorkEnchanter.java:88`,
+    /// payé à `:427`), `BASE_XP_GAIN` pour les trois chemins de
+    /// [`Effect::Treated`] (`EntityAIWorkHealer.java:43`, payés à `:336`,
+    /// `:379`, `:433`) et 1 pour [`Effect::HealedPlayer`] et
+    /// [`Effect::HealedRemote`] (`addExperience(1)`, `:464` et `:501`).
+    /// Tout le reste rend 0,0 — [`Effect::Dug`] compris : son `xp`
+    /// (`:509-514`) est l'expérience de **compétence** (la Force,
+    /// `addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`,
+    /// `EntityAIWorkUndertaker.java:270`) que verse `awarded()`
+    /// (`facts.rs`), pas l'expérience de métier.
+    pub fn xp(&self) -> f64 {
+        match self {
+            Effect::Drained { xp, .. }
+            | Effect::Treated { xp, .. }
+            | Effect::HealedPlayer { xp, .. }
+            | Effect::HealedRemote { xp, .. } => *xp,
+            // `Dug` (`:509-514`) : compétence, pas métier — voir ci-dessus.
+            Effect::Dug { .. } => 0.0,
+            _ => 0.0,
+        }
+    }
+}
+
 pub type Decision = crate::decisions::DecisionWithEffects<ServiceState, ServiceRefusal, Effect>;
 
 
@@ -979,6 +1004,29 @@ mod trade_tests {
             "les ordres restent dans l'ordre où ils ont été donnés"
         );
         assert_eq!(Decision::refuse(ServiceRefusal::NoPatient).next, None);
+    }
+
+    #[test]
+    fn dug_xp_is_skill_experience_not_trade_experience() {
+        // `Dug` (`:509-514`) porte `XP_PER_DIG` = 7,5, une expérience de
+        // compétence (Force, `EntityAIWorkUndertaker.java:270`) : `xp()` la
+        // rend à zéro, là où `Treated` rend son `BASE_XP_GAIN`.
+        assert_eq!(
+            Effect::Dug {
+                at: Pos::new(0, 64, 0),
+                xp: 7.5
+            }
+            .xp(),
+            0.0
+        );
+        assert_eq!(
+            Effect::Treated {
+                patient: 11,
+                xp: 2.0
+            }
+            .xp(),
+            2.0
+        );
     }
 
     #[test]

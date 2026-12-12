@@ -2345,3 +2345,96 @@
             "`addExperience(BASE_XP_GAIN)` par slot extrait (`EntityAIWorkAlchemist.java:842`)"
         );
     }
+
+    /// **Le guérisseur encaisse 2,0 sur la scène commune quand il soigne.**
+    /// Le patient `Requested` sans maladie restante passe par `CURE`
+    /// (`EntityAIWorkHealer.java:137-141`) puis produit
+    /// `Effect::Treated { xp: BASE_XP_GAIN }` avec `addExperience(2)`
+    /// (`:336`) ; la branche `service` somme `Effect::xp()` au lieu de jeter
+    /// les effets du tick. Les faits du métier entrent par la scène gardée,
+    /// comme ceux du cuisinier : `JobFacts` n'a pas de variante pour eux.
+    #[test]
+    fn a_healer_says_its_treated_experience_to_the_common_scene() {
+        use crate::ai_work_12::facts::{
+            HealerFacts, Patient, PatientState, ServiceJob, ServiceScene,
+        };
+        use crate::citizens::happiness::disease::Disease;
+
+        let mut ai = JobAi::for_job(Job::Healer).expect("porté par ai_work_12");
+        let mut patient = Patient::sick_of(11, PatientState::Requested, Disease::INFLUENZA);
+        patient.disease = None;
+        let facts = HealerFacts {
+            at_hospital: true,
+            patients: vec![patient],
+            at_target: true,
+            ..HealerFacts::default()
+        };
+        ai.service_scene = Some(ServiceScene::new(
+            WorldFacts::new(),
+            ServiceJob::Healer(facts),
+        ));
+        let mut scene = ai.scene(WorldFacts::new());
+        assert!(
+            ticks_until_paid(&mut ai, &mut scene, 100),
+            "le guérisseur ne produit jamais l'`Effect::Treated` attendu : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.experience, 2.0,
+            "`Effect::Treated {{ xp: BASE_XP_GAIN }}` : `addExperience(BASE_XP_GAIN)` (`EntityAIWorkHealer.java:336`)"
+        );
+    }
+
+    /// **Le croque-mort qui creuse une tombe ne gagne aucune expérience de
+    /// métier.** Le scénario force le chemin `EMPTY_GRAVE` → `TRY_RESURRECT`
+    /// (tirage perdu) → `DIG_GRAVE` → `BURY_CITIZEN` : le tick qui atteint
+    /// `BURY_CITIZEN` est celui qui produit `Effect::Dug`, dont l'`xp`
+    /// (`XP_PER_DIG`) est une expérience de Force versée par
+    /// `addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`
+    /// (`EntityAIWorkUndertaker.java:270`). La branche `service` passe donc
+    /// par `Effect::xp()`, qui rend 0,0 pour `Dug` (`mod.rs:509-514`), et la
+    /// scène commune reste à zéro.
+    #[test]
+    fn an_undertaker_digging_a_grave_adds_no_trade_experience_to_the_common_scene() {
+        use crate::ai_work_12::facts::{ServiceJob, ServiceScene, UndertakerFacts};
+        use crate::ai_work_12::ServiceState;
+
+        let mut ai = JobAi::for_job(Job::Undertaker).expect("porté par ai_work_12");
+        let facts = UndertakerFacts {
+            grave_to_work_on: Some(crate::ai::Pos::new(3, 64, 3)),
+            grave_is_grave: true,
+            grave_empty: true,
+            at_grave: true,
+            dig_done: true,
+            // Un seul geste d'effort atteint les 400 points de mana requis ;
+            // le tirage à 1,0 perd toujours et envoie creuser (`:378`).
+            mana_level: 400,
+            resurrect_roll: 1.0,
+            ..UndertakerFacts::default()
+        };
+        ai.service_scene = Some(ServiceScene::new(
+            WorldFacts::new(),
+            ServiceJob::Undertaker(facts),
+        ));
+        let mut scene = ai.scene(WorldFacts::new());
+        let mut dug = false;
+        for _ in 0..500 {
+            ai.tick(&mut scene);
+            if matches!(
+                ai.service.as_ref().map(|(_, service)| service.state()),
+                Some(ServiceState::BuryCitizen)
+            ) {
+                dug = true;
+                break;
+            }
+        }
+        assert!(
+            dug,
+            "le croque-mort n'atteint jamais BURY_CITIZEN après `Effect::Dug` : il reste {:?}",
+            ai.service.as_ref().map(|(_, service)| service.state())
+        );
+        assert_eq!(
+            scene.experience, 0.0,
+            "`Effect::Dug` porte l'expérience de Force (`addXpToSkill`, `EntityAIWorkUndertaker.java:270`), pas l'expérience de métier"
+        );
+    }
