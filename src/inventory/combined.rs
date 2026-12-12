@@ -90,7 +90,10 @@ pub enum CombinedNbtRefusal {
 }
 
 impl CombinedNbtRefusal {
-    /// A stable name, for a log line or a test.
+    /// A stable name, for a log line or a test. Port-only: Java's
+    /// `CombinedItemHandler.java` (`:1-376`) defines no refusal type and no such
+    /// name function, so there is no Java line to cite for it — the names are
+    /// this port's own vocabulary, like `Refusal::name` in the parent module.
     pub fn name(self) -> &'static str {
         match self {
             Self::NotACompound => "combined_nbt.not_a_compound",
@@ -334,9 +337,12 @@ impl<'a> CombinedItemHandler<'a> {
     /// through `Index` to its handler (`:119`); a save with any handler missing
     /// restores none of them, but the name is still read (`:128`, absent name →
     /// `""` via `setName(null)`). Both rules are kept. The port validates the
-    /// whole compound (indices, handler shapes, a decoded stack over a limit)
-    /// before it writes anything, where Java interleaves the writes with the
-    /// reads (`:116-125`); on a refusal nothing here has moved.
+    /// indices and handler shapes before it writes anything, where Java
+    /// interleaves the writes with the reads (`:116-125`); a decoded stack over
+    /// its handler's limit is only discovered by [`Inventory::set_slot`] at
+    /// write time, so every handler is snapshotted before the first write and
+    /// a refusal restores all of them — and never reaches the name read below:
+    /// on a refusal nothing here has moved, handlers or name.
     pub fn deserialize_nbt(&mut self, tag: &Tag) -> Result<(), CombinedNbtRefusal> {
         if !matches!(tag, Tag::Compound(_)) {
             return Err(CombinedNbtRefusal::NotACompound);
@@ -376,23 +382,33 @@ impl<'a> CombinedItemHandler<'a> {
                 let slots = slots_of_handler(handler_tag, self.handlers[target].len())?;
                 decoded.push((target, slots));
             }
-            // Every compound decoded: now write, handler by handler. A handler
-            // that refuses a decoded stack (over its limit) keeps its old slots.
+            // Every compound decoded: snapshot every handler before writing
+            // any, so a refusal on a later handler (over its limit — checked
+            // only by `set_slot` at write time) restores the earlier ones too.
+            let snapshots: Vec<Vec<Option<Stack>>> = self
+                .handlers
+                .iter()
+                .map(|handler| handler.slots().to_vec())
+                .collect();
             for (target, slots) in decoded {
-                let handler = &mut self.handlers[target];
-                let snapshot = handler.slots().to_vec();
-                let _ = handler.clear();
-                let mut applied = true;
-                for (slot, stack) in slots.into_iter().enumerate() {
-                    if !handler.set_slot(slot, stack) {
-                        applied = false;
-                        break;
-                    }
-                }
-                if !applied {
+                let applied = {
+                    let handler = &mut self.handlers[target];
                     let _ = handler.clear();
-                    for (slot, stack) in snapshot.into_iter().enumerate() {
-                        let _ = handler.set_slot(slot, stack);
+                    let mut applied = true;
+                    for (slot, stack) in slots.into_iter().enumerate() {
+                        if !handler.set_slot(slot, stack) {
+                            applied = false;
+                            break;
+                        }
+                    }
+                    applied
+                };
+                if !applied {
+                    for (handler, snapshot) in self.handlers.iter_mut().zip(snapshots) {
+                        let _ = handler.clear();
+                        for (slot, stack) in snapshot.into_iter().enumerate() {
+                            let _ = handler.set_slot(slot, stack);
+                        }
                     }
                     return Err(CombinedNbtRefusal::StackOverLimit);
                 }
@@ -726,5 +742,46 @@ mod tests {
             "`setName(null)` (`:128`, `:331`)"
         );
         assert_eq!(combined.name(), "warehouse");
+    }
+
+    #[test]
+    fn deserialize_over_the_second_handlers_limit_moves_nothing_at_all() {
+        // A save written under a generous limit: the first handler's stack (3)
+        // fits the target's limit of 4, the second handler's (10) does not.
+        let generous = SingleLimit(64);
+        let mut saved = CombinedItemHandler::with_custom_name(
+            "warehouse",
+            "Saved",
+            vec![Inventory::new(2, &generous), Inventory::new(3, &generous)],
+        );
+        assert!(saved.set_stack_in_slot(0, Some(stack(planks(), 3))));
+        assert!(saved.set_stack_in_slot(2, Some(stack(planks(), 10))));
+        let tag = saved.serialize_nbt();
+
+        let strict = SingleLimit(4);
+        let mut combined = CombinedItemHandler::with_custom_name(
+            "warehouse",
+            "Keep me",
+            vec![Inventory::new(2, &strict), Inventory::new(3, &strict)],
+        );
+        assert!(combined.set_stack_in_slot(0, Some(stack(planks(), 2))));
+        assert!(combined.set_stack_in_slot(2, Some(stack(stone(), 1))));
+        let before = combined.serialize_nbt();
+
+        assert_eq!(
+            combined.deserialize_nbt(&tag),
+            Err(CombinedNbtRefusal::StackOverLimit)
+        );
+        // Only a rollback of every handler keeps the sentinels: a
+        // handler-by-handler write would already have replaced the first
+        // handler's 2 planks with the saved 3 before refusing the second.
+        assert_eq!(combined.get_stack_in_slot(0), Some(&stack(planks(), 2)));
+        assert_eq!(combined.get_stack_in_slot(2), Some(&stack(stone(), 1)));
+        assert_eq!(
+            combined.name(),
+            "Keep me",
+            "the name is not read on a refusal"
+        );
+        assert_eq!(combined.serialize_nbt(), before);
     }
 }
