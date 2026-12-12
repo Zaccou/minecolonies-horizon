@@ -27,6 +27,13 @@ pub struct HutTick {
     /// suivant. `None` tant qu'aucune mairie n'a été vue ; un slot neuf
     /// (rechargement) repart vide, comme la caserne.
     raids: Option<ported_minecolonies::events::raid::Lifecycle>,
+    /// L'état du gestionnaire de citoyens du tick lent : ses deux compteurs
+    /// (`entities`, `spawn`) ne vivent dans aucun compound (`CitizenManager`
+    /// ne sérialise que la liste des citoyens), donc le slot garde le
+    /// `Manager` d'un tick lent à l'autre et le repasse au tick suivant.
+    /// `None` tant qu'aucune mairie n'a été vue ; un slot neuf
+    /// (rechargement) repart de `CitizenManager::new()`, comme la caserne.
+    citizen_manager: Option<ported_minecolonies::manager_04::CitizenManager>,
 }
 
 impl BlockEntityTickSlot for HutTick {
@@ -141,8 +148,8 @@ impl BlockEntityTickSlot for HutTick {
             // seule : `tile_entities::slow::tick_slow` avance la tranche de
             // `game_time` (sa garde anti-double est rangée dans le compound de
             // la mairie, donc une hutte visitée ensuite dans le même tick ne
-            // rejoue rien) puis fait avancer les raids et tourner taverne,
-            // caserne et tombes sur les tranches dues. Le slot ramasse les
+            // rejoue rien) puis fait avancer les citoyens, les raids et
+            // tourner taverne, caserne et tombes sur les tranches dues. Le slot ramasse les
             // compounds concernés dans le monde — comme le magasin et le
             // record ci-dessus —, appelle, et recopie les compounds rendus
             // dans les block entities.
@@ -210,6 +217,15 @@ impl BlockEntityTickSlot for HutTick {
                     // doit être celui d'avant les tranches dues — les mêmes
                     // tranches rejoueront au passage suivant.
                     let raids_backup = raids_state.clone();
+                    // Même patron pour le gestionnaire de citoyens : la
+                    // mairie vue suffit à ouvrir un `CitizenManager` neuf,
+                    // gardé ensuite d'un tick lent à l'autre.
+                    let citizen_manager_state = Some(
+                        self.citizen_manager
+                            .take()
+                            .unwrap_or_else(ported_minecolonies::manager_04::CitizenManager::new),
+                    );
+                    let citizen_manager_backup = citizen_manager_state.clone();
                     // Citoyens et plafond lus du record de la mairie
                     // (`loops::tavern_facts_of`, la dérivation que `cargo
                     // test` voit). Visiteurs vivants et or du rack restent
@@ -243,6 +259,7 @@ impl BlockEntityTickSlot for HutTick {
                         tavern.as_ref().map(|(_, compound)| compound),
                         barracks_state,
                         raids_state,
+                        citizen_manager_state,
                         citizens,
                         cap,
                         &|_| true,
@@ -254,6 +271,7 @@ impl BlockEntityTickSlot for HutTick {
                     if let Ok(written) = written {
                         self.barracks = written.barracks;
                         self.raids = written.raids;
+                        self.citizen_manager = written.citizen_manager;
                         let mut writes = Vec::new();
                         if *town_hall_at == at {
                             data = written.town_hall.clone();
@@ -298,6 +316,7 @@ impl BlockEntityTickSlot for HutTick {
                         }
                     } else {
                         self.raids = raids_backup;
+                        self.citizen_manager = citizen_manager_backup;
                     }
                 }
             }
