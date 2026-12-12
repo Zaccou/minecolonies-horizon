@@ -364,7 +364,10 @@ fn a_healer_scene_carries_the_citizens_knowledge_for_the_free_cure() {
         100
     );
     assert!(crate::ai_work_12::healer::free_cure_roll(100, 1));
-    assert!(!crate::ai_work_12::healer::free_cure_roll(0, 1));
+    // Plancher de Java `Math.max(1, secondaire / 20)` (`EntityAIWorkHealer.java:515`) : un
+    // tirage de 1 passe meme a Knowledge 0. Arbitrage du 12/12/2026, clause du ticket fausse.
+    assert!(crate::ai_work_12::healer::free_cure_roll(0, 1));
+    assert!(!crate::ai_work_12::healer::free_cure_roll(0, 2));
 
     let ai = ServiceAi::new(ServiceTrade::Healer);
     let scene = ai.scene(WorldFacts::new());
