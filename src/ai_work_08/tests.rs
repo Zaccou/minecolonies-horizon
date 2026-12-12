@@ -12,6 +12,7 @@
 //! construise la bonne machine, et que [`phase_of`] lise ses états.
 
 use super::*;
+use super::facts::{measured_answers, walk_target};
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::WorkerState;
 use crate::ai_gather::{
@@ -1325,4 +1326,93 @@ fn a_scene_that_never_changes_keeps_the_citizen_walking() {
     );
     assert_eq!(trace.phases(), vec![Phase::Search, Phase::Search, Phase::Travel]);
     assert_eq!(ai.state(), AgriState::FloristHarvest);
+}
+
+// ------------------------------------------------------- réponses mesurées (T-0312)
+
+/// Une scène de fleuriste dont le citoyen est à l'origine et la cible compost à
+/// `target` sur l'axe x.
+fn florist_with_compost_target(target: Option<Pos>) -> AgriScene {
+    let mut scene = florist(FloristFacts::ready(1));
+    florist_scene(&mut scene).memory.compost_position = target;
+    scene
+}
+
+#[test]
+fn measured_answers_sees_the_florist_at_three_blocks_from_its_compost_target() {
+    // `walkToWorkPos(compostPosition)` (`EntityAIWorkFlorist.java:223`), portée 7 :
+    // à trois blocs, le fleuriste est arrivé.
+    let target = Pos::new(3, 64, 0);
+    let scene = florist_with_compost_target(Some(target));
+    assert_eq!(walk_target(AgriState::FloristCompost, &scene), Some(target));
+    let answers = measured_answers(AgriState::FloristCompost, &scene);
+    assert!(answers.at_target);
+    // La hutte est à l'origine, le citoyen aussi : à portée de hutte (4).
+    assert!(answers.at_building);
+    // Ni miné, ni transféré, ni outil cassé : mesurés nulle part ici.
+    assert!(!answers.mined && !answers.transferred && !answers.tool_broken);
+}
+
+#[test]
+fn measured_answers_sees_the_florist_at_three_blocks_from_its_harvest_target() {
+    // `walkToWorkPos(harvestPosition)` (`EntityAIWorkFlorist.java:265`).
+    let mut scene = florist(FloristFacts::ready(1));
+    florist_scene(&mut scene).memory.harvest_position = Some(Pos::new(3, 64, 0));
+    assert_eq!(
+        walk_target(AgriState::FloristHarvest, &scene),
+        Some(Pos::new(3, 64, 0))
+    );
+    assert!(measured_answers(AgriState::FloristHarvest, &scene).at_target);
+}
+
+#[test]
+fn measured_answers_is_false_at_twenty_blocks_from_the_target() {
+    let scene = florist_with_compost_target(Some(Pos::new(20, 64, 0)));
+    assert!(!measured_answers(AgriState::FloristCompost, &scene).at_target);
+}
+
+#[test]
+fn measured_answers_is_never_true_without_a_target() {
+    // Cible absente (`None`, comme le `null` de Java `:216-219`) : jamais arrivé.
+    let scene = florist_with_compost_target(None);
+    assert_eq!(walk_target(AgriState::FloristCompost, &scene), None);
+    assert!(!measured_answers(AgriState::FloristCompost, &scene).at_target);
+    assert!(!measured_answers(AgriState::FloristHarvest, &scene).at_target);
+}
+
+#[test]
+fn measured_answers_measures_at_building_at_four_blocks_not_seven() {
+    // `walkToBuilding()` (`:167`) mesure 4 (`BUILDING_REACH_DIST`), pas les 7 du
+    // poste de travail : à cinq blocs de la hutte, pas encore à la hutte.
+    let mut scene = florist_with_compost_target(Some(Pos::new(3, 64, 0)));
+    florist_scene(&mut scene).world.building.position = Pos::new(5, 64, 0);
+    let answers = measured_answers(AgriState::FloristCompost, &scene);
+    assert!(answers.at_target);
+    assert!(!answers.at_building);
+}
+
+#[test]
+fn measured_answers_leaves_gather_states_without_a_target() {
+    // Fermier/pêcheur : aucune position cible absolue dans leur mémoire
+    // (`FarmerMemory`/`FishermanMemory`, `ai_gather/facts.rs`) — faux, pas inventé.
+    let scene = AgriScene::farmer(bare_world());
+    let state = farmer_state(GatherState::FarmerHarvest);
+    assert_eq!(walk_target(state, &scene), None);
+    assert!(!measured_answers(state, &scene).at_target);
+}
+
+#[test]
+fn phase_of_reads_act_from_measured_answers_in_range_and_travel_out_of_range() {
+    // `phase_of` (`cycle.rs:48`) tranche Travel/Act sur `at_target` : mesurée,
+    // la réponse fait passer le fleuriste de Travel à Act.
+    let near = florist_with_compost_target(Some(Pos::new(3, 64, 0)));
+    assert_eq!(
+        phase_of(AgriState::FloristCompost, measured_answers(AgriState::FloristCompost, &near)),
+        Phase::Act
+    );
+    let far = florist_with_compost_target(Some(Pos::new(20, 64, 0)));
+    assert_eq!(
+        phase_of(AgriState::FloristCompost, measured_answers(AgriState::FloristCompost, &far)),
+        Phase::Travel
+    );
 }
