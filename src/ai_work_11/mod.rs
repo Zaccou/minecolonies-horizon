@@ -423,9 +423,29 @@ impl TradeAi {
         TradeAi { trade, machine }
     }
 
-    /// Une scène sur `world` portant les faits vides de ce métier.
+    /// Une scène sur `world` portant les faits de ce métier, avec les deux
+    /// compétences du colon (`world.worker.skill_levels`) reportées dans les
+    /// faits d'élevage du porcher : sans elles, `age_up_order`
+    /// (`AbstractEntityAIHerder.java:548`) lirait toujours zéro et aucun
+    /// porcelet ne grandirait.
     pub fn scene(&self, world: WorldFacts) -> Scene {
-        Scene::new(world, self.trade.job_facts())
+        let mut scene = Scene::new(world, self.trade.job_facts());
+        // Le couple (primaire, secondaire) n'est pas recopié ici : il se lit
+        // dans la table d'emploi (`crate::jobs::employment`, via
+        // `Employment::skills()`), comme chez `crate::ai_work_09`. Seul le
+        // porcher porte des champs de compétence ; le cuisinier et le
+        // livreur n'en ont aucun, donc leurs faits restent inchangés.
+        if let Some((primary, secondary)) =
+            self.trade.job().employments().find_map(|row| row.skills())
+        {
+            let primary_skill = skill_level(&scene.facts.worker.skill_levels, primary);
+            let secondary_skill = skill_level(&scene.facts.worker.skill_levels, secondary);
+            if let TradeJob::Swine(facts) = &mut scene.job {
+                facts.herd.primary_skill = primary_skill;
+                facts.herd.secondary_skill = secondary_skill;
+            }
+        }
+        scene
     }
 
     /// Une scène sur `world` et `job`. Un cuisinier à qui on donne les faits d'un livreur
@@ -473,6 +493,13 @@ impl TradeAi {
             effect: scene.effect,
         }
     }
+}
+
+/// Le niveau d'une compétence dans `skill_levels`, borné à zéro avant la
+/// conversion en `u32` des faits : un niveau négatif (feuille absente ou
+/// corrompue) vaut zéro, jamais un `u32` géant.
+fn skill_level(skill_levels: &[i32; 11], skill: crate::jobs::Skill) -> u32 {
+    skill_levels[crate::entity::data::Skills::index(skill)].max(0) as u32
 }
 
 /// `walkToBuilding()` (`AbstractEntityAIBasic.java:757-766`) : le citoyen est à
