@@ -1,7 +1,9 @@
 # EFFETS_EXECUTES — consommateur et primitive de chaque variant d'effet de métier
 
 Base mesurée du tableau (T-0319) : `18323e40bb36` (arbre d'intégration du
-12/12/2026). Colonne SDK remesurée le 12/12/2026 (T-0322, base `5b40f589`) :
+12/12/2026). Colonne SDK remesurée le 12/12/2026 (T-0322 pour les 32
+`ai_work_12`, base `5b40f589` ; T-0325 pour les 44 autres, base
+`5125880c`) :
 chaque `fichier:ligne` ci-dessous a été grepé le jour sur ces arbres ; aucun
 verdict n'est recopié de `EFFETS_PAYLOAD.md` (ce fichier ne reprend ni ses
 colonnes `porte tout`/`manque`, ni ses lignes Java).
@@ -13,12 +15,13 @@ Le catalogue du SDK est lisible **dans la session** à
 (49 fichiers, constaté par `ls` le 12/12/2026). Le lien `.horizon` du worktree
 pointe un chemin absolu de l'hôte absent du conteneur : ne pas passer par lui,
 passer par le chemin ci-dessus (constat de chemin, pas un état bloquant).
-La colonne « primitive SDK » est remplie pour les **32 lignes
-`ai_work_12::Effect`** seulement ; les 44 autres gardent `non mesuree`
-(voir « Ce qui reste non mesure »). Recherche par famille
-(`grep -n 'fn ' host/<domaine>.rs`), jamais par un mot.
+La colonne « primitive SDK » est remplie pour les **76 lignes** : les
+32 `ai_work_12::Effect` (T-0322) et les 44 autres (T-0325, même
+catalogue lu le même jour). Recherche par famille
+(`grep -n 'fn ' host/<domaine>.rs`), jamais par un mot ; le geste de
+chaque variant est lu dans son corps Java avant le verdict.
 
-Règle de classification appliquée aux 32 lignes :
+Règle de classification appliquée aux 76 lignes :
 
 - **aucune primitive nécessaire** : le geste Java ne mute que l'état propre du
   port (mémoire de métier, dossiers patients, listes de stations, demandes,
@@ -79,12 +82,12 @@ exécuté en production aujourd'hui (colonne « verdict » inchangée).
 
 | variant | declare (fichier:ligne) | produit en production (fichier:ligne, ou aucune) | consomme aujourd hui (fichier:ligne, ou personne) | ce que le joueur voit | primitive SDK qui pourrait l executer (fichier:ligne du catalogue .horizon/sdk/api/crates/horizon-mod-vocab/src/host/) | verdict |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ai_work_06::Effect::Studied` | `src/ai_work_06/mod.rs:354` | `src/ai_work_06/researcher.rs:174` | `src/ai/worker.rs:2473` (xp seul ; le champ research n'est pas appliqué) | le chercheur gagne de l'XP, la recherche portée avance | non mesuree | xp seulement |
-| `ai_work_06::Effect::RequestPaper` | `src/ai_work_06/mod.rs:363` | `src/ai_work_06/teacher.rs:119` | personne | une requête de papier se crée à l'école | non mesuree | personne |
-| `ai_work_06::Effect::FetchPaper` | `src/ai_work_06/mod.rs:369` | `src/ai_work_06/teacher.rs:133` | personne | le professeur prend du papier dans un coffre | non mesuree | personne |
-| `ai_work_06::Effect::Sit` | `src/ai_work_06/mod.rs:374` | `src/ai_work_06/teacher.rs:189` | personne | le professeur s'assied (un siège apparaît) | non mesuree | personne |
-| `ai_work_06::Effect::GivePaper` | `src/ai_work_06/mod.rs:383` | `src/ai_work_06/teacher.rs:207` | personne | l'élève reçoit une feuille de papier | non mesuree | personne |
-| `ai_work_06::Effect::Taught` | `src/ai_work_06/mod.rs:390` | `src/ai_work_06/teacher.rs:219` | `src/ai/worker.rs:2474-2475` (teacher_xp seul ; pupil_xp non versé ici) | l'élève gagne en Intelligence, le professeur en XP | non mesuree | xp seulement |
+| `ai_work_06::Effect::Studied` | `src/ai_work_06/mod.rs:354` | `src/ai_work_06/researcher.rs:174` | `src/ai/worker.rs:2473` (xp seul ; le champ research n'est pas appliqué) | le chercheur gagne de l'XP, la recherche portée avance |  `aucune primitive necessaire` — carnet : `Progress::advance` `src/research/progress.rs:358` conclut la recherche (et répond le booléen dont `onSuccess` dépend, prédit par `concludes`) ; l'XP est débité du carnet : `grant` `src/citizen_handlers/skill.rs:129`  | xp seulement |
+| `ai_work_06::Effect::RequestPaper` | `src/ai_work_06/mod.rs:363` | `src/ai_work_06/teacher.rs:119` | personne | une requête de papier se crée à l'école |  `aucune primitive necessaire` — carnet : `Request::new` `src/requests/request.rs:149`, `Queue::push` `src/requests/queue.rs:82`  | personne |
+| `ai_work_06::Effect::FetchPaper` | `src/ai_work_06/mod.rs:369` | `src/ai_work_06/teacher.rs:133` | personne | le professeur prend du papier dans un coffre |  `api-absente`, partiel — voisins nommés : marche `mob_move_to` `host/mobs.rs:312` `fn mob_move_to(&mut self, mob: MobRef, at: [f64; 3], speed: f64) -> bool` ; extraction du coffre `container_extract_kind` `host/items.rs:445` `fn container_extract_kind(&mut self, at: BlockSide, resource: &ItemResource, amount: u64, tx: &Transaction) -> u64` (colle : `BlockSide` de la hutte, `item_key` `host/items.rs:22`). Manque : l'insertion dans l'inventaire du citoyen — `ItemPlace` `horizon-mod-vocab/src/block/item_place.rs:23` n'a aucune place citoyen  | personne |
+| `ai_work_06::Effect::Sit` | `src/ai_work_06/mod.rs:374` | `src/ai_work_06/teacher.rs:189` | personne | le professeur s'assied (un siège apparaît) |  composition nommée — `summon` `host/entities.rs:78` `fn summon(&mut self, dimension: &str, kind: &str, pos: [f64; 3], nbt: Compound) -> Option<u32>` + `entity_start_riding` `host/entities.rs:888` `fn entity_start_riding(&mut self, entity: EntityRef, vehicle: EntityRef, force: bool) -> bool` (la doc : « Generic seats admit one passenger »). Colle à prouver à l'écriture de l'exécuteur : le kind du siège (`SittingEntity` Java est une entité du mod, non enregistrée côté Horizon), le décalage y (`minY` des AABB, `SittingEntity.java:227-246`), les ticks de vie (NBT). Précédent : `Resurrected`  | personne |
+| `ai_work_06::Effect::GivePaper` | `src/ai_work_06/mod.rs:383` | `src/ai_work_06/teacher.rs:207` | personne | l'élève reçoit une feuille de papier |  `api-absente` — voisins : `game_insert` `host/items.rs:469` `fn game_insert(&mut self, place: &ItemPlace, resource: &ItemResource, amount: u32, tx: &Transaction) -> Result<u32, StackWriteError>` et `game_extract` `host/items.rs:480` (même forme) — places `ItemPlace` : joueur, entité-item, slot d'entité minecart/bateau/monture. Manque : une place d'inventaire de citoyen, source et destination (`ItemPlace::EntitySlot` `horizon-mod-vocab/src/block/item_place.rs:66`)  | personne |
+| `ai_work_06::Effect::Taught` | `src/ai_work_06/mod.rs:390` | `src/ai_work_06/teacher.rs:219` | `src/ai/worker.rs:2474-2475` (teacher_xp seul ; pupil_xp non versé ici) | l'élève gagne en Intelligence, le professeur en XP |  `aucune primitive necessaire` — carnet : `grant` `src/citizen_handlers/skill.rs:129` (Intelligence de l'élève + XP du professeur)  | xp seulement |
 | `ai_work_12::Effect::Say` | `src/ai_work_12/mod.rs:349` | `src/ai_work_12/enchanter.rs:172` | personne | un message traduit s'affiche au joueur |  `api-absente` — voisins insuffisants : `player_tell` `host/players.rs:652` `fn player_tell(&mut self, player: PlayerRef, line: Text) -> Result<bool, TextFormError>` (destinataire `PlayerRef` réel ; le variant ne porte que la clé) ; `broadcast` `host/services.rs:211` `fn broadcast(&self, line: Text) -> Result<(), TextFormError>` (tout le serveur + log, ni source citoyen ni priorité `BLOCKING`). Manque : une file d'interactions de citoyen (`triggerInteraction(StandardInteraction, ChatPriority)` Java)  | personne |
 | `ai_work_12::Effect::ActionsDone` | `src/ai_work_12/mod.rs:355` | `src/ai_work_12/enchanter.rs:243` | personne | le compteur d'actions avance, un vidage de sac se prépare |  `aucune primitive necessaire` — carnet : compteur `actions_done` `src/ai/facts.rs:321`, saturation `Needs.saturation` `src/citizens/needs.rs:205`  | personne |
 | `ai_work_12::Effect::EmptyMainHand` | `src/ai_work_12/mod.rs:361` | `src/ai_work_12/enchanter.rs:107` | personne | la main principale du citoyen se vide |  `host/living.rs:545` `fn living_set_hand_item(&mut self, living: LivingRef, hand: Hand, stack: Option<ItemStack>) -> Result<bool, StackWriteError>` — la doc dit que `None` vide la main. Colle : `LivingRef` du citoyen, `Hand::Main`  | personne |
@@ -117,44 +120,44 @@ exécuté en production aujourd'hui (colonne « verdict » inchangée).
 | `ai_work_12::Effect::DumpInventory` | `src/ai_work_12/mod.rs:530` | `src/ai_work_12/undertaker.rs:332` | personne | le sac du croque-mort sera vidé au coffre |  `aucune primitive necessaire` — carnet : `UndertakerMemory.should_dump_inventory` `src/ai_work_12/facts.rs:597`  | personne |
 | `ai_work_12::Effect::Wander` | `src/ai_work_12/mod.rs:532` | `src/ai_work_12/undertaker.rs:176` | personne | le citoyen flâne dans un rayon de 10 blocs |  `host/mobs.rs:491` `fn mob_restrict_to(&mut self, mob: MobRef, at: [i32; 3], radius: i32) -> bool` — `radius` = `range` du variant (10). Colle : centre (hutte ou citoyen) et `MobRef`  | personne |
 | `ai_work_12::Effect::WalkToHut` | `src/ai_work_12/mod.rs:537` | `src/ai_work_12/undertaker.rs:181` | personne | le citoyen rentre à sa hutte |  `host/mobs.rs:312` `fn mob_move_to(&mut self, mob: MobRef, at: [f64; 3], speed: f64) -> bool`. Colle : position de la hutte et `MobRef` (le variant ne porte rien)  | personne |
-| `ai_work_03::TradeAction::WalkToFurnace` | `src/ai_work_03/state.rs:240` | `src/ai_work_03/smelter.rs:324` | personne | le fondeur marche jusqu'au four | non mesuree | personne |
-| `ai_work_03::TradeAction::ExtractProduct` | `src/ai_work_03/state.rs:244` | `src/ai_work_03/smelter.rs:335` | personne | le produit cuit sort du four | non mesuree | personne |
-| `ai_work_03::TradeAction::ExtractUnrelated` | `src/ai_work_03/state.rs:254` | `src/ai_work_03/smelter.rs:397` | personne | l'objet étranger sort du four | non mesuree | personne |
-| `ai_work_03::TradeAction::TransferFuel` | `src/ai_work_03/state.rs:264` | `src/ai_work_03/smelter.rs:562` | personne | du carburant entre dans le four | non mesuree | personne |
-| `ai_work_03::TradeAction::TransferSmeltable` | `src/ai_work_03/state.rs:272` | `src/ai_work_03/smelter.rs:498` | personne | la matière à cuire entre dans le four | non mesuree | personne |
-| `ai_work_03::TradeAction::RequestFuel` | `src/ai_work_03/state.rs:280` | `src/ai_work_03/smelter.rs:93` | personne | une demande de carburant est créée | non mesuree | personne |
-| `ai_work_03::TradeAction::RequestSmeltable` | `src/ai_work_03/state.rs:291` | `src/ai_work_03/smelter.rs:458` | personne | le fondeur va chercher la matière à cuire | non mesuree | personne |
-| `ai_work_03::TradeAction::AccelerateFurnaces` | `src/ai_work_03/state.rs:301` | `src/ai_work_03/smelter.rs:126` | personne | les fours cuisent plus vite | non mesuree | personne |
-| `ai_work_03::TradeAction::ForgetFurnace` | `src/ai_work_03/state.rs:310` | `src/ai_work_03/smelter.rs:166` | personne | le four invalide est oublié par la hutte | non mesuree | personne |
-| `ai_work_03::TradeAction::HitFurnace` | `src/ai_work_03/state.rs:312` | aucune (tests seuls : `src/ai_work_03/state.rs:555`, `src/ai_work_03/facts.rs:698`) | personne | le fondeur frappe le four avec son outil | non mesuree | personne |
-| `ai_work_13::ConcreteAct::PlacedPowder` | `src/ai_work_13/facts.rs:207` | `src/ai_work_13/concrete_mixer.rs:233` | personne | un bloc de béton est posé | non mesuree | personne |
-| `ai_work_13::ConcreteAct::ResetActionsDone` | `src/ai_work_13/facts.rs:216` | `src/ai_work_13/concrete_mixer.rs:247` | personne | le compteur d'actions retombe à zéro | non mesuree | personne |
-| `ai_work_13::ConcreteAct::MinedBlock` | `src/ai_work_13/facts.rs:218` | `src/ai_work_13/concrete_mixer.rs:267` | personne | le bloc à miner est cassé | non mesuree | personne |
-| `ai_work_13::ConcreteAct::CountedCrafted` | `src/ai_work_13/facts.rs:223` | `src/ai_work_13/concrete_mixer.rs:269` | personne | la statistique de fabrication augmente | non mesuree | personne |
-| `ai_work_13::ConcreteAct::Delivered` | `src/ai_work_13/facts.rs:228` | `src/ai_work_13/concrete_mixer.rs:275` | personne | le bloc est livré à la requête en cours | non mesuree | personne |
-| `ai_work_13::ConcreteAct::CraftCounterIncremented` | `src/ai_work_13/facts.rs:233` | `src/ai_work_13/concrete_mixer.rs:277` | personne | le compteur de fabrication avance | non mesuree | personne |
-| `ai_work_13::ConcreteAct::Finalized` | `src/ai_work_13/facts.rs:239` | `src/ai_work_13/concrete_mixer.rs:281` | personne | la fabrication de béton se termine, les poches se vident | non mesuree | personne |
-| `ai_work_13::ConcreteAct::NeedsPowder` | `src/ai_work_13/facts.rs:242` | `src/ai_work_13/concrete_mixer.rs:215` | personne | une demande de poudre de béton est créée | non mesuree | personne |
-| `ai_work_05::PupilAsk::WalkToBuilding` | `src/ai_work_05/pupil.rs:104` | `src/ai_work_05/pupil.rs:377` | personne | l'écolier marche jusqu'à l'école | non mesuree | personne |
-| `ai_work_05::PupilAsk::WalkToSeat` | `src/ai_work_05/pupil.rs:106` | `src/ai_work_05/pupil.rs:404` | personne | l'écolier va jusqu'à son siège | non mesuree | personne |
-| `ai_work_05::PupilAsk::Wander` | `src/ai_work_05/pupil.rs:109` | `src/ai_work_05/pupil.rs:363` | personne | l'écolier flâne dans l'école | non mesuree | personne |
-| `ai_work_05::PupilAsk::Sit` | `src/ai_work_05/pupil.rs:117` | `src/ai_work_05/pupil.rs:423` | personne | l'écolier s'assied pour la leçon | non mesuree | personne |
-| `ai_work_05::PupilAsk::StandUp` | `src/ai_work_05/pupil.rs:124` | `src/ai_work_05/pupil.rs:453` | personne | l'écolier se lève | non mesuree | personne |
-| `ai_work_05::PupilAsk::HoldItem` | `src/ai_work_05/pupil.rs:126` | `src/ai_work_05/pupil.rs:431` | personne | l'écolier tient une feuille en main | non mesuree | personne |
-| `ai_work_05::PupilAsk::EmptyHand` | `src/ai_work_05/pupil.rs:128` | `src/ai_work_05/pupil.rs:437` | personne | la main de l'écolier se vide | non mesuree | personne |
-| `ai_work_05::PupilAsk::Particle` | `src/ai_work_05/pupil.rs:131` | `src/ai_work_05/pupil.rs:432` | personne | des particules tournent au-dessus de l'écolier | non mesuree | personne |
-| `ai_work_05::PupilAsk::ConsumePaper` | `src/ai_work_05/pupil.rs:139` | `src/ai_work_05/pupil.rs:458` | personne | une feuille est consommée | non mesuree | personne |
-| `ai_work_05::PupilAsk::PayLesson` | `src/ai_work_05/pupil.rs:143` | `src/ai_work_05/pupil.rs:459` | personne (l'XP d'Intelligence n'est versée nulle part : la branche `pupil` ne lit que `outcome.state`, `src/ai/worker.rs:2137-2140`) | l'écolier gagne de l'Intelligence | non mesuree | personne |
-| `ai_work_05::PupilAsk::DecreaseSaturation` | `src/ai_work_05/pupil.rs:148` | `src/ai_work_05/pupil.rs:466` | personne | l'écolier a un peu plus faim | non mesuree | personne |
-| `ai_work_05::PupilAsk::ForgetCarpet` | `src/ai_work_05/pupil.rs:151` | `src/ai_work_05/pupil.rs:327` | personne | le tapis invalide est oublié par l'école | non mesuree | personne |
-| `ai_work_05::PupilAsk::Complaint` | `src/ai_work_05/pupil.rs:154` | `src/ai_work_05/pupil.rs:341` | personne | un message de plainte s'affiche au joueur | non mesuree | personne |
-| `ai_work_11::Effect::FeedInPlace` | `src/ai_work_11/mod.rs:258` | `src/ai_work_11/cook.rs:611` | personne (`xp()` rend 0,0 exprès `src/ai_work_11/mod.rs:300`) | le citoyen mange sur place, sa saturation monte | non mesuree | personne |
-| `ai_work_11::Effect::ServePortion` | `src/ai_work_11/mod.rs:269` | `src/ai_work_11/cook.rs:637` | `src/ai/worker.rs:1883-1884` via `xp()` `src/ai_work_11/mod.rs:301` | le citoyen reçoit de la nourriture servie | non mesuree | xp seulement |
-| `ai_work_11::Effect::ServePlayer` | `src/ai_work_11/mod.rs:282` | `src/ai_work_11/cook.rs:700` | `src/ai/worker.rs:1883-1884` via `xp()` `src/ai_work_11/mod.rs:301` | le joueur reçoit de la nourriture | non mesuree | xp seulement |
-| `ai_work_08::AgriWork::RequestCompost` | `src/ai_work_08/state.rs:268` | `src/ai_work_08/florist.rs:328` | personne | une demande de compost est créée | non mesuree | personne |
-| `ai_work_08::AgriWork::Compost` | `src/ai_work_08/state.rs:274` | `src/ai_work_08/florist.rs:440` | personne | la terre est compostée, une fleur pousse | non mesuree | personne |
-| `ai_work_08::AgriWork::Harvest` | `src/ai_work_08/state.rs:285` | `src/ai_work_08/florist.rs:489` | `src/ai/worker.rs:2454-2455` | la fleur est cueillie | non mesuree | xp seulement |
-| `ai_work_08::AgriWork::RemovePlantableGround` | `src/ai_work_08/state.rs:295` | `src/ai_work_08/florist.rs:358` | personne | la terre invalide est oubliée par la hutte | non mesuree | personne |
+| `ai_work_03::TradeAction::WalkToFurnace` | `src/ai_work_03/state.rs:240` | `src/ai_work_03/smelter.rs:324` | personne | le fondeur marche jusqu'au four |  `host/mobs.rs:312` `fn mob_move_to(&mut self, mob: MobRef, at: [f64; 3], speed: f64) -> bool`. Colle : position du four et `MobRef`  | personne |
+| `ai_work_03::TradeAction::ExtractProduct` | `src/ai_work_03/state.rs:244` | `src/ai_work_03/smelter.rs:335` | personne | le produit cuit sort du four |  `api-absente`, partiel — voisin nommé : extraction du four `container_extract` `host/items.rs:422` `fn container_extract(&mut self, at: BlockSide, slot: usize, max: u32, tx: &Transaction) -> Option<ItemStack>` (colle : `BlockSide` du four). Manque : la destination, inventaire du citoyen (`ItemPlace` sans place citoyen)  | personne |
+| `ai_work_03::TradeAction::ExtractUnrelated` | `src/ai_work_03/state.rs:254` | `src/ai_work_03/smelter.rs:397` | personne | l'objet étranger sort du four |  `api-absente`, partiel — voisin nommé : extraction du four `container_extract` `host/items.rs:422` `fn container_extract(&mut self, at: BlockSide, slot: usize, max: u32, tx: &Transaction) -> Option<ItemStack>` (colle : `BlockSide` du four). Manque : la destination, inventaire du citoyen (`ItemPlace` sans place citoyen)  | personne |
+| `ai_work_03::TradeAction::TransferFuel` | `src/ai_work_03/state.rs:264` | `src/ai_work_03/smelter.rs:562` | personne | du carburant entre dans le four |  `api-absente`, partiel — voisin nommé : insertion dans le four `container_insert` `host/items.rs:410` `fn container_insert(&mut self, at: BlockSide, slot: usize, resource: &ItemResource, amount: u32, tx: &Transaction) -> Result<Option<ItemStack>, StackWriteError>` (colle : `BlockSide` du four, `item_key` `host/items.rs:22`). Manque : la source, inventaire du citoyen (Java `transferXOfFirstSlotInItemHandlerWith` depuis le sac)  | personne |
+| `ai_work_03::TradeAction::TransferSmeltable` | `src/ai_work_03/state.rs:272` | `src/ai_work_03/smelter.rs:498` | personne | la matière à cuire entre dans le four |  `api-absente`, partiel — voisin nommé : insertion dans le four `container_insert` `host/items.rs:410` `fn container_insert(&mut self, at: BlockSide, slot: usize, resource: &ItemResource, amount: u32, tx: &Transaction) -> Result<Option<ItemStack>, StackWriteError>` (colle : `BlockSide` du four, `item_key` `host/items.rs:22`). Manque : la source, inventaire du citoyen. Le balancement du bras est nommé : `living_swing` `host/living.rs:586` `fn living_swing(&mut self, living: LivingRef, hand: Hand, send_to_self: bool) -> bool`  | personne |
+| `ai_work_03::TradeAction::RequestFuel` | `src/ai_work_03/state.rs:280` | `src/ai_work_03/smelter.rs:93` | personne | une demande de carburant est créée |  `aucune primitive necessaire` — carnet : `Request::new` `src/requests/request.rs:149`, `Queue::push` `src/requests/queue.rs:82` ; le type carburant existe : `Kind::Burnable` (`src/requests/request.rs:420-421`)  | personne |
+| `ai_work_03::TradeAction::RequestSmeltable` | `src/ai_work_03/state.rs:291` | `src/ai_work_03/smelter.rs:458` | personne | le fondeur va chercher la matière à cuire |  `api-absente`, partiel — le geste est le patron needsCurrently→fetch de `FetchItem` : voisins nommés `mob_move_to` `host/mobs.rs:312` `fn mob_move_to(&mut self, mob: MobRef, at: [f64; 3], speed: f64) -> bool` et `container_extract_kind` `host/items.rs:445` `fn container_extract_kind(&mut self, at: BlockSide, resource: &ItemResource, amount: u64, tx: &Transaction) -> u64`. Manque : l'insertion dans l'inventaire du citoyen (`ItemPlace` sans place citoyen)  | personne |
+| `ai_work_03::TradeAction::AccelerateFurnaces` | `src/ai_work_03/state.rs:301` | `src/ai_work_03/smelter.rs:126` | personne | les fours cuisent plus vite |  `api-absente` — voisin insuffisant : `level_block_tick` `host/levels.rs:1051` `fn level_block_tick(&mut self, level: LevelRef, pos: [i32; 3]) -> bool` — un tick schedulé de bloc, pas le ticker du block-entity four (`FurnaceBlockEntity.serverTick` Java). Aucune primitive de tick de block-entity au catalogue. Manque : faire avancer le BE four de N ticks  | personne |
+| `ai_work_03::TradeAction::ForgetFurnace` | `src/ai_work_03/state.rs:310` | `src/ai_work_03/smelter.rs:166` | personne | le four invalide est oublié par la hutte |  `aucune primitive necessaire` — carnet : liste des fours `furnaces` `src/ai_work_03/facts.rs:174`  | personne |
+| `ai_work_03::TradeAction::HitFurnace` | `src/ai_work_03/state.rs:312` | aucune (tests seuls : `src/ai_work_03/state.rs:555`, `src/ai_work_03/facts.rs:698`) | personne | le fondeur frappe le four avec son outil |  composition nommée — Java `CitizenItemUtils.hitBlockWithToolInHand(worker, pos)` (`breakBlock=false` : regard, balancement, particules, son, pas de casse) : `mob_look_at` `host/mobs.rs:458` `fn mob_look_at(&mut self, mob: MobRef, at: [f64; 3]) -> bool` + `living_swing` `host/living.rs:586` `fn living_swing(&mut self, living: LivingRef, hand: Hand, send_to_self: bool) -> bool` + `level_send_particles` `host/levels.rs:1271` `fn level_send_particles(&mut self, level: LevelRef, options: &ParticleOptions, state: Option<BlockState>, at: [f64; 3], spread: [f64; 3], speed: f64, count: i32) -> bool` + `level_play_sound` `host/levels.rs:1253` `fn level_play_sound(&mut self, level: LevelRef, sound: &str, at: [f64; 3], source: SoundSource, volume: f32, pitch: f32) -> bool`. Colle : `MobRef`/`LivingRef`, facing et géométrie des particules, son du bloc  | personne |
+| `ai_work_13::ConcreteAct::PlacedPowder` | `src/ai_work_13/facts.rs:207` | `src/ai_work_13/concrete_mixer.rs:233` | personne | un bloc de béton est posé |  `api-absente`, partiel — la pose est nommée : `level_set_block` `host/levels.rs:954` `fn level_set_block(&mut self, level: LevelRef, pos: [i32; 3], state: BlockState, flags: BlockUpdateFlags) -> Result<bool, LevelWriteError>` (colle : `BlockState` du bloc de poudre). Manque : décrémenter le slot du sac du citoyen avant la pose (Java `attemptReduceStackInItemHandler`, `EntityAIConcreteMixer.java:89-93`) — `ItemPlace` sans place citoyen  | personne |
+| `ai_work_13::ConcreteAct::ResetActionsDone` | `src/ai_work_13/facts.rs:216` | `src/ai_work_13/concrete_mixer.rs:247` | personne | le compteur d'actions retombe à zéro |  `aucune primitive necessaire` — carnet : compteur `actions_done` `src/ai/facts.rs:321` remis à zéro  | personne |
+| `ai_work_13::ConcreteAct::MinedBlock` | `src/ai_work_13/facts.rs:218` | `src/ai_work_13/concrete_mixer.rs:267` | personne | le bloc à miner est cassé |  `host/levels.rs:995` `fn level_destroy_block(&mut self, level: LevelRef, pos: [i32; 3], drop: bool, tool: Option<&ItemStack>, collect: bool) -> Result<Option<Vec<ItemStack>>, StackWriteError>` — `pos` = `at` du variant. Colle : `LevelRef`, `tool`  | personne |
+| `ai_work_13::ConcreteAct::CountedCrafted` | `src/ai_work_13/facts.rs:223` | `src/ai_work_13/concrete_mixer.rs:269` | personne | la statistique de fabrication augmente |  `aucune primitive necessaire` — carnet : `track_stat_by_name` `src/building/behaviour/stats.rs:206`  | personne |
+| `ai_work_13::ConcreteAct::Delivered` | `src/ai_work_13/facts.rs:228` | `src/ai_work_13/concrete_mixer.rs:275` | personne | le bloc est livré à la requête en cours |  `aucune primitive necessaire` — carnet : `Request::deliver` `src/requests/request.rs:301`  | personne |
+| `ai_work_13::ConcreteAct::CraftCounterIncremented` | `src/ai_work_13/facts.rs:233` | `src/ai_work_13/concrete_mixer.rs:277` | personne | le compteur de fabrication avance |  `aucune primitive necessaire` — carnet : compteur `craft_counter` `src/ai_build/crafter.rs:263`  | personne |
+| `ai_work_13::ConcreteAct::Finalized` | `src/ai_work_13/facts.rs:239` | `src/ai_work_13/concrete_mixer.rs:281` | personne | la fabrication de béton se termine, les poches se vident |  composition nommée — compteurs carnet (`craft_counter` `src/ai_build/crafter.rs:263`, `actions_done` `src/ai/facts.rs:321`) + les deux mains vidées : `living_set_hand_item` `host/living.rs:545` `fn living_set_hand_item(&mut self, living: LivingRef, hand: Hand, stack: Option<ItemStack>) -> Result<bool, StackWriteError>` avec `None`, `Hand::Main` puis `Hand::Off` (Java `resetValues`). Colle : `LivingRef`  | personne |
+| `ai_work_13::ConcreteAct::NeedsPowder` | `src/ai_work_13/facts.rs:242` | `src/ai_work_13/concrete_mixer.rs:215` | personne | une demande de poudre de béton est créée |  `api-absente`, partiel — le geste est le patron needsCurrently→fetch (`EntityAIConcreteMixer.java:77`) : voisins nommés `mob_move_to` `host/mobs.rs:312` `fn mob_move_to(&mut self, mob: MobRef, at: [f64; 3], speed: f64) -> bool` et `container_extract_kind` `host/items.rs:445` `fn container_extract_kind(&mut self, at: BlockSide, resource: &ItemResource, amount: u64, tx: &Transaction) -> u64`. Manque : l'insertion dans l'inventaire du citoyen (`ItemPlace` sans place citoyen)  | personne |
+| `ai_work_05::PupilAsk::WalkToBuilding` | `src/ai_work_05/pupil.rs:104` | `src/ai_work_05/pupil.rs:377` | personne | l'écolier marche jusqu'à l'école |  `host/mobs.rs:312` `fn mob_move_to(&mut self, mob: MobRef, at: [f64; 3], speed: f64) -> bool`. Colle : position de l'école et `MobRef`  | personne |
+| `ai_work_05::PupilAsk::WalkToSeat` | `src/ai_work_05/pupil.rs:106` | `src/ai_work_05/pupil.rs:404` | personne | l'écolier va jusqu'à son siège |  `host/mobs.rs:312` `fn mob_move_to(&mut self, mob: MobRef, at: [f64; 3], speed: f64) -> bool`. Colle : position du siège et `MobRef`  | personne |
+| `ai_work_05::PupilAsk::Wander` | `src/ai_work_05/pupil.rs:109` | `src/ai_work_05/pupil.rs:363` | personne | l'écolier flâne dans l'école |  `host/mobs.rs:491` `fn mob_restrict_to(&mut self, mob: MobRef, at: [i32; 3], radius: i32) -> bool`. Colle : centre (école) et `MobRef`. Même geste que `ai_work_12::Wander`  | personne |
+| `ai_work_05::PupilAsk::Sit` | `src/ai_work_05/pupil.rs:117` | `src/ai_work_05/pupil.rs:423` | personne | l'écolier s'assied pour la leçon |  composition nommée — mêmes primitives que `ai_work_06::Sit` : `summon` `host/entities.rs:78` `fn summon(&mut self, dimension: &str, kind: &str, pos: [f64; 3], nbt: Compound) -> Option<u32>` + `entity_start_riding` `host/entities.rs:888` `fn entity_start_riding(&mut self, entity: EntityRef, vehicle: EntityRef, force: bool) -> bool`. Colle : kind du siège, décalage y, ticks de vie (NBT)  | personne |
+| `ai_work_05::PupilAsk::StandUp` | `src/ai_work_05/pupil.rs:124` | `src/ai_work_05/pupil.rs:453` | personne | l'écolier se lève |  composition nommée — `entity_stop_riding` `host/entities.rs:894` `fn entity_stop_riding(&mut self, entity: EntityRef) -> bool` + `entity_teleport_to` `host/entities.rs:715` `fn entity_teleport_to(&mut self, entity: EntityRef, pos: [f64; 3], rotation: Option<[f32; 2]>) -> bool` pour le `setPos(y+1)` Java. Colle : lecture `entity_position` `host/entities.rs:168` `fn entity_position(&self, entity: EntityRef) -> Option<[f64; 3]>`  | personne |
+| `ai_work_05::PupilAsk::HoldItem` | `src/ai_work_05/pupil.rs:126` | `src/ai_work_05/pupil.rs:431` | personne | l'écolier tient une feuille en main |  `host/living.rs:545` `fn living_set_hand_item(&mut self, living: LivingRef, hand: Hand, stack: Option<ItemStack>) -> Result<bool, StackWriteError>`. Colle : `item_key` `host/items.rs:22` `fn item_key(&self, id: &Identifier) -> Option<ItemKey>` + `ItemStack::new(item, 1)` `horizon-mod-vocab/src/item/item_stack.rs:159`. Réserve : Java copie le stack du slot (composants compris) ; le variant ne porte que l'id — l'exécuteur reconstruit le stack de base  | personne |
+| `ai_work_05::PupilAsk::EmptyHand` | `src/ai_work_05/pupil.rs:128` | `src/ai_work_05/pupil.rs:437` | personne | la main de l'écolier se vide |  `host/living.rs:545` `fn living_set_hand_item(&mut self, living: LivingRef, hand: Hand, stack: Option<ItemStack>) -> Result<bool, StackWriteError>` avec `None` — la doc dit que `None` vide la main. Colle : `LivingRef`, `Hand::Main`. Même geste que `ai_work_12::EmptyMainHand`  | personne |
+| `ai_work_05::PupilAsk::Particle` | `src/ai_work_05/pupil.rs:131` | `src/ai_work_05/pupil.rs:432` | personne | des particules tournent au-dessus de l'écolier |  `host/levels.rs:1271` `fn level_send_particles(&mut self, level: LevelRef, options: &ParticleOptions, state: Option<BlockState>, at: [f64; 3], spread: [f64; 3], speed: f64, count: i32) -> bool` — un appel par point de l'anneau (`count = 1`, `spread = 0`). Colle : géométrie de l'anneau (boucle de l'exécuteur ; un seul appel produit un nuage gaussien, pas un anneau) et résolution du type de particule du variant  | personne |
+| `ai_work_05::PupilAsk::ConsumePaper` | `src/ai_work_05/pupil.rs:139` | `src/ai_work_05/pupil.rs:458` | personne | une feuille est consommée |  `api-absente` — voisin insuffisant : `game_extract` `host/items.rs:480` `fn game_extract(&mut self, place: &ItemPlace, resource: &ItemResource, amount: u32, tx: &Transaction) -> Result<u32, StackWriteError>` — aucune place citoyen dans `ItemPlace`. Manque : décrémenter l'inventaire du citoyen (Java `attemptReduceStackInItemHandler(getInventoryCitizen(), PAPER, 1)`)  | personne |
+| `ai_work_05::PupilAsk::PayLesson` | `src/ai_work_05/pupil.rs:143` | `src/ai_work_05/pupil.rs:459` | personne (l'XP d'Intelligence n'est versée nulle part : la branche `pupil` ne lit que `outcome.state`, `src/ai/worker.rs:2137-2140`) | l'écolier gagne de l'Intelligence |  `aucune primitive necessaire` — carnet : `grant` `src/citizen_handlers/skill.rs:129` (XP Intelligence de l'élève)  | personne |
+| `ai_work_05::PupilAsk::DecreaseSaturation` | `src/ai_work_05/pupil.rs:148` | `src/ai_work_05/pupil.rs:466` | personne | l'écolier a un peu plus faim |  `aucune primitive necessaire` — carnet : `Needs.saturation` `src/citizens/needs.rs:205`  | personne |
+| `ai_work_05::PupilAsk::ForgetCarpet` | `src/ai_work_05/pupil.rs:151` | `src/ai_work_05/pupil.rs:327` | personne | le tapis invalide est oublié par l'école |  `aucune primitive necessaire` — carnet : liste des tapis `carpets` `src/ai_work_05/facts.rs:84`  | personne |
+| `ai_work_05::PupilAsk::Complaint` | `src/ai_work_05/pupil.rs:154` | `src/ai_work_05/pupil.rs:341` | personne | un message de plainte s'affiche au joueur |  `api-absente` — mêmes voisins insuffisants que `ai_work_12::Say` : `player_tell` `host/players.rs:652` `fn player_tell(&mut self, player: PlayerRef, line: Text) -> Result<bool, TextFormError>` (destinataire `PlayerRef` réel ; le variant ne porte que la clé) ; `broadcast` `host/services.rs:211` (tout le serveur, ni source citoyen ni priorité `BLOCKING`). Manque : une file d'interactions de citoyen (`triggerInteraction` Java)  | personne |
+| `ai_work_11::Effect::FeedInPlace` | `src/ai_work_11/mod.rs:258` | `src/ai_work_11/cook.rs:611` | personne (`xp()` rend 0,0 exprès `src/ai_work_11/mod.rs:300`) | le citoyen mange sur place, sa saturation monte |  `api-absente` — la saturation est carnet (`Needs.saturation` `src/citizens/needs.rs:205`), mais l'extraction de la nourriture du sac du cuisinier (Java `extractItem(foodSlot, 1)` puis `increaseSaturation`) n'a aucune place citoyen dans `ItemPlace` (voisin `game_extract` `host/items.rs:480` `fn game_extract(&mut self, place: &ItemPlace, resource: &ItemResource, amount: u32, tx: &Transaction) -> Result<u32, StackWriteError>`)  | personne |
+| `ai_work_11::Effect::ServePortion` | `src/ai_work_11/mod.rs:269` | `src/ai_work_11/cook.rs:637` | `src/ai/worker.rs:1883-1884` via `xp()` `src/ai_work_11/mod.rs:301` | le citoyen reçoit de la nourriture servie |  `api-absente` — voisins : `game_insert` `host/items.rs:469` `fn game_insert(&mut self, place: &ItemPlace, resource: &ItemResource, amount: u32, tx: &Transaction) -> Result<u32, StackWriteError>` et `game_extract` `host/items.rs:480` (places joueur/entité-item/slot d'entité). Manque : les inventaires des deux citoyens (Java `transferXOfItemStackIntoNextFreeSlotInItemHandler`, sac→sac)  | xp seulement |
+| `ai_work_11::Effect::ServePlayer` | `src/ai_work_11/mod.rs:282` | `src/ai_work_11/cook.rs:700` | `src/ai/worker.rs:1883-1884` via `xp()` `src/ai_work_11/mod.rs:301` | le joueur reçoit de la nourriture |  `api-absente`, partiel — destination nommée : `game_insert` `host/items.rs:469` `fn game_insert(&mut self, place: &ItemPlace, resource: &ItemResource, amount: u32, tx: &Transaction) -> Result<u32, StackWriteError>` ou `player_give_stack` `host/players.rs:1332` `fn player_give_stack(&mut self, player: PlayerRef, stack: ItemStack) -> Result<(), PlayerDataRefusal>`. Manque : la source, sac du cuisinier, et l'identité de l'objet (le variant ne porte aucune clé d'item ; Java `transferFoodUpToSaturation` avec prédicat)  | xp seulement |
+| `ai_work_08::AgriWork::RequestCompost` | `src/ai_work_08/state.rs:268` | `src/ai_work_08/florist.rs:328` | personne | une demande de compost est créée |  `aucune primitive necessaire` — carnet : `Request::new` `src/requests/request.rs:149`, `Queue::push` `src/requests/queue.rs:82`  | personne |
+| `ai_work_08::AgriWork::Compost` | `src/ai_work_08/state.rs:274` | `src/ai_work_08/florist.rs:440` | personne | la terre est compostée, une fleur pousse |  `api-absente`, partiel — voisins insuffisants : `block_entity_replace_data` `host/block_entities.rs:126` `fn block_entity_replace_data(&mut self, entity: BlockEntityRef, data: Compound) -> Result<bool, BlockEntityError>` et `block_entity_merge_data` `host/block_entities.rs:116` — ils écrivent le NBT sauvé, or Java appelle `TileEntityCompostedDirt.compost(chance, flower)` dont les champs (`percentage`, `flower`, `composted`) ne sont pas persistés (port : `src/tile_entities/composted_dirt.rs:56-58`) : aucune primitive n'invoque la méthode du BE. Manque aussi : 1 compost consommé du sac du citoyen (Java florist `:234`) — `ItemPlace` sans place citoyen  | personne |
+| `ai_work_08::AgriWork::Harvest` | `src/ai_work_08/state.rs:285` | `src/ai_work_08/florist.rs:489` | `src/ai/worker.rs:2454-2455` | la fleur est cueillie |  `host/levels.rs:995` `fn level_destroy_block(&mut self, level: LevelRef, pos: [i32; 3], drop: bool, tool: Option<&ItemStack>, collect: bool) -> Result<Option<Vec<ItemStack>>, StackWriteError>` — `pos` = position de la fleur. Colle : `LevelRef`, `tool`. L'XP est déjà versée ; la statistique est carnet  | xp seulement |
+| `ai_work_08::AgriWork::RemovePlantableGround` | `src/ai_work_08/state.rs:295` | `src/ai_work_08/florist.rs:358` | personne | la terre invalide est oubliée par la hutte |  `aucune primitive necessaire` — carnet : liste `plant_ground` `src/ai_work_08/facts.rs:121`  | personne |
 
 ## Ce qui est executable aujourd hui — les 32 variants de `ai_work_12`
 
@@ -226,28 +229,41 @@ slot d'entité coffrée (`:66`), slot d'équipement — aucune place pour
 l'inventaire d'un citoyen. C'est ce *type* qu'il manque au SDK, pas une
 variante de plus de `container_*` (conteneurs de blocs, `BlockSide`).
 
-## Ce qui reste non mesure — les 44 autres lignes
+## Les 44 autres lignes, remesurees (T-0325)
 
-Ces 44 lignes gardent `non mesuree` en colonne 6 : le paquet de ce ticket
-est `ai_work_12::Effect` seul (32 lignes ci-dessus), et les autres paquets
-se remesurent un ticket par paquet, même catalogue lu le même jour.
+Les 44 lignes hors `ai_work_12` sont mesurées le 12/12/2026 dans le
+même catalogue, famille par famille, corps Java lus pour le geste.
+Bilan des 44 : 14 `aucune primitive necessaire`, 14 primitives
+nommées (dont 5 compositions), 16 `api-absente`. Le mur commun reste
+le même (`ItemPlace` sans place citoyen, voir ci-dessus) ; deux cas
+sans équivalent dans `ai_work_12` : `AccelerateFurnaces` (aucun tick
+de block-entity au catalogue — `level_block_tick` est un tick schedulé
+de bloc, pas le ticker du four) et `Compost` (la méthode
+`compost(chance, flower)` du BE compost écrit des champs non persistés,
+pas du NBT).
 
-- `ai_work_06::Effect` (6) : `Studied`, `RequestPaper`, `FetchPaper`,
-  `Sit`, `GivePaper`, `Taught`.
-- `ai_work_03::TradeAction` (10) : `WalkToFurnace`, `ExtractProduct`,
-  `ExtractUnrelated`, `TransferFuel`, `TransferSmeltable`,
-  `RequestFuel`, `RequestSmeltable`, `AccelerateFurnaces`,
-  `ForgetFurnace`, `HitFurnace`.
-- `ai_work_13::ConcreteAct` (8) : `PlacedPowder`, `ResetActionsDone`,
-  `MinedBlock`, `CountedCrafted`, `Delivered`,
-  `CraftCounterIncremented`, `Finalized`, `NeedsPowder`.
-- `ai_work_05::PupilAsk` (13) : `WalkToBuilding`, `WalkToSeat`,
-  `Wander`, `Sit`, `StandUp`, `HoldItem`, `EmptyHand`, `Particle`,
-  `ConsumePaper`, `PayLesson`, `DecreaseSaturation`, `ForgetCarpet`,
+- `ai_work_06::Effect` (6) — aucune : `Studied`, `RequestPaper`,
+  `Taught` ; nommée (composition) : `Sit` ; `api-absente` :
+  `FetchPaper` (partiel), `GivePaper`.
+- `ai_work_03::TradeAction` (10) — aucune : `RequestFuel`,
+  `ForgetFurnace` ; nommées : `WalkToFurnace`, `HitFurnace`
+  (composition) ; `api-absente` : `ExtractProduct`, `ExtractUnrelated`,
+  `TransferFuel`, `TransferSmeltable`, `RequestSmeltable` (partiels),
+  `AccelerateFurnaces`.
+- `ai_work_13::ConcreteAct` (8) — aucune : `ResetActionsDone`,
+  `CountedCrafted`, `Delivered`, `CraftCounterIncremented` ; nommées :
+  `MinedBlock`, `Finalized` (composition) ; `api-absente` (partiels) :
+  `PlacedPowder`, `NeedsPowder`.
+- `ai_work_05::PupilAsk` (13) — aucune : `PayLesson`,
+  `DecreaseSaturation`, `ForgetCarpet` ; nommées : `WalkToBuilding`,
+  `WalkToSeat`, `Wander`, `Sit` (composition), `StandUp` (composition),
+  `HoldItem`, `EmptyHand`, `Particle` ; `api-absente` : `ConsumePaper`,
   `Complaint`.
-- `ai_work_11::Effect` (3) : `FeedInPlace`, `ServePortion`, `ServePlayer`.
-- `ai_work_08::AgriWork` (4) : `RequestCompost`, `Compost`, `Harvest`,
-  `RemovePlantableGround`.
+- `ai_work_11::Effect` (3) — `api-absente` : `FeedInPlace`,
+  `ServePortion`, `ServePlayer` (partiel).
+- `ai_work_08::AgriWork` (4) — aucune : `RequestCompost`,
+  `RemovePlantableGround` ; nommée : `Harvest` ; `api-absente`
+  (partiel) : `Compost`.
 
 ## `ai_work_01` — mesuré : zéro variant d'effet
 
@@ -277,9 +293,11 @@ l'appelant (`src/ai/worker.rs:1907-1908`) — xp consommée, hors table ;
 - **personne : 67** — les 76 moins les 9, `HitFurnace` compris (jamais
   produit en production : constructions en tests seuls, `src/ai_work_03/state.rs:555`
   et `src/ai_work_03/facts.rs:698`, sections ouvertes à `:423` et `:591`).
-- **api-absente : 8 conclus sur les 32 lignes `ai_work_12`** (remesure
-  du 12/12/2026, voir « Ce qui est executable aujourd hui ») ; les 44
-  autres lignes restent `non mesuree`, pas `api-absente`.
+- **api-absente : 24 conclus sur les 76 lignes** (8 sur les 32
+  `ai_work_12` remesurées par T-0322, 16 sur les 44 remesurées par
+  T-0325 ; voir « Ce qui est executable aujourd hui » et « Les 44
+  autres lignes, remesurees »). Restent 29 `aucune primitive
+  necessaire` et 23 primitives nommées (dont compositions).
 
 Production, à part : 75 variants sur 76 sont construits en production ;
 `TradeAction::HitFurnace` est le seul « aucune ».
@@ -303,3 +321,6 @@ d'inventaire de citoyen dans `ItemPlace` (voir « Ce qui est executable
 aujourd hui »). Les variants de transfert (`GiveCure`, `EmptiedGrave`)
 et le reste au-delà de l'XP (`Drained`, `Treated`, `HealedPlayer`,
 `HealedRemote`) restent les points à prouver avant d'écrire l'exécuteur.
+Les 44 autres lignes sont désormais mesurées (T-0325) ; la
+recommandation ne change pas — seul `ai_work_12` a son canal branché
+de bout en bout.
