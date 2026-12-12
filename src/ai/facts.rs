@@ -390,6 +390,14 @@ pub struct BuildingFacts {
     pub pickup_priority: i32,
     /// `building.getMaxEquipmentLevel()` (`:1086`, `:997`).
     pub max_equipment_level: u8,
+    /// `building.getBuildingLevel()` (`AbstractBuilding.java:679`; declared
+    /// `ICommonBuilding.java:20`, returned by `AbstractSchematicProvider.java:474-477`,
+    /// the superclass chain of `AbstractBuilding.java:103`): the hut's own level,
+    /// which the ceiling above derives from but does not preserve. `0` means no
+    /// hut was reported — written only under `Some(hut_level)`, like
+    /// `max_equipment_level` — and a reported hut is clamped 1..=5 at hire
+    /// (`hut::clamp_level`), so `0` is never a real hut's level here.
+    pub level: u8,
     /// `building.hasOpenSyncRequest(citizenData)` (`:270`): something the worker is
     /// waiting for is still being fetched.
     pub has_open_sync_request: bool,
@@ -437,6 +445,7 @@ impl Default for BuildingFacts {
             full: false,
             pickup_priority: 0,
             max_equipment_level: 1,
+            level: 0,
             has_open_sync_request: false,
             completed_requests: 0,
             completed_sync: 0,

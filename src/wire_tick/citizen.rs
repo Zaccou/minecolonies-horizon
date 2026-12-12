@@ -738,8 +738,9 @@ impl Saved {
     /// La scène telle que le tick la rend au métier, hutte comprise : la
     /// position que ce citoyen porte ([`Saved::hut_pos`]) va dans
     /// `BuildingFacts.position` (`building.getPosition()`, là où `walkToBuilding`
-    /// marche), et le niveau ([`Saved::hut_level`]) dans le seul champ de la
-    /// scène qui en dérive, `building.max_equipment_level` —
+    /// marche), et le niveau ([`Saved::hut_level`]) dans `building.level`
+    /// (`building.getBuildingLevel()`, `AbstractBuilding.java:679`) comme dans
+    /// le champ qui en dérive, `building.max_equipment_level` —
     /// `building.getMaxEquipmentLevel()` (`IBuilding.java:447-458`), calculé par
     /// `jobs::tool::max_equipment_level` contre le plafond des huttes
     /// (`MAX_BUILDING_LEVEL`). Ce plafond est un `u8` dans la scène : au niveau
@@ -747,8 +748,8 @@ impl Saved {
     /// à `u8::MAX`.
     ///
     /// Sans hutte, rien ne change : les défauts de la scène restent (position à
-    /// l'origine, plafond 1), comme avant ce ticket. C'est l'absence rendue, pas
-    /// une hutte devinée.
+    /// l'origine, plafond 1, niveau 0), comme avant ce ticket. C'est l'absence
+    /// rendue, pas une hutte devinée.
     ///
     /// Les onze niveaux de la feuille ([`Saved::skills`]) voyagent avec ces
     /// faits, **inconditionnellement** — hutte ou non : c'est un fait du
@@ -769,6 +770,7 @@ impl Saved {
             let ceiling =
                 crate::jobs::tool::max_equipment_level(level, crate::building::MAX_BUILDING_LEVEL);
             facts.building.max_equipment_level = u8::try_from(ceiling).unwrap_or(u8::MAX);
+            facts.building.level = u8::try_from(level).unwrap_or(u8::MAX);
         }
         facts
     }
@@ -2197,6 +2199,55 @@ mod tests {
             neuf.worker.skill_levels[Skills::index(Skill::Intelligence)],
             1,
             "un citoyen neuf rend le plancher de sa feuille, pas zéro"
+        );
+    }
+
+    /// **Le niveau de la hutte voyage avec ses faits, sans toucher au plafond.**
+    /// Une hutte de niveau 4 rend `building.level == 4` et garde le plafond
+    /// d'équipement d'aujourd'hui — 4 pour un niveau 4 sous le plafond 5
+    /// (`jobs::tool::max_equipment_level`). Au niveau maximal, le plafond
+    /// sature à `u8::MAX` (« tout outil accepté ») pendant que le niveau
+    /// reste 5 : la conversion n'est pas injective, le niveau ne se perd pas
+    /// dans le plafond.
+    #[test]
+    fn le_niveau_de_la_hutte_voyage_avec_ses_faits() {
+        let saved = Saved::with_hut(Job::Builder, [10, 64, -10], 4);
+        let facts = saved.hut_facts(WorldFacts::default());
+        assert_eq!(
+            facts.building.level, 4,
+            "le niveau 4 de la hutte arrive dans les faits"
+        );
+        assert_eq!(
+            facts.building.max_equipment_level, 4,
+            "le plafond d'équipement d'une hutte de niveau 4, inchangé"
+        );
+
+        let saved = Saved::with_hut(Job::Builder, [10, 64, -10], 5);
+        let facts = saved.hut_facts(WorldFacts::default());
+        assert_eq!(
+            facts.building.level, 5,
+            "au niveau maximal, le niveau reste 5, pas le plafond saturé"
+        );
+        assert_eq!(
+            facts.building.max_equipment_level,
+            u8::MAX,
+            "le plafond saturé au niveau maximal, comme avant ce ticket"
+        );
+    }
+
+    /// **Sans hutte rapportée, le niveau rendu est 0.** Un `Saved::new()`
+    /// (aucune hutte, `hut_level == None`) ne devine pas une hutte de niveau
+    /// 1 : `building.level` garde son défaut 0, et le plafond garde le sien.
+    #[test]
+    fn sans_hutte_le_niveau_rendu_est_zero() {
+        let facts = Saved::new().hut_facts(WorldFacts::default());
+        assert_eq!(
+            facts.building.level, 0,
+            "aucune hutte rapportée : pas un niveau deviné"
+        );
+        assert_eq!(
+            facts.building.max_equipment_level, 1,
+            "le plafond par défaut, inchangé sans hutte"
         );
     }
 
