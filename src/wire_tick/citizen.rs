@@ -1474,6 +1474,11 @@ fn host_facts(host: &dyn ServerHost, event: &EntityTickPreEvent<'_>) -> (Situati
     let entity = host.entity(event.entity);
     let at = entity.and_then(|entity| entity.block_position(host));
     let mut situation = Situation::worker(at.unwrap_or([0, 0, 0]));
+    // Java `CitizenSleepHandler.shouldGoSleep` : `homePos == null` → `return false`.
+    // Le port n'a aucune résidence portée : la situation du tick ne doit pas
+    // inventer la position du citoyen comme maison (`Situation::worker` garde
+    // cette forme pour les tests). Sans maison, pas de sommeil : le métier continue.
+    situation.home = None;
     situation.needs.health = entity
         .and_then(|entity| host.living(entity))
         .and_then(|living| living.health(host))
@@ -1936,7 +1941,23 @@ mod tests {
         };
         let (situation, facts) = host_facts(&host, &event);
         assert_eq!(situation.at, [12, 64, -3]);
-        assert_eq!(situation.home, Some([12, 64, -3]));
+        assert_eq!(
+            situation.home, None,
+            "sans résidence portée, la situation du tick ne donne pas la position \
+             du citoyen comme maison"
+        );
+        assert!(
+            !crate::citizens::should_go_sleep(
+                situation.home,
+                situation.at,
+                &situation.world,
+                situation.work_longer,
+                situation.invisible
+            ),
+            "de nuit (`NIGHT + 400`), sans maison `should_go_sleep` est faux \
+             (`CitizenSleepHandler.java` : `homePos == null` → `return false`) : \
+             le citoyen reste sur son métier au lieu de coucher en plein champ"
+        );
         assert_eq!(situation.world.day_time, nuit);
         assert_ne!(
             situation.world.day_time,
@@ -1967,10 +1988,12 @@ mod tests {
     }
 
     /// **Le tick du hook lit le monde, pas les défauts.** Le même citoyen, de
-    /// nuit : sa première décision est le sommeil (`CitizenAI.java:178-182`),
-    /// là où les défauts (jour 0, sec) répondaient le travail (`:250-257`).
+    /// nuit sans résidence portée : pas de sommeil (`homePos == null` →
+    /// `return false`, `CitizenSleepHandler.java`), la première décision est
+    /// la pluie (`CitizenAI.java:232-241`, état `IDLE`), là où les défauts
+    /// (jour 0, sec) répondaient le travail (`:250-257`).
     #[test]
-    fn un_citoyen_ticke_de_nuit_sous_la_pluie_part_au_sommeil() {
+    fn un_citoyen_ticke_de_nuit_sous_la_pluie_sans_residence_ne_dort_pas() {
         use mod_api::prelude::ModStateHost;
 
         let mut host = SanteHost::new(Some(MAX_HEALTH));
@@ -1995,11 +2018,17 @@ mod tests {
             .get_existing(host.attachments(), Holder::Entity(7))
             .expect("le store répond")
             .expect("l'état reste sur l'entité après le tick");
-        assert_eq!(
+        assert_ne!(
             saved.state,
             CitizenState::Sleep,
-            "de nuit, le citoyen va dormir (CitizenAI.java:178-182), \
-             pas au travail que répondaient les défauts"
+            "de nuit sans résidence, le citoyen ne va pas dormir en plein champ"
+        );
+        assert_eq!(
+            saved.state,
+            CitizenState::Idle,
+            "sous la pluie lue par le hook, la décision est `IDLE` \
+             (mauvais temps, CitizenAI.java:232-241), pas le travail que \
+             répondaient les défauts (jour 0, sec)"
         );
         assert_eq!(
             host.tags(),
@@ -2107,7 +2136,9 @@ mod tests {
             cancelled: false,
         };
         let (situation, facts) = host_facts(&host, &event);
-        assert_eq!(situation, Situation::worker([0, 0, 0]));
+        let mut expected = Situation::worker([0, 0, 0]);
+        expected.home = None;
+        assert_eq!(situation, expected);
         assert_eq!(facts, WorldFacts::default());
         assert_eq!(host.tags(), ["entity", "level"]);
 
