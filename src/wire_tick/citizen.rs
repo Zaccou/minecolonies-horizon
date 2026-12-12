@@ -958,8 +958,8 @@ impl Saved {
     /// par [`Saved::actions_done`], relu de la scène après le tick
     /// ([`Saved::job_ai_reporting`]). `job_is_this_ai` reste au défaut de la
     /// scène, vrai par construction (le tick passe déjà `saved.job`), et
-    /// `job_matches_building` aussi : il demande le *kind* de la hutte, que
-    /// `Saved` ne porte pas (position et niveau seulement).
+    /// `job_matches_building` se calcule quand la hutte se lit (paragraphe
+    /// plus bas).
     ///
     /// Le composteur trouve son baril : quand le métier est
     /// `Job::Composter` et que la hutte est posée, ses faits portent
@@ -1000,6 +1000,16 @@ impl Saved {
     /// un baril mûr. Le pont est champ par champ entre les deux `Barrel`
     /// homonymes (`ai::facts::Barrel` ici, `tile_entities::barrel::Barrel`
     /// là-bas).
+    ///
+    /// **La concordance métier/hutte se lit dans le blueprint.** Quand la
+    /// hutte est posée et l'hôte là, [`hut_job_matches`] lit le compound de
+    /// la block entity (`crate::hut::KEY_BLUEPRINT`, le nom du `Kind`), et
+    /// le fait vaut vrai ssi le métier porté est celui d'un module du kind
+    /// (`modules_of`/`module`/`Module::job`, le corps de
+    /// `crate::hut::jobs_of_block` sans passer par le nom de bloc). Sans
+    /// hôte, sans niveau, sans block entity, sans compound lisible, sans
+    /// blueprint lisible ou résolu en aucun kind, le fait reste au défaut
+    /// vrai : on n'invente pas un refus, et le tick continue comme avant.
     fn hut_facts(
         &self,
         mut facts: WorldFacts,
@@ -1021,6 +1031,9 @@ impl Saved {
                 facts.building.position,
                 crate::ai::worker::BUILDING_REACH_DIST,
             );
+            if let Some(matches) = hut_job_matches(host, dimension, pos, self.job) {
+                facts.worker.job_matches_building = matches;
+            }
             if self.job == Some(Job::Composter) {
                 let (done, working) = barrel_done_working(host, dimension, pos);
                 facts.job = JobFacts::Composter(ComposterFacts {
@@ -1095,6 +1108,14 @@ impl Saved {
             }
             Ok(mut ai) => {
                 let mut scene = ai.scene(self.hut_facts(facts, host, dimension));
+                // `AbstractEntityAIBasic.java:191-197` : un métier étranger à
+                // sa hutte vide le métier (`:194`, `setJob(null)`) ; les
+                // autres refus gardent leur chemin.
+                if crate::ai::worker::constructor_check(&scene.facts)
+                    == Some(crate::ai::worker::Refusal::WrongBuilding)
+                {
+                    self.job = None;
+                }
                 scene.memory = self.memory;
                 // La mémoire de service du passage précédent, rendue à la table
                 // neuve — sa `base` recopiée depuis la mémoire de la scène
@@ -1258,6 +1279,41 @@ fn barrel_done_working(
     };
     let tile = crate::tile_entities::barrel::Barrel::from_compound(&data);
     (tile.is_done(), tile.is_working())
+}
+
+/// **La concordance métier/hutte, lue dans le blueprint.** Vrai ssi le métier
+/// porté est celui d'un module worker du `Kind` que nomme
+/// `crate::hut::KEY_BLUEPRINT` dans le compound de la block entity à `pos`,
+/// dans le niveau de `dimension` (le corps de `crate::hut::jobs_of_block`,
+/// sans passer par le nom de bloc).
+///
+/// Sans métier porté, sans hôte, sans niveau pour `dimension`, sans block
+/// entity à `pos`, sans compound lisible, sans `KEY_BLUEPRINT` texte, ou si
+/// le blueprint ne se résout en aucun `Kind`, le repli est `None` : l'appelant
+/// laisse `job_matches_building` au défaut vrai — on n'invente pas un refus,
+/// et le tick continue comme avant.
+fn hut_job_matches(
+    host: Option<&dyn ServerHost>,
+    dimension: &str,
+    pos: [i32; 3],
+    job: Option<Job>,
+) -> Option<bool> {
+    let job = job?;
+    let host = host?;
+    let level = host.level(dimension)?;
+    let entity = host.block_entity(level, pos)?;
+    let data = entity.data(host)?;
+    let Some(Tag::String(blueprint)) = data.get(&crate::hut::KEY_BLUEPRINT.into()) else {
+        return None;
+    };
+    let kind = crate::building::Kind::from_name(&blueprint.to_string_lossy())?;
+    Some(
+        crate::building::behaviour::modules::modules_of(kind)
+            .iter()
+            .filter_map(|key| crate::building::behaviour::modules::module(key))
+            .filter_map(|module| module.job())
+            .any(|candidate| candidate == job),
+    )
 }
 
 /// La forme sauvegardée : les deux états par leur nom de Java, les trois
