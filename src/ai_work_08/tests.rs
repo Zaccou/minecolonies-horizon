@@ -371,24 +371,27 @@ fn the_flower_mining_time_truncates_inside_the_multiplication() {
 
 #[test]
 fn the_farmer_reads_his_stamina_from_the_citizen_sheet() {
-    // `BuildingModules.java:123` (Stamina, Athletics) ;
+    // `BuildingModules.java:123` (primaire Stamina) ;
     // `EntityAIWorkFarmer.java:692-693` — `level_delay(40) == 20`, `level_delay(0) == 40`.
-    let mut skilled = world_with_skill(Skill::Stamina, 40);
-    skilled.worker.skill_levels[Skills::index(Skill::Athletics)] = 9;
-    let scene = AgriTrade::Farmer.scene(skilled);
+    let scene = AgriTrade::Farmer.scene(world_with_skill(Skill::Stamina, 40));
     let GatherJob::Farmer(facts) = &scene.gather().expect("farmer scene").job else {
         panic!("farmer scene must carry farmer facts");
     };
     assert_eq!(facts.primary_skill, 40);
-    assert_eq!(facts.secondary_skill, 9);
-    assert_eq!(crate::ai_gather::farmer::level_delay(facts.primary_skill), 20);
+    assert_eq!(
+        crate::ai_gather::farmer::level_delay(facts.primary_skill),
+        20
+    );
 
     let scene = AgriTrade::Farmer.scene(world_with_skill(Skill::Stamina, 0));
     let GatherJob::Farmer(facts) = &scene.gather().expect("farmer scene").job else {
         panic!("farmer scene must carry farmer facts");
     };
     assert_eq!(facts.primary_skill, 0);
-    assert_eq!(crate::ai_gather::farmer::level_delay(facts.primary_skill), 40);
+    assert_eq!(
+        crate::ai_gather::farmer::level_delay(facts.primary_skill),
+        40
+    );
 }
 
 #[test]

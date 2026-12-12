@@ -365,15 +365,14 @@ fn skill_level(world: &WorldFacts, skill: Skill) -> u32 {
 impl AgriScene {
     /// La scène du fermier, sur `world`.
     ///
-    /// `BuildingModules.java:123` : primaire `Stamina`, secondaire `Athletics`.
+    /// `BuildingModules.java:123` : primaire `Stamina` (`FarmerFacts` ne porte
+    /// que la primaire, celle que `level_delay` lit).
     pub fn farmer(world: WorldFacts) -> AgriScene {
         let primary_skill = skill_level(&world, Skill::Stamina);
-        let secondary_skill = skill_level(&world, Skill::Athletics);
         AgriScene::Gather(Box::new(GatherScene::new(
             world,
             GatherJob::Farmer(FarmerFacts {
                 primary_skill,
-                secondary_skill,
                 ..FarmerFacts::default()
             }),
         )))
