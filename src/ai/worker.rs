@@ -1885,7 +1885,9 @@ impl JobAi {
             };
         }
         if let Some((trade, ai)) = self.craft.as_mut() {
-            let mut craft_scene = crate::ai_work_02::Scene::new(trade.job_facts());
+            let mut craft_scene = crate::ai_work_02::Scene::new(
+                trade.job_facts_with_levels(&scene.facts.worker.skill_levels),
+            );
             let outcome = ai.tick(&mut craft_scene);
             scene.experience += craft_scene.memory.experience;
             if let Some(base) = craft_base(outcome.state) {

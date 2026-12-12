@@ -1055,4 +1055,106 @@ mod tests {
         assert_eq!(need.count, 8);
         assert_eq!(need.min_count, 8, "AbstractEntityAICrafting.java:494");
     }
+
+    /// La scène d'un cuisinier sur les onze niveaux d'un citoyen, trois fours
+    /// ravitaillés — le même chemin que la branche `craft` de `worker.rs`.
+    fn chef_scene_at(creativity: i32, knowledge: i32) -> Scene {
+        let mut world = crate::ai::WorldFacts::default();
+        world.worker.skill_levels[crate::entity::data::Skills::index(
+            crate::jobs::Skill::Creativity,
+        )] = creativity;
+        world.worker.skill_levels[crate::entity::data::Skills::index(
+            crate::jobs::Skill::Knowledge,
+        )] = knowledge;
+        let mut scene = Scene::new(
+            crate::ai_work_02::Trade::Chef
+                .job_facts_with_levels(&world.worker.skill_levels),
+        );
+        let coal = crate::ai_work_02::Slot::new(NeedKey::plain("minecraft:coal"), 1);
+        scene
+            .job
+            .smelter_mut()
+            .expect("un cuisinier a des fours")
+            .furnaces = vec![
+            crate::ai_work_02::Furnace::new(Pos::new(0, 0, 0)).with_fuel(coal.clone()),
+            crate::ai_work_02::Furnace::new(Pos::new(1, 0, 0)).with_fuel(coal.clone()),
+            crate::ai_work_02::Furnace::new(Pos::new(2, 0, 0)).with_fuel(coal),
+        ];
+        scene
+    }
+
+    /// `AbstractEntityAIRequestSmelter.java:675` (`primaire / 10 + 1`), `:122`
+    /// (`secondaire / 10 * 2`) et `AbstractEntityAICrafting.java:735` (vitesse de
+    /// recette) : la scène du cuisinier lit les niveaux réels du colon — et, à
+    /// niveaux nuls, retombe sur un four, aucune accélération, vitesse nulle.
+    #[test]
+    fn a_chef_scene_carries_the_citizens_real_skill_levels() {
+        let skilled = chef_scene_at(20, 12);
+        let smelter = skilled.job.smelter().expect("un cuisinier a des fours");
+        assert_eq!(
+            smelter.max_usable_furnaces(),
+            3,
+            "Creativity 20 → 20 / 10 + 1 = 3 fours"
+        );
+        assert_eq!(
+            smelter.acceleration_ticks(),
+            2,
+            "Knowledge 12 → 12 / 10 * 2 = 2 ticks"
+        );
+        assert_eq!(skilled.crafting_facts().craft_speed_level, 12);
+
+        let unskilled = chef_scene_at(0, 0);
+        let smelter = unskilled.job.smelter().expect("un cuisinier a des fours");
+        assert_eq!(smelter.max_usable_furnaces(), 1, "Creativity 0 → 1 four");
+        assert_eq!(smelter.acceleration_ticks(), 0);
+        assert_eq!(unskilled.crafting_facts().craft_speed_level, 0);
+    }
+
+    /// `EntityAIWorkCrusher.java:127` : le seuil descend quand la secondaire
+    /// (`Strength`) monte ; la vitesse de recette du concasseur est sa primaire
+    /// (`Stamina`, constructeur à cinq arguments, `BuildingModules.java:280`).
+    #[test]
+    fn a_crusher_scene_lowers_its_threshold_with_strength() {
+        let mut world = crate::ai::WorldFacts::default();
+        world.worker.skill_levels[crate::entity::data::Skills::index(
+            crate::jobs::Skill::Stamina,
+        )] = 8;
+        world.worker.skill_levels[crate::entity::data::Skills::index(
+            crate::jobs::Skill::Strength,
+        )] = 20;
+        let scene = Scene::new(
+            crate::ai_work_02::Trade::Crusher
+                .job_facts_with_levels(&world.worker.skill_levels),
+        );
+        assert_eq!(
+            scene.job.skills(),
+            crate::ai_work_02::Skills::new(8, 20, 8),
+            "Stamina / Strength / Stamina"
+        );
+        assert!(
+            crate::ai_work_02::crusher::progress_threshold(
+                scene.job.skills().secondary,
+                crate::ai_work_02::crusher::MAX_LEVEL,
+            ) < crate::ai_work_02::crusher::progress_threshold(
+                0,
+                crate::ai_work_02::crusher::MAX_LEVEL,
+            ),
+            "Strength 20 abaisse le seuil sous celui d'un niveau nul"
+        );
+    }
+
+    /// Un niveau négatif dans les onze n'est pas un niveau : il vaut zéro, comme
+    /// le supposent les planchers de `max_usable_furnaces` et `acceleration_ticks`.
+    #[test]
+    fn a_negative_skill_level_reads_as_zero() {
+        let mut world = crate::ai::WorldFacts::default();
+        world.worker.skill_levels[crate::entity::data::Skills::index(
+            crate::jobs::Skill::Creativity,
+        )] = -5;
+        let scene = Scene::new(
+            crate::ai_work_02::Trade::Chef
+                .job_facts_with_levels(&world.worker.skill_levels),
+        );
+        assert_eq!(scene.job.skills().primary, 0);
+    }
 }
