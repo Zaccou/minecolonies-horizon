@@ -18,6 +18,8 @@ use crate::ai_work_12::{
     ServiceTrade,
 };
 use crate::citizens::happiness::disease::Disease;
+use crate::entity::data::Skills;
+use crate::jobs::Skill;
 
 /// Fait tourner `ai` `count` fois et rend les issues, dans l'ordre.
 fn walk(ai: &mut ServiceAi, scene: &mut ServiceScene, count: usize) -> Vec<ServiceOutcome> {
@@ -292,4 +294,88 @@ fn the_three_base_handovers_tick_at_the_rate_of_the_target_that_calls_them() {
             trade
         );
     }
+}
+
+#[test]
+fn an_undertaker_scene_carries_the_citizens_strength_and_mana() {
+    // `getPrimarySkillLevel()` (`EntityAIWorkUndertaker.java:213`, `:479`) et
+    // `getSecondarySkillLevel()` (`:343`) : la paire (Strength, Mana) du module
+    // cimetière (`BuildingModules.java:618`).
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Strength)] = 25;
+    world.worker.skill_levels[Skills::index(Skill::Mana)] = 8;
+    let ai = ServiceAi::new(ServiceTrade::Undertaker);
+    let scene = ai.scene(world);
+    let facts = scene.undertaker().expect("une scène de croque-mort");
+    assert_eq!(facts.primary_skill, 25);
+    assert_eq!(facts.mana_level, 8);
+
+    // Le même colon sans feuille, et un niveau négatif borné à zéro : l'effort
+    // (`+= primary_skill`, `+= mana_level`) ne monte jamais.
+    let ai = ServiceAi::new(ServiceTrade::Undertaker);
+    let scene = ai.scene(WorldFacts::new());
+    let facts = scene.undertaker().expect("une scène de croque-mort");
+    assert_eq!(facts.primary_skill, 0);
+    assert_eq!(facts.mana_level, 0);
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Strength)] = -3;
+    let scene = ai.scene(world);
+    assert_eq!(
+        scene
+            .undertaker()
+            .expect("une scène de croque-mort")
+            .primary_skill,
+        0
+    );
+
+    // `scene_with` garde les faits qu'on lui passe (`ServiceScene::new` inchangé).
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Strength)] = 25;
+    let scene = ai.scene_with(
+        world,
+        ServiceJob::Undertaker(UndertakerFacts {
+            primary_skill: 7,
+            ..UndertakerFacts::default()
+        }),
+    );
+    assert_eq!(
+        scene
+            .undertaker()
+            .expect("une scène de croque-mort")
+            .primary_skill,
+        7
+    );
+}
+
+#[test]
+fn a_healer_scene_carries_the_citizens_knowledge_for_the_free_cure() {
+    // `nextInt(60 * 60) <= max(1, getSecondarySkillLevel() / 20)`
+    // (`EntityAIWorkHealer.java:515`) ; pour le guérisseur la secondaire est
+    // Knowledge (`BuildingModules.java:483`).
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Knowledge)] = 100;
+    let ai = ServiceAi::new(ServiceTrade::Healer);
+    let scene = ai.scene(world);
+    assert_eq!(
+        scene
+            .healer()
+            .expect("une scène de guérisseur")
+            .secondary_skill,
+        100
+    );
+    assert!(crate::ai_work_12::healer::free_cure_roll(100, 1));
+    // Plancher de Java `Math.max(1, secondaire / 20)` (`EntityAIWorkHealer.java:515`) : un
+    // tirage de 1 passe meme a Knowledge 0. Arbitrage du 12/12/2026, clause du ticket fausse.
+    assert!(crate::ai_work_12::healer::free_cure_roll(0, 1));
+    assert!(!crate::ai_work_12::healer::free_cure_roll(0, 2));
+
+    let ai = ServiceAi::new(ServiceTrade::Healer);
+    let scene = ai.scene(WorldFacts::new());
+    assert_eq!(
+        scene
+            .healer()
+            .expect("une scène de guérisseur")
+            .secondary_skill,
+        0
+    );
 }
