@@ -14,13 +14,22 @@
 use super::*;
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::WorkerState;
-use crate::ai_gather::GatherState;
+use crate::ai_gather::{GatherJob, GatherState};
+use crate::entity::data::Skills;
+use crate::jobs::Skill;
 
 // ---------------------------------------------------------------- outils de scénario
 
 /// Le monde nu, avec une hutte et un citoyen à l'origine.
 fn bare_world() -> WorldFacts {
     WorldFacts::new()
+}
+
+/// Le monde nu, avec un niveau de compétence du citoyen (`worker.skill_levels`).
+fn world_with_skill(skill: Skill, level: i32) -> WorldFacts {
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(skill)] = level;
+    world
 }
 
 /// Une scène de fleuriste sur le monde nu.
@@ -350,14 +359,82 @@ fn every_florist_target_is_reachable_and_leavable() {
 #[test]
 fn the_flower_mining_time_truncates_inside_the_multiplication() {
     // `EntityAIWorkFlorist.java:339` — `BASE_BLOCK_MINING_DELAY * (int)(1 + max(0,
-    // MAX_BONUS - PER_LEVEL_BONUS * (secondary / 2.0)))`. Dextérité zéro : 10 × 6 ;
-    // dextérité dix : 10 × 5 (5,5 tronqué) ; au plafond : 10 × 1.
+    // MAX_BONUS - PER_LEVEL_BONUS * (secondary / 2.0)))`. Agilité zéro : 10 × 6 ;
+    // agilité dix : 10 × 5 (5,5 tronqué) ; au plafond : 10 × 1.
     assert_eq!(florist::mining_time(0), 60);
     assert_eq!(florist::mining_time(10), 50);
     assert_eq!(florist::mining_time(20), 50);
     assert_eq!(florist::mining_time(50), 30);
     assert_eq!(florist::mining_time(100), 10);
     assert_eq!(florist::mining_time(400), 10);
+}
+
+#[test]
+fn the_farmer_reads_his_stamina_from_the_citizen_sheet() {
+    // `BuildingModules.java:123` (Stamina, Athletics) ;
+    // `EntityAIWorkFarmer.java:692-693` — `level_delay(40) == 20`, `level_delay(0) == 40`.
+    let mut skilled = world_with_skill(Skill::Stamina, 40);
+    skilled.worker.skill_levels[Skills::index(Skill::Athletics)] = 9;
+    let scene = AgriTrade::Farmer.scene(skilled);
+    let GatherJob::Farmer(facts) = &scene.gather().expect("farmer scene").job else {
+        panic!("farmer scene must carry farmer facts");
+    };
+    assert_eq!(facts.primary_skill, 40);
+    assert_eq!(facts.secondary_skill, 9);
+    assert_eq!(crate::ai_gather::farmer::level_delay(facts.primary_skill), 20);
+
+    let scene = AgriTrade::Farmer.scene(world_with_skill(Skill::Stamina, 0));
+    let GatherJob::Farmer(facts) = &scene.gather().expect("farmer scene").job else {
+        panic!("farmer scene must carry farmer facts");
+    };
+    assert_eq!(facts.primary_skill, 0);
+    assert_eq!(crate::ai_gather::farmer::level_delay(facts.primary_skill), 40);
+}
+
+#[test]
+fn the_florist_reads_her_agility_from_the_citizen_sheet() {
+    // `BuildingModules.java:147` (Dexterity, Agility) ;
+    // `EntityAIWorkFlorist.java:339` lit la secondaire — `mining_time(20) == 50`.
+    let mut skilled = world_with_skill(Skill::Agility, 20);
+    skilled.worker.skill_levels[Skills::index(Skill::Dexterity)] = 13;
+    let scene = AgriTrade::Florist.scene(skilled);
+    let facts = &scene.florist_scene().expect("florist scene").facts;
+    assert_eq!(facts.primary_skill, 13);
+    assert_eq!(facts.secondary_skill, 20);
+    assert_eq!(florist::mining_time(facts.secondary_skill), 50);
+
+    let scene = AgriTrade::Florist.scene(world_with_skill(Skill::Agility, 0));
+    let facts = &scene.florist_scene().expect("florist scene").facts;
+    assert_eq!(facts.secondary_skill, 0);
+    assert_eq!(florist::mining_time(facts.secondary_skill), 60);
+}
+
+#[test]
+fn the_fisherman_reads_his_agility_from_the_citizen_sheet() {
+    // `BuildingModules.java:213` (Focus, Agility) ;
+    // `EntityAIWorkFisherman.java:592` — `random_chance_bound(20) == 14`, `(0) == 10`.
+    let mut skilled = world_with_skill(Skill::Agility, 20);
+    skilled.worker.skill_levels[Skills::index(Skill::Focus)] = 11;
+    let scene = AgriTrade::Fisherman.scene(skilled);
+    let GatherJob::Fisherman(facts) = &scene.gather().expect("fisherman scene").job else {
+        panic!("fisherman scene must carry fisherman facts");
+    };
+    assert_eq!(facts.primary_skill, 11);
+    assert_eq!(facts.secondary_skill, 20);
+    assert_eq!(
+        crate::ai_gather::fisherman::random_chance_bound(facts.secondary_skill),
+        14
+    );
+
+    let scene = AgriTrade::Fisherman.scene(world_with_skill(Skill::Agility, 0));
+    let GatherJob::Fisherman(facts) = &scene.gather().expect("fisherman scene").job else {
+        panic!("fisherman scene must carry fisherman facts");
+    };
+    assert_eq!(facts.secondary_skill, 0);
+    assert_eq!(
+        crate::ai_gather::fisherman::random_chance_bound(facts.secondary_skill),
+        10
+    );
 }
 
 #[test]
