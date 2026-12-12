@@ -20,7 +20,7 @@ use crate::ai::Pos;
 use crate::ai_build::crafter::{CraftFacts, CraftState};
 
 use super::facts::{BakerFacts, FUEL_SLOT, Furnace, RESULT_SLOT, SMELTABLE_SLOT};
-use super::state::{Scene, WorkRefusal, WorkState, craft_state, reset_values};
+use super::state::{Acceleration, Scene, WorkRefusal, WorkState, craft_state, reset_values};
 use super::{STACKSIZE, STANDARD_DELAY, TICKS_SECOND};
 
 /// `accelerateFurnaces`'s formula (`:122`) : `(second métier / 10) * 2` ticks de four
@@ -662,9 +662,26 @@ fn fuel_event_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
     }
 }
 
-/// `:74` — `accelerateFurnaces` : un effet, jamais une transition (`:141`).
-fn accelerate_action(_scene: &mut Scene, state: WorkState) -> Option<WorkState> {
-    Some(state)
+/// `:74` — `accelerateFurnaces` : un effet, jamais une transition. Java avance
+/// chaque four chargé et allumé (`:124-141`) ; le port écrit les ticks du
+/// premier dans la scène et rend `false` (`:141`), comme le reste.
+fn accelerate_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
+    // Remis à zéro à chaque passage : le tick suivant ne relit jamais une
+    // demande périmée, et deux passages ne s'additionnent pas.
+    scene.memory.accelerate = None;
+    let Some(facts) = scene.baker() else {
+        scene.refuse(WorkRefusal::NoFactsForTrade);
+        return Some(state);
+    };
+    let accelerate = facts
+        .loaded()
+        .find(|f| f.lit)
+        .map(|furnace| Acceleration {
+            at: furnace.at,
+            ticks: acceleration_ticks(facts.secondary_skill),
+        });
+    scene.memory.accelerate = accelerate;
+    Some(state) // `:141` (`return false`)
 }
 
 /// `:80` — `fillUpFurnace`.
@@ -1332,5 +1349,77 @@ mod tests {
         );
         assert!(machine.tick(&mut scene).is_some());
         assert_eq!(machine.state(), craft_state(CraftState::Idle));
+    }
+
+    /// `:120-142` : le passage écrit les ticks du four allumé dans la scène —
+    /// `(secondaire / 10) * 2` — sans jamais changer d'état, et le passage
+    /// suivant réécrit la demande au lieu de l'accumuler.
+    #[test]
+    fn accelerating_writes_the_furnace_ticks_without_moving() {
+        let at = Pos::new(1, 64, 1);
+        for (level, ticks) in [(0, 0), (20, 4), (99, 18)] {
+            let mut facts = with_furnace(at);
+            facts.furnaces[0].lit = true;
+            facts.secondary_skill = level;
+            let mut scene = Scene::new(CraftFacts::default(), TradeFacts::Baker(facts));
+            assert_eq!(scene.memory.accelerate, None);
+            assert_eq!(
+                accelerate_action(&mut scene, WorkState::FillUpFurnaces),
+                Some(WorkState::FillUpFurnaces) // `:141` rend `false`
+            );
+            assert_eq!(
+                scene.memory.accelerate,
+                Some(Acceleration { at, ticks }),
+                "secondaire {level}"
+            );
+            assert_eq!(scene.refusal, None);
+        }
+        // Le passage suivant repart des faits du moment : secondaire retombé
+        // à zéro, la demande retombe à zéro — ni périmée ni doublée.
+        let mut facts = with_furnace(at);
+        facts.furnaces[0].lit = true;
+        facts.secondary_skill = 20;
+        let mut scene = Scene::new(CraftFacts::default(), TradeFacts::Baker(facts));
+        accelerate_action(&mut scene, WorkState::FillUpFurnaces);
+        assert_eq!(scene.memory.accelerate, Some(Acceleration { at, ticks: 4 }));
+        if let TradeFacts::Baker(facts) = &mut scene.job {
+            facts.secondary_skill = 0;
+        }
+        accelerate_action(&mut scene, WorkState::FillUpFurnaces);
+        assert_eq!(
+            scene.memory.accelerate,
+            Some(Acceleration { at, ticks: 0 }),
+            "réécrit, pas accumulé"
+        );
+        // Un four éteint ou déchargé ne reçoit rien (`:126`, `:134`) : le
+        // premier four allumé et chargé gagne, sans refus nommé.
+        let mut facts = with_furnace(at);
+        facts.furnaces[0].lit = true;
+        facts.furnaces[0].loaded = false;
+        facts.secondary_skill = 99;
+        let other = Pos::new(2, 64, 1);
+        let mut lit = Furnace::new(other);
+        lit.lit = true;
+        facts.furnaces.push(lit);
+        let mut scene = Scene::new(CraftFacts::default(), TradeFacts::Baker(facts));
+        accelerate_action(&mut scene, WorkState::FillUpFurnaces);
+        assert_eq!(
+            scene.memory.accelerate,
+            Some(Acceleration {
+                at: other,
+                ticks: 18
+            })
+        );
+        assert_eq!(scene.refusal, None);
+        // Sans faits de boulanger : `None`, l'ancienne demande est effacée et
+        // le refus `NoFactsForTrade` est posé.
+        let mut scene = Scene::new(CraftFacts::default(), TradeFacts::Blacksmith);
+        scene.memory.accelerate = Some(Acceleration { at, ticks: 18 });
+        assert_eq!(
+            accelerate_action(&mut scene, WorkState::FillUpFurnaces),
+            Some(WorkState::FillUpFurnaces)
+        );
+        assert_eq!(scene.memory.accelerate, None);
+        assert_eq!(scene.refusal, Some(WorkRefusal::NoFactsForTrade));
     }
 }

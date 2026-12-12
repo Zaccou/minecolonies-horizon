@@ -24,7 +24,9 @@ use crate::ai_build::crafter::{self, CraftFacts, CraftState};
 use super::facts::{
     AlchemistFacts, Stack, BREWING_FUEL_SLOT, BREWING_MIN_FUEL_COUNT, INGREDIENT_SLOT, POTION_SLOTS,
 };
-use super::state::{craft_state, reset_values, Decision, Scene, WorkMemory, WorkRefusal, WorkState};
+use super::state::{
+    craft_state, reset_values, Acceleration, Decision, Scene, WorkMemory, WorkRefusal, WorkState,
+};
 use super::{STANDARD_DELAY, STACKSIZE, TICKS_SECOND};
 
 /// `EntityAIWorkAlchemist.DELAY_TO_HARVEST_NETHERWART` (`:71`) : le diviseur du tirage
@@ -1105,8 +1107,23 @@ fn fuel_event_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
     }
 }
 
-/// `:106` — `accelerateBrewingStand` : un effet, jamais une transition.
-fn accelerate_action(_scene: &mut Scene, state: WorkState) -> Option<WorkState> {
+/// `:106` — `accelerateBrewingStand` : un effet, jamais une transition. Java
+/// avance chaque alambic chargé qui brasse (`:474-492`) ; le port écrit les
+/// ticks du premier dans la scène et rend `false` (`:493`), comme le reste.
+fn accelerate_action(scene: &mut Scene, state: WorkState) -> Option<WorkState> {
+    // Remis à zéro à chaque passage : le tick suivant ne relit jamais une
+    // demande périmée, et deux passages ne s'additionnent pas.
+    scene.memory.accelerate = None;
+    let Some(facts) = scene.alchemist() else {
+        scene.refuse(WorkRefusal::NoFactsForTrade);
+        return Some(state);
+    };
+    if let Some(stand) = facts.stands.iter().find(|s| s.loaded && s.is_bubbling()) {
+        scene.memory.accelerate = Some(Acceleration {
+            at: stand.at,
+            ticks: acceleration_ticks(facts.secondary_skill),
+        });
+    }
     Some(state) // `:493` (`return false`)
 }
 
@@ -1692,6 +1709,70 @@ mod tests {
         assert_eq!(DELAY_TO_HARVEST_NETHERWART, 30);
         assert_eq!(DELAY_TO_HARVEST_MISTLETOE, 30);
         assert_eq!(MISTLETOE_CHANCE, 40);
+    }
+
+    /// `:471-494` : le passage écrit les ticks de l'alambic qui brasse dans la
+    /// scène — `(secondaire / 10) * 2` — sans jamais changer d'état, et le
+    /// passage suivant réécrit la demande au lieu de l'accumuler.
+    #[test]
+    fn accelerating_writes_the_brewing_ticks_without_moving() {
+        let at = Pos::new(1, 64, 1);
+        for (level, ticks) in [(0, 0), (20, 4), (99, 18)] {
+            let mut facts = brewing();
+            facts.secondary_skill = level;
+            let mut stand = Stand::new(at);
+            stand.brew_time = 100;
+            facts.stands.push(stand);
+            let mut scene = Scene::new(CraftFacts::default(), TradeFacts::Alchemist(facts));
+            assert_eq!(scene.memory.accelerate, None);
+            assert_eq!(
+                accelerate_action(&mut scene, WorkState::FillUpBrewingStand),
+                Some(WorkState::FillUpBrewingStand) // `:493` rend `false`
+            );
+            assert_eq!(
+                scene.memory.accelerate,
+                Some(Acceleration { at, ticks }),
+                "secondaire {level}"
+            );
+            assert_eq!(scene.refusal, None);
+        }
+        // Le passage suivant repart des faits du moment : secondaire retombé
+        // à zéro, la demande retombe à zéro — ni périmée ni doublée.
+        let mut facts = brewing();
+        facts.secondary_skill = 20;
+        let mut stand = Stand::new(at);
+        stand.brew_time = 100;
+        facts.stands.push(stand);
+        let mut scene = Scene::new(CraftFacts::default(), TradeFacts::Alchemist(facts));
+        accelerate_action(&mut scene, WorkState::FillUpBrewingStand);
+        assert_eq!(scene.memory.accelerate, Some(Acceleration { at, ticks: 4 }));
+        if let TradeFacts::Alchemist(facts) = &mut scene.job {
+            facts.secondary_skill = 0;
+        }
+        accelerate_action(&mut scene, WorkState::FillUpBrewingStand);
+        assert_eq!(
+            scene.memory.accelerate,
+            Some(Acceleration { at, ticks: 0 }),
+            "réécrit, pas accumulé"
+        );
+        // Aucun alambic qui brasse : rien à accélérer, et pas de refus nommé.
+        let mut quiet = brewing();
+        quiet.secondary_skill = 99;
+        quiet.stands.push(Stand::new(at));
+        let mut scene = Scene::new(CraftFacts::default(), TradeFacts::Alchemist(quiet));
+        accelerate_action(&mut scene, WorkState::FillUpBrewingStand);
+        assert_eq!(scene.memory.accelerate, None);
+        assert_eq!(scene.refusal, None);
+        // Sans faits d'alchimiste : `None`, l'ancienne demande est effacée et
+        // le refus `NoFactsForTrade` est posé.
+        let mut scene = Scene::new(CraftFacts::default(), TradeFacts::Blacksmith);
+        scene.memory.accelerate = Some(Acceleration { at, ticks: 18 });
+        assert_eq!(
+            accelerate_action(&mut scene, WorkState::FillUpBrewingStand),
+            Some(WorkState::FillUpBrewingStand)
+        );
+        assert_eq!(scene.memory.accelerate, None);
+        assert_eq!(scene.refusal, Some(WorkRefusal::NoFactsForTrade));
     }
 
     /// `:127-215` : la récolte de verrue, un tick par étape.
