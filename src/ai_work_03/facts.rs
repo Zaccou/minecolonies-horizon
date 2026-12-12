@@ -26,7 +26,7 @@ use core::fmt;
 use crate::ai::Pos;
 use crate::ai_build::materials::NeedKey;
 use crate::ai_build::CraftFacts;
-use crate::jobs::Skill;
+use crate::jobs::{MAX_CITIZEN_LEVEL, Skill};
 
 /// `Constants.java:123` — `SMELTABLE_SLOT = 0`, l'entrée du four.
 pub const SMELTABLE_SLOT: usize = 0;
@@ -419,6 +419,19 @@ impl Skills {
     /// Onze niveaux à zéro.
     pub fn new() -> Skills {
         Skills { levels: [0; 11] }
+    }
+
+    /// Les onze niveaux des faits du citoyen (`WorkerFacts::skill_levels`, dans
+    /// l'ordre de `Skill::ALL`), bornés à `1..=99` comme la feuille du citoyen
+    /// (`entity::data::Skills::with_levels`, `MAX_CITIZEN_LEVEL`) : `0` dans les
+    /// faits veut dire « pas de feuille rapportée », et le plancher d'un vrai
+    /// citoyen est `1`. La borne précède la conversion, jamais un cast tronqué.
+    pub fn from_levels(levels: [i32; 11]) -> Skills {
+        let mut bounded = [0u8; 11];
+        for (slot, level) in levels.into_iter().enumerate() {
+            bounded[slot] = u8::try_from(level.clamp(1, MAX_CITIZEN_LEVEL)).unwrap_or(1);
+        }
+        Skills { levels: bounded }
     }
 
     /// La position d'une compétence dans `Skill.ALL`, c'est-à-dire son indice dans le

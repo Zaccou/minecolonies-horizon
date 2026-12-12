@@ -259,6 +259,17 @@ impl TradeAi {
         Scene::new(self.trade)
     }
 
+    /// Une scène pour ce métier dont les onze compétences viennent des faits du
+    /// citoyen (`world.worker.skill_levels`, remplis par le tick du citoyen) :
+    /// c'est ce niveau que le four lit pour plafonner les fours utilisables
+    /// (`AbstractEntityAIRequestSmelter.java:675`). [`Self::scene`] garde ses
+    /// onze zéros — on ajoute, on ne remplace pas.
+    pub fn scene_from(&self, world: crate::ai::WorldFacts) -> Scene {
+        let mut scene = self.scene();
+        scene.skills = Skills::from_levels(world.worker.skill_levels);
+        scene
+    }
+
     /// Le métier.
     pub fn trade(&self) -> Trade {
         self.trade
