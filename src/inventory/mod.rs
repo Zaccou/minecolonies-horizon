@@ -28,11 +28,13 @@
 //! refusal. Nothing here reads the clock, the disk or the network — a wasm mod has
 //! none of the three.
 
+pub mod combined;
 pub mod engine;
 mod request;
 mod slots;
 mod stack;
 
+pub use combined::{CombinedItemHandler, CombinedNbtRefusal};
 pub use engine::{HostLimits, WriteBackError};
 pub use request::{CraftingRequest, Quality, RequestState};
 pub use slots::Inventory;
