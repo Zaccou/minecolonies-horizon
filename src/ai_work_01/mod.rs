@@ -285,6 +285,50 @@ impl WorkAi {
         Scene::new(base, self.trade.facts())
     }
 
+    /// Une scène sur les faits vides de ce métier, avec les compétences du
+    /// colon lues dans sa feuille `levels`, dans l'ordre de
+    /// `crate::jobs::Skill::ALL` et indexée par
+    /// `crate::entity::data::Skills::index` : la primaire porte le plafond
+    /// d'alambics et de fours (`EntityAIWorkAlchemist.java:644`,
+    /// `primaire / 10 + 1`) et la secondaire l'accélération
+    /// (`EntityAIWorkAlchemist.java:473`, `(secondaire / 10) * 2`). Les deux
+    /// compétences du métier sont relues dans `crate::jobs::employment`, pas
+    /// recopiées. Un niveau hors bornes est borné à `0..=99` avant la
+    /// conversion en `u8`, jamais tronqué par un cast : 260 ne devient pas 4.
+    /// Le forgeron n'a aucun fait à remplir, sa scène reste celle de
+    /// [`Self::scene`].
+    pub fn scene_with_levels(&self, levels: &[i32; 11]) -> Scene {
+        let mut scene = self.scene();
+        let job = match self.trade {
+            Trade::Alchemist => crate::jobs::Job::Alchemist,
+            Trade::Baker => crate::jobs::Job::Baker,
+            Trade::Blacksmith => crate::jobs::Job::Blacksmith,
+        };
+        if let Some((primary, secondary)) =
+            job.employments().find_map(|employment| employment.skills())
+        {
+            let bounded = |skill: crate::jobs::Skill| -> u8 {
+                u8::try_from(
+                    levels[crate::entity::data::Skills::index(skill)]
+                        .clamp(0, crate::jobs::MAX_CITIZEN_LEVEL),
+                )
+                .unwrap_or(0)
+            };
+            match &mut scene.job {
+                TradeFacts::Alchemist(facts) => {
+                    facts.primary_skill = bounded(primary);
+                    facts.secondary_skill = bounded(secondary);
+                }
+                TradeFacts::Baker(facts) => {
+                    facts.primary_skill = bounded(primary);
+                    facts.secondary_skill = bounded(secondary);
+                }
+                TradeFacts::Blacksmith => {}
+            }
+        }
+        scene
+    }
+
     /// Un tick (`AbstractAISkeleton.tick`, `:63-66`).
     pub fn tick(&mut self, scene: &mut Scene) -> WorkOutcome {
         scene.refusal = None;
