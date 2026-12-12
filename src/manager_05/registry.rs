@@ -60,6 +60,7 @@ use mod_api::{Compound, Tag};
 use crate::building::behaviour::{claim_box, claim_radius};
 use crate::building::Kind;
 use crate::building::{Building, Footprint};
+use crate::events::{ColonieEvent, EventBus, EventId, Refusal as BusRefusal};
 use crate::manager_02::building_extension::Extension;
 use crate::manager_02::{from_record, BuildingRefusal, ExtensionRefusal};
 
@@ -117,6 +118,24 @@ pub struct Removal {
     pub kind: Option<Kind>,
     /// The town-hall slot was cleared by this removal.
     pub cleared_town_hall: bool,
+}
+
+/// Where a `BuildingAddedModEvent` / `BuildingRemovedModEvent` went
+/// (`RegisteredStructureManager.java:615`, `:680`) — the same shape as `Post` in
+/// `crate::manager_04::building_events::complete`, for the same bus.
+///
+/// No `Eq`: it holds a [`ColonieEvent`], whose payload carries a `Compound`
+/// (`src/events/payload.rs:190`), and a compound is only `PartialEq`.
+#[derive(Clone, Debug, PartialEq)]
+// exhaustive: posted, refused, or handed back
+pub enum Post {
+    /// The bus carried it; `called` is how many subscribers were visited.
+    Delivered { event: EventId, called: usize },
+    /// The bus refused it, named. Java's `post` cannot fail
+    /// (`DefaultEventBus.java:40-44` recurses instead), so this is the port's own.
+    Refused { refusal: BusRefusal },
+    /// No bus was given: the caller posts the event itself.
+    Unposted { event: ColonieEvent },
 }
 
 /// What one `cleanUpBuildings` sweep took down (`:338-377`) — the three
@@ -328,6 +347,9 @@ impl Registry {
     /// the colony's centre (`:132-135`). A registry built without
     /// [`Self::start_bounds`] takes the first building's own chunk as the seed
     /// instead of answering "no bounds", so the two paths agree after one add.
+    ///
+    /// This core posts nothing; [`Self::add_posted`] adds and then posts the
+    /// `BuildingAddedModEvent` (`:615`).
     pub fn add(&mut self, building: Building) -> Result<(), AddRefusal> {
         let at = building.at();
         if self.buildings.contains_key(&at) {
@@ -358,11 +380,45 @@ impl Registry {
         Ok(())
     }
 
+    /// [`Self::add`], then the `BuildingAddedModEvent` post (`:615`) — the
+    /// last line of `addBuilding`, reached only when the building was created:
+    /// a refused add posts nothing, as Java's `return null` posts nothing.
+    ///
+    /// * `colony` — the colony the event names. The registry does not hold it
+    ///   (Java reads it off the manager and the building, `:615`); the caller
+    ///   who owns both the registry and the bus supplies it.
+    /// * `bus` — the real [`EventBus`], or `None` to be handed the event back
+    ///   as [`Post::Unposted`] and post it oneself, as `complete` does
+    ///   (`crate::manager_04::building_events`).
+    ///
+    /// The event leaves with [`EventId::UNASSIGNED`]: this registry owns no id
+    /// counter, and the bus assigns on post.
+    pub fn add_posted(
+        &mut self,
+        building: Building,
+        colony: i32,
+        bus: Option<&EventBus>,
+    ) -> Result<Post, AddRefusal> {
+        let at = building.at();
+        self.add(building)?;
+        Ok(deliver(
+            ColonieEvent::BuildingAdded {
+                id: EventId::UNASSIGNED,
+                colony,
+                building: at,
+            },
+            bus,
+        ))
+    }
+
     /// `removeBuilding` (`:601-676`), the part a manager owns.
     ///
     /// The map edit is conditional; **everything else is not** (`:620-632`): a
     /// town-hall removal clears the slot even if the map never held it, which a
     /// caller that only looked at `was_registered` would get wrong.
+    ///
+    /// This core posts nothing; [`Self::remove_posted`] removes and then posts
+    /// the `BuildingRemovedModEvent` (`:680`).
     pub fn remove(&mut self, at: [i32; 3]) -> Removal {
         let kind = self.buildings.remove(&at).map(|building| building.kind());
         let was_registered = kind.is_some();
@@ -384,6 +440,31 @@ impl Registry {
             kind,
             cleared_town_hall,
         }
+    }
+
+    /// [`Self::remove`], then the `BuildingRemovedModEvent` post (`:680`) — the
+    /// last line of `removeBuilding`, outside the `:601` guard, so it runs
+    /// whether or not the map held the building, like the rest of `:620-676`.
+    ///
+    /// `colony` and `bus` are as on [`Self::add_posted`]; the event leaves with
+    /// [`EventId::UNASSIGNED`]. The [`Removal`] keeps its shape: what it found
+    /// is the first half of the answer, where the event went the second.
+    pub fn remove_posted(
+        &mut self,
+        at: [i32; 3],
+        colony: i32,
+        bus: Option<&EventBus>,
+    ) -> (Removal, Post) {
+        let removal = self.remove(at);
+        let post = deliver(
+            ColonieEvent::BuildingRemoved {
+                id: EventId::UNASSIGNED,
+                colony,
+                building: at,
+            },
+            bus,
+        );
+        (removal, post)
     }
 
     /// `getClosestWarehouseInColony` (`:471-492`).
@@ -785,6 +866,21 @@ fn inside(box_: &Footprint, at: [i32; 3]) -> bool {
     (0..3).all(|axis| at[axis] >= low[axis] && at[axis] <= high[axis])
 }
 
+/// One bus post, the `complete` shape (`manager_04/building_events/complete.rs`):
+/// handed back unposted without a bus, delivered or refused with one.
+fn deliver(mut event: ColonieEvent, bus: Option<&EventBus>) -> Post {
+    match bus {
+        None => Post::Unposted { event },
+        Some(bus) => match bus.post(&mut event) {
+            Ok(delivery) => Post::Delivered {
+                event: delivery.event,
+                called: delivery.called.len(),
+            },
+            Err(refusal) => Post::Refused { refusal },
+        },
+    }
+}
+
 /// `BlockPos.distSqr` (`:479`).
 fn squared_distance(a: [i32; 3], b: [i32; 3]) -> f64 {
     let mut total = 0.0;
@@ -799,6 +895,7 @@ fn squared_distance(a: [i32; 3], b: [i32; 3]) -> f64 {
 mod tests {
     use super::*;
     use crate::building::Module;
+    use crate::events::Topic;
 
     fn hut(kind: Kind, at: [i32; 3], level: i32) -> Building {
         let mut building = Building::new(kind, at);
@@ -1245,5 +1342,82 @@ mod tests {
 
         let again = registry.clean_up(&|_| Some("minecraft:air"), &|_| true, &|_| true, &|_| true);
         assert!(!again.removed_all_buildings, "an empty sweep removed nothing");
+    }
+
+    #[test]
+    fn an_add_posts_building_added_on_the_real_bus() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut bus = EventBus::new();
+        let recorded = Rc::clone(&seen);
+        bus.subscribe(Topic::BuildingAdded, "watcher", move |event, _| {
+            recorded.borrow_mut().push((
+                event.colony().unwrap_or(-1),
+                event.building().unwrap_or([0, 0, 0]),
+            ));
+            Ok(())
+        });
+
+        let mut registry = Registry::new();
+        let post = registry
+            .add_posted(hut(Kind::Residence, [0, 64, 0], 1), 4, Some(&bus))
+            .expect("the hut is added");
+        match post {
+            Post::Delivered { event, called } => {
+                assert_eq!(called, 1, ":615 the bus carried the event once");
+                assert_ne!(event, EventId::UNASSIGNED, "the bus assigns the id");
+            }
+            other => panic!("the bus should have delivered, got {other:?}"),
+        }
+        assert_eq!(*seen.borrow(), vec![(4, [0, 64, 0])]);
+        assert_eq!(bus.trace().len(), 1);
+        assert_eq!(registry.len(), 1);
+
+        // A refused add posts nothing: Java returns null before `:615`.
+        assert_eq!(
+            registry.add_posted(hut(Kind::Warehouse, [0, 64, 0], 1), 4, Some(&bus)),
+            Err(AddRefusal::Occupied { at: [0, 64, 0] })
+        );
+        assert_eq!(bus.trace().len(), 1, "and the refusal posted nothing");
+    }
+
+    #[test]
+    fn a_remove_posts_building_removed_on_the_real_bus() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut bus = EventBus::new();
+        let recorded = Rc::clone(&seen);
+        bus.subscribe(Topic::BuildingRemoved, "watcher", move |event, _| {
+            recorded.borrow_mut().push((
+                event.colony().unwrap_or(-1),
+                event.building().unwrap_or([0, 0, 0]),
+            ));
+            Ok(())
+        });
+
+        let mut registry = Registry::new();
+        assert!(matches!(
+            registry.add_posted(hut(Kind::TownHall, [0, 64, 0], 1), 4, None),
+            Ok(Post::Unposted { .. })
+        ));
+
+        let (removal, post) = registry.remove_posted([0, 64, 0], 4, Some(&bus));
+        assert!(removal.was_registered);
+        assert!(removal.cleared_town_hall);
+        match post {
+            Post::Delivered { event, called } => {
+                assert_eq!(called, 1, ":680 the bus carried the event once");
+                assert_ne!(event, EventId::UNASSIGNED, "the bus assigns the id");
+            }
+            other => panic!("the bus should have delivered, got {other:?}"),
+        }
+        assert_eq!(*seen.borrow(), vec![(4, [0, 64, 0])]);
+        assert_eq!(bus.trace().len(), 1);
+        assert_eq!(registry.town_hall(), None, ":620-624 the slot went with it");
+        assert_eq!(registry.len(), 0);
     }
 }
