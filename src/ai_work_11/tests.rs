@@ -11,7 +11,7 @@ use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai_build::delivery::{DeliveryFacts, DeliveryState, Task};
 use crate::ai_work_04::facts::Furnace;
 use crate::ai_work_04::states::SmeltState;
-use crate::ai_work_09::facts::{HerdAnimal, HerdFacts, HerderDraws};
+use crate::ai_work_09::facts::{HerdAnimal, HerdFacts, HerderDraws, WorkAct};
 
 use super::facts::{
     CitizenHere, CookFacts, CookMemory, FoodStack, Scene, ServeCitizen, ServePlayer, SwineFacts,
@@ -233,6 +233,73 @@ fn a_pig_that_has_not_arrived_yet_keeps_walking() {
         )]
     );
     assert_eq!(scene.facts.inventory.actions_done, 0, "rien n'est compté");
+}
+
+/// Un porcher amené à portée de sa cible d'abattage, puis le premier passage de
+/// `butcherAnimals` joué : rend la scène (son `memory.strike` porte le coup
+/// décidé) et le nom de l'état rendu. La cible est la bête de x = 3 (voir
+/// `four_adults_make_the_pig_butcher_instead_of_breeding`).
+fn pig_first_butcher_pass(
+    primary_skill: u32,
+    killed: bool,
+    empty_hands: bool,
+) -> (Scene, &'static str) {
+    let mut facts = herd_facts(herd_of(4));
+    facts.draws.butcher = 0.5;
+    facts.primary_skill = primary_skill;
+    facts.killed = killed;
+    facts.main_hand_empty = empty_hands;
+    let mut swine = SwineFacts::new(facts);
+    swine.main_hand_full = !empty_hands;
+    let mut ai = TradeAi::new(Trade::SwineHerder);
+    let mut scene = ai.scene_with(world_at_hut(), TradeJob::Swine(swine));
+    let _ = run(&mut ai, &mut scene, 4); // `IDLE` → … → `HERDER_BUTCHER`
+    scene.facts.worker.at = Pos::new(3, 64, 0);
+    let struck = run(&mut ai, &mut scene, 4);
+    (scene, struck.last.goal().java_name())
+}
+
+#[test]
+fn a_pig_strike_at_its_target_carries_its_skill_damage() {
+    // `EntityAIWorkSwineHerder.java:42-46` : à portée, le coup porte
+    // `max(1, primaire / 10)` — 1.0 à 0 et 9 (le plancher), 2.0 à 20, 10.0 à
+    // 100 — jamais les 5.0 du parent. Vivant, l'état rendu ne bouge pas :
+    // `HERDER_BUTCHER` (`:389` de la mère).
+    for (skill, damage) in [(0, 1.0), (9, 1.0), (20, 2.0), (100, 10.0)] {
+        let (scene, goal) = pig_first_butcher_pass(skill, false, false);
+        assert_eq!(
+            scene.memory.strike,
+            Some(WorkAct::Butchered { id: 3, damage }),
+            "primaire {skill} : {damage} dégâts attendus sur la cible"
+        );
+        assert_eq!(goal, "HERDER_BUTCHER", "`:389` : on refrappe");
+    }
+}
+
+#[test]
+fn an_empty_handed_pig_writes_no_strike() {
+    // `AbstractEntityAIHerder.java:807` : main vide, pas de coup du tout —
+    // l'état rendu, lui, ne change pas.
+    let (scene, goal) = pig_first_butcher_pass(100, false, true);
+    assert_eq!(scene.memory.strike, None);
+    assert_eq!(goal, "HERDER_BUTCHER");
+}
+
+#[test]
+fn a_killing_pig_strike_keeps_decide() {
+    // `:379-387` : la bête est morte après le coup — `DECIDE` et le compteur,
+    // inchangés par l'écriture du strike, qui porte quand même les dégâts du
+    // porc (primaire 20 → 2.0).
+    let (scene, goal) = pig_first_butcher_pass(20, true, false);
+    assert_eq!(
+        scene.memory.strike,
+        Some(WorkAct::Butchered {
+            id: 3,
+            damage: 2.0
+        })
+    );
+    assert_eq!(goal, "DECIDE");
+    assert_eq!(scene.facts.inventory.actions_done, 1, "`:383`");
 }
 
 #[test]

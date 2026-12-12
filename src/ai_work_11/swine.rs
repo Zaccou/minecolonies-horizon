@@ -42,10 +42,10 @@
 
 use crate::ai::facts::WorldFacts;
 use crate::ai::state::{Machine, WorkerState};
-use crate::ai_work_09::facts::{HerdFacts, WorkMemory};
+use crate::ai_work_09::facts::{HerdFacts, WorkAct, WorkMemory};
 use crate::ai_work_09::herder;
 use crate::ai_work_09::state::WorkState as HerdState;
-use crate::ai_work_09::Decision;
+use crate::ai_work_09::{Decision, WorkTrade};
 
 use super::facts::{Scene, SwineFacts, TradeJob};
 use super::state::{Refusal, TradeState};
@@ -135,7 +135,10 @@ type HerdDecision = fn(&mut WorldFacts, &HerdFacts, &mut WorkMemory, HerdState) 
 /// **La mémoire est prêtée, pas copiée.** `crate::ai_work_09` tient `breedTimeOut`,
 /// `animalsToBreed` et `fedRecently` dans son `HerdMemory`, et ce module en détient
 /// exactement une instance ([`super::facts::TradeMemory::herd`]). Le `swap` la prête le
-/// temps d'un appel, sans cloner les deux `Vec` à chaque tick.
+/// temps d'un appel, sans cloner les deux `Vec` à chaque tick. Même transport pour la
+/// frappe d'abattage : `WorkMemory::act` est échangé avec
+/// [`super::facts::TradeMemory::strike`] à l'aller comme au retour, sinon le `WorkMemory`
+/// jetable l'emporterait — le transport ne décide rien, il porte.
 fn herd_decision(
     scene: &mut Scene,
     state: TradeState,
@@ -157,8 +160,10 @@ fn herd_decision(
     };
     let mut work = WorkMemory::default();
     core::mem::swap(&mut work.herd, &mut memory.herd);
+    core::mem::swap(&mut work.act, &mut memory.strike);
     let decision = decide(facts, &swine.herd, &mut work, inner);
     core::mem::swap(&mut work.herd, &mut memory.herd);
+    core::mem::swap(&mut work.act, &mut memory.strike);
     *refusal = decision.refusal.map(Refusal::Herd);
     decision.next.map(TradeState::Herd)
 }
@@ -205,8 +210,49 @@ fn breed_animals(scene: &mut Scene, state: TradeState) -> Option<TradeState> {
     herd_decision(scene, state, HerdState::HerderBreed, herder::breed_animals)
 }
 
+/// La frappe du porc (`butcherAnimal` hérité du parent,
+/// `AbstractEntityAIHerder.java:805-838`) : l'acte porté, ou `None` si le coup ne
+/// porte pas. Aucun tirage — le porc ne surcharge pas `butcherAnimal`.
+///
+/// La règle du coup certain est celle de T-0280 (`herder::butcher_strike`, branche
+/// cow-boy : main vide ⇒ `None`), mais les dégâts portés sont ceux du porc :
+/// la valeur de l'acte est remplacée par [`butchering_attack_damage`] sur la
+/// compétence primaire (`EntityAIWorkSwineHerder.java:42-46`), pas les 5.0 du
+/// parent. Le strike n'est calculé que passé les conditions du wrapper de
+/// T-0280 (`herder.rs` `butcher_animals_action` : module courant, hache, cible,
+/// arrivée) — avant l'arrivée, Java ne frappe pas (`:807`, `:377`).
+fn swine_butcher_strike(scene: &Scene) -> Option<WorkAct> {
+    let TradeJob::Swine(swine) = &scene.job else {
+        return None;
+    };
+    if !can_swing(swine)
+        || !scene.memory.herd.has_current_module
+        || !swine.herd.has_axe
+    {
+        return None;
+    }
+    let target = herder::butcher_target(&swine.herd.animals)?;
+    if herder::walking_to_animal(&scene.facts, target) {
+        return None;
+    }
+    herder::butcher_strike(WorkTrade::Cowboy, &swine.herd, target).map(|act| match act {
+        WorkAct::Butchered { id, .. } => WorkAct::Butchered {
+            id,
+            damage: butchering_attack_damage(swine.herd.primary_skill),
+        },
+    })
+}
+
 /// `butcherAnimals` (`:145`, corps `:335-390`).
+///
+/// Wrapper dédié de la cible `HERDER_BUTCHER`, comme celui de T-0280 : il pose
+/// la frappe du porc dans `TradeMemory::strike` (transportée par
+/// [`herd_decision`]), puis rend la décision de `herder::butcher_animals`
+/// inchangée — l'état rendu ne dépend que de `trade.killed`, jamais du strike.
+/// L'appelant applique le coup porté.
 fn butcher_animals(scene: &mut Scene, state: TradeState) -> Option<TradeState> {
+    let strike = swine_butcher_strike(scene);
+    scene.memory.strike = strike;
     herd_decision(
         scene,
         state,
@@ -378,6 +424,67 @@ mod tests {
         assert_eq!(butchering_attack_damage(100), 10.0);
         // Et la constante de la classe mère reste 5 : les deux existent.
         assert_eq!(BUTCHERING_ATTACK_DAMAGE, 5.0);
+    }
+
+    /// Une scène de porcher à portée de sa bête : module courant posé, hache en
+    /// main, le citoyen sur l'animal — toutes les conditions pour frapper.
+    fn pig_scene(primary_skill: u32) -> Scene {
+        use crate::ai::facts::Pos;
+        use crate::ai_work_09::facts::HerdAnimal;
+
+        let mut facts = WorldFacts::new();
+        facts.worker.at = Pos::new(0, 64, 0);
+        let herd = HerdFacts {
+            primary_skill,
+            has_axe: true,
+            main_hand_empty: false,
+            animals: vec![HerdAnimal {
+                id: 7,
+                at: Pos::new(0, 64, 0),
+                age: 0,
+                baby: false,
+                in_love: false,
+                can_fall_in_love: true,
+                alive: true,
+                can_see_sky: true,
+                can_mate: true,
+            }],
+            ..HerdFacts::default()
+        };
+        let mut scene = Scene::new(facts, TradeJob::Swine(SwineFacts::new(herd)));
+        scene.memory.herd.has_current_module = true;
+        scene
+    }
+
+    #[test]
+    fn the_pig_strike_carries_its_own_damage() {
+        // `EntityAIWorkSwineHerder.java:42-46` : le coup porte
+        // `max(1, primaire / 10)`, jamais les 5.0 du parent — quel que soit le
+        // point de départ de la règle empruntée à T-0280.
+        for (skill, damage) in [(0, 1.0), (9, 1.0), (20, 2.0), (100, 10.0)] {
+            assert_eq!(
+                swine_butcher_strike(&pig_scene(skill)),
+                Some(WorkAct::Butchered { id: 7, damage }),
+                "primaire {skill} : {damage} dégâts attendus"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_handed_pig_has_no_strike() {
+        // `AbstractEntityAIHerder.java:807` : main vide, `butcherAnimal` sort —
+        // que le fait soit lu par `can_swing` ou par la garde interne de
+        // `butcher_strike`.
+        let mut by_own_fact = pig_scene(100);
+        if let TradeJob::Swine(swine) = &mut by_own_fact.job {
+            swine.main_hand_full = false;
+        }
+        assert_eq!(swine_butcher_strike(&by_own_fact), None);
+        let mut by_herd_fact = pig_scene(100);
+        if let TradeJob::Swine(swine) = &mut by_herd_fact.job {
+            swine.herd.main_hand_empty = true;
+        }
+        assert_eq!(swine_butcher_strike(&by_herd_fact), None);
     }
 
     #[test]
