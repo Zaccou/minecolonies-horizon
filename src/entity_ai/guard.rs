@@ -32,6 +32,8 @@
 
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::{Action, Fired, Machine, Transition, WorkerState, ENTITY_AI_TICKRATE};
+use crate::entity::data::Skills;
+use crate::jobs::Skill;
 use super::facts::{manhattan, GuardFacts, GuardTask, Tuned};
 use super::goals::{
     CombatState, GuardGoal, Rule, GUARD_ABORT_GROUP, GUARD_ABORT_TABLE, GUARD_TABLE,
@@ -204,7 +206,9 @@ impl Scene {
     /// `worker.at` is `worker.blockPosition()`; `building.position` is the hut, which
     /// is also Java's default guard post (`guardPos = this.getID()`,
     /// `AbstractBuildingGuards.java:117`) and the seed of `lastGuardActionPos`
-    /// (`AbstractEntityAIGuard.java:184`); `building.citizen_has_tool` is `hasTool()`.
+    /// (`AbstractEntityAIGuard.java:184`); `building.citizen_has_tool` is `hasTool()`;
+    /// `worker.skill_levels[Adaptability]` is `getLevel(Skill.Adaptability)`
+    /// (`AbstractEntityAIGuard.java:278`, `:477`), clamped to `>= 0`.
     /// Everything else in [`GuardFacts`] is not in `WorldFacts` — see the report's
     /// list of missing facts.
     pub fn from_world(world: &WorldFacts, trade: Trade) -> Scene {
@@ -218,6 +222,7 @@ impl Scene {
                 building_at: world.building.position,
                 guard_pos: world.building.position,
                 has_tool: world.building.citizen_has_tool,
+                adaptability: world.worker.skill_levels[Skills::index(Skill::Adaptability)].max(0),
                 ..GuardFacts::default()
             },
             trade: Some(trade),
@@ -956,6 +961,63 @@ mod tests {
         assert_eq!(scene.facts.guard_pos, Pos::new(20, 70, 8));
         assert_eq!(scene.memory.last_action_pos, Pos::new(20, 70, 8));
         assert!(!scene.facts.has_tool);
+    }
+
+    #[test]
+    fn an_adaptability_sixty_guard_naps_on_fifty_and_rallies_at_amplifier_two() {
+        // `AbstractEntityAIGuard.java:278` : `nextInt((int) (Adaptability * 0.5) + 20) == 1`
+        // rend un dénominateur de 50 à 60 ; `:477` : `clamp(Adaptability / 30, 0, 3)`
+        // rend un amplificateur de 2.
+        let mut world = WorldFacts::new();
+        world.worker.skill_levels[Skills::index(Skill::Adaptability)] = 60;
+
+        let mut scene = Scene::from_world(&world, Trade::Knight);
+        assert_eq!(scene.trade, Some(Trade::Knight));
+        assert_eq!(scene.facts.adaptability, 60);
+
+        scene.facts.sleep_chance = 0.5;
+        scene.facts.sleep_roll = 21;
+        assert!(
+            !should_sleep(&mut scene),
+            "21 mod 50 != 1 : pas de sieste (sur 20, 21 mod 20 vaudrait 1)"
+        );
+        scene.facts.sleep_roll = 51;
+        assert!(should_sleep(&mut scene), "51 mod 50 == 1 : la sieste tire sur 50");
+
+        let mut rallying = Scene::from_world(&world, Trade::Knight);
+        rallying.facts.rally = Some(Pos::new(1, 64, 1));
+        assert_eq!(rally(&mut rallying), None);
+        assert_eq!(rallying.speed_effect, Some(2), "60 / 30 = 2");
+    }
+
+    #[test]
+    fn an_adaptability_zero_guard_naps_on_twenty_and_rallies_at_amplifier_zero() {
+        // Les mêmes formules (`:278`, `:477`) à Adaptability 0 : dénominateur 20,
+        // amplificateur 0.
+        let mut world = WorldFacts::new();
+        world.worker.skill_levels[Skills::index(Skill::Adaptability)] = 0;
+
+        let mut scene = Scene::from_world(&world, Trade::Knight);
+        assert_eq!(scene.facts.adaptability, 0);
+
+        scene.facts.sleep_chance = 0.5;
+        scene.facts.sleep_roll = 41;
+        assert!(should_sleep(&mut scene), "41 mod 20 == 1 : la sieste tire sur 20");
+
+        let mut rallying = Scene::from_world(&world, Trade::Knight);
+        rallying.facts.rally = Some(Pos::new(1, 64, 1));
+        assert_eq!(rally(&mut rallying), None);
+        assert_eq!(rallying.speed_effect, Some(0), "0 / 30 = 0");
+    }
+
+    #[test]
+    fn a_negative_adaptability_counts_as_zero() {
+        let mut world = WorldFacts::new();
+        world.worker.skill_levels[Skills::index(Skill::Adaptability)] = -3;
+
+        let scene = Scene::from_world(&world, Trade::Knight);
+
+        assert_eq!(scene.facts.adaptability, 0);
     }
 
     #[test]
