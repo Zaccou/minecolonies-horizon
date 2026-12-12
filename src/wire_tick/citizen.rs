@@ -359,6 +359,12 @@ pub const KEY_WORKER: &str = "worker";
 /// pas d'une mémoire vide. `refusal` n'y est jamais écrit (voir [`Saved::memory`]).
 /// Absente sur un compound d'avant ce ticket : [`Memory::default()`] se relit.
 pub const KEY_MEMORY: &str = "memory";
+/// Le compteur d'actions du métier ([`Saved::actions_done`]) : `actionsDone`
+/// de Java (`AbstractJob.java:198`, `TAG_ACTIONS_DONE` dans `jobs/nbt.rs:53`,
+/// déjà écrit par `SavedJob.actions_done`) — même nom, pas un second, sous une
+/// clé propre à ce compound plat comme [`KEY_MEMORY`]. Absente (citoyen
+/// d'avant ce ticket) ou illisible, `0` se relit.
+pub const KEY_ACTIONS_DONE: &str = "actionsDone";
 /// Le métier, sous une clé neuve : `job` est déjà le **compteur** de cadence de
 /// l'IA du métier ([`KEY_JOB`]), donc le métier prend le nom du tag de Java —
 /// `type` dans `AbstractJob` (`jobs/nbt.rs:50`), `jobType` ici parce que ce
@@ -584,6 +590,16 @@ pub struct Saved {
     /// base ne redémarre proprement que si les deux sont vrais
     /// (`should_restart && paused`, `ai/worker.rs:2637`).
     pub should_restart: bool,
+    /// Le compteur d'actions du métier depuis le dernier vidage
+    /// (`job.getActionsDone()`, `AbstractEntityAIBasic.java:413` ;
+    /// `actionsDone` d'`AbstractJob.java:198`), persisté sous
+    /// [`KEY_ACTIONS_DONE`] : recopié dans les faits du tick
+    /// ([`Saved::hut_facts`]) et relu de la scène après
+    /// ([`Saved::job_ai_reporting`]), pour que le seuil de vidage
+    /// (`inventory_needs_dump`, `ai/worker.rs:2607`) compte d'un passage à
+    /// l'autre au lieu de repartir à zéro à chaque reconstruction de scène.
+    /// Absent du compound (citoyen d'avant ce ticket), `0` se relit.
+    pub actions_done: u32,
 }
 
 impl Default for Saved {
@@ -612,6 +628,7 @@ impl Saved {
             skills: Skills::new(),
             paused: false,
             should_restart: false,
+            actions_done: 0,
         }
     }
 
@@ -823,7 +840,26 @@ impl Saved {
     /// quand même `paused == true` — les six lecteurs de la table de base
     /// (`ai/worker.rs:2573` et suivants) ne dépendent plus d'un défaut `false`
     /// que rien ne pouvait rendre vrai.
+    ///
+    /// L'embauche, la hutte, le livreur et le compteur d'actions voyagent de
+    /// même, **inconditionnellement** : `hired` et `building.exists` valent
+    /// `hut_pos.is_some()` (`citizen.getJob() != null` et
+    /// `citizenData.getWorkBuilding() != null`, les deux refus d'
+    /// `initSafetyChecks`, `AbstractEntityAIBasic.java:448-451` — sans hutte,
+    /// les défauts `true` de la scène ne doivent plus faire croire à un
+    /// embauché), `deliveryman` vaut `job == Some(Job::Deliveryman)`
+    /// (`job instanceof JobDeliveryman`, `:415`, la garde qui exempte le
+    /// livreur du vidage) et `inventory.actions_done` est le compteur porté
+    /// par [`Saved::actions_done`], relu de la scène après le tick
+    /// ([`Saved::job_ai_reporting`]). `job_is_this_ai` reste au défaut de la
+    /// scène, vrai par construction (le tick passe déjà `saved.job`), et
+    /// `job_matches_building` aussi : il demande le *kind* de la hutte, que
+    /// `Saved` ne porte pas (position et niveau seulement).
     fn hut_facts(&self, mut facts: WorldFacts) -> WorldFacts {
+        facts.worker.hired = self.hut_pos.is_some();
+        facts.building.exists = self.hut_pos.is_some();
+        facts.worker.deliveryman = self.job == Some(Job::Deliveryman);
+        facts.inventory.actions_done = self.actions_done;
         facts.worker.paused = self.paused;
         facts.worker.should_restart = self.should_restart;
         for skill in Skill::ALL {
@@ -867,6 +903,7 @@ impl Saved {
                 let outcome = ai.tick(&mut scene);
                 self.credit_scene_experience(Some(job), scene.experience, situation);
                 self.memory = scene.memory;
+                self.actions_done = scene.facts.inventory.actions_done;
                 self.memory.refusal = None;
                 self.delays = TransitionDelays::from_counters(ai.counters());
                 self.worker = outcome.state;
@@ -957,6 +994,7 @@ pub static CITIZEN: AttachmentType<Saved> = AttachmentType {
 /// est là, le compteur de soin sous [`KEY_UNTIL_HEAL_CHECK`], les compétences
 /// sous [`KEY_SKILLS`], la pause sous [`KEY_PAUSED`] et le redémarrage demandé
 /// sous [`KEY_SHOULD_RESTART`] (des octets, comme les booléens de la mémoire),
+/// le compteur d'actions sous [`KEY_ACTIONS_DONE`],
 /// le `refusal` de la mémoire jamais écrit
 /// ([`Saved::memory`]). La santé n'y est jamais écrite ([`Saved::health`]).
 ///
@@ -1020,6 +1058,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
         KEY_SHOULD_RESTART.into(),
         Tag::Byte(if saved.should_restart { 1 } else { 0 }),
     );
+    data.insert(
+        KEY_ACTIONS_DONE.into(),
+        Tag::Int(saved.actions_done as i32),
+    );
     data
 }
 
@@ -1059,6 +1101,10 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// de zéro, comme un citoyen d'avant ce ticket ; jamais un refus, jamais un
 /// préfixe appliqué à une table d'une autre longueur ([`Saved::delays`]).
 ///
+/// Le compteur d'actions se relit sous [`KEY_ACTIONS_DONE`] ([`count_of`]) :
+/// absent, illisible ou négatif, `0` — un citoyen d'avant ce ticket repart au
+/// compteur à zéro, jamais un refus.
+///
 /// Le compteur de soin se relit sous [`KEY_UNTIL_HEAL_CHECK`] : absent ou hors
 /// `1..=HEAL_CITIZENS_AFTER`, il repart à `HEAL_CITIZENS_AFTER` (cent ticks
 /// pleins — un citoyen d'avant ce ticket, pas un soin rejoué d'un coup).
@@ -1089,6 +1135,9 @@ pub fn from_compound(data: &Compound) -> Saved {
         skills: skills_of(data),
         paused: bool_of(data, KEY_PAUSED).unwrap_or(false),
         should_restart: bool_of(data, KEY_SHOULD_RESTART).unwrap_or(false),
+        actions_done: count_of(data, KEY_ACTIONS_DONE)
+            .and_then(|value| u32::try_from(value).ok())
+            .unwrap_or(0),
     }
 }
 
@@ -2199,8 +2248,9 @@ mod tests {
     }
 
     /// **Sans hutte, le tick rend l'absence et ne panique pas.** Un citoyen
-    /// embauché avant ce ticket (`with_job`, aucune hutte) : la hutte de la
-    /// scène reste celle des défauts, et un tick du hook le laisse sans hutte
+    /// embauché avant ce ticket (`with_job`, aucune hutte) : ni embauché ni
+    /// hutte dans les faits (`hired` et `building.exists` faux, le reste de la
+    /// hutte aux défauts), et un tick du hook le laisse sans hutte
     /// — l'état qu'il réécrit ne gagne pas une hutte devinée. Seuls les
     /// niveaux voyagent (`hut_facts` les pose sans condition) : la feuille
     /// neuve de `with_job` rend 1 partout, pas le zéro du défaut.
@@ -2210,10 +2260,12 @@ mod tests {
 
         let saved = Saved::with_job(Job::Builder);
         let facts = saved.hut_facts(WorldFacts::default());
+        assert!(!facts.worker.hired, "sans hutte, pas embauché");
+        let mut expected_building = WorldFacts::default().building;
+        expected_building.exists = false;
         assert_eq!(
-            facts.building,
-            WorldFacts::default().building,
-            "aucune hutte à rendre : la scène garde ses défauts de hutte"
+            facts.building, expected_building,
+            "aucune hutte à rendre : seul `exists` quitte le défaut"
         );
         assert_eq!(
             facts.worker.skill_levels,
@@ -2246,6 +2298,106 @@ mod tests {
             (None, None),
             "le tick n'invente pas une hutte à un citoyen qui n'en a pas"
         );
+    }
+
+    /// **Le livreur est exempté du vidage, les autres métiers non.**
+    /// `inventory_needs_dump` exige `!worker.deliveryman`
+    /// (`AbstractEntityAIBasic.java:415`) : un `Saved` livreur rend le fait
+    /// vrai, un autre métier le rend faux — avant, le défaut `false` rendait
+    /// la garde morte pour tous.
+    #[test]
+    fn le_livreur_voyage_comme_exempte_du_vidage() {
+        let livreur = Saved::with_hut(Job::Deliveryman, [0, 64, 0], 1);
+        assert!(
+            livreur.hut_facts(WorldFacts::default()).worker.deliveryman,
+            "un livreur rend deliveryman == true"
+        );
+        let autre = Saved::with_hut(Job::Builder, [0, 64, 0], 1);
+        assert!(
+            !autre.hut_facts(WorldFacts::default()).worker.deliveryman,
+            "un constructeur rend deliveryman == false"
+        );
+    }
+
+    /// **Le compteur d'actions traverse le compound.** Écrit sous le nom du
+    /// Java, `actionsDone` (`AbstractJob.java:198`), il se relit à l'identique ;
+    /// absent (citoyen d'avant ce ticket) ou illisible, il repart à zéro.
+    #[test]
+    fn le_compteur_d_actions_survit_a_un_aller_retour_dans_le_compound() {
+        assert_eq!(
+            KEY_ACTIONS_DONE, crate::jobs::nbt::TAG_ACTIONS_DONE,
+            "le nom du tag est celui du Java, pas un second"
+        );
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.actions_done = 7;
+        let data = to_compound(&saved);
+        assert_eq!(
+            data.get(&KEY_ACTIONS_DONE.into()),
+            Some(&Tag::Int(7)),
+            "le compteur s'écrit sous actionsDone"
+        );
+        assert_eq!(
+            from_compound(&data).actions_done, 7,
+            "le compteur relu du compound vaut ce qui a été écrit"
+        );
+
+        let old = Compound::from([(KEY_STATE.into(), Tag::String("IDLE".into()))]);
+        assert_eq!(
+            from_compound(&old).actions_done, 0,
+            "sans la clé, un citoyen d'avant ce ticket repart à zéro"
+        );
+        let broken = Compound::from([(KEY_ACTIONS_DONE.into(), Tag::String("oui".into()))]);
+        assert_eq!(
+            from_compound(&broken).actions_done, 0,
+            "une valeur illisible repart à zéro, sans refus"
+        );
+    }
+
+    /// **L'aller-retour du compteur, mesuré sur deux passages réels.** Un
+    /// constructeur en `COMPLETE_BUILD` incrémente le compteur à chaque
+    /// passage (`completeBuild`, `ai/builder.rs:610`) : le premier passage
+    /// le passe de 0 à 1 et le relit dans `Saved` ; le second repart de ce
+    /// 1 — il rend 2, pas 1. Sans la recopie dans les faits
+    /// (`hut_facts`) ou sans la relecture après le tick
+    /// (`job_ai_reporting`), le second passage repartirait à zéro et
+    /// rendrait 1 : c'est l'aller-retour qui est prouvé, pas la valeur 1.
+    #[test]
+    fn le_compteur_d_actions_vit_d_un_passage_a_l_autre() {
+        let situation = worker();
+        let mut saved = Saved::with_hut(Job::Builder, [0, 64, 0], 1);
+        saved.advance(&situation, saved.job).expect("Idle -> Work est légal");
+        saved
+            .advance(&situation, saved.job)
+            .expect("Work -> Working est légal");
+        assert_eq!(saved.state, CitizenState::Working);
+        let job = saved.job;
+
+        for expected in [1u32, 2] {
+            // Un nouveau bâtiment à achever : même état de départ, compteur
+            // porté par Saved entre les deux passages.
+            saved.worker = WorkerState::CompleteBuild;
+            let mut ticked = false;
+            for _ in 0..JOB_TICKRATE {
+                let (step, _ai) = saved
+                    .advance_with_facts(&situation, job, WorldFacts::default())
+                    .expect("légal");
+                if step == Some(CitizenStep::JobAi) {
+                    ticked = true;
+                    break;
+                }
+            }
+            assert!(ticked, "le passage de l'IA du métier a eu lieu");
+            assert_eq!(
+                saved.worker,
+                WorkerState::Idle,
+                "completeBuild rend l'IDLE : l'incrément a bien tiré"
+            );
+            assert_eq!(
+                saved.actions_done, expected,
+                "le compteur relu après le passage vaut {expected} — \
+                 le second passage contient l'incrément du premier"
+            );
+        }
     }
 
     /// **Les onze niveaux du colon voyagent avec ses faits.** Un `Saved`
@@ -2409,7 +2561,7 @@ mod tests {
     /// `PICK_UP` après chaque vidage (`:455`) et masquerait la branche `2743`.
     #[test]
     fn un_citoyen_en_pause_rend_paused_au_lieu_de_travailler() {
-        let mut paused = Saved::with_job(Job::Composter);
+        let mut paused = Saved::with_hut(Job::Composter, [0, 64, 0], 1);
         paused.set_paused(true);
         let mut paused = from_compound(&to_compound(&paused));
         assert!(paused.paused, "le compound relu dit la pause");
@@ -2426,7 +2578,7 @@ mod tests {
             "en pause, la table de base rend PAUSED : {seen_paused:?}"
         );
 
-        let mut awake = Saved::with_job(Job::Composter);
+        let mut awake = Saved::with_hut(Job::Composter, [0, 64, 0], 1);
         awake.set_paused(false);
         let mut awake = from_compound(&to_compound(&awake));
         assert!(!awake.paused, "le compound relu dit l'absence de pause");
@@ -2505,7 +2657,7 @@ mod tests {
     /// sans la recopie dans la scène, le compte repartait de zéro à chaque fois.
     #[test]
     fn le_delai_pose_avant_un_passage_est_decompte_au_passage_suivant() {
-        let mut saved = Saved::with_job(Job::Builder);
+        let mut saved = Saved::with_hut(Job::Builder, [0, 64, 0], 1);
         saved.worker = WorkerState::Idle;
         saved.memory.delay = 20;
 
@@ -2678,7 +2830,7 @@ mod tests {
             table.machine().transitions()[index].tick_rate, 20,
             "la cible suivie est bien celle de AbstractEntityAIBasic.java:211"
         );
-        let mut saved = Saved::with_job(Job::Builder);
+        let mut saved = Saved::with_hut(Job::Builder, [0, 64, 0], 1);
         saved.worker = WorkerState::Idle;
         saved.memory.delay = 100;
 
@@ -2742,6 +2894,8 @@ mod tests {
 
         let index = index_update_visual_state(Job::Builder);
         saved.job = Some(Job::Builder);
+        saved.hut_pos = Some([0, 64, 0]);
+        saved.hut_level = Some(1);
         saved.worker = WorkerState::Idle;
         saved.memory.delay = 100;
         assert_eq!(
@@ -2765,7 +2919,7 @@ mod tests {
     fn un_changement_de_metier_ignore_les_compteurs_d_une_autre_table() {
         let index_builder = index_update_visual_state(Job::Builder);
         let index_composter = index_update_visual_state(Job::Composter);
-        let mut saved = Saved::with_job(Job::Builder);
+        let mut saved = Saved::with_hut(Job::Builder, [0, 64, 0], 1);
         saved.worker = WorkerState::Idle;
         saved.memory.delay = 100;
         saved.job_ai(saved.job);
@@ -2794,7 +2948,7 @@ mod tests {
     #[test]
     fn un_citoyen_en_working_fait_avancer_l_ia_de_son_metier() {
         let situation = worker();
-        let mut saved = Saved::with_job(Job::Builder);
+        let mut saved = Saved::with_hut(Job::Builder, [0, 64, 0], 1);
         let job = saved.job;
 
         // `:65` puis `:81-90` : la décision, puis `WORK -> WORKING`.
@@ -2834,7 +2988,7 @@ mod tests {
     #[test]
     fn le_second_passage_de_l_ia_reprend_a_l_etat_sauve() {
         let situation = worker();
-        let mut saved = Saved::with_job(Job::Builder);
+        let mut saved = Saved::with_hut(Job::Builder, [0, 64, 0], 1);
         let job = saved.job;
 
         saved.advance(&situation, job).expect("Idle -> Work est légal");
