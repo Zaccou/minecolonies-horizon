@@ -634,6 +634,12 @@ pub struct JobAi {
     /// ([`work03_base`]); the four furnace states have no counterpart, so after one
     /// of those this field keeps the base state the machine was in before it.
     work03_base: WorkerState,
+    /// The `ai_work_03` scene kept from one tick to the next: its memory (the
+    /// chosen furnace) and its furnace facts carry over, as Java keeps them on
+    /// the AI entity, while its eleven citizen levels are refreshed from the
+    /// common scene every tick (see [`JobAi::tick`]). Built lazily on the
+    /// first tick; `None` for every other trade.
+    work03_scene: Option<crate::ai_work_03::Scene>,
     /// The trade's own machine, for the three jobs `ai_work_12` ports.
     service: Option<(
         crate::ai_work_12::ServiceTrade,
@@ -884,6 +890,7 @@ impl JobAi {
             edu_scene: None,
             work03: None,
             work03_base: WorkerState::Init,
+            work03_scene: None,
             service: None,
             service_base: WorkerState::Init,
             service_scene: None,
@@ -1672,6 +1679,7 @@ impl JobAi {
             .as_ref()
             .and_then(|(_, work03)| work03_base(work03.state()))
             .unwrap_or(self.work03_base);
+        self.work03_scene = None;
         if let Some((_, service)) = self.service.as_mut() {
             service.reset();
         }
@@ -1846,9 +1854,13 @@ impl JobAi {
     /// own gain). [`Outcome`] reports the base state and carries neither
     /// transition nor refusal.
     ///
-    /// **An `crate::ai_work_03` trade ticks the same way.** The fletcher, the
-    /// glassblower and the mechanic get the module's default scene (`TradeAi::scene`)
-    /// and one tick; [`Outcome`] reports the base state and carries neither
+    /// **An `crate::ai_work_03` trade ticks its own kept scene.** The fletcher,
+    /// the glassblower and the mechanic keep their scene on `JobAi`
+    /// (`work03_scene`): its memory and furnace facts carry over between ticks,
+    /// as Java keeps them on the AI entity, while its eleven citizen levels are
+    /// refreshed from the common scene (`TradeAi::scene_from`, T-0262) — the
+    /// level the furnace cap reads (`AbstractEntityAIRequestSmelter.java:675`).
+    /// One tick follows; [`Outcome`] reports the base state and carries neither
     /// transition nor refusal.
     ///
     /// **An `crate::ai_work_12` trade ticks its own kept scene.** The enchanter, the
@@ -2044,8 +2056,20 @@ impl JobAi {
             };
         }
         if let Some((_, ai)) = self.work03.as_mut() {
-            let mut work03_scene = ai.scene();
+            // The scene is kept on `JobAi`: its memory and furnace facts carry
+            // over between ticks, as Java keeps them on the AI entity; only the
+            // eleven citizen levels are refreshed from this tick's facts — the
+            // scene is built by `scene_from` on the first tick (T-0262) and its
+            // skills are rewritten every tick, so a level gained or lost
+            // between ticks is the one the furnace cap reads (`:675`).
+            let mut work03_scene = match self.work03_scene.take() {
+                Some(kept) => kept,
+                None => ai.scene_from(scene.facts.clone()),
+            };
+            work03_scene.skills =
+                crate::ai_work_03::Skills::from_levels(scene.facts.worker.skill_levels);
             let outcome = ai.tick(&mut work03_scene);
+            self.work03_scene = Some(work03_scene);
             if let Some(base) = work03_base(outcome.state) {
                 self.work03_base = base;
             }
@@ -2911,6 +2935,128 @@ mod work05_experience_tests {
             scene.experience,
             2.0 * crate::ai_work_02::smelter::BASE_XP_GAIN,
             "somme, pas assignation : chaque tick ajoute son expérience"
+        );
+    }
+}
+
+/// Les cas `work03` de T-0263 vivent ici plutôt que dans `worker_tests.rs` :
+/// le ticket ne possède que `src/ai/worker.rs` (« Tout autre fichier est refusé
+/// par la porte »). Même précédent que T-0309/T-0311 ci-dessus ; les cas
+/// restent sous `ai::worker::`.
+#[cfg(test)]
+mod work03_facts_tests {
+    use super::*;
+
+    /// Un souffleur de verre dont la scène gardée porte les faits de hutte
+    /// (recette de cuisson chargée, deux fours qui brûlent, un troisième
+    /// garni) mais **onze compétences à zéro** — celles de `Scene::new` :
+    /// seul le rafraîchissement de la branche `work03` dans `JobAi::tick`
+    /// peut les lever aux niveaux des faits communs. Même jeu de fours que
+    /// `the_furnace_cap_reads_the_primary_skill_from_the_world_facts`
+    /// (`crate::ai_work_03::smelter::tests`), passé par la scène gardée
+    /// plutôt que par `TradeAi::tick` directement.
+    fn glassblower_with_levels(levels: [i32; 11]) -> (JobAi, Scene) {
+        use crate::ai_build::materials::NeedKey;
+        use crate::ai_work_03::{Furnace, FurnaceStack, Trade};
+
+        let mut ai = JobAi::for_job(Job::Glassblower).expect("porté par ai_work_03");
+        let mut seeded = crate::ai_work_03::Scene::new(Trade::Glassblower);
+        seeded.base.task_queue = 1;
+        seeded.base.current_task = true;
+        seeded.base.at_building = true;
+        seeded.base.has_recipe = true;
+        seeded.base.has_request = true;
+        seeded.base.at_work_position = true;
+
+        let coal = || FurnaceStack::new(NeedKey::plain("minecraft:coal"), 8);
+        let sand = || FurnaceStack::new(NeedKey::plain("minecraft:sand"), 3);
+        let mut burning_a = Furnace::empty(crate::ai::Pos::new(1, 64, 1));
+        burning_a.lit = true;
+        burning_a.fuel = Some(coal());
+        burning_a.smeltable = Some(sand());
+        let mut burning_b = Furnace::empty(crate::ai::Pos::new(2, 64, 1));
+        burning_b.lit = true;
+        burning_b.fuel = Some(coal());
+        burning_b.smeltable = Some(sand());
+        let mut fuelled = Furnace::empty(crate::ai::Pos::new(3, 64, 1));
+        fuelled.fuel = Some(coal());
+        fuelled.smeltable = Some(sand());
+
+        let facts = seeded
+            .smelter
+            .as_mut()
+            .expect("une scène de souffleur de verre porte les faits de four");
+        facts.intermediate_is_furnace = true;
+        facts.smeltable = Some(NeedKey::plain("minecraft:sand"));
+        facts.output = Some(NeedKey::plain("minecraft:glass"));
+        facts.fuel_list = vec![NeedKey::plain("minecraft:coal")];
+        facts.furnaces = vec![burning_a, burning_b, fuelled];
+
+        ai.work03_scene = Some(seeded);
+        let mut common = ai.scene(WorldFacts::new());
+        common.facts.worker.skill_levels = levels;
+        (ai, common)
+    }
+
+    /// Tique `JobAi` jusqu'à sortir de `CRAFT` vers `START_WORKING` (au plus
+    /// 200 ticks, le temps des rythmes de transition) : rend
+    /// `(vu_en_craft, sorti_de_craft)`.
+    fn craft_run(levels: [i32; 11]) -> (bool, bool) {
+        use crate::ai_build::crafter::CraftState;
+        use crate::ai_work_03::TradeState;
+
+        let craft = TradeState::Base(CraftState::Craft);
+        let start_working = TradeState::Base(CraftState::StartWorking);
+        let (mut ai, mut common) = glassblower_with_levels(levels);
+        let mut saw_craft = false;
+        let mut previous = None;
+        for _ in 0..200 {
+            ai.tick(&mut common);
+            let now = ai.work03_state();
+            if now == Some(craft) {
+                saw_craft = true;
+            }
+            if previous == Some(craft) && now == Some(start_working) {
+                return (saw_craft, true);
+            }
+            previous = now;
+        }
+        (saw_craft, false)
+    }
+
+    /// **La branche `work03` de `JobAi::tick` passe les niveaux du colon à
+    /// sa scène gardée.** À vingt partout, la compétence de vitesse de
+    /// fabrication du souffleur de verre (`Focus`,
+    /// `BuildingModules.java:316-323`) vaut vingt : `craft_hits` tombe à
+    /// zéro (`AbstractEntityAICrafting.java:734-738`), la recette passe au
+    /// premier tick de `CRAFT` et la machine sort de `CRAFT` — ce que la
+    /// scène à zéros de `Scene::new` ne ferait jamais (trente coups à
+    /// frapper, `progress` restant à zéro dans ces faits). Le refus de
+    /// fours saturés lit la même scène (`:675`, vu par le test de
+    /// `ai_work_03`) : sans le rafraîchissement, les deux cas se
+    /// ressembleraient et celui-ci échouerait.
+    #[test]
+    fn the_work03_branch_passes_the_citizen_levels_to_its_kept_scene() {
+        let (saw_craft, left_craft) = craft_run([20; 11]);
+        assert!(saw_craft, "le souffleur de verre doit atteindre CRAFT");
+        assert!(
+            left_craft,
+            "à niveau vingt, CRAFT exécute au premier coup et rend la main à START_WORKING"
+        );
+    }
+
+    /// **À zéro dans les faits, le même jeu reste en `CRAFT`.** Le plancher
+    /// de `Skills::from_levels` borne chaque niveau à un, soit trente coups
+    /// à frapper (`craft_hits(1)`) : le scénario ne bouge jamais, ce qui
+    /// prouve que le cas à vingt tient aux niveaux passés par la branche,
+    /// pas aux faits de hutte seuls.
+    #[test]
+    fn a_zero_level_glassblower_stays_crafting_in_the_work03_branch() {
+        let (saw_craft, left_craft) = craft_run([0; 11]);
+        assert!(saw_craft, "le souffleur de verre doit atteindre CRAFT");
+        assert!(
+            !left_craft,
+            "à niveau zéro, CRAFT frappe encore : la machine ne sort jamais de CRAFT"
         );
     }
 }
