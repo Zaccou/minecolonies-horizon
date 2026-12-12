@@ -31,7 +31,7 @@ use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::worker::Memory;
 use crate::ai_build::delivery::DeliveryFacts;
 use crate::ai_work_04::facts::SmelterFacts;
-use crate::ai_work_09::facts::{HerdFacts, HerdMemory};
+use crate::ai_work_09::facts::{HerdFacts, HerdMemory, WorkAct};
 
 /// Ce qu'`EntityAIWorkSwineHerder` ajoute aux faits d'élevage.
 ///
@@ -460,6 +460,11 @@ pub struct TradeMemory {
     pub herd: HerdMemory,
     /// Ce que le cuisinier retient (`EntityAIWorkCook.java:74`, `:79`).
     pub cook: CookMemory,
+    /// La frappe d'abattage décidée au dernier passage de `HERDER_BUTCHER` du
+    /// porcher, ou `None` quand le coup ne porte pas (main vide, pas encore
+    /// arrivé). Miroir de `WorkMemory::act` (`crate::ai_work_09`) : la décision
+    /// l'écrit, l'appelant applique le coup au monde.
+    pub strike: Option<WorkAct>,
 }
 
 /// La scène entière qu'une de ces décisions lit : les faits de base, les faits du
