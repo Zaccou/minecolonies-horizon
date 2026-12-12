@@ -716,17 +716,23 @@ impl Saved {
         situation: &Situation,
         job: Option<Job>,
     ) -> Result<(Option<CitizenStep>, Option<Outcome>), IllegalTransition> {
-        self.advance_with_facts(situation, job, facts_of(situation))
+        // Hors hook, pas d'hôte : le baril du composteur garde `done`/`working`
+        // à faux (voir [`Saved::hut_facts`]).
+        self.advance_with_facts(situation, job, facts_of(situation), None, "")
     }
 
     /// [`Saved::advance_reporting`] on an explicit scene: the hook's path, where
     /// the facts came from the host (`host_facts`) and a position it could not
     /// read keeps the scene's own defaults instead of the situation's origin.
+    /// `host` et `dimension` voyagent jusqu'à [`Saved::hut_facts`] pour le
+    /// baril du composteur : `None` hors hook (voir [`Saved::advance_reporting`]).
     fn advance_with_facts(
         &mut self,
         situation: &Situation,
         job: Option<Job>,
         facts: WorldFacts,
+        host: Option<&dyn ServerHost>,
+        dimension: &str,
     ) -> Result<(Option<CitizenStep>, Option<Outcome>), IllegalTransition> {
         let mut citizen = Citizen {
             state: self.state,
@@ -736,7 +742,7 @@ impl Saved {
         self.state = citizen.state;
         self.last = citizen.last;
         let ai = if step == Some(CitizenStep::JobAi) {
-            self.job_ai_reporting(job, facts, situation).1
+            self.job_ai_reporting(job, facts, situation, host, dimension).1
         } else {
             None
         };
@@ -814,7 +820,7 @@ impl Saved {
     pub fn job_ai(&mut self, job: Option<Job>) -> JobAiStep {
         // Hors hook, la situation est celle des défauts aussi (saturation
         // pleine, `Situation::default`) : même convention que la scène.
-        self.job_ai_reporting(job, WorldFacts::default(), &Situation::default())
+        self.job_ai_reporting(job, WorldFacts::default(), &Situation::default(), None, "")
             .0
     }
 
@@ -897,13 +903,21 @@ impl Saved {
     /// (`job_ai_reporting`, plus bas) ; la seule position utilisée est
     /// celle de la hutte.
     ///
-    /// **Limite** : `done` et `working` sont posés à `false`. Ils disent si
-    /// le baril est mûr et s'il fermente déjà (`TileEntityBarrel.isDone()` /
-    /// `checkIfWorking()`) : c'est l'état d'une block entity, et le port n'a
-    /// pas de primitive pour le lire depuis le tick du citoyen. Un baril mûr
-    /// ne sera donc pas récolté par ce chemin tant qu'un ticket ne lit pas
-    /// la block entity.
-    fn hut_facts(&self, mut facts: WorldFacts) -> WorldFacts {
+    /// **Le baril mûr se lit dans sa block entity.** `done` (`isDone()`) et
+    /// `working` (`checkIfWorking()`, soit `items == MAX_ITEMS`) viennent du
+    /// compound du baril à la position de la hutte, lu par
+    /// [`barrel_done_working`] quand `host` est là — le chemin du hook.
+    /// Sans hôte, sans niveau pour `dimension`, sans block entity à la hutte
+    /// ou sans compound lisible, les deux restent `false` : on n'invente pas
+    /// un baril mûr. Le pont est champ par champ entre les deux `Barrel`
+    /// homonymes (`ai::facts::Barrel` ici, `tile_entities::barrel::Barrel`
+    /// là-bas).
+    fn hut_facts(
+        &self,
+        mut facts: WorldFacts,
+        host: Option<&dyn ServerHost>,
+        dimension: &str,
+    ) -> WorldFacts {
         facts.worker.hired = self.hut_pos.is_some();
         facts.building.exists = self.hut_pos.is_some();
         facts.worker.deliveryman = self.job == Some(Job::Deliveryman);
@@ -920,11 +934,12 @@ impl Saved {
                 crate::ai::worker::BUILDING_REACH_DIST,
             );
             if self.job == Some(Job::Composter) {
+                let (done, working) = barrel_done_working(host, dimension, pos);
                 facts.job = JobFacts::Composter(ComposterFacts {
                     barrels: vec![Barrel {
                         at: facts.building.position,
-                        done: false,
-                        working: false,
+                        done,
+                        working,
                     }],
                     compostable_list_empty: false,
                     has_worker_open_requests: false,
@@ -976,6 +991,8 @@ impl Saved {
         job: Option<Job>,
         facts: WorldFacts,
         situation: &Situation,
+        host: Option<&dyn ServerHost>,
+        dimension: &str,
     ) -> (JobAiStep, Option<Outcome>) {
         let Some(job) = job else {
             return (JobAiStep::NoTrade, None);
@@ -989,7 +1006,7 @@ impl Saved {
                 (JobAiStep::Unported(job), None)
             }
             Ok(mut ai) => {
-                let mut scene = ai.scene(self.hut_facts(facts));
+                let mut scene = ai.scene(self.hut_facts(facts, host, dimension));
                 scene.memory = self.memory;
                 let outcome = ai.tick(&mut scene);
                 self.credit_scene_experience(Some(job), scene.experience, situation);
@@ -1094,6 +1111,36 @@ pub static CITIZEN: AttachmentType<Saved> = AttachmentType {
     copy_on_death: false,
     sync: false,
 };
+
+/// **L'état du baril du composteur, lu dans sa block entity.** `done`
+/// (`TileEntityBarrel.isDone()`) et `working` (`checkIfWorking()`, soit
+/// `items == MAX_ITEMS`) du compound à `pos`, dans le niveau de `dimension`.
+///
+/// Sans hôte, sans niveau pour `dimension`, sans block entity à `pos` ou
+/// sans compound lisible, le repli est `(false, false)` : on n'invente pas
+/// un baril mûr, et rien ne panique. Le pont est champ par champ entre les
+/// deux `Barrel` homonymes : ici le fait de l'IA, là le tonneau sauvé
+/// ([`crate::tile_entities::barrel::Barrel::from_compound`]).
+fn barrel_done_working(
+    host: Option<&dyn ServerHost>,
+    dimension: &str,
+    pos: [i32; 3],
+) -> (bool, bool) {
+    let Some(host) = host else {
+        return (false, false);
+    };
+    let Some(level) = host.level(dimension) else {
+        return (false, false);
+    };
+    let Some(entity) = host.block_entity(level, pos) else {
+        return (false, false);
+    };
+    let Some(data) = entity.data(host) else {
+        return (false, false);
+    };
+    let tile = crate::tile_entities::barrel::Barrel::from_compound(&data);
+    (tile.is_done(), tile.is_working())
+}
 
 /// La forme sauvegardée : les deux états par leur nom de Java, les trois
 /// compteurs entiers, l'état de l'IA du métier sous [`KEY_WORKER`], sa mémoire
@@ -1517,7 +1564,10 @@ pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
     let (situation, facts) = host_facts(&*host, event);
     let job = saved.job;
     let health_before = situation.needs.health;
-    if saved.advance_with_facts(&situation, job, facts).is_err() {
+    if saved
+        .advance_with_facts(&situation, job, facts, Some(&*host), event.dimension)
+        .is_err()
+    {
         // Une transition illégale n'est pas un tick : rien n'est réécrit.
         return;
     }

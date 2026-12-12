@@ -2,8 +2,8 @@
 
     use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
     use mod_api::{
-        Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, ItemStack, LevelRef,
-        LivingRef, MobRef, StackWriteError,
+        Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityRef, EntityRef, Host,
+        ItemStack, LevelRef, LivingRef, MobRef, StackWriteError,
     };
 
     /// Un hôte de test pour les lectures de santé : `FakeHost` n'implémente ni
@@ -85,6 +85,25 @@
         fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
             <crate::harness::FakeHost as mod_api::prelude::ModStateHost>::attachments(
                 &mut self.inner,
+            )
+        }
+    }
+
+    /// Le baril du composteur se lit dans le faux monde : comme les autres
+    /// lectures, `block_entity` et `block_entity_data` délèguent au `FakeHost`
+    /// intérieur, journal compris — aucun `Call` nouveau n'est inventé ici.
+    impl mod_api::prelude::BlockEntitiesHost for SanteHost {
+        fn block_entity(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockEntityRef> {
+            <crate::harness::FakeHost as mod_api::prelude::BlockEntitiesHost>::block_entity(
+                &self.inner, level, pos,
+            )
+        }
+    }
+
+    impl mod_api::prelude::BlockEntitiesBackend for SanteHost {
+        fn block_entity_data(&self, entity: BlockEntityRef) -> Option<Compound> {
+            <crate::harness::FakeHost as mod_api::prelude::BlockEntitiesBackend>::block_entity_data(
+                &self.inner, entity,
             )
         }
     }
@@ -208,9 +227,9 @@
     impl Backend for SanteHost {}
     impl BackendMut for SanteHost {}
 
-    mod_api::impl_host_areas!(SanteHost, except(entities, living, mobs, mod_state));
+    mod_api::impl_host_areas!(SanteHost, except(block_entities, entities, living, mobs, mod_state));
     mod_api::impl_server_host_areas!(SanteHost);
-    mod_api::impl_backend_areas!(SanteHost, except(entities, levels, living, mobs));
+    mod_api::impl_backend_areas!(SanteHost, except(block_entities, entities, levels, living, mobs));
     mod_api::impl_backend_mut_areas!(SanteHost, except(levels, living, mobs));
 
     /// Un citoyen embauché à la maison, à midi, en pleine forme : sa décision est
@@ -1060,7 +1079,7 @@
         );
         assert_eq!(saved.hut_level, Some(3), "son niveau, lu à l'embauche");
 
-        let facts = saved.hut_facts(WorldFacts::default());
+        let facts = saved.hut_facts(WorldFacts::default(), None, "");
         assert_eq!(
             facts.building.position,
             crate::ai::Pos::new(10, 64, -10),
@@ -1084,7 +1103,7 @@
         use mod_api::prelude::ModStateHost;
 
         let saved = Saved::with_job(Job::Builder);
-        let facts = saved.hut_facts(WorldFacts::default());
+        let facts = saved.hut_facts(WorldFacts::default(), None, "");
         assert!(!facts.worker.hired, "sans hutte, pas embauché");
         let mut expected_building = WorldFacts::default().building;
         expected_building.exists = false;
@@ -1134,19 +1153,20 @@
     fn le_livreur_voyage_comme_exempte_du_vidage() {
         let livreur = Saved::with_hut(Job::Deliveryman, [0, 64, 0], 1);
         assert!(
-            livreur.hut_facts(WorldFacts::default()).worker.deliveryman,
+            livreur.hut_facts(WorldFacts::default(), None, "").worker.deliveryman,
             "un livreur rend deliveryman == true"
         );
         let autre = Saved::with_hut(Job::Builder, [0, 64, 0], 1);
         assert!(
-            !autre.hut_facts(WorldFacts::default()).worker.deliveryman,
+            !autre.hut_facts(WorldFacts::default(), None, "").worker.deliveryman,
             "un constructeur rend deliveryman == false"
         );
     }
 
     /// **Le composteur trouve son baril.** Un `Saved` composteur avec une
     /// hutte rend des faits de composteur : un seul baril, à la position de
-    /// la hutte, ni mûr ni en fermentation (la limite de `hut_facts`), et
+    /// la hutte, ni mûr ni en fermentation (sans hôte, `hut_facts` les pose à
+    /// faux), et
     /// `primary_skill` au niveau Stamina de sa feuille — posé à 20 pendant
     /// que l'Intelligence vaut 30, pour que ce soit bien Stamina qui parle.
     /// Avant, les faits restaient `Unported`, la liste de barils lue par
@@ -1162,7 +1182,7 @@
             .skills
             .set(Skill::Intelligence, 30, 0.0)
             .expect("une expérience positive se pose sur la feuille");
-        let facts = saved.hut_facts(WorldFacts::default());
+        let facts = saved.hut_facts(WorldFacts::default(), None, "");
         assert_eq!(
             facts.composter(),
             Some(&ComposterFacts {
@@ -1179,6 +1199,91 @@
         );
     }
 
+    /// **Le baril mûr se lit dans son compound.** Un compound de baril à la
+    /// hutte avec `done` vrai rend un baril mûr dans les faits du composteur
+    /// (`TileEntityBarrel.isDone()`, `:216-218`) : c'est ce fait qui fait
+    /// récolter avant de remplir (`decide_what_to_do`). Le compound est celui
+    /// que `saveAdditional` écrit : `items`, `timer`, `done`.
+    #[test]
+    fn le_baril_mur_du_compound_est_recolte_dans_les_faits() {
+        use crate::tile_entities::barrel::{KEY_DONE, KEY_ITEMS, KEY_TIMER};
+
+        let saved = Saved::with_hut(Job::Composter, [10, 64, -10], 1);
+        let mut host = SanteHost::new(None);
+        host.inner.level.put_data(
+            [10, 64, -10],
+            Compound::from([
+                (KEY_ITEMS.into(), Tag::Int(0)),
+                (KEY_TIMER.into(), Tag::Int(0)),
+                (KEY_DONE.into(), Tag::Byte(1)),
+            ]),
+        );
+        let facts = saved.hut_facts(
+            WorldFacts::default(),
+            Some(&host),
+            host.inner.level.dimension(),
+        );
+        let barrel = &facts
+            .composter()
+            .expect("un composteur avec hutte rend ses faits")
+            .barrels[0];
+        assert!(barrel.done, "le compound dit mûr : le baril est à récolter");
+        assert!(!barrel.working, "items vidés par la fin de fermentation");
+    }
+
+    /// **Le baril plein fermente, lu dans son compound.** `items` à
+    /// `MAX_ITEMS` (64, `AbstractTileEntityBarrel.java:14`) rend `working`
+    /// vrai (`checkIfWorking()`, `items == MAX_ITEMS`) et `done` faux : le
+    /// composteur ne remplit pas un baril déjà en fermentation.
+    #[test]
+    fn le_baril_plein_du_compound_fermente_dans_les_faits() {
+        use crate::tile_entities::barrel::{KEY_DONE, KEY_ITEMS, KEY_TIMER, MAX_ITEMS};
+
+        assert_eq!(MAX_ITEMS, 64, "le plein du Java, pas un second nombre");
+        let saved = Saved::with_hut(Job::Composter, [10, 64, -10], 1);
+        let mut host = SanteHost::new(None);
+        host.inner.level.put_data(
+            [10, 64, -10],
+            Compound::from([
+                (KEY_ITEMS.into(), Tag::Int(MAX_ITEMS)),
+                (KEY_TIMER.into(), Tag::Int(3)),
+                (KEY_DONE.into(), Tag::Byte(0)),
+            ]),
+        );
+        let facts = saved.hut_facts(
+            WorldFacts::default(),
+            Some(&host),
+            host.inner.level.dimension(),
+        );
+        let barrel = &facts
+            .composter()
+            .expect("un composteur avec hutte rend ses faits")
+            .barrels[0];
+        assert!(barrel.working, "items == MAX_ITEMS : le baril fermente");
+        assert!(!barrel.done, "la fermentation n'est pas finie");
+    }
+
+    /// **Sans block entity à la hutte, ni mûr ni en fermentation.** L'hôte
+    /// est là mais rien n'a été posé au compound de la hutte : le repli est
+    /// faux/faux, sans panique et sans baril mûr inventé — le baril reste
+    /// présent à la hutte, simplement lu comme non mûr.
+    #[test]
+    fn sans_block_entity_a_la_hutte_le_baril_reste_faux_faux() {
+        let saved = Saved::with_hut(Job::Composter, [10, 64, -10], 1);
+        let host = SanteHost::new(None);
+        let facts = saved.hut_facts(
+            WorldFacts::default(),
+            Some(&host),
+            host.inner.level.dimension(),
+        );
+        let barrel = &facts
+            .composter()
+            .expect("un composteur avec hutte rend ses faits")
+            .barrels[0];
+        assert_eq!(barrel.at, crate::ai::Pos::new(10, 64, -10));
+        assert!(!barrel.done && !barrel.working, "rien à lire : faux/faux");
+    }
+
     /// **Le composteur sans hutte ne trouve pas de baril inventé.** Sans
     /// position de hutte, `hut_facts` laisse les faits `Unported` : pas de
     /// baril deviné à l'origine.
@@ -1186,7 +1291,7 @@
     fn le_composteur_sans_hutte_laisse_les_faits_non_portes() {
         let saved = Saved::with_job(Job::Composter);
         assert_eq!(
-            saved.hut_facts(WorldFacts::default()).job,
+            saved.hut_facts(WorldFacts::default(), None, "").job,
             JobFacts::Unported,
             "sans hutte, aucun baril n'est inventé"
         );
@@ -1212,7 +1317,7 @@
             .expect("une expérience positive se pose sur la feuille");
         let mut at_hut = WorldFacts::default();
         at_hut.worker.at = crate::ai::Pos::new(10, 64, -10);
-        let facts = saved.hut_facts(at_hut);
+        let facts = saved.hut_facts(at_hut, None, "");
         let sift = facts
             .sifter()
             .expect("un crible avec hutte rend JobFacts::Sifter, pas Unported");
@@ -1243,7 +1348,7 @@
             .expect("une expérience positive se pose sur la feuille");
         let mut at_hut = WorldFacts::default();
         at_hut.worker.at = crate::ai::Pos::new(10, 64, -10);
-        let facts = saved.hut_facts(at_hut);
+        let facts = saved.hut_facts(at_hut, None, "");
         let smelt = facts
             .smelter()
             .expect("un fondeur avec hutte rend JobFacts::Smelter, pas Unported");
@@ -1267,7 +1372,7 @@
         let saved = Saved::with_hut(Job::Sawmill, [10, 64, -10], 1);
         let mut at_hut = WorldFacts::default();
         at_hut.worker.at = crate::ai::Pos::new(10, 64, -10);
-        let facts = saved.hut_facts(at_hut);
+        let facts = saved.hut_facts(at_hut, None, "");
         let craft = facts
             .sawmill()
             .expect("un scieur avec hutte rend JobFacts::Sawmill, pas Unported");
@@ -1286,7 +1391,7 @@
 
         let mut far = WorldFacts::default();
         far.worker.at = crate::ai::Pos::new(20, 64, -10);
-        let probe = saved.hut_facts(far);
+        let probe = saved.hut_facts(far, None, "");
         assert!(
             !probe
                 .sifter()
@@ -1297,7 +1402,7 @@
         );
         let mut far = WorldFacts::default();
         far.worker.at = crate::ai::Pos::new(20, 64, -10);
-        saved.job_ai_reporting(saved.job, far, &Situation::default());
+        saved.job_ai_reporting(saved.job, far, &Situation::default(), None, "");
         assert_eq!(
             saved.memory.walk_to,
             Some(hut),
@@ -1306,7 +1411,7 @@
 
         let mut near = WorldFacts::default();
         near.worker.at = crate::ai::Pos::new(13, 64, -10);
-        let probe = saved.hut_facts(near);
+        let probe = saved.hut_facts(near, None, "");
         assert!(
             probe
                 .sifter()
@@ -1317,7 +1422,7 @@
         );
         let mut near = WorldFacts::default();
         near.worker.at = crate::ai::Pos::new(13, 64, -10);
-        saved.job_ai_reporting(saved.job, near, &Situation::default());
+        saved.job_ai_reporting(saved.job, near, &Situation::default(), None, "");
         assert_eq!(
             saved.memory.walk_to, None,
             "à 3 blocs : la cible de marche de la hutte est effacée"
@@ -1332,7 +1437,7 @@
     fn un_constructeur_avec_hutte_laisse_les_faits_non_portes() {
         let saved = Saved::with_hut(Job::Builder, [10, 64, -10], 1);
         assert_eq!(
-            saved.hut_facts(WorldFacts::default()).job,
+            saved.hut_facts(WorldFacts::default(), None, "").job,
             JobFacts::Unported,
             "un métier hors composteur, scieur, crible et fondeur laisse Unported"
         );
@@ -1398,7 +1503,7 @@
             let mut ticked = false;
             for _ in 0..JOB_TICKRATE {
                 let (step, _ai) = saved
-                    .advance_with_facts(&situation, job, WorldFacts::default())
+                    .advance_with_facts(&situation, job, WorldFacts::default(), None, "")
                     .expect("légal");
                 if step == Some(CitizenStep::JobAi) {
                     ticked = true;
@@ -1435,7 +1540,7 @@
             .skills
             .set(Skill::Intelligence, 20, 0.0)
             .expect("une expérience positive se pose sur la feuille");
-        let facts = saved.hut_facts(WorldFacts::default());
+        let facts = saved.hut_facts(WorldFacts::default(), None, "");
         assert_eq!(
             facts.worker.skill_levels[Skills::index(Skill::Intelligence)],
             20,
@@ -1448,7 +1553,7 @@
                 "les onze niveaux suivent la feuille, {skill:?} compris"
             );
         }
-        let neuf = Saved::new().hut_facts(WorldFacts::default());
+        let neuf = Saved::new().hut_facts(WorldFacts::default(), None, "");
         assert_eq!(
             neuf.worker.skill_levels[Skills::index(Skill::Intelligence)],
             1,
@@ -1466,7 +1571,7 @@
     #[test]
     fn le_niveau_de_la_hutte_voyage_avec_ses_faits() {
         let saved = Saved::with_hut(Job::Builder, [10, 64, -10], 4);
-        let facts = saved.hut_facts(WorldFacts::default());
+        let facts = saved.hut_facts(WorldFacts::default(), None, "");
         assert_eq!(
             facts.building.level, 4,
             "le niveau 4 de la hutte arrive dans les faits"
@@ -1477,7 +1582,7 @@
         );
 
         let saved = Saved::with_hut(Job::Builder, [10, 64, -10], 5);
-        let facts = saved.hut_facts(WorldFacts::default());
+        let facts = saved.hut_facts(WorldFacts::default(), None, "");
         assert_eq!(
             facts.building.level, 5,
             "au niveau maximal, le niveau reste 5, pas le plafond saturé"
@@ -1494,7 +1599,7 @@
     /// 1 : `building.level` garde son défaut 0, et le plafond garde le sien.
     #[test]
     fn sans_hutte_le_niveau_rendu_est_zero() {
-        let facts = Saved::new().hut_facts(WorldFacts::default());
+        let facts = Saved::new().hut_facts(WorldFacts::default(), None, "");
         assert_eq!(
             facts.building.level, 0,
             "aucune hutte rapportée : pas un niveau deviné"
@@ -1557,14 +1662,14 @@
         let mut entered = WorldFacts::default();
         entered.worker.paused = false;
         entered.worker.should_restart = false;
-        let facts = saved.hut_facts(entered);
+        let facts = saved.hut_facts(entered, None, "");
         assert!(facts.worker.paused, "la pause du Saved arrive dans les faits");
         assert!(facts.worker.should_restart, "le restart demandé aussi");
 
         let mut entered = WorldFacts::default();
         entered.worker.paused = true;
         entered.worker.should_restart = true;
-        let facts = Saved::new().hut_facts(entered);
+        let facts = Saved::new().hut_facts(entered, None, "");
         assert!(!facts.worker.paused, "un Saved non en pause rend faux, hutte ou non");
         assert!(!facts.worker.should_restart);
     }
@@ -1788,7 +1893,7 @@
         facts.worker.hired = false;
 
         let outcome = saved
-            .job_ai_reporting(saved.job, facts, &Situation::default())
+            .job_ai_reporting(saved.job, facts, &Situation::default(), None, "")
             .1
             .expect("le passage a tiqué");
         assert_eq!(
