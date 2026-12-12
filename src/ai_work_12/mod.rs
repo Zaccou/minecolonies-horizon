@@ -612,9 +612,37 @@ impl ServiceAi {
         ServiceAi { trade, machine }
     }
 
-    /// Une scène sur `world` portant les faits du métier, vides.
+    /// Une scène sur `world` portant les faits du métier.
+    ///
+    /// Croque-mort et guérisseur y reportent les deux compétences de la feuille du
+    /// colon (`world.worker.skill_levels`, bornées à zéro) : `getPrimarySkillLevel()` /
+    /// `getSecondarySkillLevel()` (`EntityAIWorkUndertaker.java:213`, `:343`, `:479` ;
+    /// `EntityAIWorkHealer.java:515`). Le couple (primaire, secondaire) n'est pas
+    /// recopié ici, il se lit dans la table d'emploi (`Job::employments()` +
+    /// `Employment::skills()`). L'enchanteur n'est pas rempli dans ce ticket : sa
+    /// porte `needs_drain()` se compare à `building_level`, autre sujet. Les faits
+    /// par défaut restent à zéro — ce sont ceux d'un colon sans feuille, et
+    /// [`Self::scene_with`] garde les faits qu'on lui passe.
     pub fn scene(&self, world: WorldFacts) -> ServiceScene {
-        ServiceScene::new(world, self.trade.job_facts())
+        let mut job = self.trade.job_facts();
+        if let Some((primary, secondary)) =
+            self.trade.job().employments().find_map(|row| row.skills())
+        {
+            let level = |skill: crate::jobs::Skill| {
+                world.worker.skill_levels[crate::entity::data::Skills::index(skill)].max(0)
+            };
+            match &mut job {
+                ServiceJob::Undertaker(facts) => {
+                    facts.primary_skill = level(primary);
+                    facts.mana_level = level(secondary);
+                }
+                ServiceJob::Healer(facts) => {
+                    facts.secondary_skill = level(secondary);
+                }
+                ServiceJob::Enchanter(_) => {}
+            }
+        }
+        ServiceScene::new(world, job)
     }
 
     /// Une scène sur `world` et `job`. Un guérisseur à qui l'on donne les faits du
