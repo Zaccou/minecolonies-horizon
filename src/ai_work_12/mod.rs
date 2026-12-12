@@ -623,8 +623,20 @@ impl ServiceAi {
     /// porte `needs_drain()` se compare à `building_level`, autre sujet. Les faits
     /// par défaut restent à zéro — ce sont ceux d'un colon sans feuille, et
     /// [`Self::scene_with`] garde les faits qu'on lui passe.
+    ///
+    /// Pour le guérisseur, `at_hospital` se lit aussi sur le monde : c'est
+    /// l'arrivée de `walkToBuilding()` (`EntityAIWorkHealer.java:106`,
+    /// `AbstractEntityAIBasic.java:757-766`), soit [`at_hut`] — sauf quand hutte
+    /// et citoyen sont tous deux à leur position par défaut (0, 64, 0) : absent
+    /// n'est pas arrivé. Les patients restent au défaut (canal colonial, autre
+    /// sujet) ; croque-mort et enchanteur ne changent pas ici.
     pub fn scene(&self, world: WorldFacts) -> ServiceScene {
         let mut job = self.trade.job_facts();
+        if let ServiceJob::Healer(facts) = &mut job {
+            let unreported = world.building.position == Pos::new(0, 64, 0)
+                && world.worker.at == Pos::new(0, 64, 0);
+            facts.at_hospital = !unreported && at_hut(&world);
+        }
         if let Some((primary, secondary)) =
             self.trade.job().employments().find_map(|row| row.skills())
         {

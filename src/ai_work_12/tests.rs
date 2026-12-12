@@ -51,6 +51,62 @@ fn la_hutte_est_atteinte_a_quatre_blocs_inclusif() {
 }
 
 #[test]
+fn a_healer_near_his_hut_is_no_longer_refused_for_not_being_at_the_hospital() {
+    // `walkToBuilding()` (`EntityAIWorkHealer.java:106-109`) : la porte de `decide`
+    // se lit sur la scene — hutte a (20, 64, 20), citoyen a (23, 64, 20), donc
+    // `at_hut` (cf. `la_hutte_est_atteinte_a_quatre_blocs_inclusif`).
+    // Arbitrage du 12/12/2026 : le ticket citait a tort les 7 blocs de
+    // `walkToWorkPos` (`AbstractEntityAIBasic.java:791`, `:807`) ; `walkToBuilding`
+    // (`:757-766` -> `EntityNavigationUtils.java:123`) passe `BUILDING_REACH_DIST`
+    // = 4, et c'est ce que mesure deja `at_hut` dans ce module.
+    let mut world = WorldFacts::new();
+    world.building.position = Pos::new(20, 64, 20);
+    world.worker.at = Pos::new(23, 64, 20);
+    let mut ai = ServiceAi::new(ServiceTrade::Healer);
+    let mut scene = ai.scene(world);
+    assert!(
+        scene.healer().expect("une scene de guerisseur").at_hospital,
+        "a trois blocs de la hutte, le guerisseur est arrive"
+    );
+    let outcomes = walk(&mut ai, &mut scene, 3);
+    // La troisieme passe est celle de `DECIDE` : aucun patient (`:233`), mais plus
+    // le refus d'arrivee.
+    assert_eq!(outcomes[2].why_not(), Some(ServiceRefusal::NoPatient));
+}
+
+#[test]
+fn a_healer_far_from_his_hut_is_still_refused_for_not_being_at_the_hospital() {
+    // Hutte a (20, 64, 20), citoyen a (40, 64, 40) : l'arrivee n'est pas declaree.
+    let mut world = WorldFacts::new();
+    world.building.position = Pos::new(20, 64, 20);
+    world.worker.at = Pos::new(40, 64, 40);
+    let mut ai = ServiceAi::new(ServiceTrade::Healer);
+    let mut scene = ai.scene(world);
+    assert!(
+        !scene.healer().expect("une scene de guerisseur").at_hospital,
+        "a vingt blocs de la hutte, le guerisseur marche encore"
+    );
+    let outcomes = walk(&mut ai, &mut scene, 3);
+    assert_eq!(
+        outcomes[2].why_not(),
+        Some(ServiceRefusal::NotAtHospital),
+        "`decide` (`EntityAIWorkHealer.java:106-109`) refuse toujours"
+    );
+}
+
+#[test]
+fn unreported_hut_and_citizen_do_not_count_as_arrival() {
+    // `WorldFacts::new()` : hutte et citoyen au defaut (0, 64, 0) — absent n'est
+    // pas arrive, meme si la distance est nulle.
+    let ai = ServiceAi::new(ServiceTrade::Healer);
+    let scene = ai.scene(WorldFacts::new());
+    assert!(
+        !scene.healer().expect("une scene de guerisseur").at_hospital,
+        "aucune position rapportee, aucune arrivee declaree"
+    );
+}
+
+#[test]
 fn the_healer_walks_idle_start_working_decide_request_cure_and_back() {
     // `EntityAIWorkHealer.java:86-88` puis `:129-133` (`currentPatient = patient;
     // return REQUEST_CURE;`), puis `:301-303` (`return DECIDE`).
