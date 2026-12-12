@@ -2052,7 +2052,13 @@ impl JobAi {
             };
         }
         if let Some((_, ai)) = self.work05.as_mut() {
-            if let Some(base) = ai.tick_with(&scene.facts) {
+            // T-0311 : `tick_with` rend la scène du tick au lieu de la jeter ;
+            // l'expérience du fondeur s'y lit, comme dans les branches
+            // `gather` et `production`. L'état de base suit, via `state()`.
+            if let Some(tick) = ai.tick_with(&scene.facts) {
+                scene.experience += tick.experience();
+            }
+            if let Some(base) = ai.state() {
                 self.work05_base = base;
             }
             return Outcome {
@@ -3283,6 +3289,74 @@ mod agri_edu_experience_tests {
             scene.experience,
             crate::ai_work_06::teacher::TEACHER_XP,
             "`addExperience(0.1)` pour le professeur (`EntityAIWorkTeacher.java:169`), sans les 1,5 de l'élève"
+        );
+    }
+}
+
+/// Les cas `work05` de T-0311 vivent ici plutôt que dans `worker_tests.rs` :
+/// le ticket ne possède que `src/ai/worker.rs` (« Tout autre fichier est refusé
+/// par la porte »), alors que sa section preuve nomme `worker_tests.rs`.
+/// Même précédent que T-0309 juste au-dessus ; le périmètre tranche.
+#[cfg(test)]
+mod work05_experience_tests {
+    use super::*;
+
+    /// Écrit dans la scène du fondeur ce que `retrieveProductFromFurnace`
+    /// y écrit en production (`scene.memory.experience += BASE_XP_GAIN`,
+    /// `AbstractEntityAIRequestSmelter.java:622`, portée par `ai_work_02`).
+    ///
+    /// Testée en production réelle dans `ai_work_05` (`trade_ai.rs`,
+    /// `experience_reads_only_the_smelter_scene`), cette écriture ne peut pas
+    /// passer par `JobAi::tick` : `tick_with` construit sa scène aux défauts
+    /// (`JobFacts` n'a pas de variante pour `ai_work_05`, voir `MANQUANT.md`
+    /// §7), donc aucun four ni aucune requête n'y attendent une sortie. On
+    /// enregistre donc la même écriture comme transition de test sur la
+    /// machine du fondeur — elle tourne dans la scène que `tick_with`
+    /// construit, et c'est la branche qui est éprouvée : elle somme ce que
+    /// le tick a rendu.
+    fn pay_like_a_retrieved_output(
+        scene: &mut crate::ai_work_02::Scene,
+        _: crate::ai_work_02::WorkState,
+    ) -> Option<crate::ai_work_02::WorkState> {
+        scene.memory.experience += crate::ai_work_02::smelter::BASE_XP_GAIN;
+        Some(crate::ai_work_02::WorkState::base(
+            crate::ai_build::crafter::CraftState::Idle,
+        ))
+    }
+
+    /// **La branche `work05` somme l'expérience du tick dans la scène
+    /// commune.** Sur le modèle des branches `gather` et `production` :
+    /// avant T-0311, `tick_with` jetait la scène et la branche ne gardait
+    /// que l'état de base, donc `scene.experience` ne bougeait jamais.
+    #[test]
+    fn the_work05_branch_sums_the_tick_experience_into_the_common_scene() {
+        let mut ai = JobAi::for_job(Job::StoneSmeltery).expect("porté par ai_work_05");
+        {
+            let (_, trade_ai) = ai.work05.as_mut().expect("la pierre taillée est branchée");
+            let machine = trade_ai
+                .stone_smeltery()
+                .expect("une pierre taillée tient la table du four");
+            machine.add(Transition::target(
+                crate::ai_work_02::WorkState::base(crate::ai_build::crafter::CraftState::Idle),
+                "t0311_test_retrieve_product",
+                "T-0311 : AbstractEntityAIRequestSmelter.java:622",
+                1,
+                Action::Run(pay_like_a_retrieved_output),
+            ));
+        }
+        let mut scene = ai.scene(WorldFacts::new());
+        assert_eq!(scene.experience, 0.0, "rien avant le tick");
+        ai.tick(&mut scene);
+        assert_eq!(
+            scene.experience,
+            crate::ai_work_02::smelter::BASE_XP_GAIN,
+            "la branche `work05` somme `TradeTick::experience()` dans la scène commune"
+        );
+        ai.tick(&mut scene);
+        assert_eq!(
+            scene.experience,
+            2.0 * crate::ai_work_02::smelter::BASE_XP_GAIN,
+            "somme, pas assignation : chaque tick ajoute son expérience"
         );
     }
 }

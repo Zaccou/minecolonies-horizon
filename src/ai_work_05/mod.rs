@@ -104,7 +104,7 @@ pub use pupil::{
 };
 pub use state::{Decision, PupilRefusal, PupilState};
 pub use stone_smeltery::smeltery_machine;
-pub use trade_ai::TradeAi;
+pub use trade_ai::{TradeAi, TradeTick};
 
 /// `TranslationConstants.PUPIL_NO_CARPET` (`api/util/constant/TranslationConstants.java:
 /// 344`) : le seul message que ce métier adresse au joueur, brandi comme interaction

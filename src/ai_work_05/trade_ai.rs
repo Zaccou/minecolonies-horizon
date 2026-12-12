@@ -29,7 +29,7 @@
 //! métiers (`:762`). Elle rend la machine atteignable, tiquable et nommable, rien de
 //! plus.
 
-use crate::ai::{Machine, WorkerState, WorldFacts};
+use crate::ai::{Fired, Machine, WorkerState, WorldFacts};
 use crate::ai_build::crafter::{CraftFacts, CraftState};
 use crate::entity::data::Skills;
 use crate::jobs::Skill;
@@ -41,6 +41,70 @@ use super::facts::{PupilFacts, PupilScene};
 use super::pupil;
 use super::state::PupilState;
 use super::stone_smeltery;
+
+/// Un tick du métier, tel que [`TradeAi::tick_with`] l'a construit : la scène que
+/// la machine a lue et écrite pendant ce tick, et la décision qu'elle a rendue
+/// (`None` quand aucune transition ne s'est déclenchée).
+///
+/// Avant T-0311, `tick_with` jetait les deux et ne rendait que l'état de base
+/// converti : l'expérience écrite dans la scène du fondeur mourait avec la scène
+/// locale. La scène reste locale au tick — elle n'est jamais gardée d'un tick à
+/// l'autre (un autre chantier) — mais elle est rendue à l'appelant, qui somme
+/// [`TradeTick::experience`] avant de la perdre.
+#[derive(Clone, Debug)]
+pub enum TradeTick {
+    /// Le tailleur de pierre : les faits d'atelier de ce tick.
+    Stonemason {
+        /// `CraftFacts` après le tick de la machine.
+        facts: CraftFacts,
+        /// La transition qui s'est déclenchée, s'il y en a une.
+        fired: Option<Fired<CraftState>>,
+    },
+    /// La pierre taillée : la scène du four de ce tick.
+    StoneSmeltery {
+        /// `Scene` après le tick de la machine — c'est elle qui porte
+        /// `memory.experience`.
+        scene: Scene,
+        /// La transition qui s'est déclenchée, s'il y en a une.
+        fired: Option<Fired<WorkState>>,
+    },
+    /// L'écolier : la scène de l'école de ce tick, demandes comprises.
+    Pupil {
+        /// `PupilScene` après le tick de la machine — ses `asks` portent
+        /// `PupilAsk::PayLesson`.
+        scene: PupilScene,
+        /// La transition qui s'est déclenchée, s'il y en a une.
+        fired: Option<Fired<PupilState>>,
+    },
+}
+
+impl TradeTick {
+    /// L'expérience **de ce métier** que ce tick a gagnée, à sommer dans la
+    /// scène commune du citoyen qui exerce le métier.
+    ///
+    /// Seule la pierre taillée en porte une ici : `Scene.memory.experience`,
+    /// écrit par `retrieveProductFromFurnace`
+    /// (`AbstractEntityAIRequestSmelter.java:622`, `BASE_XP_GAIN`) et par
+    /// `finalizeCraftingTask` (`AbstractEntityAICrafting.java:643`, via
+    /// `crafter::completion_experience`), déjà portés par `crate::ai_work_02`.
+    ///
+    /// Les deux autres rendent `0.0`, sans inventer de montant :
+    ///
+    /// - le tailleur de pierre tourne la table de `crate::ai_build::crafter`,
+    ///   dont l'arm `Execution::Finalized` ne paie rien — `CraftFacts` n'a
+    ///   aucun champ d'expérience et la machine n'appelle jamais
+    ///   `completion_experience`. Voir `MANQUANT.md` §7 (site Java `:643`, `:691`).
+    /// - l'écolier : `PupilAsk::PayLesson { xp }` est l'expérience de **l'élève**
+    ///   (`addXpToSkill(Intelligence, …)`, `EntityAIWorkPupil.java:188`), pas
+    ///   celle du citoyen qui tique. La verser ici la paierait au mauvais
+    ///   citoyen ; aucun chemin ne la verse encore au bon. Voir `MANQUANT.md` §3 et §7.
+    pub fn experience(&self) -> f64 {
+        match self {
+            TradeTick::StoneSmeltery { scene, .. } => scene.memory.experience,
+            TradeTick::Stonemason { .. } | TradeTick::Pupil { .. } => 0.0,
+        }
+    }
+}
 
 /// L'IA d'un des trois métiers : son métier et sa machine, rien d'autre.
 ///
@@ -165,9 +229,12 @@ impl TradeAi {
     ///
     /// Délègue à [`TradeAi::tick_with`] avec `WorldFacts::default()` : tous les
     /// niveaux de compétences à zéro, donc `craft_speed_level` à zéro pour le
-    /// tailleur de pierre.
+    /// tailleur de pierre. La scène et la décision du tick sont jetées : seul
+    /// l'état de base survit, comme avant T-0311. Un appelant qui doit lire ce
+    /// que le tick a produit (l'expérience du fondeur) appelle `tick_with`.
     pub fn tick(&mut self) -> Option<WorkerState> {
-        self.tick_with(&WorldFacts::default())
+        self.tick_with(&WorldFacts::default())?;
+        self.state()
     }
 
     /// Un tick du métier, avec le monde du colon sous la main.
@@ -183,32 +250,39 @@ impl TradeAi {
     /// le colon. Les deux autres métiers ne lisent rien dans `world` : leurs
     /// scènes par défaut sont inchangées.
     ///
-    /// `None` signifie que la machine se tient maintenant dans un état que la table
-    /// de base ne nomme pas — les trois pas d'atelier (`QUERY_ITEMS`, `GET_RECIPE`,
-    /// `CRAFT`), les cinq états de four, `STUDY` et `RECESS` — donc l'appelant garde
-    /// le dernier état de base qu'il avait. `Some` est cet état de base, rendu par les
-    /// fonctions de conversion ci-dessous.
-    pub fn tick_with(&mut self, world: &WorldFacts) -> Option<WorkerState> {
+    /// Depuis T-0311, le tick rend la scène qu'il a construite **et** la
+    /// décision de la machine ([`TradeTick`]), au lieu de les jeter. L'état de
+    /// base reste lisible par [`TradeAi::state`] après l'appel — `None` quand
+    /// la machine se tient dans un état que la table de base ne nomme pas (les
+    /// trois pas d'atelier, les cinq états de four, `STUDY` et `RECESS`), donc
+    /// l'appelant garde le dernier état de base qu'il avait, comme avant.
+    ///
+    /// `None` ne signifie plus qu'une chose : la machine du métier est absente
+    /// (l'emplacement que [`TradeAi::new`] n'a pas rempli), ce que `new` rend
+    /// impossible pour le métier demandé.
+    pub fn tick_with(&mut self, world: &WorldFacts) -> Option<TradeTick> {
         match self.trade {
             Trade::Stonemason => {
                 let speed = craft_speed_level(self.trade, world);
                 let machine = self.stonemason.as_mut()?;
                 let mut facts = CraftFacts::default();
                 facts.craft_speed_level = speed;
-                let _ = machine.tick(&mut facts);
+                let fired = machine.tick(&mut facts);
+                Some(TradeTick::Stonemason { facts, fired })
             }
             Trade::StoneSmeltery => {
                 let machine = self.stone_smeltery.as_mut()?;
                 let mut scene = Scene::chef(SmelterFacts::default());
-                let _ = machine.tick(&mut scene);
+                let fired = machine.tick(&mut scene);
+                Some(TradeTick::StoneSmeltery { scene, fired })
             }
             Trade::Pupil => {
                 let machine = self.pupil.as_mut()?;
                 let mut scene = PupilScene::new(PupilFacts::default());
-                let _ = machine.tick(&mut scene);
+                let fired = machine.tick(&mut scene);
+                Some(TradeTick::Pupil { scene, fired })
             }
         }
-        self.state()
     }
 }
 
@@ -454,6 +528,136 @@ mod tests {
         assert_eq!(
             pupil.pupil_state(),
             Some(PupilState::Base(WorkerState::Idle))
+        );
+    }
+
+    /// T-0311 : `tick_with` rend la scène qu'il a construite et la décision de
+    /// la machine, au lieu de les jeter. Pour l'écolier la décision est visible
+    /// sur les défauts (`IDLE → START_WORKING`, `EntityAIWorkPupil.java:73`) ;
+    /// pour les deux métiers de pierre, les défauts ne déclenchent rien, mais la
+    /// scène rendue est bien celle du tick (vitesse de taille 0 sur un monde
+    /// sans feuille, mémoire du four neuve).
+    #[test]
+    fn tick_with_returns_the_scene_and_the_decision_for_each_trade() {
+        let world = WorldFacts::default();
+
+        let mut mason = TradeAi::new(Trade::Stonemason);
+        match mason.tick_with(&world) {
+            Some(TradeTick::Stonemason { facts, fired }) => {
+                assert_eq!(facts.craft_speed_level, 0, "monde sans feuille");
+                let _ = fired;
+            }
+            other => panic!("le tailleur rend sa scène : {other:?}"),
+        }
+        assert_eq!(
+            mason.state(),
+            Some(WorkerState::Idle),
+            "l'état de base reste lisible après le tick"
+        );
+
+        let mut smeltery = TradeAi::new(Trade::StoneSmeltery);
+        match smeltery.tick_with(&world) {
+            Some(TradeTick::StoneSmeltery { scene, fired }) => {
+                assert_eq!(scene.memory.experience, 0.0, "scène neuve, rien de cuit");
+                let _ = fired;
+            }
+            other => panic!("la pierre taillée rend sa scène : {other:?}"),
+        }
+
+        let mut pupil = TradeAi::new(Trade::Pupil);
+        match pupil.tick_with(&world) {
+            Some(TradeTick::Pupil { scene, fired }) => {
+                assert!(scene.asks.is_empty(), "aucune leçon sur les défauts");
+                let fired = fired.expect("l'écolier sort toujours d'`IDLE`");
+                assert_eq!(fired.from, PupilState::Base(WorkerState::Idle));
+                assert_eq!(fired.to, PupilState::Base(WorkerState::StartWorking));
+            }
+            other => panic!("l'écolier rend sa scène : {other:?}"),
+        }
+    }
+
+    /// T-0311 : `experience()` lit la mémoire de la scène du fondeur — le seul
+    /// porteur d'XP des trois métiers — et rien d'autre. Le tailleur, dont les
+    /// faits n'ont aucun champ d'expérience (`MANQUANT.md` §7), rend 0 même avec
+    /// une tâche qui demanderait `completion_experience` ; l'écolier rend 0
+    /// même avec un `PayLesson` dans ses demandes, car cette XP est celle de
+    /// l'élève, pas du citoyen qui tique (`EntityAIWorkPupil.java:188`).
+    #[test]
+    fn experience_reads_only_the_smelter_scene() {
+        use crate::ai::Pos;
+        use crate::ai_build::materials::NeedKey;
+        use crate::ai_work_02::facts::{Furnace, Recipe, Slot};
+        use crate::ai_work_02::smelter::BASE_XP_GAIN;
+
+        fn key(name: &str) -> NeedKey {
+            NeedKey::plain(name)
+        }
+
+        // Le chemin payant réel, modèle de `smelter.rs` (`retreive_product`,
+        // `:816-836`) : un four dont la sortie est prête, la recette ouverte,
+        // la machine déjà dans `RETRIEVING_END_PRODUCT`.
+        let mut ai = TradeAi::new(Trade::StoneSmeltery);
+        let machine = ai
+            .stone_smeltery()
+            .expect("une pierre taillée tient la table du four");
+        machine.set_state(WorkState::RetrievingEndProduct);
+        let mut scene = Scene::chef(SmelterFacts {
+            furnaces: vec![
+                Furnace::new(Pos::new(0, 64, 0))
+                    .with_result(Slot::new(key("minecraft:iron_ingot"), 3)),
+            ],
+            allowed_fuel: vec![key("minecraft:coal")],
+            walked_to_furnace: true,
+            ..SmelterFacts::default()
+        });
+        scene.memory.recipe = Some(Recipe::smelted(
+            key("minecraft:iron_ore"),
+            key("minecraft:iron_ingot"),
+        ));
+        scene.memory.request_open = true;
+        scene.memory.furnace_pos = Some(Pos::new(0, 64, 0));
+        scene.memory.max_crafting_count = 8;
+        scene.craft.task_queue = 1;
+        scene.craft.current_task = true;
+        scene.craft.request_count = 8;
+
+        let fired = machine.tick(&mut scene);
+        assert!(fired.is_some(), "la sortie est retirée ce tick-ci");
+        assert_eq!(scene.memory.experience, BASE_XP_GAIN, "`:622`");
+        let tick = TradeTick::StoneSmeltery { scene, fired };
+        assert_eq!(
+            tick.experience(),
+            BASE_XP_GAIN,
+            "l'expérience du tick est celle que la branche `work05` somme"
+        );
+
+        // Le tailleur n'a aucun porteur : même des faits « payants » pour
+        // `completion_experience` (`crafter.rs:762-771`) ne rendent rien.
+        let mason_tick = TradeTick::Stonemason {
+            facts: CraftFacts {
+                inventory_needs_dump: true,
+                has_request: true,
+                request_count: 8,
+                ..CraftFacts::default()
+            },
+            fired: None,
+        };
+        assert_eq!(mason_tick.experience(), 0.0, "inventé serait pire que zéro");
+
+        // L'écolier porte la demande, pas le paiement : la verser ici la
+        // donnerait au professeur.
+        let mut pupil_scene = PupilScene::new(PupilFacts::default());
+        pupil_scene
+            .asks
+            .push(crate::ai_work_05::pupil::PupilAsk::PayLesson { xp: 75.0 });
+        let pupil_tick = TradeTick::Pupil {
+            scene: pupil_scene,
+            fired: None,
+        };
+        assert_eq!(
+            pupil_tick.experience(),
+            0.0,
+            "`PayLesson` est l'XP de l'élève"
         );
     }
 
