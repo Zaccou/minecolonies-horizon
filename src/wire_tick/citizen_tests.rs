@@ -1,9 +1,11 @@
     use super::*;
 
     use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
+    use mod_api::__private::resolved_entity_type_key;
     use mod_api::{
-        Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityRef, EntityRef, Host,
-        ItemStack, LevelRef, LivingRef, MobRef, StackWriteError,
+        Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityRef, EntityRef,
+        EntityTypeKey, Host, ItemStack, LevelRef, LivingRef, MobRef, StackWriteError,
+        WorldEpoch,
     };
 
     /// Un hôte de test pour les lectures de santé : `FakeHost` n'implémente ni
@@ -43,6 +45,28 @@
                 data_none: false,
             }
         }
+    }
+
+    /// Les types d'entités que le double nomme au slot (l'enclos de
+    /// T-0345) : la table résolue est globale au binaire de test et se
+    /// fige au premier appel (`resolve_entity_types` ignore les appels
+    /// suivants, SDK `registry_keys.rs:191-199`). `ClaimHost`
+    /// (`src/permissions_api/explosion_hook.rs:61-71`) résout les mêmes
+    /// six noms, donc la table gelée est leur union quel que soit le
+    /// premier appelant.
+    fn resolve_pen_kinds() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            mod_api::__private::resolve_entity_types([
+                "minecraft:player",
+                "minecraft:zombie",
+                "minecraft:cow",
+                "minecraft:sheep",
+                "minecraft:rabbit",
+                "minecraft:horse",
+            ])
+            .expect("the fixture's entity types resolve");
+        });
     }
 
     impl std::ops::Deref for SanteHost {
@@ -122,6 +146,34 @@
                 &self.inner, entity,
             )
         }
+
+        /// Le genre d'une bête du faux monde (`FakeMob::kind`), pour que
+        /// la conversion d'enclos du slot (`pen_animal`) nomme l'espèce
+        /// comme le ferait le jeu (`entity_kind`, `host/entities.rs`) —
+        /// le faux hôte du port ne le rend pas (`explosion_hook.rs:13-18`).
+        fn entity_kind(&self, entity: EntityRef) -> Option<EntityTypeKey> {
+            resolve_pen_kinds();
+            let mob = self.inner.level.mob(entity.id())?;
+            resolved_entity_type_key(&mob.kind)
+        }
+    }
+
+    /// Le nom canonique du genre (`entity_type_key_id`, `host/keys.rs:130`),
+    /// retrouvé sur les bêtes du faux monde — le pendant de
+    /// `ClaimHost` (`explosion_hook.rs:162-171`), sans registre propre.
+    impl mod_api::prelude::KeysBackend for SanteHost {
+        fn entity_type_key_id(&self, key: EntityTypeKey) -> String {
+            resolve_pen_kinds();
+            self.inner
+                .level
+                .entity_ids()
+                .iter()
+                .find_map(|id| {
+                    let mob = self.inner.level.mob(*id)?;
+                    (resolved_entity_type_key(&mob.kind) == Some(key)).then(|| mob.kind.clone())
+                })
+                .expect("the test names a type it spawned")
+        }
     }
 
     impl mod_api::prelude::LevelsBackend for SanteHost {
@@ -147,11 +199,60 @@
                 &self.inner, level, pos, key,
             )
         }
+
+        /// Les bêtes du faux monde dans la boîte (`level_entities_in`,
+        /// `host/levels.rs:308`) : celles dont `FakeMob::at` tombe entre
+        /// `min` et `max` inclus, dans l'ordre des ids du faux monde
+        /// (`entity_ids`) — le faux hôte du port ne rend pas cette
+        /// lecture, l'enclos du slot (T-0345) en a besoin.
+        fn level_entities_in(
+            &self,
+            _level: LevelRef,
+            min: [f64; 3],
+            max: [f64; 3],
+        ) -> Option<Vec<EntityRef>> {
+            let epoch = WorldEpoch::new(crate::harness::EPOCH);
+            Some(
+                self.inner
+                    .level
+                    .entity_ids()
+                    .into_iter()
+                    .filter_map(|id| {
+                        let mob = self.inner.level.mob(id)?;
+                        let inside = (0..3).all(|axis| {
+                            let at = f64::from(mob.at[axis]);
+                            min[axis] <= at && at <= max[axis]
+                        });
+                        inside.then_some(EntityRef::new(epoch, id))
+                    })
+                    .collect(),
+            )
+        }
     }
 
     impl mod_api::prelude::LivingBackend for SanteHost {
         fn living_health(&self, _living: LivingRef) -> Option<f32> {
             self.health
+        }
+
+        /// L'enclos du slot lit aussi `baby`/`alive`/`max_health`
+        /// (`pen_animal`) : sans ces réponses, le défaut généré panique.
+        /// Une bête présente est adulte et vivante, à 20 points — les
+        /// défauts de `PenAnimal::bare`, donc rien ne change pour elle ;
+        /// une entité absente du faux monde ne se lit pas.
+        fn living_baby(&self, living: LivingRef) -> Option<bool> {
+            self.inner
+                .level
+                .mob(living.entity().id())
+                .map(|_| false)
+        }
+
+        fn living_alive(&self, living: LivingRef) -> Option<bool> {
+            self.inner.level.mob(living.entity().id()).map(|_| true)
+        }
+
+        fn living_max_health(&self, living: LivingRef) -> Option<f32> {
+            self.inner.level.mob(living.entity().id()).map(|_| 20.0)
         }
     }
 
@@ -237,7 +338,10 @@
 
     mod_api::impl_host_areas!(SanteHost, except(block_entities, entities, living, mobs, mod_state));
     mod_api::impl_server_host_areas!(SanteHost);
-    mod_api::impl_backend_areas!(SanteHost, except(block_entities, entities, levels, living, mobs));
+    mod_api::impl_backend_areas!(
+        SanteHost,
+        except(block_entities, entities, keys, levels, living, mobs)
+    );
     mod_api::impl_backend_mut_areas!(SanteHost, except(levels, living, mobs));
 
     /// Un citoyen embauché à la maison, à midi, en pleine forme : sa décision est
@@ -1542,6 +1646,73 @@
             "le niveau Athletics de la feuille, pas la secondaire Strength"
         );
         assert!(smelt.at_building, "à la hutte : arrivée mesurée vraie");
+    }
+
+    /// **Les trois éleveurs avec hutte trouvent leur enclos dans le monde.**
+    /// Les brebis du faux monde dans la boîte de la hutte (`[10, 64, -10]`,
+    /// rayon `BUILDING_REACH_DIST`) deviennent `JobFacts::Pen` au slot,
+    /// dans l'ordre du monde — `searchForAnimals`
+    /// (`AbstractEntityAIHerder.java:596-599`). La vache dans la boîte est
+    /// écartée (espèce que `AnimalKind` ne nomme pas, le filtre Java
+    /// `module::isCompatible`, `:210`), la brebis lointaine n'entre pas
+    /// dans la boîte, et `nearby_horses`/`ground_items` restent vides.
+    #[test]
+    fn les_trois_eleveurs_avec_hutte_trouvent_leur_enclos_dans_le_monde() {
+        for job in [Job::Shepherd, Job::RabbitHerder, Job::Stablemaster] {
+            let saved = Saved::with_hut(job, [10, 64, -10], 1);
+            let mut host = SanteHost::new(None);
+            host.inner.level.spawn(21, "minecraft:sheep", Vec::new()).at = [11, 64, -9];
+            host.inner.level.spawn(22, "minecraft:sheep", Vec::new()).at = [12, 64, -10];
+            host.inner.level.spawn(23, "minecraft:cow", Vec::new()).at = [10, 64, -10];
+            host.inner.level.spawn(24, "minecraft:sheep", Vec::new()).at = [100, 64, 100];
+            let dimension = host.inner.level.dimension();
+            let facts = saved.hut_facts(WorldFacts::default(), Some(&host), dimension);
+            let pen = facts
+                .pen()
+                .expect("un éleveur avec hutte rend JobFacts::Pen, pas Unported");
+            let ids: Vec<u32> = pen.animals.iter().map(|animal| animal.id).collect();
+            assert_eq!(
+                ids,
+                vec![21, 22],
+                "{job:?} : les brebis de la boîte, dans l'ordre du monde \
+                 (ni la vache écartée, ni la brebis lointaine)"
+            );
+            assert!(
+                pen.animals
+                    .iter()
+                    .all(|animal| animal.kind == crate::ai_work_10::AnimalKind::Sheep),
+                "{job:?} : deux brebis (`AnimalKind::Sheep`)"
+            );
+            assert_eq!(
+                pen.animals[0].at,
+                crate::ai::Pos::new(11, 64, -9),
+                "{job:?} : la position de la bête vient du monde"
+            );
+            assert_eq!(
+                pen.shearable_sheep().map(|sheep| sheep.id),
+                Some(21),
+                "{job:?} : la première brebis lisible par la règle du berger"
+            );
+            assert!(
+                pen.nearby_horses.is_empty() && pen.ground_items.is_empty(),
+                "{job:?} : les deux autres listes restent vides (ticket suivant)"
+            );
+        }
+    }
+
+    /// **Le berger sans hutte ne trouve aucun enclos.** Sans position de
+    /// hutte, `hut_facts` ne pose pas de `JobFacts::Pen` même quand le
+    /// monde a des brebis : les faits restent `Unported`, pas un troupeau
+    /// inventé à l'origine.
+    #[test]
+    fn le_berger_sans_hutte_ne_trouve_aucun_enclos() {
+        let saved = Saved::with_job(Job::Shepherd);
+        let mut host = SanteHost::new(None);
+        host.inner.level.spawn(21, "minecraft:sheep", Vec::new()).at = [0, 64, 0];
+        let dimension = host.inner.level.dimension();
+        let facts = saved.hut_facts(WorldFacts::default(), Some(&host), dimension);
+        assert_eq!(facts.job, JobFacts::Unported, "sans hutte, aucun enclos posé");
+        assert!(facts.pen().is_none(), "sans hutte, `pen()` ne rend rien");
     }
 
     /// **Le scieur trouve ses faits.** Un `Saved` scieur avec une hutte

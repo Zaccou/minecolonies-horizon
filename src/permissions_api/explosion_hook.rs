@@ -65,8 +65,11 @@ fn resolve_kinds() {
             "minecraft:player",
             "minecraft:zombie",
             "minecraft:cow",
+            "minecraft:sheep",
+            "minecraft:rabbit",
+            "minecraft:horse",
         ])
-        .expect("the fixture's three entity types resolve");
+        .expect("the fixture's six entity types resolve");
     });
 }
 
