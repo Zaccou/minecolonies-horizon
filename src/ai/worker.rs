@@ -665,6 +665,17 @@ pub struct JobAi {
     /// the healer's current patient. The service branch seeds `service_scene.memory`
     /// from it before ticking and rewrites it from the kept scene afterwards.
     service_memory: crate::ai_work_12::ServiceMemory,
+    /// The hospital's patient files (`patients`, `BuildingHospital.java:58-60`),
+    /// kept beside `service_scene`/`service_memory` so the healer's file effects
+    /// (`CreatePatientFile`, `DropPatientFile`, `SetPatientState`) land in the
+    /// book tick after tick instead of being dropped with the outcome.
+    patient_book: crate::colony_buildings::hospital::PatientBook,
+    /// The enchanter's stations (`buildingToGatherFrom`,
+    /// `EnchanterStationsModule.java:31`), kept beside `service_scene`/
+    /// `service_memory` so the enchanter's station effects
+    /// (`MarkStationGathered`, `DropStation`) mark the drained station instead
+    /// of being dropped with the outcome.
+    station_book: crate::colony_buildings::enchanter::StationBook,
     /// The trade's own machine, for the three jobs `ai_work_10` ports.
     herd: Option<(crate::ai_work_10::HerdTrade, crate::ai_work_10::HerdAi)>,
     /// The last state of the herd machine that [`WorkerState`] can name. The pen
@@ -903,6 +914,8 @@ impl JobAi {
             service_base: WorkerState::Init,
             service_scene: None,
             service_memory: crate::ai_work_12::ServiceMemory::default(),
+            patient_book: crate::colony_buildings::hospital::PatientBook::new(),
+            station_book: crate::colony_buildings::enchanter::StationBook::new(),
             herd: None,
             herd_base: WorkerState::Init,
             work07: None,
@@ -2163,6 +2176,19 @@ impl JobAi {
             // (`EntityAIWorkUndertaker.java:270`), not trade experience.
             for effect in &outcome.effects {
                 scene.experience += effect.xp();
+                // Beyond the xp, three effects have a home on this scene or in
+                // the two books kept above: the enchanter's counted action
+                // (`incrementActionsDoneAndDecSaturation`,
+                // `EntityAIWorkEnchanter.java:281`, `:445`) climbs the common
+                // counter `inventory_needs_dump` reads (`base.rs`, `:413`), the
+                // healer's file effects land in the patient book, and the
+                // enchanter's station effects in the station book. An effect
+                // neither book accepts keeps its `xp()` and nothing else.
+                if let crate::ai_work_12::Effect::ActionsDone { count } = effect {
+                    scene.facts.inventory.actions_done += count;
+                }
+                self.patient_book.apply(effect);
+                self.station_book.apply(effect);
             }
             // Read the tick's memory back into the carry before storing the
             // scene, so a rebuilt table (which drops the scene with it) resumes
@@ -3094,6 +3120,164 @@ mod work03_facts_tests {
         assert!(
             !left_craft,
             "à niveau zéro, CRAFT frappe encore : la machine ne sort jamais de CRAFT"
+        );
+    }
+}
+
+/// Les cas service de T-0348 vivent ici plutôt que dans `worker_tests.rs` :
+/// le ticket ne possède que `src/ai/worker.rs` (« Tout autre fichier est refusé
+/// par la porte »). Même précédent que T-0309/T-0311 ci-dessus ; les cas
+/// restent sous `ai::worker::`.
+#[cfg(test)]
+mod service_effects_tests {
+    use super::*;
+
+    /// Tique l'enchanteur jusqu'à ce que le compteur d'actions de la scène
+    /// commune atteigne `target`, au plus `max` ticks.
+    fn ticks_until_actions_done(
+        ai: &mut JobAi,
+        scene: &mut Scene,
+        target: u32,
+        max: usize,
+    ) -> bool {
+        for _ in 0..max {
+            ai.tick(scene);
+            if scene.facts.inventory.actions_done >= target {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// **Un drain compté fait monter le compteur, marque la station, et un
+    /// second drain payant le fait monter encore.** Le scénario pose la
+    /// mémoire de l'enchanteur au dernier tick de drain
+    /// (`MAX_PROGRESS_TICKS - 1`, `EntityAIWorkEnchanter.java:375`) : le tick
+    /// payant émet `MarkStationGathered` et `ActionsDone { count: 1 }`
+    /// (`resetDraining`, `:441`, `:445`). Le compteur vit sur la scène
+    /// commune, donc le second drain — réarmé parce que `resetDraining`
+    /// oublie la cible (`:443`) — le rend à 2 d'un tick à l'autre, seuil
+    /// d'enchanteur étant 1, ce qui rend `inventory_needs_dump` atteignable.
+    #[test]
+    fn an_enchanter_drain_counts_actions_and_marks_the_station_gathered() {
+        use crate::ai_work_12::facts::{DrainWorker, EnchanterFacts, ServiceJob, ServiceScene};
+
+        let at = Pos::new(4, 64, 4);
+        let mut ai = JobAi::for_job(Job::Enchanter).expect("porté par ai_work_12");
+        let facts = EnchanterFacts {
+            past_six_thousand: true,
+            building_level: 1,
+            drain_stations: vec![at],
+            drainable: vec![at],
+            books_in_inventory: 1,
+            drain_building_exists: true,
+            at_drain_building: true,
+            workers: vec![DrainWorker::present(3, Pos::new(1, 64, 1))],
+            book_in_hand: true,
+            ..EnchanterFacts::default()
+        };
+        ai.service_scene = Some(ServiceScene::new(
+            WorldFacts::new(),
+            ServiceJob::Enchanter(facts),
+        ));
+        ai.station_book.add_worker([at.x, at.y, at.z]);
+        assert!(
+            ai.station_book.not_gathered().contains(&[at.x, at.y, at.z]),
+            "la station part non drainée (`addWorker`, `EnchanterStationsModule.java:130-134`)"
+        );
+
+        let arm_drain = |ai: &mut JobAi| {
+            let mut memory = ai.service_memory();
+            memory.enchanter.drain_target = Some(at);
+            memory.enchanter.drain_citizen = Some(3);
+            memory.enchanter.progress_ticks =
+                crate::ai_work_12::enchanter::MAX_PROGRESS_TICKS - 1;
+            ai.set_service_memory(memory);
+        };
+        arm_drain(&mut ai);
+
+        let mut scene = ai.scene(WorldFacts::new());
+        assert!(
+            ticks_until_actions_done(&mut ai, &mut scene, 1, 500),
+            "le drain ne paie jamais son action : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.facts.inventory.actions_done, 1,
+            "`incrementActionsDoneAndDecSaturation` (`EntityAIWorkEnchanter.java:445`) : +1"
+        );
+        assert!(
+            !ai.station_book.not_gathered().contains(&[at.x, at.y, at.z]),
+            "`setAsGathered` (`:441`) : la station n'est plus drainable"
+        );
+
+        arm_drain(&mut ai);
+        assert!(
+            ticks_until_actions_done(&mut ai, &mut scene, 2, 500),
+            "le second drain ne paie jamais son action : il reste {:?}",
+            ai.state()
+        );
+        assert_eq!(
+            scene.facts.inventory.actions_done, 2,
+            "deux ticks payants de suite : le compteur survit d'un tick à l'autre"
+        );
+        assert!(
+            scene.facts.inventory.actions_done
+                >= crate::ai_work_12::ServiceTrade::Enchanter.actions_until_dumping(),
+            "seuil enchanteur 1 (`getActionsDoneUntilDumping`, `:214-218`) atteint : \
+             le vidage du service (`dump_due`, même règle que `inventory_needs_dump`, \
+             base.rs:463) devient atteignable"
+        );
+    }
+
+    /// **Le guérisseur ouvre le dossier puis pose son état dans le livre.**
+    /// Le citoyen malade présent dans la hutte reçoit
+    /// `CreatePatientFile` au passage `decide` (`:115`), puis `requestCure`
+    /// pose `SetPatientState { Requested }` (`:289-292`) ; le livre tenu sur
+    /// `JobAi` doit rendre `Requested` à la fin, ce qui prouve les deux
+    /// routages à la suite sur le même tick de service.
+    #[test]
+    fn a_healer_tick_opens_the_patient_file_and_sets_its_state() {
+        use crate::ai_work_12::facts::{
+            HealerFacts, Patient, PatientState, ServiceJob, ServiceScene,
+        };
+        use crate::citizens::happiness::disease::Disease;
+
+        let mut ai = JobAi::for_job(Job::Healer).expect("porté par ai_work_12");
+        let facts = HealerFacts {
+            at_hospital: true,
+            sick_nearby: vec![11],
+            patients: vec![Patient::sick_of(
+                11,
+                PatientState::New,
+                Disease::INFLUENZA,
+            )],
+            at_target: true,
+            ..HealerFacts::default()
+        };
+        ai.service_scene = Some(ServiceScene::new(
+            WorldFacts::new(),
+            ServiceJob::Healer(facts),
+        ));
+        let mut scene = ai.scene(WorldFacts::new());
+        let mut settled = false;
+        for _ in 0..500 {
+            ai.tick(&mut scene);
+            if ai.patient_book.get(11) == Some(PatientState::Requested) {
+                settled = true;
+                break;
+            }
+        }
+        assert!(
+            settled,
+            "le dossier du patient 11 n'atteint jamais REQUESTED : il reste {:?}, livre {:?}",
+            ai.state(),
+            ai.patient_book.get(11)
+        );
+        assert_eq!(
+            ai.patient_book.get(11),
+            Some(PatientState::Requested),
+            "`Patient.setState(REQUESTED)` (`EntityAIWorkHealer.java:289-292`) lu dans le livre"
         );
     }
 }
