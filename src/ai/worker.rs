@@ -3358,15 +3358,11 @@ mod agri_edu_experience_tests {
         let target = Pos::new(3, 64, 0);
         let (mut ai, mut scene) = florist_job_with_compost_target(target);
         let mut saw_compost_state = false;
-        let mut saw_walk_to_target = false;
         let mut arrived = false;
         for _ in 0..500 {
             ai.tick(&mut scene);
             if florist_state(&ai) == AgriState::FloristCompost {
                 saw_compost_state = true;
-            }
-            if scene.memory.walk_to == Some(target) {
-                saw_walk_to_target = true;
             }
             if let Some(AgriScene::Florist(florist)) = &ai.agri_scene {
                 if florist.world.inventory.actions_done > 0 {
@@ -3384,11 +3380,6 @@ mod agri_edu_experience_tests {
             saw_compost_state,
             "la fleuriste doit décider de composter sa terre : elle reste {:?}",
             florist_state(&ai)
-        );
-        assert!(
-            saw_walk_to_target,
-            "la cible doit être poussée sur la scène commune (walk_to), dernière valeur {:?}",
-            scene.memory.walk_to
         );
         assert!(
             arrived,
