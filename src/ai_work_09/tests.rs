@@ -10,8 +10,11 @@ use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::WorkerState;
 
 use super::facts::{
-    CowboyFacts, FieldFacts, FieldWork, HerdAnimal, HerderDraws, HerdFacts, PlanterFacts, WorkJob,
+    CowboyFacts, FieldFacts, FieldWork, HerdAnimal, HerdFacts, HerderDraws, PlanterFacts, WorkJob,
+    WorkMemory,
 };
+use super::herder::chance_to_butcher;
+use super::planter::pick_field;
 use super::{WorkAi, WorkRefusal, WorkScene, WorkState, WorkTrade};
 
 /// Ticks `ai` `count` fois et rend l'état en vigueur après chaque tick.
@@ -444,4 +447,97 @@ fn a_reset_puts_a_machine_back_to_idle_without_clearing_the_countdowns() {
     // Et la machine repart : le compteur d'`IDLE` a été consommé au premier tick, donc
     // elle attend son tour au lieu de tirer tout de suite.
     let _ = ai.tick(&mut scene);
+}
+
+/// Un monde à la hutte, avec le niveau que `BuildingFacts::level` rapporte (T-0286).
+fn hut_at_level(level: u8) -> WorldFacts {
+    let mut facts = at_hut();
+    facts.building.level = level;
+    facts
+}
+
+#[test]
+fn la_scene_reporte_le_niveau_de_la_hutte_au_planteur() {
+    // T-0288 : `scene()` recopie `world.building.level` dans les faits, donc un
+    // planteur embauché dans une hutte de niveau 4 ne rend plus `HutNotBuilt`
+    // (`EntityAIWorkPlanter.java:105-109`).
+    let ai = WorkAi::new(WorkTrade::Planter);
+    let scene = ai.scene(hut_at_level(4));
+    let reported = scene.planter().expect("les faits du planteur");
+    assert_eq!(reported.building_level, 4);
+    // Le reste des faits de champ vient de l'appelant, comme dans `planter_facts()`.
+    let mut trade = reported.clone();
+    trade.has_extensions = true;
+    trade.field = Some(FieldFacts {
+        position: Pos::new(0, 65, 0),
+        action_limit: 5,
+        work_position: Some(Pos::new(1, 65, 1)),
+    });
+    let mut facts = at_hut();
+    let mut memory = WorkMemory::default();
+    let decision = pick_field(
+        &mut facts,
+        &trade,
+        &mut memory,
+        WorkState::PlantationPickField,
+    );
+    assert_eq!(decision.refusal, None, "plus de HutNotBuilt au niveau 4");
+    assert_eq!(decision.next, Some(WorkState::PlantationMoveToField));
+}
+
+#[test]
+fn la_scene_reporte_le_niveau_de_la_hutte_a_l_eleveur_et_borne_l_abattage() {
+    // T-0288 : le même niveau passe aux deux éleveurs, et le plafond de
+    // `chanceToButcher` (`AbstractEntityAIHerder.java:675,695`) redevient fini.
+    let chicken = WorkAi::new(WorkTrade::ChickenHerder).scene(hut_at_level(4));
+    let herd = chicken.chicken_herder().expect("les faits du poulet");
+    assert_eq!(herd.building_level, 4);
+    let cowboy = WorkAi::new(WorkTrade::Cowboy).scene(hut_at_level(4));
+    assert_eq!(
+        cowboy.cowboy().expect("les faits du cow-boy").herd.building_level,
+        4
+    );
+
+    let four = vec![
+        animal(1, Pos::new(0, 64, 0)),
+        animal(2, Pos::new(1, 64, 0)),
+        animal(3, Pos::new(2, 64, 0)),
+        animal(4, Pos::new(3, 64, 0)),
+    ];
+    // Aujourd'hui : sans propagation le niveau vaut 0, le plafond aussi, et la
+    // chance d'abattage de quatre adultes vaut +∞ (`herder.rs:915` le mesure déjà).
+    let today = chance_to_butcher(0, true, &four);
+    assert!(
+        today.is_infinite(),
+        "valeur d'aujourd'hui, niveau 0 par défaut : +∞"
+    );
+    // Après `scene()` au niveau 4 : plafond 8, chance 0,5 * (4⁴ / 8⁴) = 0,03125.
+    let now = chance_to_butcher(herd.building_level, true, &four);
+    assert!(now.is_finite(), "au niveau 4 la chance est finie");
+    assert!(
+        (now - 0.03125).abs() < 1e-12,
+        "0,5 * (4⁴ / 8⁴), mesuré {now}"
+    );
+}
+
+#[test]
+fn sans_hutte_la_scene_garde_le_niveau_zero_et_le_refus_d_origine() {
+    // Aucun niveau rapporté : `0` reste `0`, et le refus du Java est conservé tel
+    // quel (`EntityAIWorkPlanter.java:105-109`) — rien n'est inventé.
+    let planter = WorkAi::new(WorkTrade::Planter).scene(at_hut());
+    let trade = planter.planter().expect("les faits du planteur");
+    assert_eq!(trade.building_level, 0);
+    let mut facts = at_hut();
+    let mut memory = WorkMemory::default();
+    let decision = pick_field(
+        &mut facts,
+        trade,
+        &mut memory,
+        WorkState::PlantationPickField,
+    );
+    assert_eq!(decision.refusal, Some(WorkRefusal::HutNotBuilt));
+    assert_eq!(decision.next, Some(base(WorkerState::Idle)));
+
+    let cowboy = WorkAi::new(WorkTrade::Cowboy).scene(at_hut());
+    assert_eq!(cowboy.cowboy().expect("les faits du cow-boy").herd.building_level, 0);
 }

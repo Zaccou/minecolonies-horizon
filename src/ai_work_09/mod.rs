@@ -189,15 +189,26 @@ impl WorkTrade {
     }
 
     /// Les faits du métier, avec les deux compétences du colon déjà reportées
-    /// dans `world.worker.skill_levels` (`crate::ai::facts::WorkerFacts`).
+    /// dans `world.worker.skill_levels` (`crate::ai::facts::WorkerFacts`) et le
+    /// niveau de sa hutte (`world.building.level`, `BuildingFacts::level` de
+    /// T-0286) recopié tel quel dans `building_level` — `0` quand le monde ne
+    /// rapporte aucune hutte, jamais recalculé depuis `max_equipment_level`
+    /// (conversion non injective, `crate::jobs::tool`).
     ///
     /// Le couple (primaire, secondaire) n'est pas recopié ici : il se lit dans la
     /// table d'emploi (`crate::jobs::employment`, via `Self::job()`), celle que
     /// `employ(hut, job)` puis `Employment::skills()` exposent. Le planteur n'a
-    /// aucun champ de compétence dans ses faits (`PlanterFacts`), donc ses faits
-    /// restent ceux de `Self::job_facts()`.
-    pub fn job_facts_with_skills(self, skill_levels: &[i32; 11]) -> WorkJob {
+    /// aucun champ de compétence dans ses faits (`PlanterFacts`), donc seuls son
+    /// niveau de hutte et ceux de `Self::job_facts()` le distinguent.
+    pub fn job_facts_with_skills(self, skill_levels: &[i32; 11], building_level: u32) -> WorkJob {
         let mut job = self.job_facts();
+        // Posé avant les compétences : le planteur n'en a pas et sort plus bas
+        // par le retour anticipé, mais son niveau de hutte doit passer quand même.
+        match &mut job {
+            WorkJob::Planter(facts) => facts.building_level = building_level,
+            WorkJob::ChickenHerder(facts) => facts.building_level = building_level,
+            WorkJob::Cowboy(facts) => facts.herd.building_level = building_level,
+        }
         let Some((primary, secondary)) = self
             .job()
             .employments()
@@ -406,9 +417,16 @@ impl WorkAi {
     /// compétences du colon (`world.worker.skill_levels`) reportées dans les
     /// faits d'élevage : sans elles, `age_up_order`
     /// (`AbstractEntityAIHerder.java:548`) et la borne de frappe du poulet
-    /// (`EntityAIWorkChickenHerder.java:67`) liraient toujours zéro.
+    /// (`EntityAIWorkChickenHerder.java:67`) liraient toujours zéro. Le niveau
+    /// de la hutte (`world.building.level`) suit le même chemin : sans lui,
+    /// le planteur refuserait chaque champ (`HutNotBuilt`,
+    /// `EntityAIWorkPlanter.java:105-109`) et l'éleveur abattrait sans borne
+    /// (plafond nul dans `chanceToButcher`, `AbstractEntityAIHerder.java:675`).
     pub fn scene(&self, world: WorldFacts) -> WorkScene {
-        let job = self.trade.job_facts_with_skills(&world.worker.skill_levels);
+        let job = self.trade.job_facts_with_skills(
+            &world.worker.skill_levels,
+            u32::from(world.building.level),
+        );
         WorkScene::new(world, job)
     }
 
