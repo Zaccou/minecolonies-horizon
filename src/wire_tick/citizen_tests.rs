@@ -49,10 +49,15 @@
 
     /// Les types d'entités que le double nomme au slot (l'enclos de
     /// T-0345) : la table résolue est globale au binaire de test et se
-    /// fige au premier appel, donc cet ensemble est un sur-ensemble de
-    /// celui de `ClaimHost` (`src/permissions_api/explosion_hook.rs:61-71`,
-    /// `player`/`zombie`/`cow`) — quel que soit le premier des deux à
-    /// résoudre, les types de l'autre restent nommables.
+    /// fige au premier appel (`resolve_entity_types` ignore les appels
+    /// suivants, SDK `registry_keys.rs:191-199`). `ClaimHost`
+    /// (`src/permissions_api/explosion_hook.rs:61-71`,
+    /// `player`/`zombie`/`cow`) peut donc geler la table avant ce
+    /// double : notre sur-ensemble ne garantit alors rien, et
+    /// `minecraft:sheep` devient irrésoluble. Le couple
+    /// `entity_kind`/`entity_type_key_id` ci-dessous porte donc son
+    /// propre repli pour la brebis (voir leur commentaire) au lieu de
+    /// supposer un ordre d'exécution entre tests.
     fn resolve_pen_kinds() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -150,28 +155,62 @@
         /// la conversion d'enclos du slot (`pen_animal`) nomme l'espèce
         /// comme le ferait le jeu (`entity_kind`, `host/entities.rs`) —
         /// le faux hôte du port ne le rend pas (`explosion_hook.rs:13-18`).
+        ///
+        /// Repli brebis : si `ClaimHost` a gelé la table à
+        /// `player`/`zombie`/`cow` avant nous, `minecraft:sheep` est
+        /// irrésoluble et rendrait `None` — `pen_animal` écarterait
+        /// alors toutes les brebis (enclos vide en suite complète,
+        /// vert en filtre seul). On rend donc, pour une brebis
+        /// irrésolue seulement, la clé `minecraft:zombie` — présente
+        /// dans les deux configurations de table, distincte de la
+        /// vache (résolue, donc écartée comme avant) — que
+        /// `entity_type_key_id` saura relire. Ce double ne spawne que
+        /// citizen/brebis/vache et jamais de zombie
+        /// (`spawn` ci-dessous dans ce fichier), donc le jeton ne
+        /// collisionne avec aucune bête réelle ; toute autre espèce
+        /// irrésolue (citizen…) garde `None`, comme avant.
         fn entity_kind(&self, entity: EntityRef) -> Option<EntityTypeKey> {
             resolve_pen_kinds();
             let mob = self.inner.level.mob(entity.id())?;
-            resolved_entity_type_key(&mob.kind)
+            resolved_entity_type_key(&mob.kind).or_else(|| {
+                (mob.kind == "minecraft:sheep")
+                    .then(|| resolved_entity_type_key("minecraft:zombie"))
+                    .flatten()
+            })
         }
     }
 
     /// Le nom canonique du genre (`entity_type_key_id`, `host/keys.rs:130`),
     /// retrouvé sur les bêtes du faux monde — le pendant de
     /// `ClaimHost` (`explosion_hook.rs:162-171`), sans registre propre.
+    /// D'abord la clé réellement résolue ; à défaut, le jeton de repli
+    /// `minecraft:zombie` d'`entity_kind` relit la brebis irrésolue
+    /// (voir là-bas) — jamais une autre espèce irrésolue.
     impl mod_api::prelude::KeysBackend for SanteHost {
         fn entity_type_key_id(&self, key: EntityTypeKey) -> String {
             resolve_pen_kinds();
-            self.inner
-                .level
-                .entity_ids()
-                .iter()
-                .find_map(|id| {
-                    let mob = self.inner.level.mob(*id)?;
-                    (resolved_entity_type_key(&mob.kind) == Some(key)).then(|| mob.kind.clone())
-                })
-                .expect("the test names a type it spawned")
+            let real = self.inner.level.entity_ids().iter().find_map(|id| {
+                let mob = self.inner.level.mob(*id)?;
+                (resolved_entity_type_key(&mob.kind) == Some(key)).then(|| mob.kind.clone())
+            });
+            real.or_else(|| {
+                (resolved_entity_type_key("minecraft:zombie") == Some(key)
+                    && resolved_entity_type_key("minecraft:sheep").is_none())
+                    .then(|| "minecraft:sheep".to_owned())
+                    .filter(|_| {
+                        self.inner
+                            .level
+                            .entity_ids()
+                            .iter()
+                            .any(|id| {
+                                self.inner
+                                    .level
+                                    .mob(*id)
+                                    .is_some_and(|mob| mob.kind == "minecraft:sheep")
+                            })
+                    })
+            })
+            .expect("the test names a type it spawned")
         }
     }
 
