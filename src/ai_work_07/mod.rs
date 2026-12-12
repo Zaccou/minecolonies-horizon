@@ -437,9 +437,39 @@ impl WorkAi {
         }
     }
 
-    /// A scene on `world` carrying this trade's facts, empty.
+    /// A scene on `world` carrying this trade's facts, with the colon's own
+    /// skill levels reported in them.
+    ///
+    /// Java reads them off the citizen — the beekeeper's
+    /// `getPrimarySkillLevel()` (`EntityAIWorkBeekeeper.java:399`) and
+    /// `getSecondarySkillLevel()` (`:202`), the nether miner's secondary skill
+    /// (`EntityAIWorkNether.java:407`) — so the frozen blank template is filled
+    /// from `world.worker.skill_levels` here, not in [`WorkScene::new`], which
+    /// [`Self::scene_with`] also uses and which must keep the facts it is
+    /// handed. The (primary, secondary) pair is read from the employment table
+    /// (`crate::jobs`, via [`crate::jobs::Job::employments`] and
+    /// `Employment::skills()`), never copied. A negative level counts as
+    /// zero (`max(0)`); the blank defaults themselves (nether secondary at 1,
+    /// beekeeper at 0) stay the scene of a colon without a sheet.
     pub fn scene(&self, world: WorldFacts) -> WorkScene {
-        WorkScene::new(world, self.blank.clone())
+        let mut job = self.blank.clone();
+        if let Some((primary, secondary)) =
+            self.trade.job().employments().find_map(|row| row.skills())
+        {
+            let level = |skill: crate::jobs::Skill| {
+                world.worker.skill_levels[crate::entity::data::Skills::index(skill)].max(0)
+            };
+            match &mut job {
+                WorkJob::Beekeeper(facts) => {
+                    facts.primary_skill = level(primary);
+                    facts.secondary_skill = level(secondary);
+                }
+                WorkJob::Nether(facts) => {
+                    facts.secondary_skill = level(secondary);
+                }
+            }
+        }
+        WorkScene::new(world, job)
     }
 
     /// A scene on `world` and `job`. A nether miner handed a beekeeper's facts answers
