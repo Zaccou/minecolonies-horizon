@@ -369,10 +369,15 @@ impl AgriScene {
     /// que la primaire, celle que `level_delay` lit).
     pub fn farmer(world: WorldFacts) -> AgriScene {
         let primary_skill = skill_level(&world, Skill::Stamina);
+        // `building.getBuildingLevel()` (`EntityAIWorkFarmer.java:212`) : le
+        // niveau rapporté par le monde, tel quel — 0 (aucune hutte) reste le
+        // refus `NoField` de `prepare_for_farming`.
+        let building_level = world.building.level as u32;
         AgriScene::Gather(Box::new(GatherScene::new(
             world,
             GatherJob::Farmer(FarmerFacts {
                 primary_skill,
+                building_level,
                 ..FarmerFacts::default()
             }),
         )))
@@ -400,11 +405,19 @@ impl AgriScene {
     pub fn florist(world: WorldFacts) -> AgriScene {
         let primary_skill = skill_level(&world, Skill::Dexterity);
         let secondary_skill = skill_level(&world, Skill::Agility);
+        // `building.getBuildingLevel()` (`EntityAIWorkFlorist.java:236`) : le
+        // niveau rapporté par le monde fait foi ; sans hutte rapportée (0), le
+        // défaut documenté de `FloristFacts` (1) garde un seuil de vidage non nul.
+        let building_level = match world.building.level {
+            0 => FloristFacts::default().building_level,
+            level => level as u32,
+        };
         AgriScene::Florist(Box::new(FloristScene::with_facts(
             world,
             FloristFacts {
                 primary_skill,
                 secondary_skill,
+                building_level,
                 ..FloristFacts::default()
             },
         )))
