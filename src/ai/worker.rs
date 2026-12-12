@@ -1668,8 +1668,10 @@ impl JobAi {
     /// scene on `JobAi` (`agri_scene`): its world facts are refreshed from the
     /// caller's scene on every tick, but its trade facts and its memory — the
     /// florist's picked flower, the farmer's delay — carry over, as Java keeps
-    /// them on the AI entity. One tick with no world answers follows; the
-    /// experience the tick produced (the farmer's harvest written into its scene
+    /// them on the AI entity. One tick follows, with the arrival and the walk
+    /// target measured on the refreshed scene (`measured_answers`/`walk_target`,
+    /// T-0312/T-0313); the experience the tick produced (the farmer's harvest
+    /// written into its scene
     /// memory, the florist's `Harvest` work) is added to the common scene's, by
     /// [`credit_agri_experience`]. [`Outcome`] reports the base state
     /// ([`JobAi::state`]) and carries neither the agri transition nor the agri
@@ -1825,7 +1827,18 @@ impl JobAi {
                     florist.world = scene.facts.clone();
                 }
             }
-            let outcome = agri.tick(&mut agri_scene, crate::ai_work_08::GoalAnswers::default());
+            // The florist's target is pushed to the common scene before the tick,
+            // measured on the state the machine is in: `play_memory_orders`
+            // (`src/wire_tick/citizen.rs:1506`) walks the citizen to `walk_to`
+            // after the machine pass, and a cleared target (`None` included) must
+            // stop being pushed. The arrival is measured the same way (T-0312),
+            // instead of the all-false default that refused `NotAtTarget` forever.
+            let state = agri.state();
+            scene.memory.walk_to =
+                crate::ai_work_08::facts::walk_target(state, &agri_scene);
+            let answers =
+                crate::ai_work_08::facts::measured_answers(state, &agri_scene);
+            let outcome = agri.tick(&mut agri_scene, answers);
             credit_agri_experience(scene, &mut agri_scene, &outcome);
             self.agri_scene = Some(agri_scene);
             if let Some(base) = outcome.state.worker() {
@@ -2163,8 +2176,9 @@ impl JobAi {
         self.agri.as_ref().map(|(trade, _)| trade.scene(facts))
     }
 
-    /// One tick of the agricultural machine on a scene the caller owns, with no
-    /// world answers — the tick [`JobAi::tick`] runs, keeping its
+    /// One tick of the agricultural machine on a scene the caller owns, with
+    /// the arrival measured on that scene ([`crate::ai_work_08::facts::measured_answers`],
+    /// as in [`JobAi::tick`]) — the tick [`JobAi::tick`] runs, keeping its
     /// [`crate::ai_work_08::AgriOutcome`].
     ///
     /// `None` for the composter and the builder: their machine is [`JobAi::tick`]'s.
@@ -2173,7 +2187,10 @@ impl JobAi {
         scene: &mut crate::ai_work_08::AgriScene,
     ) -> Option<crate::ai_work_08::AgriOutcome> {
         let (_, agri) = self.agri.as_mut()?;
-        let outcome = agri.tick(scene, crate::ai_work_08::GoalAnswers::default());
+        let outcome = agri.tick(
+            scene,
+            crate::ai_work_08::facts::measured_answers(agri.state(), scene),
+        );
         if let Some(base) = outcome.state.worker() {
             self.agri_base = base;
         }
@@ -3162,9 +3179,9 @@ mod agri_edu_experience_tests {
     /// **Le fleuriste remonte l'expérience de sa cueillette à la scène commune.**
     /// `Harvest { experience }` vaut `XP_PER_BLOCK + XP_PER_FLOWER`
     /// (`EntityAIWorkFlorist.java:277`) et la branche `agri` le jetait. Le
-    /// `Harvest` ne peut pas naître sous `JobAi::tick`, qui tique avec
-    /// `GoalAnswers::default()` (`mined: false`) — et le tick n'a pas
-    /// d'observation du monde pour les remplir : le scénario rejoue donc
+    /// `Harvest` ne peut pas naître sous `JobAi::tick`, qui mesure l'arrivée
+    /// (`measured_answers`, T-0313) mais laisse `mined: false` — et le tick
+    /// n'a pas d'observation du monde pour le remplir : le scénario rejoue donc
     /// `a_harvest_scenario_searches_walks_acts_then_searches_again`
     /// (`crate::ai_work_08::tests`) sur `AgriAi`, puis passe le `Harvest`
     /// produit par la même fonction de crédit que la branche.
@@ -3289,6 +3306,127 @@ mod agri_edu_experience_tests {
             scene.experience,
             crate::ai_work_06::teacher::TEACHER_XP,
             "`addExperience(0.1)` pour le professeur (`EntityAIWorkTeacher.java:169`), sans les 1,5 de l'élève"
+        );
+    }
+
+    /// Une fleuriste dont la seule terre non compostée est `target` (du compost
+    /// en main, des ciseaux, le citoyen à son défaut `(0, 64, 0)`) : `decide`
+    /// retient cette terre comme position de compost, à portée du citoyen ssi
+    /// `target` est à sept blocs ou moins (`WOKR_IN_BUILDING_DIST`).
+    fn florist_job_with_compost_target(target: crate::ai::facts::Pos) -> (JobAi, Scene) {
+        use crate::ai_work_08::{AgriScene, FloristFacts, PlantGround};
+
+        let mut ai = JobAi::for_job(Job::Florist).expect("porté par ai_work_08");
+        let mut agri_scene = AgriScene::florist_with(
+            WorldFacts::new(),
+            FloristFacts::ready(1)
+                .with_ground(PlantGround::composted_dirt(target))
+                .with_compost(2),
+        );
+        agri_scene
+            .florist_scene_mut()
+            .expect("scène de fleuriste")
+            .memory
+            .compost_position = Some(target);
+        ai.agri_scene = Some(agri_scene);
+        let scene = ai.scene(WorldFacts::new());
+        (ai, scene)
+    }
+
+    /// L'état courant de la machine agricole portée par `ai`.
+    fn florist_state(ai: &JobAi) -> crate::ai_work_08::AgriState {
+        ai.agri
+            .as_ref()
+            .expect("un fleuriste porte sa machine agri")
+            .1
+            .state()
+    }
+
+    /// **À portée, la fleuriste est vue arrivée et sa cible est poussée.**
+    /// Avant T-0313, la branche passait `GoalAnswers::default()` : `compost`
+    /// refusait `NotAtTarget` à chaque tick (`florist.rs:399`) — l'action ne
+    /// comptait jamais — et rien n'écrivait `scene.memory.walk_to`, donc
+    /// `play_memory_orders` ne faisait jamais marcher le citoyen. Ici, à trois
+    /// blocs de sa terre, `compost` passe le garde d'arrivée (il compte son
+    /// action, `world.inventory.actions_done`) et la scène commune porte la
+    /// cible pendant que la machine est `FLORIST_COMPOST`.
+    #[test]
+    fn a_florist_in_reach_of_its_compost_land_arrives_and_walks_to_it() {
+        use crate::ai::facts::Pos;
+        use crate::ai_work_08::{AgriScene, AgriState};
+
+        let target = Pos::new(3, 64, 0);
+        let (mut ai, mut scene) = florist_job_with_compost_target(target);
+        let mut saw_compost_state = false;
+        let mut saw_walk_to_target = false;
+        let mut arrived = false;
+        for _ in 0..500 {
+            ai.tick(&mut scene);
+            if florist_state(&ai) == AgriState::FloristCompost {
+                saw_compost_state = true;
+            }
+            if scene.memory.walk_to == Some(target) {
+                saw_walk_to_target = true;
+            }
+            if let Some(AgriScene::Florist(florist)) = &ai.agri_scene {
+                if florist.world.inventory.actions_done > 0 {
+                    arrived = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            saw_compost_state,
+            "la fleuriste doit décider de composter sa terre : elle reste {:?}",
+            florist_state(&ai)
+        );
+        assert!(
+            saw_walk_to_target,
+            "la cible doit être poussée sur la scène commune (walk_to), dernière valeur {:?}",
+            scene.memory.walk_to
+        );
+        assert!(
+            arrived,
+            "à trois blocs, `compost` doit passer le garde d'arrivée et compter son action"
+        );
+    }
+
+    /// **Hors portée, la marche reste due.** À vingt blocs, `at_target` mesuré
+    /// reste faux : `compost` refuse `NotAtTarget` et la machine reste
+    /// `FLORIST_COMPOST` tick après tick — mais `walk_to` garde la cible, pour
+    /// que `play_memory_orders` pousse le `move_to` qui la fera arriver
+    /// (`walkToWorkPos`, `EntityAIWorkFlorist.java:223`).
+    #[test]
+    fn a_florist_out_of_reach_of_its_compost_land_keeps_walking_to_it_without_arriving() {
+        use crate::ai::facts::Pos;
+        use crate::ai_work_08::AgriState;
+
+        let target = Pos::new(20, 64, 0);
+        let (mut ai, mut scene) = florist_job_with_compost_target(target);
+        let mut ticks = 0;
+        while florist_state(&ai) != AgriState::FloristCompost && ticks < 500 {
+            ai.tick(&mut scene);
+            ticks += 1;
+        }
+        assert_eq!(
+            florist_state(&ai),
+            AgriState::FloristCompost,
+            "la fleuriste doit décider de composter sa terre"
+        );
+        // Assez de ticks pour que l'action `compost` soit due plusieurs fois
+        // (`COMPOST_DELAY` = 20, tickrate 5).
+        for _ in 0..200 {
+            ai.tick(&mut scene);
+        }
+        assert_eq!(
+            florist_state(&ai),
+            AgriState::FloristCompost,
+            "hors portée, `compost` refuse `NotAtTarget` et reste dans son état"
+        );
+        assert_eq!(
+            scene.memory.walk_to,
+            Some(target),
+            "la marche reste due : `walk_to` garde la cible tant que le citoyen n'est pas arrivé"
         );
     }
 }
