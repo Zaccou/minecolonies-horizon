@@ -399,17 +399,18 @@ pub struct HerdFacts {
     /// `getPrimarySkillLevel()` : la portée d'attaque du cowboy (`EntityAIWorkCowboy.java:
     /// 254`).
     ///
-    /// **Aucune décision de ce module ne le lit** : `butchering_attack_damage` prend le
-    /// niveau en paramètre et le coup lui-même est un effet d'hôte (`animal.hurt`,
-    /// `:254`). L'appelant applique.
+    /// Lu par [`super::herder::butcher_strike`] pour les dégâts du cow-boy
+    /// (`max(1, primaire/10)`, `EntityAIWorkCowboy.java:254`) : la règle écrit
+    /// l'acte, l'appelant applique le `animal.hurt`.
     pub primary_skill: u32,
     /// `getSecondarySkillLevel()` (`:270`, `:548`) : le seuil de nourrissage des
     /// petits, et le tirage de l'éleveur de poulets.
     ///
     /// Terme de la règle `ageUp` de `feedAnimal` (`:548`, dans `super::herder`) et
-    /// paramètre de [`super::herder::chicken_hit_lands`]
-    /// (`EntityAIWorkChickenHerder.java:67`). Il nourrit aussi la règle exportée
-    /// `HerdAnimal::is_feed_able` (`:268-271`, que Java n'appelle jamais).
+    /// paramètre de [`super::herder::chicken_hit_lands`] et de
+    /// [`super::herder::butcher_strike`] (`EntityAIWorkChickenHerder.java:67`). Il
+    /// nourrit aussi la règle exportée `HerdAnimal::is_feed_able`
+    /// (`:268-271`, que Java n'appelle jamais).
     pub secondary_skill: u32,
     /// `!ItemStackUtils.isEmpty(worker.getMainHandItem())`
     /// (`EntityAIWorkChickenHerder.java:63`) : sans objet en main, l'éleveur de poulets
@@ -559,6 +560,27 @@ impl WorkJob {
     }
 }
 
+/// L'acte d'abattage que la scène porte hors de la décision.
+///
+/// Java référence : `animal.hurt(...)` de `EntityAIWorkChickenHerder.java:67-71`
+/// (l'éleveur de poulets, dégâts 5.0), du parent
+/// `AbstractEntityAIHerder.java:805-841` (sans tirage) et du cow-boy
+/// `EntityAIWorkCowboy.java:251-255` (dégâts selon la compétence primaire). La
+/// décision écrit l'acte dans [`WorkMemory::act`] ; l'appelant l'applique au monde,
+/// aucun appel de dégâts n'est fait ici.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WorkAct {
+    /// `animal.hurt(source, getButcheringAttackDamage())` : la bête abattue et les
+    /// dégâts portés.
+    Butchered {
+        /// L'animal frappé (`butcher_target`).
+        id: u32,
+        /// Les dégâts de la frappe : 5.0 pour le poulet, `max(1, primaire/10)` pour
+        /// le cow-boy.
+        damage: f64,
+    },
+}
+
 /// Ce qu'une de ces trois IA retient entre deux ticks.
 ///
 /// `delay`, `hasDelayed` et `need` sont ceux de la classe de base et sont réutilisés
@@ -579,6 +601,10 @@ pub struct WorkMemory {
     /// (`EntityAIWorkPlanter.java:378`, `XP_PER_HARVEST` = 1.0) et chaque traite du
     /// vacher (`EntityAIWorkCowboy.java:186` et `:244`, 1.0).
     pub experience: f64,
+    /// La frappe d'abattage décidée à ce passage de `HERDER_BUTCHER`, ou `None`
+    /// quand le coup ne porte pas (main vide, tirage du poulet raté, pas encore
+    /// arrivé). L'appelant applique l'acte au monde.
+    pub act: Option<WorkAct>,
 }
 
 /// La scène entière qu'une de ces décisions lit : les faits de base, les faits du
