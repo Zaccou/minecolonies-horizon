@@ -614,6 +614,13 @@ pub struct JobAi {
     /// no counterpart, so after one of those this field keeps the base state the
     /// machine was in before it ([`crate::ai_work_12::ServiceState::worker`]).
     service_base: WorkerState,
+    /// The `ai_work_12` scene kept from one tick to the next: its memory (the
+    /// healer's current patient, `EntityAIWorkHealer.java:118-215`) and its
+    /// trade facts survive a tick, as Java keeps them on the AI entity, while
+    /// its world facts are refreshed from the common scene every tick (see
+    /// [`JobAi::tick`]). Built lazily on the first tick; `None` for every other
+    /// trade.
+    service_scene: Option<crate::ai_work_12::ServiceScene>,
     /// The trade's own machine, for the three jobs `ai_work_10` ports.
     herd: Option<(crate::ai_work_10::HerdTrade, crate::ai_work_10::HerdAi)>,
     /// The last state of the herd machine that [`WorkerState`] can name. The pen
@@ -822,6 +829,7 @@ impl JobAi {
             work03_base: WorkerState::Init,
             service: None,
             service_base: WorkerState::Init,
+            service_scene: None,
             herd: None,
             herd_base: WorkerState::Init,
             work07: None,
@@ -1530,6 +1538,7 @@ impl JobAi {
         if let Some((_, service)) = self.service.as_mut() {
             service.reset();
         }
+        self.service_scene = None;
         self.service_base = self
             .service
             .as_ref()
@@ -1690,10 +1699,14 @@ impl JobAi {
     /// and one tick; [`Outcome`] reports the base state and carries neither
     /// transition nor refusal.
     ///
-    /// **An `crate::ai_work_12` trade ticks the same way.** The enchanter, the healer
-    /// and the undertaker get the module's default scene (`ServiceAi::scene`) on the
-    /// facts the caller passed and one tick; [`Outcome`] reports the base state and
-    /// carries neither transition nor refusal.
+    /// **An `crate::ai_work_12` trade ticks its own kept scene.** The enchanter, the
+    /// healer and the undertaker keep their scene on `JobAi` (`service_scene`):
+    /// its world facts are refreshed from the caller's scene on every tick, but
+    /// its trade facts and memory carry over, as Java keeps them on the AI
+    /// entity. The tick's [`crate::ai_work_12::Effect::xp`] values are added to
+    /// the common scene's, so the healer and the enchanter are paid where Java
+    /// pays them; [`Outcome`] reports the base state ([`JobAi::state`]) and
+    /// carries neither the trade's transition nor its refusal.
     ///
     /// **An `crate::ai_gather` trade ticks the same way.** The lumberjack and the
     /// miner get the module's default scene (`GatherAi::scene`) on the facts the
@@ -1900,8 +1913,28 @@ impl JobAi {
             };
         }
         if let Some((_, ai)) = self.service.as_mut() {
-            let mut service_scene = ai.scene(scene.facts.clone());
+            // The scene is kept on `JobAi`: only its world facts are refreshed
+            // from the common scene — its trade facts and memory carry over
+            // between ticks (the healer's current patient,
+            // `EntityAIWorkHealer.java:118-215`).
+            let mut service_scene = match self.service_scene.take() {
+                Some(kept) => kept,
+                None => ai.scene(scene.facts.clone()),
+            };
+            service_scene.facts = scene.facts.clone();
             let outcome = ai.tick(&mut service_scene);
+            // Java pays on the effect: the enchanter's `Drained`
+            // (`EntityAIWorkEnchanter.java:88`, paid at `:427`), the healer's
+            // `Treated` (`EntityAIWorkHealer.java:336`, `:379`, `:433`) and
+            // `HealedPlayer`/`HealedRemote` (`:464`, `:501`).
+            // `Effect::xp()` deliberately excludes `Dug` (`mod.rs:509-514`):
+            // its xp is Strength skill experience from
+            // `addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`
+            // (`EntityAIWorkUndertaker.java:270`), not trade experience.
+            for effect in &outcome.effects {
+                scene.experience += effect.xp();
+            }
+            self.service_scene = Some(service_scene);
             if let Some(base) = outcome.state.worker() {
                 self.service_base = base;
             }
