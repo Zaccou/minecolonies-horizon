@@ -545,6 +545,14 @@ pub struct Saved {
     /// `None` à chaque recopie : il est propre au tick en cours, déjà rendu par
     /// [`Outcome::refusal`] — le rejouer ferait remonter un refus qui n'existe plus.
     pub memory: Memory,
+    /// La dernière cible que le tick a poussée au moteur par
+    /// [`Saved::memory`]`::walk_to`, pour ne pas réémettre un `move_to` à
+    /// chaque tick — il écraserait le chemin en cours. **Runtime seulement,
+    /// jamais dans le compound** (comme [`Saved::health`]) : après un
+    /// rechargement, la cible encore portée par la mémoire est poussée une
+    /// fois de plus. Vidé quand `walk_to` devient `None`, pour qu'un retour
+    /// à la même cible réémette.
+    pub last_walk_to: Option<crate::ai::Pos>,
     /// Les compteurs de transition de la table de base au dernier passage
     /// (`ticksToUpdate` par transition), persistés sous
     /// [`KEY_TRANSITION_DELAYS`] : rendus à [`JobAi::at_with_counters`] avant
@@ -621,6 +629,7 @@ impl Saved {
             hut_level: None,
             worker: WorkerState::Init,
             memory: Memory::default(),
+            last_walk_to: None,
             delays: TransitionDelays::default(),
             unported: None,
             until_heal_check: HEAL_CITIZENS_AFTER,
@@ -1110,6 +1119,8 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// pleins — un citoyen d'avant ce ticket, pas un soin rejoué d'un coup).
 /// [`Saved::health`] n'est **pas** dans le compound (voir le champ) : elle repart
 /// à `MAX_HEALTH` et le premier tick la relit sur l'entité.
+/// [`Saved::last_walk_to`] non plus : il repart à `None`, et la cible encore
+/// portée par la mémoire est poussée une fois de plus au premier tick.
 pub fn from_compound(data: &Compound) -> Saved {
     let job = match data.get(&KEY_JOB_TYPE.into()) {
         Some(Tag::String(key)) => Job::from_saved_key(&key.to_string_lossy()),
@@ -1128,6 +1139,7 @@ pub fn from_compound(data: &Compound) -> Saved {
         hut_level: int(data, KEY_HUT_LEVEL),
         worker: worker_of(data, KEY_WORKER).unwrap_or(WorkerState::Init),
         memory: memory_of(data),
+        last_walk_to: None,
         delays: delays_of(data),
         unported: None,
         until_heal_check: heal_counter_of(data),
@@ -1427,6 +1439,81 @@ pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
             let _ = living.heal(host, gained);
         }
     }
+    // **Les deux ordres que la mémoire porte sont joués** après la passe de
+    // la machine et son écriture (`walk_to`, `block_to_mine`) : sans cette
+    // lecture, ils restaient sérialisés puis jamais émis, et le citoyen ne
+    // bougeait plus après l'embauche. Ce que le jeu a changé (cible de bloc
+    // effacée, dernière marche poussée) est réécrit, pour que le tick
+    // suivant ne rejoue ni l'un ni l'autre ; rien n'est demandé à l'hôte
+    // quand la mémoire ne porte aucun des deux ordres.
+    if play_memory_orders(&mut *host, event, &mut saved) {
+        let _ = CITIZEN.set(host.attachments(), Holder::Entity(event.entity), saved);
+    }
+}
+
+/// **Joue les ordres que la mémoire du dernier passage a laissés**
+/// (`Saved::memory`), et rend `true` quand [`Saved`] a changé — cible de
+/// bloc effacée, dernière marche poussée ou vidée — pour que l'appelant le
+/// réécrive.
+///
+/// La marche copie la forme de l'embauche (`src/hire.rs:193`) : la cible est
+/// lue par [`crate::hut::walk_to`] depuis la position de la mémoire, sa
+/// `facing` depuis le bloc de la hutte du citoyen ([`Saved::hut_pos`], la
+/// même lecture que `hire` fait sur la hutte qu'il embauche), à défaut
+/// « north » ; la vitesse est celle du citoyen ([`crate::citizen::SPEED`]).
+/// Elle n'est poussée que si la cible a changé depuis la dernière poussée
+/// ([`Saved::last_walk_to`]) : un `move_to` par tick écraserait le chemin du
+/// moteur. Le bloc à casser est détruit sur le niveau de l'entité
+/// (`LevelRef::destroy_block`) avec les items lâchés au sol (`drop: true`,
+/// pas de collecte), puis la cible est effacée de la mémoire pour ne pas
+/// casser deux fois. Une mémoire sans les deux ordres ne coûte aucun appel.
+fn play_memory_orders(
+    host: &mut dyn ServerHost,
+    event: &EntityTickPreEvent<'_>,
+    saved: &mut Saved,
+) -> bool {
+    let mut changed = false;
+    match saved.memory.walk_to {
+        Some(pos) => {
+            if saved.last_walk_to != Some(pos) {
+                let facing = match saved.hut_pos {
+                    Some(hut_pos) => host
+                        .level(event.dimension)
+                        .and_then(|level| {
+                            level.block_property(&*host, hut_pos, crate::hire::FACING)
+                        })
+                        .unwrap_or_else(|| crate::hire::FACING_DEFAULT.to_owned()),
+                    None => crate::hire::FACING_DEFAULT.to_owned(),
+                };
+                if let Some(mob) = host
+                    .entity(event.entity)
+                    .and_then(|entity| host.mob(entity))
+                {
+                    let _ = mob.move_to(
+                        &mut *host,
+                        crate::hut::walk_to([pos.x, pos.y, pos.z], &facing),
+                        crate::citizen::SPEED,
+                    );
+                    saved.last_walk_to = Some(pos);
+                    changed = true;
+                }
+            }
+        }
+        None => {
+            if saved.last_walk_to.is_some() {
+                saved.last_walk_to = None;
+                changed = true;
+            }
+        }
+    }
+    if let Some(pos) = saved.memory.block_to_mine {
+        if let Some(level) = host.level(event.dimension) {
+            let _ = level.destroy_block(&mut *host, [pos.x, pos.y, pos.z], true, None, false);
+            saved.memory.block_to_mine = None;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// La scène des défauts, déplacée à la position de la situation : c'est le
@@ -1503,7 +1590,10 @@ mod tests {
     use super::*;
 
     use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
-    use mod_api::{Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, LevelRef, LivingRef};
+    use mod_api::{
+        Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, ItemStack, LevelRef,
+        LivingRef, MobRef, StackWriteError,
+    };
 
     /// Un hôte de test pour les lectures de santé : `FakeHost` n'implémente ni
     /// `LivingHost` ni `LivingBackend`/`LivingBackendMut` (le manque M-11,
@@ -1514,10 +1604,14 @@ mod tests {
     /// `FakeHost` intérieur (journal des appels compris) et ne répond que
     /// `living`/`living_health`, sans rien enregistrer — aucun `Call` ne nomme
     /// cet appel (`src/harness/calls.rs:10-57`), les séquences `tags()` des
-    /// tests consommateurs restent celles du faux monde.
+    /// tests consommateurs restent celles du faux monde. Il note aussi les
+    /// blocs détruits (`destroyed`, position et les deux drapeaux `drop`/
+    /// `collect`) : aucun `Call` ne nomme `level_destroy_block` non plus, et
+    /// le périmètre de ce ticket interdit toujours `src/harness/`.
     struct SanteHost {
         inner: crate::harness::FakeHost,
         health: Option<f32>,
+        destroyed: Vec<([i32; 3], bool, bool)>,
     }
 
     impl SanteHost {
@@ -1525,6 +1619,7 @@ mod tests {
             SanteHost {
                 inner: crate::harness::FakeHost::new(),
                 health,
+                destroyed: Vec::new(),
             }
         }
     }
@@ -1564,6 +1659,12 @@ mod tests {
         }
     }
 
+    impl mod_api::prelude::MobsHost for SanteHost {
+        fn mob(&self, entity: EntityRef) -> Option<MobRef> {
+            <crate::harness::FakeHost as mod_api::prelude::MobsHost>::mob(&self.inner, entity)
+        }
+    }
+
     impl mod_api::prelude::ModStateHost for SanteHost {
         fn attachments(&mut self) -> &mut dyn mod_api::AttachmentStore {
             <crate::harness::FakeHost as mod_api::prelude::ModStateHost>::attachments(
@@ -1592,6 +1693,17 @@ mod tests {
                 &self.inner, level, pos,
             )
         }
+
+        fn level_block_property(
+            &self,
+            level: LevelRef,
+            pos: [i32; 3],
+            key: &str,
+        ) -> Option<String> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_block_property(
+                &self.inner, level, pos, key,
+            )
+        }
     }
 
     impl mod_api::prelude::LivingBackend for SanteHost {
@@ -1618,6 +1730,35 @@ mod tests {
         }
     }
 
+    /// La marche du tick délègue au faux monde : elle y est journalisée
+    /// (`Call::MoveTo`, `src/harness/host.rs:350`), comme les lectures ci-dessus.
+    impl mod_api::prelude::MobsBackendMut for SanteHost {
+        fn mob_move_to(&mut self, mob: MobRef, at: [f64; 3], speed: f64) -> bool {
+            <crate::harness::FakeHost as mod_api::prelude::MobsBackendMut>::mob_move_to(
+                &mut self.inner, mob, at, speed,
+            )
+        }
+    }
+
+    /// Le bloc cassé du tick : le faux monde n'a pas de `Call` pour
+    /// `level_destroy_block` (`src/harness/calls.rs` est fermé, et hors
+    /// périmètre), le double note donc la position et les drapeaux dans
+    /// [`SanteHost::destroyed`] et rend « cassé, rien lâché » — ce que le
+    /// faux monde rendrait pour un bloc sans butin.
+    impl mod_api::prelude::LevelsBackendMut for SanteHost {
+        fn level_destroy_block(
+            &mut self,
+            _level: LevelRef,
+            pos: [i32; 3],
+            drop: bool,
+            _tool: Option<&ItemStack>,
+            collect: bool,
+        ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
+            self.destroyed.push((pos, drop, collect));
+            Ok(Some(Vec::new()))
+        }
+    }
+
     /// Vide : le `except(living)` de `impl_backend_areas!` ci-dessous saute aussi
     /// `LivingClientBackend`, que le trait composé `Backend` exige quand même —
     /// le même geste que `PlayersClientBackend` dans `src/harness/host.rs:289-292`.
@@ -1640,10 +1781,10 @@ mod tests {
     impl Backend for SanteHost {}
     impl BackendMut for SanteHost {}
 
-    mod_api::impl_host_areas!(SanteHost, except(entities, living, mod_state));
+    mod_api::impl_host_areas!(SanteHost, except(entities, living, mobs, mod_state));
     mod_api::impl_server_host_areas!(SanteHost);
     mod_api::impl_backend_areas!(SanteHost, except(entities, levels, living));
-    mod_api::impl_backend_mut_areas!(SanteHost, except(living));
+    mod_api::impl_backend_mut_areas!(SanteHost, except(levels, living, mobs));
 
     /// Un citoyen embauché à la maison, à midi, en pleine forme : sa décision est
     /// `WORK` (`CitizenAI.java:250-257`).
@@ -2121,6 +2262,145 @@ mod tests {
             "le soin s'accumule sur l'entité : relu à 3 PV au second passage, \
              pas reparti du 1 PV initial"
         );
+    }
+
+    /// **La marche posée par la scène est jouée une fois.** Le citoyen
+    /// embauché sans hutte (donc `facing` « north » par défaut) porte une
+    /// cible neuve dans sa mémoire : le tick la pousse au moteur à
+    /// [`crate::hut::walk_to`] à [`crate::citizen::SPEED`], et le tick
+    /// suivant, sur la même cible, ne la repousse pas — un `move_to` par
+    /// tick écraserait le chemin (`hire.rs:193` est la forme copiée).
+    #[test]
+    fn une_cible_de_marche_nouvelle_emet_un_seul_move_to() {
+        use crate::harness::calls::Call;
+        use mod_api::prelude::ModStateHost;
+
+        let mut host = SanteHost::new(Some(MAX_HEALTH));
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        assert!(enrol(&mut host, 7, crate::citizen::KIND));
+        let mut saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("enrol a écrit l'état par défaut");
+        saved.job = Some(Job::Builder);
+        saved.memory.walk_to = Some(crate::ai::Pos::new(3, 64, -7));
+        let _ = CITIZEN.set(host.attachments(), Holder::Entity(7), saved);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        entity_tick(&mut host, &event);
+        entity_tick(&mut host, &event);
+        let moves: Vec<([f64; 3], f64)> = host
+            .calls()
+            .iter()
+            .filter_map(|call| match call {
+                Call::MoveTo { at, speed } => Some((*at, *speed)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            moves,
+            vec![(
+                crate::hut::walk_to([3, 64, -7], crate::hire::FACING_DEFAULT),
+                crate::citizen::SPEED,
+            )],
+            "un seul `move_to`, à la cible de la mémoire et à la vitesse du citoyen"
+        );
+    }
+
+    /// **Sans cible, la dernière poussée est vidée sans appeler l'hôte.**
+    /// Quand `walk_to` devient `None`, le marqueur ne doit pas survivre :
+    /// un retour ultérieur à la même cible réémettra.
+    #[test]
+    fn walk_to_absente_vide_la_cible_poussee_sans_appeler_l_hote() {
+        let mut host = crate::harness::FakeHost::new();
+        let mut saved = Saved::new();
+        saved.last_walk_to = Some(crate::ai::Pos::new(1, 64, 1));
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        assert!(play_memory_orders(&mut host, &event, &mut saved));
+        assert_eq!(saved.last_walk_to, None);
+        assert!(host.calls().is_empty(), "aucun ordre, aucun appel");
+    }
+
+    /// **Le bloc nommé par la mémoire est cassé une fois.** Les items sont
+    /// lâchés au sol (`drop: true`, pas de collecte) et la cible effacée de
+    /// la mémoire réécrite : le tick suivant ne casse pas deux fois.
+    #[test]
+    fn une_cible_de_bloc_est_detruite_une_seule_fois() {
+        use mod_api::prelude::ModStateHost;
+
+        let mut host = SanteHost::new(Some(MAX_HEALTH));
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        assert!(enrol(&mut host, 7, crate::citizen::KIND));
+        let mut saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("enrol a écrit l'état par défaut");
+        saved.job = Some(Job::Builder);
+        saved.memory.block_to_mine = Some(crate::ai::Pos::new(5, 64, 5));
+        let _ = CITIZEN.set(host.attachments(), Holder::Entity(7), saved);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        entity_tick(&mut host, &event);
+        entity_tick(&mut host, &event);
+        assert_eq!(
+            host.destroyed,
+            vec![([5, 64, 5], true, false)],
+            "un destroy de la position de la mémoire, items lâchés, une fois pour deux ticks"
+        );
+        let saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("l'état reste sur l'entité après le tick");
+        assert_eq!(
+            saved.memory.block_to_mine, None,
+            "la cible est effacée de la mémoire réécrite"
+        );
+    }
+
+    /// **Mémoire vide, aucun des deux ordres.** Ni marche ni bloc à casser :
+    /// le tick ne pousse rien et ne casse rien (les lectures de faits du
+    /// tick restent celles d'avant — `host_facts`).
+    #[test]
+    fn memoire_vide_n_emet_ni_marche_ni_destroy() {
+        use crate::harness::calls::Call;
+        use mod_api::prelude::ModStateHost;
+
+        let mut host = SanteHost::new(Some(MAX_HEALTH));
+        host.level.spawn(7, crate::citizen::KIND, Vec::new()).at = [12, 64, -3];
+        assert!(enrol(&mut host, 7, crate::citizen::KIND));
+        let mut saved = CITIZEN
+            .get_existing(host.attachments(), Holder::Entity(7))
+            .expect("le store répond")
+            .expect("enrol a écrit l'état par défaut");
+        saved.job = Some(Job::Builder);
+        let _ = CITIZEN.set(host.attachments(), Holder::Entity(7), saved);
+        let event = EntityTickPreEvent {
+            dimension: "minecraft:overworld",
+            entity: 7,
+            kind: crate::citizen::KIND,
+            cancelled: false,
+        };
+        entity_tick(&mut host, &event);
+        assert!(
+            host.calls()
+                .iter()
+                .all(|call| !matches!(call, Call::MoveTo { .. })),
+            "aucun `move_to` sur une mémoire vide"
+        );
+        assert!(host.destroyed.is_empty(), "aucun bloc cassé sur une mémoire vide");
     }
 
     /// **Le repli.** Entité introuvable et niveau absent : les défauts actuels,
