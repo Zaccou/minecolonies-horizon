@@ -494,12 +494,19 @@ impl TrainingAi {
     /// `WorldFacts` does not distinguish those equipment checks, so a caller
     /// that needs the exact `isSetup()` answer owns its scene instead.
     pub fn scene_from(&self, world: &WorldFacts) -> Scene {
+        let mut facts = TrainingFacts {
+            at: world.worker.at,
+            setup: world.building.citizen_has_tool,
+            ..TrainingFacts::default()
+        };
+        // `building.getBuildingLevel()` (`EntityAIArcherTraining.java:117`,
+        // `EntityAICombatTraining.java:219`): only a reported hut (1..=5)
+        // sets the ceiling — 0 keeps the default, « no hut reported ».
+        if (1..=5).contains(&world.building.level) {
+            facts.building_level = i32::from(world.building.level);
+        }
         Scene {
-            facts: TrainingFacts {
-                at: world.worker.at,
-                setup: world.building.citizen_has_tool,
-                ..TrainingFacts::default()
-            },
+            facts,
             ..Scene::default()
         }
     }
@@ -611,6 +618,50 @@ mod tests {
             Some(TrainingGoal::Worker(WorkerState::Decide))
         );
         assert_eq!(scene.memory.target_counter, 0);
+    }
+
+    #[test]
+    fn scene_from_a_level_three_hut_gives_the_archer_a_ceiling_of_fifteen() {
+        // `EntityAIArcherTraining.java:117` — `level * 5`, with the level
+        // scene_from copies from `world.building.level` (3 * 5 = 15).
+        let ai = machine_for(Trade::ArcherTraining).expect("académie d'archerie");
+        let mut world = WorldFacts::default();
+        world.building.level = 3;
+        let mut scene = ai.scene_from(&world);
+        assert_eq!(scene.facts.building_level, 3);
+        scene.facts.shooting_target = Some(Pos::new(1, 64, 1));
+        scene.facts.line_clear = true;
+        for _ in 0..15 {
+            assert_eq!(
+                select_target(&mut scene),
+                Some(TrainingGoal::ArcherShoot)
+            );
+        }
+        assert_eq!(scene.memory.target_counter, 15);
+        assert_eq!(
+            select_target(&mut scene),
+            Some(TrainingGoal::Worker(WorkerState::Decide))
+        );
+        assert_eq!(scene.memory.target_counter, 0);
+    }
+
+    #[test]
+    fn scene_from_without_a_reported_hut_keeps_the_building_level_at_zero() {
+        // Level 0 is « no hut reported » (`BuildingFacts::level`): it must
+        // not invent a level, and neither must a level outside 1..=5.
+        let ai = machine_for(Trade::ArcherTraining).expect("académie d'archerie");
+        for level in [0u8, 6] {
+            let mut world = WorldFacts::default();
+            world.building.level = level;
+            assert_eq!(
+                ai.scene_from(&world).facts.building_level,
+                0,
+                "level {level} ne rapporte pas de hutte 1..=5"
+            );
+        }
+        let mut world = WorldFacts::default();
+        world.building.level = 5;
+        assert_eq!(ai.scene_from(&world).facts.building_level, 5);
     }
 
     #[test]
