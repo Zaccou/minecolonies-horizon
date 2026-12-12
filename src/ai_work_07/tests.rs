@@ -12,10 +12,13 @@
 
 use crate::ai::facts::WorldFacts;
 use crate::ai::state::WorkerState;
+use crate::entity::data::Skills;
+use crate::jobs::Skill;
 use crate::jobs::job::Job;
 
 use super::{
-    states_of, Decision, WorkAi, WorkJob, WorkRefusal, WorkScene, WorkState, WorkTrade, WorkerAi,
+    BeekeeperFacts, Decision, NetherFacts, WorkAi, WorkJob, WorkRefusal, WorkScene, WorkState,
+    WorkTrade, WorkerAi, beekeeper, nether, states_of,
 };
 
 #[test]
@@ -327,6 +330,83 @@ fn a_scene_carries_the_base_facts_untouched_for_the_base_table() {
     let other = ai.scene(WorldFacts::new());
     assert!(other.nether().is_some());
     let _: WorkScene = other;
+}
+
+#[test]
+fn a_beekeeper_scene_carries_the_colons_true_skill_levels() {
+    // Java reads the citizen's own levels: `getSecondarySkillLevel()` for the
+    // decision delay (`EntityAIWorkBeekeeper.java:202`, Dexterity 99 /
+    // Adaptability 99 in the employment table) and `getPrimarySkillLevel()`
+    // for the bees' anger (`:399`). At 99 the delay is the bare
+    // `DECIDING_DELAY` (40) and no draw angers the bees; the same colon at 0
+    // waits 138 ticks and a 0.4 draw angers them.
+    let ai = WorkAi::new(WorkTrade::Beekeeper).expect("a table");
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Dexterity)] = 99;
+    world.worker.skill_levels[Skills::index(Skill::Adaptability)] = 99;
+    let scene = ai.scene(world);
+    let facts = scene.beekeeper().expect("beekeeper facts");
+    assert_eq!((facts.primary_skill, facts.secondary_skill), (99, 99));
+    assert_eq!(
+        beekeeper::decide_delay(facts.secondary_skill),
+        beekeeper::DECIDING_DELAY
+    );
+    assert_eq!(beekeeper::decide_delay(facts.secondary_skill), 40);
+    assert!(!beekeeper::bees_get_angry(facts.primary_skill, 0.4));
+
+    // The same colon at 0: the other sense of the seam.
+    let scene = ai.scene(WorldFacts::new());
+    let facts = scene.beekeeper().expect("beekeeper facts");
+    assert_eq!((facts.primary_skill, facts.secondary_skill), (0, 0));
+    assert_eq!(beekeeper::decide_delay(facts.secondary_skill), 138);
+    assert!(beekeeper::bees_get_angry(facts.primary_skill, 0.4));
+
+    // `scene_with` keeps the facts it is handed, whatever the sheet says:
+    // the fill lives in `WorkAi::scene`, not in `WorkScene::new`.
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Dexterity)] = 99;
+    let explicit = BeekeeperFacts {
+        primary_skill: 3,
+        secondary_skill: 4,
+        ..Default::default()
+    };
+    let scene = ai.scene_with(world, WorkJob::Beekeeper(explicit));
+    let facts = scene.beekeeper().expect("beekeeper facts");
+    assert_eq!((facts.primary_skill, facts.secondary_skill), (3, 4));
+    // And the blank defaults stay untouched: no sheet, 0 / 0 here.
+    let blank = BeekeeperFacts::default();
+    assert_eq!((blank.primary_skill, blank.secondary_skill), (0, 0));
+}
+
+#[test]
+fn a_nether_scene_carries_strength_as_its_secondary_skill() {
+    // `incomingDamage -= incomingDamage * (skill * SECONDARY_DAMAGE_REDUCTION)`
+    // (`EntityAIWorkNether.java:407`): the secondary skill of its employment
+    // row is Strength (`BuildingModules.java:622`), so Strength 50 cuts a
+    // 10.0 blow to 7.5 instead of the blank sheet's 9.95.
+    let ai = WorkAi::new(WorkTrade::Nether).expect("a table");
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Strength)] = 50;
+    let scene = ai.scene(world);
+    let facts = scene.nether().expect("nether facts");
+    assert_eq!(facts.secondary_skill, 50);
+    let damage = nether::incoming_damage(10.0, facts.secondary_skill);
+    assert!(
+        damage < 9.95,
+        "Strength 50 must cut more than the blank 1: {damage}"
+    );
+    assert!(
+        (damage - 7.5).abs() < 1e-5,
+        "10.0 at Strength 50 is 7.5: {damage}"
+    );
+
+    // A negative level counts as zero, never a negative reduction.
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Strength)] = -3;
+    let scene = ai.scene(world);
+    assert_eq!(scene.nether().expect("nether facts").secondary_skill, 0);
+    // The blank default itself is unchanged: a colon without a sheet is 1.
+    assert_eq!(NetherFacts::default().secondary_skill, 1);
 }
 
 #[test]
