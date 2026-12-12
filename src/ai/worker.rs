@@ -706,6 +706,14 @@ pub struct JobAi {
     /// (`QUERY_ITEMS`, `GET_RECIPE`, `CRAFT`) have no counterpart, so after one of
     /// those this field keeps the base state the machine was in before it.
     work04_base: WorkerState,
+    /// The sifter scene of the last `work04` tick: rebuilt from that tick's
+    /// facts every tick (nothing carries over), kept so the scene the branch
+    /// built — skill level read from the citizen's eleven levels included —
+    /// stays readable after the tick.
+    work04_sift_scene: Option<crate::ai_work_04::facts::Scene<crate::ai_work_04::SiftFacts>>,
+    /// The smelter scene of the last `work04` tick, kept like
+    /// [`JobAi::work04_sift_scene`].
+    work04_smelt_scene: Option<crate::ai_work_04::facts::Scene<crate::ai_work_04::SmelterFacts>>,
     /// The trade's own machine, for the two stone jobs `ai_work_05` ports.
     work05: Option<(crate::ai_work_05::Trade, crate::ai_work_05::TradeAi)>,
     /// The last state of the ai_work_05 machine that [`WorkerState`] can name.
@@ -905,6 +913,8 @@ impl JobAi {
             training_base: WorkerState::Init,
             work04: None,
             work04_base: WorkerState::Init,
+            work04_sift_scene: None,
+            work04_smelt_scene: None,
             work05: None,
             work05_base: WorkerState::Init,
             concrete: None,
@@ -2189,26 +2199,53 @@ impl JobAi {
             // so its door tick is kept as is.
             match ai.trade() {
                 crate::ai_work_04::Trade::Sifter => {
-                    let sift = match &scene.facts.job {
+                    let mut sift = match &scene.facts.job {
                         super::facts::JobFacts::Sifter(sift) => sift.clone(),
                         _ => crate::ai_work_04::facts::SiftFacts::default(),
                     };
+                    // The sieve speed reads the citizen's secondary skill
+                    // (`EntityAIWorkSifter.java:188`) on this tick's eleven
+                    // levels, through the trade's own constructor
+                    // (`Trade::job_facts_with_levels`, T-0271) — only that
+                    // level is taken from it, the carried facts above keep
+                    // the caller's observations. A carried job of another
+                    // trade keeps the default facts, with the same level.
+                    if let super::facts::JobFacts::Sifter(with_levels) = ai
+                        .trade()
+                        .job_facts_with_levels(&scene.facts.worker.skill_levels)
+                    {
+                        sift.secondary_skill_level = with_levels.secondary_skill_level;
+                    }
                     let mut work04_scene = crate::ai_work_04::facts::Scene::new(sift);
                     if let Some(machine) = ai.sifter() {
                         let _ = machine.tick(&mut work04_scene);
                     }
                     scene.experience += work04_scene.experience;
+                    self.work04_sift_scene = Some(work04_scene);
                 }
                 crate::ai_work_04::Trade::Smelter => {
-                    let smelt = match &scene.facts.job {
+                    let mut smelt = match &scene.facts.job {
                         super::facts::JobFacts::Smelter(smelt) => smelt.clone(),
                         _ => crate::ai_work_04::facts::SmelterFacts::default(),
                     };
+                    // Same reading for the furnace acceleration, which reads
+                    // the primary skill (`AbstractEntityAIUsesFurnace.java:285`,
+                    // the class `EntityAIWorkSmelter` extends):
+                    // the level comes from `Trade::job_facts_with_levels`
+                    // (T-0271) on this tick's levels, the rest of the carried
+                    // facts (or the empty default, no furnace invented) stands.
+                    if let super::facts::JobFacts::Smelter(with_levels) = ai
+                        .trade()
+                        .job_facts_with_levels(&scene.facts.worker.skill_levels)
+                    {
+                        smelt.primary_skill_level = with_levels.primary_skill_level;
+                    }
                     let mut work04_scene = crate::ai_work_04::facts::Scene::new(smelt);
                     if let Some(machine) = ai.smelter() {
                         let _ = machine.tick(&mut work04_scene);
                     }
                     scene.experience += work04_scene.experience;
+                    self.work04_smelt_scene = Some(work04_scene);
                 }
                 crate::ai_work_04::Trade::Sawmill => {
                     let _ = ai.tick(&scene.facts.job);
