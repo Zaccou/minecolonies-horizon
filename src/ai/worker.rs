@@ -634,6 +634,14 @@ pub struct JobAi {
     /// [`JobAi::tick`]). Built lazily on the first tick; `None` for every other
     /// trade.
     service_scene: Option<crate::ai_work_12::ServiceScene>,
+    /// The `ai_work_12` memory handed in by the caller ([`JobAi::set_service_memory`])
+    /// and read back after a tick ([`JobAi::service_memory`]): a `JobAi` built for one
+    /// passage (rebuilt every passage by `crate::wire_tick::citizen`) starts with no
+    /// `service_scene`, so without this carry the service scene would restart from
+    /// [`crate::ai_work_12::ServiceMemory::default()`] at every passage and lose e.g.
+    /// the healer's current patient. The service branch seeds `service_scene.memory`
+    /// from it before ticking and rewrites it from the kept scene afterwards.
+    service_memory: crate::ai_work_12::ServiceMemory,
     /// The trade's own machine, for the three jobs `ai_work_10` ports.
     herd: Option<(crate::ai_work_10::HerdTrade, crate::ai_work_10::HerdAi)>,
     /// The last state of the herd machine that [`WorkerState`] can name. The pen
@@ -845,6 +853,7 @@ impl JobAi {
             service: None,
             service_base: WorkerState::Init,
             service_scene: None,
+            service_memory: crate::ai_work_12::ServiceMemory::default(),
             herd: None,
             herd_base: WorkerState::Init,
             work07: None,
@@ -991,6 +1000,33 @@ impl JobAi {
     /// order — to hand to the next passage's [`JobAi::at_with_counters`].
     pub fn counters(&self) -> impl Iterator<Item = i32> + '_ {
         self.machine.counters()
+    }
+
+    /// The `ai_work_12` memory carried into this AI ([`JobAi::set_service_memory`]),
+    /// rewritten from the service scene after every service tick: the healer's
+    /// current patient, the enchanter's drain target, the undertaker's burial
+    /// position (`crate::ai_work_12::ServiceMemory`). A caller that rebuilds its
+    /// `JobAi` between passages — `crate::wire_tick::citizen` does, at every passage —
+    /// hands the previous passage's value to the new table with
+    /// [`JobAi::set_service_memory`] and reads the new one back here, instead of
+    /// losing it with the discarded `service_scene`. [`ServiceMemory::base`] is not
+    /// part of what a compound carries (see
+    /// [`crate::ai_work_12::ServiceMemory::to_compound`]): whoever persisted it
+    /// refills it from the common scene's memory before handing it over.
+    ///
+    /// [`ServiceMemory::base`]: crate::ai_work_12::ServiceMemory::base
+    /// [`ServiceMemory::to_compound`]: crate::ai_work_12::ServiceMemory::to_compound
+    pub fn service_memory(&self) -> crate::ai_work_12::ServiceMemory {
+        self.service_memory
+    }
+
+    /// Hand this AI the `ai_work_12` memory of the previous passage: the service
+    /// branch seeds its scene's memory from it before ticking, so a rebuilt table
+    /// resumes e.g. the healer's patient instead of picking a fresh one. On a table
+    /// that is not a service trade the value is only carried and read back
+    /// unchanged ([`JobAi::service_memory`]).
+    pub fn set_service_memory(&mut self, memory: crate::ai_work_12::ServiceMemory) {
+        self.service_memory = memory;
     }
 
     /// The trade this AI belongs to.
@@ -1556,6 +1592,7 @@ impl JobAi {
             service.reset();
         }
         self.service_scene = None;
+        self.service_memory = crate::ai_work_12::ServiceMemory::default();
         self.service_base = self
             .service
             .as_ref()
@@ -1987,6 +2024,10 @@ impl JobAi {
                 None => ai.scene(scene.facts.clone()),
             };
             service_scene.facts = scene.facts.clone();
+            // A rebuilt table starts with no kept scene (or a caller's fresh
+            // memory): seed from the carried memory so the trade's own memory —
+            // the healer's current patient — survives the rebuild.
+            service_scene.memory = self.service_memory;
             let outcome = ai.tick(&mut service_scene);
             // Java pays on the effect: the enchanter's `Drained`
             // (`EntityAIWorkEnchanter.java:88`, paid at `:427`), the healer's
@@ -1999,6 +2040,10 @@ impl JobAi {
             for effect in &outcome.effects {
                 scene.experience += effect.xp();
             }
+            // Read the tick's memory back into the carry before storing the
+            // scene, so a rebuilt table (which drops the scene with it) resumes
+            // from what this passage left.
+            self.service_memory = service_scene.memory;
             self.service_scene = Some(service_scene);
             if let Some(base) = outcome.state.worker() {
                 self.service_base = base;

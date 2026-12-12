@@ -78,6 +78,7 @@ use crate::ai::state::ENTITY_AI_TICKRATE;
 use crate::ai::{
     Barrel, ComposterFacts, JobAi, JobFacts, Memory, Outcome, Unported, WorkerState, WorldFacts,
 };
+use crate::ai_work_12::ServiceMemory;
 use crate::citizens::{
     Advance, Branch, CitizenState, Decision, HEAL_CITIZENS_AFTER, IllegalTransition, MAX_HEALTH,
     Situation,
@@ -361,6 +362,20 @@ pub const KEY_WORKER: &str = "worker";
 /// pas d'une mémoire vide. `refusal` n'y est jamais écrit (voir [`Saved::memory`]).
 /// Absente sur un compound d'avant ce ticket : [`Memory::default()`] se relit.
 pub const KEY_MEMORY: &str = "memory";
+/// La mémoire des métiers de service ([`Saved::service_memory`]) : le
+/// sous-compound de [`ServiceMemory::to_compound`] (enchanteur, guérisseur,
+/// croque-mort — `currentPatient`, `posToDrainFrom`, `burialPos`, …) sous une
+/// clé propre à ce compound, comme [`KEY_MEMORY`]. Java la garde sur l'instance
+/// d'IA (`EntityAIWorkHealer.java:53-73`, `EntityAIWorkEnchanter.java:93-98`,
+/// `EntityAIWorkUndertaker.java:64-79`) et ne la sauvegarde pas ; le port la doit
+/// au compound parce que la table du métier est reconstruite à chaque passage
+/// ([`Saved::job_ai_reporting`]) et repartirait sinon d'une mémoire de service
+/// vide — un patient neuf à chaque tick. `base` n'y est jamais écrite : c'est
+/// [`Saved::memory`], déjà persistée sous [`KEY_MEMORY`], qui la rend à la
+/// relecture. Absente sur un compound d'avant ce ticket (ou rangée pour un
+/// métier qui n'est pas de service, voir [`to_compound`]) :
+/// [`ServiceMemory::default()`] se relit, jamais un refus.
+pub const KEY_SERVICE_MEMORY: &str = "serviceMemory";
 /// Le compteur d'actions du métier ([`Saved::actions_done`]) : `actionsDone`
 /// de Java (`AbstractJob.java:198`, `TAG_ACTIONS_DONE` dans `jobs/nbt.rs:53`,
 /// déjà écrit par `SavedJob.actions_done`) — même nom, pas un second, sous une
@@ -547,6 +562,21 @@ pub struct Saved {
     /// `None` à chaque recopie : il est propre au tick en cours, déjà rendu par
     /// [`Outcome::refusal`] — le rejouer ferait remonter un refus qui n'existe plus.
     pub memory: Memory,
+    /// La mémoire des métiers de service (`ai_work_12` : enchanteur, guérisseur,
+    /// croque-mort), persistée sous [`KEY_SERVICE_MEMORY`] par le codec de
+    /// [`ServiceMemory`] : recopiée dans la table avant le tick
+    /// ([`Saved::job_ai_reporting`] → [`JobAi::set_service_memory`]) et relue
+    /// après ([`JobAi::service_memory`]), pour que le patient du guérisseur, la
+    /// cible de drain de l'enchanteur et la tombe du croque-mort survivent à la
+    /// reconstruction de la table à chaque passage au lieu de repartir à
+    /// [`ServiceMemory::default()`]. `base` y est toujours la recopie de
+    /// [`Saved::memory`] — jamais celle du compound de service, qui ne la porte
+    /// pas ([`ServiceMemory::to_compound`]) : à la relecture comme au tick, elle
+    /// se rend depuis la mémoire déjà persistée sous [`KEY_MEMORY`]. Un métier
+    /// qui n'est pas de service ne la fait jamais bouger (ses trois mémoires de
+    /// métier restent au défaut) et n'écrit rien d'utile sous
+    /// [`KEY_SERVICE_MEMORY`] ([`to_compound`]).
+    pub service_memory: ServiceMemory,
     /// La dernière cible que le tick a poussée au moteur par
     /// [`Saved::memory`]`::walk_to`, pour ne pas réémettre un `move_to` à
     /// chaque tick — il écraserait le chemin en cours. **Runtime seulement,
@@ -631,6 +661,7 @@ impl Saved {
             hut_level: None,
             worker: WorkerState::Init,
             memory: Memory::default(),
+            service_memory: ServiceMemory::default(),
             last_walk_to: None,
             delays: TransitionDelays::default(),
             unported: None,
@@ -1008,6 +1039,13 @@ impl Saved {
             Ok(mut ai) => {
                 let mut scene = ai.scene(self.hut_facts(facts, host, dimension));
                 scene.memory = self.memory;
+                // La mémoire de service du passage précédent, rendue à la table
+                // neuve — sa `base` recopiée depuis la mémoire de la scène
+                // commune (déjà persistée), jamais depuis le compound de
+                // service relu, qui ne la porte pas.
+                let mut service_memory = self.service_memory;
+                service_memory.base = scene.memory;
+                ai.set_service_memory(service_memory);
                 let outcome = ai.tick(&mut scene);
                 self.credit_scene_experience(Some(job), scene.experience, situation);
                 self.memory = scene.memory;
@@ -1032,6 +1070,12 @@ impl Saved {
                 }
                 self.actions_done = scene.facts.inventory.actions_done;
                 self.memory.refusal = None;
+                // Et relue de la table après le tick, sa `base` rendue depuis
+                // la mémoire commune fraîchement recopiée — le patient posé
+                // par ce passage est celui que le passage suivant retrouvera.
+                let mut service_memory = ai.service_memory();
+                service_memory.base = self.memory;
+                self.service_memory = service_memory;
                 self.delays = TransitionDelays::from_counters(ai.counters());
                 self.worker = outcome.state;
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
@@ -1144,7 +1188,10 @@ fn barrel_done_working(
 
 /// La forme sauvegardée : les deux états par leur nom de Java, les trois
 /// compteurs entiers, l'état de l'IA du métier sous [`KEY_WORKER`], sa mémoire
-/// de scène sous [`KEY_MEMORY`], les compteurs de transition de sa table de
+/// de scène sous [`KEY_MEMORY`], sa mémoire de service sous
+/// [`KEY_SERVICE_MEMORY`] quand le métier est de service (ou qu'une mémoire de
+/// métier non défaut est portée — un autre métier n'écrit rien d'utile),
+/// les compteurs de transition de sa table de
 /// base sous [`KEY_TRANSITION_DELAYS`], le métier sous [`KEY_JOB_TYPE`] quand
 /// il y en a
 /// un, la hutte qui l'a embauché sous [`KEY_HUT`] / [`KEY_HUT_LEVEL`] quand elle
@@ -1203,6 +1250,22 @@ pub fn to_compound(saved: &Saved) -> Compound {
         KEY_MEMORY.into(),
         Tag::Compound(memory_compound(&saved.memory)),
     );
+    // La mémoire de service : écrite pour les métiers de `ai_work_12`, ou quand
+    // une de leurs trois mémoires est portée — jamais pour un autre métier au
+    // défaut, qui n'écrit rien d'utile. `base` n'entre pas dans la comparaison
+    // ni dans le compound : c'est [`Saved::memory`], déjà écrite ci-dessus.
+    let mut trade_memories = saved.service_memory;
+    trade_memories.base = Memory::default();
+    if matches!(
+        saved.job,
+        Some(Job::Enchanter | Job::Healer | Job::Undertaker)
+    ) || trade_memories != ServiceMemory::default()
+    {
+        data.insert(
+            KEY_SERVICE_MEMORY.into(),
+            Tag::Compound(saved.service_memory.to_compound()),
+        );
+    }
     data.insert(
         KEY_TRANSITION_DELAYS.into(),
         Tag::IntArray(saved.delays.as_slice().to_vec()),
@@ -1248,6 +1311,13 @@ pub fn to_compound(saved: &Saved) -> Compound {
 /// illisible, [`Memory::default()`] — un citoyen d'avant ce ticket, sans
 /// panique. `refusal` n'y est jamais écrit et repart à `None` ([`Saved::memory`]).
 ///
+/// La mémoire de service se relit sous [`KEY_SERVICE_MEMORY`]
+/// ([`service_memory_of`], le codec de [`ServiceMemory`]) : absente,
+/// illisible ou d'une version inconnue, les trois mémoires de métier au
+/// défaut — un citoyen d'avant ce ticket, sans panique. Sa `base` ne vient
+/// jamais de ce compound (le codec ne l'écrit pas) : elle se recopie depuis
+/// la mémoire relue sous [`KEY_MEMORY`], déjà persistée.
+///
 /// La pause et le redémarrage demandé se relisent sous [`KEY_PAUSED`] et
 /// [`KEY_SHOULD_RESTART`] ([`bool_of`]) : absents ou illisibles, `false` — un
 /// citoyen d'avant ce ticket repart non en pause, sans redémarrage demandé,
@@ -1287,6 +1357,7 @@ pub fn from_compound(data: &Compound) -> Saved {
         hut_level: int(data, KEY_HUT_LEVEL),
         worker: worker_of(data, KEY_WORKER).unwrap_or(WorkerState::Init),
         memory: memory_of(data),
+        service_memory: service_memory_of(data),
         last_walk_to: None,
         delays: delays_of(data),
         unported: None,
@@ -1441,6 +1512,24 @@ fn memory_of(data: &Compound) -> Memory {
         target: pos_of(inner, "currentTarget"),
         block_to_mine: pos_of(inner, "blockToMine"),
     }
+}
+
+/// La mémoire de service relue du compound ([`KEY_SERVICE_MEMORY`]) : les
+/// trois mémoires de métier par le codec de [`ServiceMemory`] — absente ou
+/// d'une autre forme, le défaut, jamais un refus ; un `version` inconnue
+/// ([`ServiceMemory::from_compound`] rend `None`) repart aussi au défaut, le
+/// compound entier n'étant pas exploitable. La `base` ne vient jamais de ce
+/// compound, qui ne la porte pas : elle se recopie depuis la mémoire déjà
+/// relue sous [`KEY_MEMORY`] ([`memory_of`]), comme au tick.
+fn service_memory_of(data: &Compound) -> ServiceMemory {
+    let mut memory = match data.get(&KEY_SERVICE_MEMORY.into()) {
+        Some(Tag::Compound(inner)) => {
+            ServiceMemory::from_compound(inner).unwrap_or_default()
+        }
+        _ => ServiceMemory::default(),
+    };
+    memory.base = memory_of(data);
+    memory
 }
 
 /// Un booléen relu du compound, dans la largeur où il a été écrit : tout
@@ -1749,3 +1838,170 @@ fn host_facts(host: &dyn ServerHost, event: &EntityTickPreEvent<'_>) -> (Situati
 #[cfg(test)]
 #[path = "citizen_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod service_memory_tests {
+    use super::*;
+
+    /// **Le patient survit à la reconstruction de la table.** Un `Saved` de
+    /// guérisseur dont la mémoire de service porte `current_patient = Some(42)`
+    /// (posée par la table du passage précédent) rend `Some(42)` au passage
+    /// suivant — chaque passage reconstruisant sa table via
+    /// [`JobAi::at_with_counters`] ([`Saved::job_ai_reporting`]), jamais la même
+    /// instance : sans la recopie dans la table neuve
+    /// ([`JobAi::set_service_memory`]) et la relecture après le tick
+    /// ([`JobAi::service_memory`]), le guérisseur repartait d'un patient neuf.
+    #[test]
+    fn le_patient_survit_a_la_reconstruction_de_la_table() {
+        let mut saved = Saved::with_job(Job::Healer);
+        saved.service_memory.healer.current_patient = Some(42);
+
+        assert_eq!(
+            saved.job_ai(saved.job),
+            JobAiStep::Ticked(saved.worker),
+            "le premier passage tique la table du guérisseur"
+        );
+        assert_eq!(
+            saved.service_memory.healer.current_patient,
+            Some(42),
+            "le patient du passage N est relu de la table après son tick"
+        );
+
+        saved.job_ai(saved.job);
+        assert_eq!(
+            saved.service_memory.healer.current_patient,
+            Some(42),
+            "le passage N+1, sur une table reconstruite, retrouve le même patient"
+        );
+    }
+
+    /// **L'API de la table, sans `Saved`.** [`JobAi::set_service_memory`] remet
+    /// la mémoire du passage précédent à une table neuve et le tick la sème
+    /// dans sa scène de service ; [`JobAi::service_memory`] rend ce que le
+    /// tick a laissé — c'est le couple que `wire_tick` enchaîne à chaque passage.
+    #[test]
+    fn la_table_reconstruite_recoit_la_memoire_du_passage_precedent() {
+        let mut memory = ServiceMemory::default();
+        memory.healer.current_patient = Some(42);
+
+        let mut ai = JobAi::for_job(Job::Healer).expect("le guérisseur a une table");
+        ai.set_service_memory(memory);
+        assert_eq!(ai.service_memory().healer.current_patient, Some(42));
+
+        let mut scene = ai.scene(WorldFacts::default());
+        ai.tick(&mut scene);
+        assert_eq!(
+            ai.service_memory().healer.current_patient,
+            Some(42),
+            "le tick garde le patient semé et le rend dans la mémoire relue"
+        );
+
+        let mut rebuilt = JobAi::for_job(Job::Healer).expect("le guérisseur a une table");
+        rebuilt.set_service_memory(ai.service_memory());
+        let mut scene = rebuilt.scene(WorldFacts::default());
+        rebuilt.tick(&mut scene);
+        assert_eq!(
+            rebuilt.service_memory().healer.current_patient,
+            Some(42),
+            "une instance neuve, nourrie de la mémoire relue, garde le patient"
+        );
+    }
+
+    /// **Le patient traverse le compound.** [`to_compound`] écrit la mémoire de
+    /// service sous [`KEY_SERVICE_MEMORY`] via le codec de [`ServiceMemory`] et
+    /// [`from_compound`] la rend à l'identique — sa `base` recopiée depuis la
+    /// mémoire déjà persistée sous [`KEY_MEMORY`], jamais depuis le compound
+    /// de service qui ne la porte pas.
+    #[test]
+    fn le_patient_survit_a_un_aller_retour_dans_le_compound() {
+        let mut saved = Saved::with_job(Job::Healer);
+        saved.service_memory.healer.current_patient = Some(42);
+        saved.memory.delay = 7;
+
+        let data = to_compound(&saved);
+        assert!(
+            matches!(data.get(&KEY_SERVICE_MEMORY.into()), Some(Tag::Compound(_))),
+            "la mémoire de service tient dans le sous-compound de {KEY_SERVICE_MEMORY}"
+        );
+
+        let back = from_compound(&data);
+        assert_eq!(back.service_memory.healer.current_patient, Some(42));
+        assert_eq!(
+            back.service_memory.base, back.memory,
+            "la base se recopie depuis la mémoire persistée sous {KEY_MEMORY}"
+        );
+        assert_eq!(back.service_memory.base.delay, 7);
+    }
+
+    /// **Un compound d'avant ce ticket.** Sans [`KEY_SERVICE_MEMORY`] — ou avec
+    /// une valeur illisible ou d'une version inconnue — les trois mémoires de
+    /// métier repartent au défaut, sans panique : c'est le citoyen d'avant ce
+    /// ticket, jamais un refus.
+    #[test]
+    fn un_compound_sans_la_cle_service_rend_la_memoire_de_service_par_defaut() {
+        let old = Compound::from([(KEY_STATE.into(), Tag::String("IDLE".into()))]);
+        let back = from_compound(&old);
+        assert_eq!(back.service_memory.healer.current_patient, None);
+        assert_eq!(
+            back.service_memory.enchanter,
+            crate::ai_work_12::EnchanterMemory::default()
+        );
+        assert_eq!(
+            back.service_memory.undertaker,
+            crate::ai_work_12::UndertakerMemory::default()
+        );
+        assert_eq!(back.service_memory.base, back.memory);
+
+        let broken = Compound::from([(KEY_SERVICE_MEMORY.into(), Tag::Int(3))]);
+        assert_eq!(
+            from_compound(&broken).service_memory.healer.current_patient,
+            None,
+            "illisible, la mémoire de service repart au défaut"
+        );
+
+        let future = Compound::from([(
+            KEY_SERVICE_MEMORY.into(),
+            Tag::Compound(Compound::from([("version".into(), Tag::Int(99))])),
+        )]);
+        assert_eq!(
+            from_compound(&future).service_memory.healer.current_patient,
+            None,
+            "une version inconnue du codec repart au défaut, sans refus"
+        );
+    }
+
+    /// **Pas de fuite vers les autres métiers.** Un `Saved` de constructeur —
+    /// aucun métier de service — garde ses trois mémoires de métier au défaut
+    /// après un passage, et n'écrit rien d'utile sous [`KEY_SERVICE_MEMORY`] :
+    /// la clé n'y est même pas, et la relecture rend le défaut.
+    #[test]
+    fn un_metier_sans_service_garde_sa_memoire_de_service_au_defaut() {
+        let mut saved = Saved::with_job(Job::Builder);
+        saved.job_ai(saved.job);
+
+        assert_eq!(
+            saved.service_memory.healer,
+            crate::ai_work_12::HealerMemory::default(),
+            "le tick du constructeur ne pose aucun patient"
+        );
+        assert_eq!(
+            saved.service_memory.enchanter,
+            crate::ai_work_12::EnchanterMemory::default()
+        );
+        assert_eq!(
+            saved.service_memory.undertaker,
+            crate::ai_work_12::UndertakerMemory::default()
+        );
+
+        let data = to_compound(&saved);
+        assert!(
+            data.get(&KEY_SERVICE_MEMORY.into()).is_none(),
+            "un métier sans service n'écrit rien sous {KEY_SERVICE_MEMORY}"
+        );
+        assert_eq!(
+            from_compound(&data).service_memory.healer.current_patient,
+            None,
+            "et la relecture rend le défaut"
+        );
+    }
+}
