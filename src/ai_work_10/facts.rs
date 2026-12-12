@@ -779,7 +779,15 @@ impl HerdScene {
     /// `crate::jobs` (`Employment::skills`), pas d'une copie locale — c'est elle que
     /// Java lit par `getPrimarySkillLevel()` / `getSecondarySkillLevel()`. Sans
     /// paire déclarée, les compétences restent à zéro, comme le défaut du métier.
-    fn job_facts_with_skills(trade: super::HerdTrade, levels: &[i32; 11]) -> HerdJob {
+    /// Le niveau de la hutte (`world.building.level`) suit le même chemin quand
+    /// il est rapporté : `0` veut dire « aucune hutte rapportée »
+    /// (`crate::ai::facts::BuildingFacts::level`), et les défauts des faits
+    /// (1, la hutte qu'on vient de poser) restent alors en place.
+    fn job_facts_with_skills(
+        trade: super::HerdTrade,
+        levels: &[i32; 11],
+        building_level: u8,
+    ) -> HerdJob {
         let (primary, secondary) = trade
             .job()
             .employments()
@@ -791,7 +799,7 @@ impl HerdScene {
                     Self::skill_level(levels, secondary),
                 )
             });
-        match trade {
+        let mut job = match trade {
             super::HerdTrade::RabbitHerder => HerdJob::Rabbit(RabbitFacts {
                 primary_skill: primary,
                 ..RabbitFacts::default()
@@ -805,13 +813,30 @@ impl HerdScene {
                 primary_skill: primary,
                 ..StableFacts::default()
             }),
+        };
+        // `building.getBuildingLevel()` : la chance de teinture du berger
+        // (`EntityAIWorkShepherd.java:177`) et la limite d'étalons
+        // (`EntityAIWorkStablemaster.java:270`). Posé seulement quand une
+        // hutte est rapportée, pour garder le défaut 1 sinon.
+        if building_level > 0 {
+            match &mut job {
+                HerdJob::Rabbit(_) => {}
+                HerdJob::Shepherd(facts) => {
+                    facts.building_level = u32::from(building_level);
+                }
+                HerdJob::Stable(facts) => {
+                    facts.building_level = u32::from(building_level);
+                }
+            }
         }
+        job
     }
 
     /// Une scène sur `facts` et les faits du métier `trade`, compétences du citoyen
     /// comprises (`facts.worker.skill_levels`).
     pub fn new(facts: WorldFacts, trade: super::HerdTrade) -> HerdScene {
-        let job = Self::job_facts_with_skills(trade, &facts.worker.skill_levels);
+        let job =
+            Self::job_facts_with_skills(trade, &facts.worker.skill_levels, facts.building.level);
         HerdScene {
             trade,
             facts,
