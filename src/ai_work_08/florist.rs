@@ -148,7 +148,7 @@ pub fn growth_chance(building_level: u32) -> f64 {
 /// Java calcule `BASE_BLOCK_MINING_DELAY * (int)(1 + max(0, MAX_BONUS -
 /// PER_LEVEL_BONUS * (secondarySkill / 2.0)))` : la troncature est **à l'intérieur** de
 /// la multiplication, et le port la garde là (`as u32` sur la parenthèse, pas sur le
-/// produit). Dextérité zéro : soixante ticks ; dextérité dix : cinquante.
+/// produit). Agilité zéro : soixante ticks ; agilité vingt : cinquante.
 pub fn mining_time(secondary_skill: u32) -> u32 {
     let bonus = (MAX_BONUS - PER_LEVEL_BONUS * (secondary_skill as f64 / 2.0)).max(0.0);
     BASE_BLOCK_MINING_DELAY * ((1.0 + bonus) as u32)

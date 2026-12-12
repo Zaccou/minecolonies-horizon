@@ -23,6 +23,8 @@ use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai_gather::{
     FarmerFacts, FishermanFacts, GatherJob, GatherMemory, GatherScene, GatherTrade,
 };
+use crate::entity::data::Skills;
+use crate::jobs::Skill;
 
 use super::state::{AgriRefusal, AgriWork};
 
@@ -353,26 +355,59 @@ pub enum AgriScene {
     Florist(Box<FloristScene>),
 }
 
+/// Le niveau d'une compétence de `world`, borné à zéro avant la conversion en
+/// `u32` des faits : un niveau négatif (feuille absente) vaut zéro, jamais un
+/// `u32` géant. Même lecture que `crate::ai_work_09`.
+fn skill_level(world: &WorldFacts, skill: Skill) -> u32 {
+    world.worker.skill_levels[Skills::index(skill)].max(0) as u32
+}
+
 impl AgriScene {
     /// La scène du fermier, sur `world`.
+    ///
+    /// `BuildingModules.java:123` : primaire `Stamina` (`FarmerFacts` ne porte
+    /// que la primaire, celle que `level_delay` lit).
     pub fn farmer(world: WorldFacts) -> AgriScene {
+        let primary_skill = skill_level(&world, Skill::Stamina);
         AgriScene::Gather(Box::new(GatherScene::new(
             world,
-            GatherJob::Farmer(FarmerFacts::default()),
+            GatherJob::Farmer(FarmerFacts {
+                primary_skill,
+                ..FarmerFacts::default()
+            }),
         )))
     }
 
     /// La scène du pêcheur, sur `world`.
+    ///
+    /// `BuildingModules.java:213` : primaire `Focus`, secondaire `Agility`.
     pub fn fisherman(world: WorldFacts) -> AgriScene {
+        let primary_skill = skill_level(&world, Skill::Focus);
+        let secondary_skill = skill_level(&world, Skill::Agility);
         AgriScene::Gather(Box::new(GatherScene::new(
             world,
-            GatherJob::Fisherman(FishermanFacts::default()),
+            GatherJob::Fisherman(FishermanFacts {
+                primary_skill,
+                secondary_skill,
+                ..FishermanFacts::default()
+            }),
         )))
     }
 
     /// La scène du fleuriste, sur `world`.
+    ///
+    /// `BuildingModules.java:147` : primaire `Dexterity`, secondaire `Agility`.
     pub fn florist(world: WorldFacts) -> AgriScene {
-        AgriScene::Florist(Box::new(FloristScene::new(world)))
+        let primary_skill = skill_level(&world, Skill::Dexterity);
+        let secondary_skill = skill_level(&world, Skill::Agility);
+        AgriScene::Florist(Box::new(FloristScene::with_facts(
+            world,
+            FloristFacts {
+                primary_skill,
+                secondary_skill,
+                ..FloristFacts::default()
+            },
+        )))
     }
 
     /// La scène du fleuriste avec ses faits.
