@@ -730,9 +730,29 @@ impl ServiceAi {
     }
 
     /// Un tick d'IA (`AbstractAISkeleton.tick`, `:63-66`).
+    ///
+    /// Avant la passe, l'arrivée à la hutte se recopie dans les faits du métier :
+    /// la scène est gardée d'un tick à l'autre et seuls ses faits du monde sont
+    /// rafraîchis (`crate::ai::worker`), donc un fait posé à la création de la
+    /// scène serait périmé dès le tick suivant. Sans hutte (`building.exists`
+    /// faux), `building.position` porte sa valeur par défaut et [`at_hut`]
+    /// rendrait « arrivé » au coin du monde : on ne calcule pas. Le croque-mort
+    /// n'a pas ce fait — sa porte mesure une tombe, pas la hutte.
     pub fn tick(&mut self, scene: &mut ServiceScene) -> ServiceOutcome {
         scene.refusal = None;
         scene.effects.clear();
+        if scene.facts.building.exists {
+            let arrived = at_hut(&scene.facts);
+            match (&self.trade, &mut scene.job) {
+                (ServiceTrade::Healer, ServiceJob::Healer(facts)) => {
+                    facts.at_hospital = arrived;
+                }
+                (ServiceTrade::Enchanter, ServiceJob::Enchanter(facts)) => {
+                    facts.at_drain_building = arrived;
+                }
+                _ => {}
+            }
+        }
         let fired = self.machine.tick(scene);
         ServiceOutcome {
             state: self.machine.state(),

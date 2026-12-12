@@ -111,6 +111,93 @@ fn unreported_hut_and_citizen_do_not_count_as_arrival() {
 }
 
 #[test]
+fn tick_recopies_hut_arrival_into_the_healer_facts() {
+    // `walkToBuilding()` (`EntityAIWorkHealer.java:106-109`) : la porte se lit sur
+    // les faits du métier, et `ServiceAi::tick` les recopie depuis le monde avant
+    // la passe. Scene faite par `scene_with` : `at_hospital` part a faux, donc seul
+    // ce recopiage peut ouvrir la porte — pas celui de `scene()` a la creation.
+    // Hutte a (20, 64, 20) : 2 blocs = 2^2 = 4 <= 16 (arrive, `BUILDING_REACH_DIST`
+    // = 4), 8 blocs = 64 > 16 (encore en marche).
+    for (worker_x, arrived, refusal) in [
+        (22, true, ServiceRefusal::NoPatient),
+        (28, false, ServiceRefusal::NotAtHospital),
+    ] {
+        let mut world = WorldFacts::new();
+        world.building.exists = true;
+        world.building.position = Pos::new(20, 64, 20);
+        world.worker.at = Pos::new(worker_x, 64, 20);
+        let mut ai = ServiceAi::new(ServiceTrade::Healer);
+        let mut scene = ai.scene_with(world, ServiceJob::Healer(HealerFacts::default()));
+        assert!(
+            !scene.healer().expect("une scene de guerisseur").at_hospital,
+            "avant le tick, aucun fait d'arrivee n'est pose"
+        );
+        let outcomes = walk(&mut ai, &mut scene, 3);
+        // La troisieme passe est celle de `DECIDE` : a 2 blocs elle ne refuse plus
+        // l'arrivee (plus de patient, `:233`) ; a 8 blocs elle refuse toujours.
+        assert_eq!(outcomes[2].why_not(), Some(refusal), "citoyen en x={worker_x}");
+        assert_eq!(
+            scene.healer().expect("une scene de guerisseur").at_hospital,
+            arrived,
+            "le tick a recopie l'arrivee dans les faits du metier"
+        );
+    }
+}
+
+#[test]
+fn tick_recopies_hut_arrival_into_the_enchanter_facts() {
+    // `gatherAndDrain()` (`EntityAIWorkEnchanter.java:314-317`) : meme recopiage,
+    // lu sur `at_drain_building`. Le `drain_target` est pose dans la memoire avant
+    // les ticks, sinon la passe suivante rendrait `NoDrainTarget` (`:308-311`) et
+    // le test ne prouverait rien sur la porte d'arrivee.
+    for (worker_x, arrived, refusal) in [
+        (22, true, ServiceRefusal::NoWorkerToDrain),
+        (28, false, ServiceRefusal::NotAtHut),
+    ] {
+        let target = Pos::new(24, 64, 20);
+        let mut world = WorldFacts::new();
+        world.building.exists = true;
+        world.building.position = Pos::new(20, 64, 20);
+        world.worker.at = Pos::new(worker_x, 64, 20);
+        let mut ai = ServiceAi::new(ServiceTrade::Enchanter);
+        let mut scene = ai.scene_with(
+            world,
+            ServiceJob::Enchanter(EnchanterFacts {
+                past_six_thousand: true,
+                primary_skill: 0,
+                building_level: 1,
+                drain_stations: vec![target],
+                drainable: vec![target],
+                books_in_inventory: 1,
+                drain_building_exists: true,
+                ..EnchanterFacts::default()
+            }),
+        );
+        scene.memory.enchanter.drain_target = Some(target);
+        assert!(
+            !scene
+                .enchanter()
+                .expect("une scene d'enchanteur")
+                .at_drain_building,
+            "avant le tick, aucun fait d'arrivee n'est pose"
+        );
+        let outcomes = walk(&mut ai, &mut scene, 3);
+        // A 2 blocs, `decide` (`:173`) envoie en `ENCHANTER_DRAIN` et la troisieme
+        // passe depasse la porte d'arrivee : plus de citoyen a drainer (`:341-345`).
+        // A 8 blocs, `decide` refuse toujours `NotAtHut` (`:124-127`).
+        assert_eq!(outcomes[2].why_not(), Some(refusal), "citoyen en x={worker_x}");
+        assert_eq!(
+            scene
+                .enchanter()
+                .expect("une scene d'enchanteur")
+                .at_drain_building,
+            arrived,
+            "le tick a recopie l'arrivee dans les faits du metier"
+        );
+    }
+}
+
+#[test]
 fn the_healer_walks_idle_start_working_decide_request_cure_and_back() {
     // `EntityAIWorkHealer.java:86-88` puis `:129-133` (`currentPatient = patient;
     // return REQUEST_CURE;`), puis `:301-303` (`return DECIDE`).
