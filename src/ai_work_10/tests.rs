@@ -313,6 +313,53 @@ fn a_scene_with_an_explicit_job_keeps_its_own_skills() {
 }
 
 // ---------------------------------------------------------------------------
+// Le niveau de la hutte entre dans la scène
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_level_five_stable_reads_its_building_level_and_caps_mounts_at_ten() {
+    // `building.getBuildingLevel()` (`EntityAIWorkStablemaster.java:270`) :
+    // sans lui, une écurie de niveau 5 plafonnait à 2 étalons au lieu de 10.
+    let mut world = WorldFacts::new();
+    world.building.level = 5;
+    let ai = HerdAi::new(HerdTrade::Stablemaster);
+    let scene = ai.scene(world);
+    let facts = scene.stable().expect("les faits du palefrenier");
+    assert_eq!(facts.building_level, 5);
+    assert_eq!(stablemaster::mount_limit(facts.building_level), 10);
+}
+
+#[test]
+fn a_level_five_shepherd_reads_its_building_level_and_dyes_at_five() {
+    // `chanceToDye = building.getBuildingLevel()` (`:177-180`) : au niveau 5,
+    // le tirage 5 passe encore, là où le défaut 1 le refusait.
+    let mut world = WorldFacts::new();
+    world.building.level = 5;
+    let ai = HerdAi::new(HerdTrade::Shepherd);
+    let scene = ai.scene(world);
+    let mut facts = scene.shepherd().expect("les faits du berger");
+    assert_eq!(facts.building_level, 5);
+    facts.dyeing = true;
+    assert_eq!(shepherd::dye_sheep_chance(facts, 5, 0), Some(0));
+}
+
+#[test]
+fn without_a_reported_hut_both_trades_keep_the_default_level_one() {
+    // `level == 0` veut dire « aucune hutte rapportée » : les défauts des
+    // faits (1, la hutte qu'on vient de poser) restent ceux d'avant.
+    let stable = HerdAi::new(HerdTrade::Stablemaster)
+        .scene(WorldFacts::default())
+        .stable()
+        .expect("les faits du palefrenier");
+    assert_eq!(stable.building_level, 1);
+    let shepherd = HerdAi::new(HerdTrade::Shepherd)
+        .scene(WorldFacts::default())
+        .shepherd()
+        .expect("les faits du berger");
+    assert_eq!(shepherd.building_level, 1);
+}
+
+// ---------------------------------------------------------------------------
 // L'enregistrement de la table
 // ---------------------------------------------------------------------------
 
