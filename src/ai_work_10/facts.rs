@@ -766,14 +766,58 @@ pub struct HerdScene {
 }
 
 impl HerdScene {
-    /// Une scène sur `facts` et les faits vides du métier `trade`.
+    /// Le niveau d'une compétence dans les faits du citoyen, borné à zéro avant la
+    /// conversion : les faits du métier portent des `u32`, le tableau du citoyen des
+    /// `i32` dont le zéro veut dire « aucune feuille rapportée »
+    /// (`crate::ai::facts::WorkerFacts::skill_levels`).
+    fn skill_level(levels: &[i32; 11], skill: crate::jobs::Skill) -> u32 {
+        levels[crate::entity::data::Skills::index(skill)].max(0) as u32
+    }
+
+    /// Les faits vides du métier `trade`, compétences du citoyen relues dans ses
+    /// niveaux : la paire primaire/secondaire vient de la table de
+    /// `crate::jobs` (`Employment::skills`), pas d'une copie locale — c'est elle que
+    /// Java lit par `getPrimarySkillLevel()` / `getSecondarySkillLevel()`. Sans
+    /// paire déclarée, les compétences restent à zéro, comme le défaut du métier.
+    fn job_facts_with_skills(trade: super::HerdTrade, levels: &[i32; 11]) -> HerdJob {
+        let (primary, secondary) = trade
+            .job()
+            .employments()
+            .filter_map(|employment| employment.skills())
+            .next()
+            .map_or((0, 0), |(primary, secondary)| {
+                (
+                    Self::skill_level(levels, primary),
+                    Self::skill_level(levels, secondary),
+                )
+            });
+        match trade {
+            super::HerdTrade::RabbitHerder => HerdJob::Rabbit(RabbitFacts {
+                primary_skill: primary,
+                ..RabbitFacts::default()
+            }),
+            super::HerdTrade::Shepherd => HerdJob::Shepherd(ShepherdFacts {
+                primary_skill: primary,
+                secondary_skill: secondary,
+                ..ShepherdFacts::default()
+            }),
+            super::HerdTrade::Stablemaster => HerdJob::Stable(StableFacts {
+                primary_skill: primary,
+                ..StableFacts::default()
+            }),
+        }
+    }
+
+    /// Une scène sur `facts` et les faits du métier `trade`, compétences du citoyen
+    /// comprises (`facts.worker.skill_levels`).
     pub fn new(facts: WorldFacts, trade: super::HerdTrade) -> HerdScene {
+        let job = Self::job_facts_with_skills(trade, &facts.worker.skill_levels);
         HerdScene {
             trade,
             facts,
             pen: PenFacts::default(),
             draws: Draws::default(),
-            job: trade.job_facts(),
+            job,
             memory: HerdMemory::default(),
             refusal: None,
             experience: 0.0,
