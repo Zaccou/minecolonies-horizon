@@ -614,13 +614,16 @@ impl ServiceAi {
 
     /// Une scène sur `world` portant les faits du métier.
     ///
-    /// Croque-mort et guérisseur y reportent les deux compétences de la feuille du
+    /// Les trois métiers y reportent les compétences de la feuille du
     /// colon (`world.worker.skill_levels`, bornées à zéro) : `getPrimarySkillLevel()` /
     /// `getSecondarySkillLevel()` (`EntityAIWorkUndertaker.java:213`, `:343`, `:479` ;
-    /// `EntityAIWorkHealer.java:515`). Le couple (primaire, secondaire) n'est pas
+    /// `EntityAIWorkHealer.java:515` ; enchanteur (Mana, Knowledge),
+    /// `EntityAIWorkEnchanter.java:141`, `:412`). Le couple (primaire, secondaire) n'est pas
     /// recopié ici, il se lit dans la table d'emploi (`Job::employments()` +
-    /// `Employment::skills()`). L'enchanteur n'est pas rempli dans ce ticket : sa
-    /// porte `needs_drain()` se compare à `building_level`, autre sujet. Les faits
+    /// `Employment::skills()`). Ils y reportent aussi `building.getBuildingLevel()`
+    /// (`world.building.level`, `0` = aucune hutte rapportée) quand il est
+    /// supérieur à zéro : c'est lui que comparent `needs_drain()`, le rayon du
+    /// soin distant et la chance de résurrection. Les faits
     /// par défaut restent à zéro — ce sont ceux d'un colon sans feuille, et
     /// [`Self::scene_with`] garde les faits qu'on lui passe.
     ///
@@ -628,14 +631,22 @@ impl ServiceAi {
     /// l'arrivée de `walkToBuilding()` (`EntityAIWorkHealer.java:106`,
     /// `AbstractEntityAIBasic.java:757-766`), soit [`at_hut`] — sauf quand hutte
     /// et citoyen sont tous deux à leur position par défaut (0, 64, 0) : absent
-    /// n'est pas arrivé. Les patients restent au défaut (canal colonial, autre
-    /// sujet) ; croque-mort et enchanteur ne changent pas ici.
+    /// n'est pas arrivé. Les autres faits du métier restent au défaut (canal
+    /// colonial, autre sujet).
     pub fn scene(&self, world: WorldFacts) -> ServiceScene {
         let mut job = self.trade.job_facts();
         if let ServiceJob::Healer(facts) = &mut job {
             let unreported = world.building.position == Pos::new(0, 64, 0)
                 && world.worker.at == Pos::new(0, 64, 0);
             facts.at_hospital = !unreported && at_hut(&world);
+        }
+        if world.building.level > 0 {
+            match &mut job {
+                ServiceJob::Enchanter(facts) => facts.building_level = world.building.level,
+                ServiceJob::Healer(facts) => facts.building_level = world.building.level,
+                ServiceJob::Undertaker(facts) => facts.building_level = world.building.level,
+                ServiceJob::Unported => {}
+            }
         }
         if let Some((primary, secondary)) =
             self.trade.job().employments().find_map(|row| row.skills())
@@ -651,7 +662,11 @@ impl ServiceAi {
                 ServiceJob::Healer(facts) => {
                     facts.secondary_skill = level(secondary);
                 }
-                ServiceJob::Enchanter(_) | ServiceJob::Unported => {}
+                ServiceJob::Enchanter(facts) => {
+                    facts.primary_skill = level(primary);
+                    facts.secondary_skill = level(secondary);
+                }
+                ServiceJob::Unported => {}
             }
         }
         ServiceScene::new(world, job)
