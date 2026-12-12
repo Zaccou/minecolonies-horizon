@@ -26,7 +26,7 @@ use crate::ai_gather::{
 use crate::entity::data::Skills;
 use crate::jobs::Skill;
 
-use super::state::{AgriRefusal, AgriWork};
+use super::state::{AgriRefusal, AgriState, AgriWork};
 
 /// Une terre de `building.getPlantGround()`, avec tout ce que les deux parcours du
 /// fleuriste lui demandent.
@@ -503,5 +503,76 @@ impl AgriScene {
     /// fleuriste garde la sienne dans [`AgriMemory`].
     pub fn gather_memory(&self) -> Option<&GatherMemory> {
         self.gather().map(|scene| &scene.memory)
+    }
+}
+
+/// La cible nue du déplacement du fleuriste, pour que l'appelant la pousse au moteur.
+///
+/// Java référence : `walkToWorkPos(compostPosition)` (`EntityAIWorkFlorist.java:223`)
+/// et `walkToWorkPos(harvestPosition)` (`:265`). La cible vient de la mémoire du
+/// fleuriste (`AgriMemory::compost_position` / `harvest_position`, écrites par
+/// `decide`) ; absente (`None`), il n'y a rien vers quoi marcher — jamais une position
+/// inventée.
+///
+/// **Les états `Gather` n'ont pas de cible ici.** Le fermier et le pêcheur gardent
+/// leur mémoire dans `crate::ai_gather` : `FarmerMemory`
+/// (`src/ai_gather/facts.rs:729-743`) ne porte aucune position absolue
+/// (`working_offset` et `cell` sont des coordonnées relatives, la position se calcule
+/// depuis le champ), et `FishermanMemory` (`:763`) non plus. `walk_target` rend donc
+/// `None` pour eux plutôt que de fabriquer une cible.
+///
+/// Ce module ne marche pas : cette fonction rend la cible, le branchement qui la
+/// pousse au moteur (et appelle [`measured_answers`]) appartient à l'appelant.
+pub fn walk_target(state: AgriState, scene: &AgriScene) -> Option<Pos> {
+    match scene {
+        AgriScene::Florist(florist) => match state {
+            AgriState::FloristCompost => florist.memory.compost_position,
+            AgriState::FloristHarvest => florist.memory.harvest_position,
+            AgriState::Gather(_) => None,
+        },
+        AgriScene::Gather(_) => None,
+    }
+}
+
+/// Les réponses du tick **mesurées** sur la position du citoyen, au lieu du
+/// `GoalAnswers::default()` tout faux que l'appelant passe encore aujourd'hui.
+///
+/// Java référence : les deux cibles du fleuriste passent par `walkToWorkPos`
+/// (`EntityAIWorkFlorist.java:223`, `:265`), portée
+/// `crate::ai::worker::WOKR_IN_BUILDING_DIST` (sept blocs,
+/// `AbstractEntityAIBasic.java:807`), et la hutte par `walkToBuilding()` (`:167`),
+/// portée `crate::ai::worker::BUILDING_REACH_DIST` (quatre blocs,
+/// `EntityNavigationUtils.java:123`) : **deux portées différentes**, mesurées par
+/// [`Pos::is_within_reach`] (distance euclidienne inclusive, comme `walkToPos`).
+///
+/// - `at_target` : vrai quand `world.worker.at` est à portée de la cible de
+///   [`walk_target`] ; cible absente (`None`) → faux, jamais vrai. Les états
+///   `Gather` restent faux (voir la limite documentée sur [`walk_target`]).
+/// - `at_building` : vrai quand `world.worker.at` est à portée de
+///   `world.building.position`.
+///
+/// **`mined`, `transferred` et `tool_broken` restent faux : ils ne se produisent pas
+/// ici.** Casser le bloc cible demande qu'un appelant détruise ce bloc
+/// (`mineBlock`, `EntityAIWorkFlorist.java:272`) — ce ticket ne le simule pas. Lire un
+/// conteneur de hutte est la demande n°31 (`src/_audit/DEMANDES_API.md:168`, plus le
+/// n°30, `:167`, pour l'inventaire du citoyen) : tant qu'elle n'est pas livrée,
+/// `transferred` ne peut pas être mesuré non plus. Cette fonction livre la mesure de
+/// l'arrivée, pas le branchement dans `src/ai/worker.rs` — c'est l'autre ticket qui
+/// rend le fleuriste vivant en jeu.
+pub fn measured_answers(state: AgriState, scene: &AgriScene) -> GoalAnswers {
+    let world = scene.world();
+    let at_target = walk_target(state, scene).map_or(false, |target| {
+        world
+            .worker
+            .at
+            .is_within_reach(target, crate::ai::worker::WOKR_IN_BUILDING_DIST)
+    });
+    GoalAnswers {
+        at_target,
+        at_building: world.worker.at.is_within_reach(
+            world.building.position,
+            crate::ai::worker::BUILDING_REACH_DIST,
+        ),
+        ..GoalAnswers::default()
     }
 }
