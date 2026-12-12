@@ -463,6 +463,9 @@ impl WorkAi {
                 WorkJob::Beekeeper(facts) => {
                     facts.primary_skill = level(primary);
                     facts.secondary_skill = level(secondary);
+                    if world.building.level > 0 {
+                        facts.building_level = i32::from(world.building.level);
+                    }
                 }
                 WorkJob::Nether(facts) => {
                     facts.secondary_skill = level(secondary);

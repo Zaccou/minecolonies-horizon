@@ -379,6 +379,27 @@ fn a_beekeeper_scene_carries_the_colons_true_skill_levels() {
 }
 
 #[test]
+fn a_beekeeper_scene_carries_the_hut_level() {
+    // Java reads `building.getBuildingLevel()` (`EntityAIWorkBeekeeper.java:134`)
+    // for the bee budget (`level * BEES_PER_LEVEL`): a level-5 hut allows 15
+    // bees, so an empty hive is not full.
+    let ai = WorkAi::new(WorkTrade::Beekeeper).expect("a table");
+    let mut world = WorldFacts::default();
+    world.building.level = 5;
+    let scene = ai.scene(world);
+    let facts = scene.beekeeper().expect("beekeeper facts");
+    assert_eq!(facts.building_level, 5);
+    assert_eq!(facts.max_bees(), 15);
+    assert!(!beekeeper::has_max_animals(facts, 0));
+
+    // No hut reported (`level == 0`): the blank default stays 0, no level guessed.
+    let scene = ai.scene(WorldFacts::default());
+    let facts = scene.beekeeper().expect("beekeeper facts");
+    assert_eq!(facts.building_level, 0);
+    assert_eq!(facts.max_bees(), 0);
+}
+
+#[test]
 fn a_nether_scene_carries_strength_as_its_secondary_skill() {
     // `incomingDamage -= incomingDamage * (skill * SECONDARY_DAMAGE_REDUCTION)`
     // (`EntityAIWorkNether.java:407`): the secondary skill of its employment
