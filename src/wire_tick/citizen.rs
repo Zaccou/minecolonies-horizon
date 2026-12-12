@@ -75,7 +75,9 @@ use mod_api::{
 };
 
 use crate::ai::state::ENTITY_AI_TICKRATE;
-use crate::ai::{JobAi, Memory, Outcome, Unported, WorkerState, WorldFacts};
+use crate::ai::{
+    Barrel, ComposterFacts, JobAi, JobFacts, Memory, Outcome, Unported, WorkerState, WorldFacts,
+};
 use crate::citizens::{
     Advance, Branch, CitizenState, Decision, HEAL_CITIZENS_AFTER, IllegalTransition, MAX_HEALTH,
     Situation,
@@ -864,6 +866,25 @@ impl Saved {
     /// scène, vrai par construction (le tick passe déjà `saved.job`), et
     /// `job_matches_building` aussi : il demande le *kind* de la hutte, que
     /// `Saved` ne porte pas (position et niveau seulement).
+    ///
+    /// Le composteur trouve son baril : quand le métier est
+    /// `Job::Composter` et que la hutte est posée, ses faits portent
+    /// `JobFacts::Composter` avec un seul baril, à la position de la hutte —
+    /// le baril du composteur est le bloc de sa hutte
+    /// (`jobs/kinds/ferme.rs:196` : `place(Spot::Hut, None,
+    /// "BuildingComposter.java:120")`, « one per barrel of its own
+    /// schematic »). Sans hutte, aucun baril n'est inventé et les faits
+    /// restent `Unported` ; tout autre métier laisse aussi `Unported`.
+    /// `primary_skill` est le niveau Stamina des onze niveaux déjà posés
+    /// ci-dessus (`employment.rs:351` : la compétence primaire du
+    /// composteur), saturé en `u8` comme le plafond de la hutte.
+    ///
+    /// **Limite** : `done` et `working` sont posés à `false`. Ils disent si
+    /// le baril est mûr et s'il fermente déjà (`TileEntityBarrel.isDone()` /
+    /// `checkIfWorking()`) : c'est l'état d'une block entity, et le port n'a
+    /// pas de primitive pour le lire depuis le tick du citoyen. Un baril mûr
+    /// ne sera donc pas récolté par ce chemin tant qu'un ticket ne lit pas
+    /// la block entity.
     fn hut_facts(&self, mut facts: WorldFacts) -> WorldFacts {
         facts.worker.hired = self.hut_pos.is_some();
         facts.building.exists = self.hut_pos.is_some();
@@ -876,6 +897,21 @@ impl Saved {
         }
         if let Some(pos) = self.hut_pos {
             facts.building.position = crate::ai::Pos::new(pos[0], pos[1], pos[2]);
+            if self.job == Some(Job::Composter) {
+                facts.job = JobFacts::Composter(ComposterFacts {
+                    barrels: vec![Barrel {
+                        at: facts.building.position,
+                        done: false,
+                        working: false,
+                    }],
+                    compostable_list_empty: false,
+                    has_worker_open_requests: false,
+                    primary_skill: u8::try_from(
+                        facts.worker.skill_levels[Skills::index(Skill::Stamina)],
+                    )
+                    .unwrap_or(u8::MAX),
+                });
+            }
         }
         if let Some(level) = self.hut_level {
             let ceiling =
@@ -2627,6 +2663,67 @@ mod tests {
         assert!(
             !autre.hut_facts(WorldFacts::default()).worker.deliveryman,
             "un constructeur rend deliveryman == false"
+        );
+    }
+
+    /// **Le composteur trouve son baril.** Un `Saved` composteur avec une
+    /// hutte rend des faits de composteur : un seul baril, à la position de
+    /// la hutte, ni mûr ni en fermentation (la limite de `hut_facts`), et
+    /// `primary_skill` au niveau Stamina de sa feuille — posé à 20 pendant
+    /// que l'Intelligence vaut 30, pour que ce soit bien Stamina qui parle.
+    /// Avant, les faits restaient `Unported`, la liste de barils lue par
+    /// `decide_action` était vide et le composteur refusait tous ses barils.
+    #[test]
+    fn le_composteur_avec_hutte_trouve_son_baril_dans_ses_faits() {
+        let mut saved = Saved::with_hut(Job::Composter, [10, 64, -10], 1);
+        saved
+            .skills
+            .set(Skill::Stamina, 20, 0.0)
+            .expect("une expérience positive se pose sur la feuille");
+        saved
+            .skills
+            .set(Skill::Intelligence, 30, 0.0)
+            .expect("une expérience positive se pose sur la feuille");
+        let facts = saved.hut_facts(WorldFacts::default());
+        assert_eq!(
+            facts.composter(),
+            Some(&ComposterFacts {
+                barrels: vec![Barrel {
+                    at: crate::ai::Pos::new(10, 64, -10),
+                    done: false,
+                    working: false,
+                }],
+                compostable_list_empty: false,
+                has_worker_open_requests: false,
+                primary_skill: 20,
+            }),
+            "un baril à la hutte, et le niveau Stamina de la feuille"
+        );
+    }
+
+    /// **Le composteur sans hutte ne trouve pas de baril inventé.** Sans
+    /// position de hutte, `hut_facts` laisse les faits `Unported` : pas de
+    /// baril deviné à l'origine.
+    #[test]
+    fn le_composteur_sans_hutte_laisse_les_faits_non_portes() {
+        let saved = Saved::with_job(Job::Composter);
+        assert_eq!(
+            saved.hut_facts(WorldFacts::default()).job,
+            JobFacts::Unported,
+            "sans hutte, aucun baril n'est inventé"
+        );
+    }
+
+    /// **Un autre métier laisse les faits non portés.** Un constructeur
+    /// avec une hutte ne construit pas les faits du composteur : les
+    /// variantes des autres métiers sont un autre ticket.
+    #[test]
+    fn un_constructeur_avec_hutte_laisse_les_faits_non_portes() {
+        let saved = Saved::with_hut(Job::Builder, [10, 64, -10], 1);
+        assert_eq!(
+            saved.hut_facts(WorldFacts::default()).job,
+            JobFacts::Unported,
+            "un autre métier que le composteur laisse JobFacts::Unported"
         );
     }
 
