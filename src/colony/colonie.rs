@@ -87,6 +87,11 @@ pub const KEY_CHILD_TIME: &str = "childTime";
 /// One citizen's keys (`NbtTagConstants.java:8`, `:9`).
 pub const KEY_CITIZEN_ID: &str = "id";
 pub const KEY_CITIZEN_NAME: &str = "name";
+/// `TAG_FEMALE` (`NbtTagConstants.java:488`), written at `CitizenData.java:1325`
+/// (`putBoolean(TAG_FEMALE, female)`) and read at `:1428`: whether this citizen
+/// is female. Java's `getBoolean` answers `false` for an absent key, so a
+/// record saved before the flag existed reads as male.
+pub const KEY_CITIZEN_FEMALE: &str = "female";
 /// `TAG_CHILD` (`NbtTagConstants.java:82`), written at `CitizenData.java:1327`
 /// (`putBoolean(TAG_CHILD, isChild)`) and read at `:1430`: whether this citizen
 /// is a child. Java's `getBoolean` answers `false` for an absent key, so a
@@ -129,6 +134,9 @@ pub const LEVEL_MAX: i32 = 5;
 pub struct Citizen {
     pub id: i32,
     pub name: String,
+    /// Whether this citizen is female (`CitizenData.isFemale`,
+    /// `CitizenData.java:133`; saved under [`KEY_CITIZEN_FEMALE`]).
+    pub female: bool,
     /// Whether this citizen is a child (`CitizenData.isChild`,
     /// `CitizenData.java:1298`; saved under [`KEY_CITIZEN_CHILD`]).
     pub child: bool,
@@ -144,9 +152,19 @@ impl Citizen {
         Citizen {
             id,
             name: name.to_owned(),
+            female: false,
             child: false,
             entity: None,
         }
+    }
+
+    /// The same citizen, female or not (`CitizenData.setGender`,
+    /// `CitizenData.java:824`). Only the flag moves: Java's
+    /// `setGenderAndGenerateName` (`:816-821`) also regenerates the name, which
+    /// is not this builder's job — `new` already carries the caller's name.
+    pub fn with_female(mut self, female: bool) -> Citizen {
+        self.female = female;
+        self
     }
 
     /// The same citizen, a child or not (`CitizenData.setIsChild`,
@@ -168,6 +186,12 @@ impl Citizen {
         let mut data = Compound::from([
             (KEY_CITIZEN_ID.into(), Tag::Int(self.id)),
             (KEY_CITIZEN_NAME.into(), Tag::String(self.name.as_str().into())),
+            // Java writes the flag either way (`CitizenData.java:1325`,
+            // `putBoolean`); a boolean NBT stores as a byte.
+            (
+                KEY_CITIZEN_FEMALE.into(),
+                Tag::Byte(i8::from(self.female)),
+            ),
             // Java writes the flag either way (`CitizenData.java:1327`,
             // `putBoolean`); a boolean NBT stores as a byte.
             (
@@ -187,6 +211,12 @@ impl Citizen {
         Some(Citizen {
             id: nbt::int(data, KEY_CITIZEN_ID)?,
             name: nbt::text(data, KEY_CITIZEN_NAME).unwrap_or_default(),
+            // `getBoolean(TAG_FEMALE)` (`CitizenData.java:1428`): absent — or
+            // not a byte — reads `false`, like a male.
+            female: match data.get(&KEY_CITIZEN_FEMALE.into()) {
+                Some(Tag::Byte(value)) => *value != 0,
+                _ => false,
+            },
             // `getBoolean(TAG_CHILD)` (`CitizenData.java:1430`): absent — or
             // not a byte — reads `false`, like an adult.
             child: match data.get(&KEY_CITIZEN_CHILD.into()) {
@@ -889,6 +919,63 @@ mod tests {
         adults.citizens.push(Citizen::new(4, "Dee"));
         assert!(!adults.has_children());
         assert!(!colony().has_children(), "an empty record has no child");
+    }
+
+    #[test]
+    fn a_citizen_keeps_whether_it_is_female() {
+        assert_eq!(
+            KEY_CITIZEN_FEMALE, "female",
+            "TAG_FEMALE (NbtTagConstants.java:488)"
+        );
+        let mut colony = colony();
+        colony.citizens.push(
+            Citizen::new(1, "Ada")
+                .with_female(true)
+                .with_child(true),
+        );
+        colony.citizens.push(Citizen::new(2, "Bram"));
+
+        let read = Colony::from_compound(&colony.to_compound());
+        assert_eq!(read, colony, "the female flag round-trips (`CitizenData.java:1325`, `:1428`)");
+        assert!(read.citizens[0].female && read.citizens[0].child);
+        assert!(!read.citizens[1].female && !read.citizens[1].child);
+        let record = read.to_compound();
+        let citizens = nbt::compounds(&record, KEY_CITIZENS);
+        assert_eq!(
+            citizens[0].get(&KEY_CITIZEN_FEMALE.into()),
+            Some(&Tag::Byte(1)),
+            "TAG_FEMALE written as a byte, like TAG_CHILD"
+        );
+        assert_eq!(
+            citizens[1].get(&KEY_CITIZEN_FEMALE.into()),
+            Some(&Tag::Byte(0)),
+            "Java writes the flag either way (`putBoolean`, CitizenData.java:1325)"
+        );
+        assert!(!Citizen::new(3, "Cato").female, "`new` invents no sex");
+
+        // A record saved before the key existed reads as male, like Java's
+        // `getBoolean` on an absent key (`CitizenData.java:1428`), and the two
+        // flags stay independent when only one of them is present.
+        let bare = Citizen::from_compound(&Compound::from([
+            (KEY_CITIZEN_ID.into(), Tag::Int(3)),
+            (KEY_CITIZEN_NAME.into(), Tag::String("Cato".into())),
+        ]))
+        .expect("id and name suffice");
+        assert!(!bare.female && !bare.child);
+        let only_child = Citizen::from_compound(&Compound::from([
+            (KEY_CITIZEN_ID.into(), Tag::Int(4)),
+            (KEY_CITIZEN_NAME.into(), Tag::String("Dee".into())),
+            (KEY_CITIZEN_CHILD.into(), Tag::Byte(1)),
+        ]))
+        .expect("id and name suffice");
+        assert!(!only_child.female && only_child.child);
+        let only_female = Citizen::from_compound(&Compound::from([
+            (KEY_CITIZEN_ID.into(), Tag::Int(5)),
+            (KEY_CITIZEN_NAME.into(), Tag::String("Edda".into())),
+            (KEY_CITIZEN_FEMALE.into(), Tag::Byte(1)),
+        ]))
+        .expect("id and name suffice");
+        assert!(only_female.female && !only_female.child);
     }
 
     #[test]
