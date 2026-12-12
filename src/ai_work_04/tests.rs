@@ -359,3 +359,78 @@ fn the_smelter_key_names_its_job_class_and_machine() {
     );
     assert!(Trade::Smelter.machine_transitions() > 0);
 }
+
+/// Les faits du crible dont la secondaire (`Strength`, `BuildingModules.java:350-352`)
+/// vaut `level`, les dix autres compétences à zéro : un constructeur qui lirait la
+/// primaire (`Focus`) rendrait le niveau 0, pas celui-ci.
+fn sift_facts_at_secondary(level: i32) -> SiftFacts {
+    let mut levels = [0; 11];
+    levels[crate::entity::data::Skills::index(crate::jobs::Skill::Strength)] = level;
+    match Trade::Sifter.job_facts_with_levels(&levels) {
+        crate::ai::facts::JobFacts::Sifter(facts) => facts,
+        other => panic!("le crible rend ses faits, pas {other:?}"),
+    }
+}
+
+/// Les faits du fondeur dont la primaire (`Athletics`, `BuildingModules.java:356-358`)
+/// vaut `level`, les dix autres compétences à zéro.
+fn smelter_facts_at_primary(level: i32) -> SmelterFacts {
+    let mut levels = [0; 11];
+    levels[crate::entity::data::Skills::index(crate::jobs::Skill::Athletics)] = level;
+    match Trade::Smelter.job_facts_with_levels(&levels) {
+        crate::ai::facts::JobFacts::Smelter(facts) => facts,
+        other => panic!("le fondeur rend ses faits, pas {other:?}"),
+    }
+}
+
+#[test]
+fn sifter_at_secondary_99_progress_gt_max_level_minus_effective_over_two() {
+    // `EntityAIWorkSifter.java:188` — `progress > MAX_LEVEL -
+    // (getEffectiveSkillLevel(getSecondarySkillLevel()) / 2)` : à 99 le seuil tombe
+    // à zéro ou dessous, la première frappe suffit.
+    let facts = sift_facts_at_secondary(99);
+    assert_eq!(sifter::sift_hits(facts.secondary_skill_level), Ok(1));
+    assert_eq!(sifter::sift_ticks(facts.secondary_skill_level), Ok(10));
+}
+
+#[test]
+fn sifter_at_secondary_0_progress_gt_max_level_minus_effective_over_two() {
+    // `EntityAIWorkSifter.java:188`, même formule à 0 : seuil 50, donc 51 frappes —
+    // le comportement d'aujourd'hui quand aucune feuille n'est lue.
+    let facts = sift_facts_at_secondary(0);
+    assert_eq!(sifter::sift_hits(facts.secondary_skill_level), Ok(51));
+}
+
+#[test]
+fn sifter_at_secondary_minus_4_is_clamped_to_0_progress_gt_max_level_minus_effective_over_two() {
+    // `EntityAIWorkSifter.java:188`, même formule : -4 est borné à 0 par le
+    // constructeur, donc 51 frappes et pas le `Refusal::BrokenSkillLevel` de
+    // `sift_hits` sur un niveau négatif non borné.
+    let facts = sift_facts_at_secondary(-4);
+    assert_eq!(facts.secondary_skill_level, 0);
+    assert_eq!(sifter::sift_hits(facts.secondary_skill_level), Ok(51));
+}
+
+#[test]
+fn smelter_at_primary_99_accelerates_by_primary_over_ten_times_two() {
+    // `AbstractEntityAIRequestSmelter.java:122` — `(getPrimarySkillLevel() / 10) * 2` :
+    // (99 / 10) * 2 = 18 ticks de four supplémentaires par tick d'IA.
+    let facts = smelter_facts_at_primary(99);
+    assert_eq!(smelter::acceleration_ticks(facts.primary_skill_level), 18);
+}
+
+#[test]
+fn smelter_at_primary_0_accelerates_by_primary_over_ten_times_two() {
+    // `AbstractEntityAIRequestSmelter.java:122`, même formule à 0 : aucune accélération.
+    let facts = smelter_facts_at_primary(0);
+    assert_eq!(smelter::acceleration_ticks(facts.primary_skill_level), 0);
+}
+
+#[test]
+fn smelter_at_primary_150_is_clamped_to_99_accelerates_by_primary_over_ten_times_two() {
+    // `AbstractEntityAIRequestSmelter.java:122`, même formule : 150 est borné à 99
+    // avant la conversion en `u8`, donc (99 / 10) * 2 = 18, pas (150 / 10) * 2 = 30.
+    let facts = smelter_facts_at_primary(150);
+    assert_eq!(facts.primary_skill_level, 99);
+    assert_eq!(smelter::acceleration_ticks(facts.primary_skill_level), 18);
+}
