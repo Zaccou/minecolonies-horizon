@@ -397,6 +397,20 @@ impl Hooks for Mod {
         registrar
             .block_entity_part(&kind, HutBlockEntity)
             .expect("a mod's own block entity type takes its Part");
+        // Le tonneau, sur le même patron : le type `minecolonies:barrel`
+        // (`tile_entities::barrel::TYPE_ID`) sur le bloc `minecolonies:barrel_block`
+        // (`tile_entities::barrel::BLOCK_IDS`) — deux identifiants différents.
+        // Sans ces deux lignes, aucun tonneau n'est un block entity du jeu et la
+        // règle `Rule::Barrel` (`src/tile_entities/tick.rs`) n'est jamais visitée.
+        // Pas de Part wrapper type `HutBlockEntity` : le tonneau n'a pas de
+        // `block_entity_on_load`, donc son Part de `barrel.rs` suffit.
+        let barrel_kind = registrar
+            .block_entity_type(tile_entities::barrel::TYPE_ID)
+            .blocks(&tile_entities::barrel::BLOCK_IDS)
+            .build();
+        registrar
+            .block_entity_part(&barrel_kind, tile_entities::barrel::BarrelBlockEntity)
+            .expect("a mod's own block entity type takes its Part");
         // `EntityCitizen.initTasks` (`core/entity/citizen/EntityCitizen.java:350-355`)
         // remplit le sélecteur du citoyen. Le type `minecolonies:citizen` vient du
         // contenu, donc la table `CITIZEN` ne peut entrer dans ce sélecteur que par
