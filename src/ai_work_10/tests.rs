@@ -8,6 +8,8 @@
 
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::WorkerState;
+use crate::entity::data::Skills;
+use crate::jobs::Skill;
 
 use super::facts::{
     arrived, at_hut, HerdAct, HerdJob, HerdScene, MountMaintenance, PenAnimal, RabbitFacts,
@@ -232,6 +234,82 @@ fn a_scene_whose_facts_belong_to_another_trade_is_refused() {
     let outcome = ai.tick(&mut scene);
     assert_eq!(outcome.why_not(), Some(TradeRefusal::WrongTradeFacts));
     assert_eq!(outcome.goal(), HerdState::Base(WorkerState::Decide));
+}
+
+// ---------------------------------------------------------------------------
+// Les compétences du colon entrent dans la scène
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_shepherd_scene_reads_the_citizens_focus_and_strength() {
+    // `getPrimarySkillLevel()` / `getSecondarySkillLevel()` — Focus 20, Strength 12
+    // dans les faits du citoyen donnent 20 / 12 au berger.
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Focus)] = 20;
+    world.worker.skill_levels[Skills::index(Skill::Strength)] = 12;
+    let ai = HerdAi::new(HerdTrade::Shepherd);
+    let scene = ai.scene(world);
+    let facts = scene.shepherd().expect("les faits du berger");
+    assert_eq!(facts.primary_skill, 20);
+    assert_eq!(facts.secondary_skill, 12);
+    // `EntityAIWorkShepherd.java:92` : max(1.0, 12 / 10.0) = 1.2, au lieu de 1.0 à zéro.
+    assert!(shepherd::attack_damage(facts.secondary_skill) > 1.0);
+    assert_eq!(shepherd::attack_damage(facts.secondary_skill), 1.2);
+    // `:133` : max(1.0, 20 / 5.0) = 4, donc 3 × 4 = 12 au lieu de 3.
+    assert!(shepherd::fortune_scaled(3, facts.primary_skill) > shepherd::fortune_scaled(3, 0));
+    assert_eq!(shepherd::fortune_scaled(3, facts.primary_skill), 12);
+}
+
+#[test]
+fn a_stablemaster_scene_reads_the_citizens_athletics() {
+    // `EntityAIWorkStablemaster.java:486` : la récupération au combat suit le niveau
+    // primaire (Athletics) du palefrenier.
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Athletics)] = 25;
+    let ai = HerdAi::new(HerdTrade::Stablemaster);
+    let scene = ai.scene(world);
+    let facts = scene.stable().expect("les faits du palefrenier");
+    assert_eq!(facts.primary_skill, 25);
+    assert!(stablemaster::combat_recovery(facts.primary_skill) > 0.0);
+    assert_eq!(
+        stablemaster::combat_recovery(facts.primary_skill),
+        stablemaster::combat_recovery(25)
+    );
+    assert_eq!(stablemaster::combat_recovery(0), 0.0);
+}
+
+#[test]
+fn a_rabbit_scene_reads_the_citizens_agility() {
+    // `EntityAIWorkRabbitHerder.java:61` : la borne du tirage suit l'habileté
+    // primaire du lapinier (Agility).
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Agility)] = 30;
+    let ai = HerdAi::new(HerdTrade::RabbitHerder);
+    let scene = ai.scene(world);
+    let facts = scene.rabbit().expect("les faits du lapinier");
+    assert_eq!(facts.primary_skill, 30);
+    assert!(rabbit::hit_bound(facts.primary_skill) < rabbit::hit_bound(0));
+}
+
+#[test]
+fn a_scene_with_an_explicit_job_keeps_its_own_skills() {
+    // `with_job` porte les faits qu'on lui passe : les niveaux du monde ne les
+    // écrasent pas.
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[Skills::index(Skill::Focus)] = 20;
+    world.worker.skill_levels[Skills::index(Skill::Strength)] = 12;
+    let ai = HerdAi::new(HerdTrade::Shepherd);
+    let scene = ai.scene_with(
+        world,
+        HerdJob::Shepherd(ShepherdFacts {
+            primary_skill: 7,
+            secondary_skill: 3,
+            ..ShepherdFacts::default()
+        }),
+    );
+    let facts = scene.shepherd().expect("les faits du berger");
+    assert_eq!(facts.primary_skill, 7);
+    assert_eq!(facts.secondary_skill, 3);
 }
 
 // ---------------------------------------------------------------------------
