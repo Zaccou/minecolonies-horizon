@@ -1,6 +1,7 @@
     use super::*;
 
     use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
+    use mod_api::__private::parts_installation;
     use mod_api::__private::resolved_entity_type_key;
     use mod_api::{
         Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityRef, EntityRef,
@@ -67,6 +68,29 @@
             ])
             .expect("the fixture's entity types resolve");
         });
+    }
+
+    /// Le jeton de genre d'une bête du faux monde : d'abord la table
+    /// résolue ci-dessus, et pour les trois genres que T-0346 ajoute au
+    /// monde (`donkey`, `cavalry_horse`, `item`) un jeton synthétique du
+    /// double — le même geste que `block_key` du harness
+    /// (`src/harness/level.rs:27`, un slot que le double choisit). La
+    /// table résolue se fige au premier appelant et `ClaimHost`
+    /// (`explosion_hook.rs`) ne résout que les six noms ci-dessus : sans
+    /// ce repli, `entity_kind` rendrait `None` pour ces trois genres dès
+    /// que la suite les fait passer après lui. Les slots restent loin des
+    /// indices de la table résolue (0..), donc aucun jeton ne collisionne.
+    fn pen_entity_type_key(kind: &str) -> Option<EntityTypeKey> {
+        if let Some(key) = resolved_entity_type_key(kind) {
+            return Some(key);
+        }
+        let slot = match kind {
+            "minecraft:item" => 0x100_0001,
+            "minecraft:donkey" => 0x100_0002,
+            "minecraft:cavalry_horse" => 0x100_0003,
+            _ => return None,
+        };
+        Some(parts_installation::entity_type_key(slot))
     }
 
     impl std::ops::Deref for SanteHost {
@@ -154,7 +178,7 @@
         fn entity_kind(&self, entity: EntityRef) -> Option<EntityTypeKey> {
             resolve_pen_kinds();
             let mob = self.inner.level.mob(entity.id())?;
-            resolved_entity_type_key(&mob.kind)
+            pen_entity_type_key(&mob.kind)
         }
     }
 
@@ -170,7 +194,7 @@
                 .iter()
                 .find_map(|id| {
                     let mob = self.inner.level.mob(*id)?;
-                    (resolved_entity_type_key(&mob.kind) == Some(key)).then(|| mob.kind.clone())
+                    (pen_entity_type_key(&mob.kind) == Some(key)).then(|| mob.kind.clone())
                 })
                 .expect("the test names a type it spawned")
         }
@@ -1655,7 +1679,8 @@
     /// (`AbstractEntityAIHerder.java:596-599`). La vache dans la boîte est
     /// écartée (espèce que `AnimalKind` ne nomme pas, le filtre Java
     /// `module::isCompatible`, `:210`), la brebis lointaine n'entre pas
-    /// dans la boîte, et `nearby_horses`/`ground_items` restent vides.
+    /// dans la boîte, et ni cheval ni item au sol ne peuplent les deux
+    /// autres listes (les requêtes voisines ont leur test dédié).
     #[test]
     fn les_trois_eleveurs_avec_hutte_trouvent_leur_enclos_dans_le_monde() {
         for job in [Job::Shepherd, Job::RabbitHerder, Job::Stablemaster] {
@@ -1695,9 +1720,77 @@
             );
             assert!(
                 pen.nearby_horses.is_empty() && pen.ground_items.is_empty(),
-                "{job:?} : les deux autres listes restent vides (ticket suivant)"
+                "{job:?} : ni cheval à moins de trente blocs, ni item au sol \
+                 dans la boîte — les deux autres listes restent vides"
             );
         }
+    }
+
+    /// **Le cheval errant entre dans `nearby_horses`, pas dans `animals`,
+    /// et l'item au sol dans `ground_items`.** Le faux monde porte, autour
+    /// de la hutte `[10, 64, -10]` : une brebis et un item dans la boîte de
+    /// l'enclos, un cheval à +20 blocs (hors boîte, dans les trente —
+    /// `findNearbyUnstabledHorses`, `EntityAIWorkStablemaster.java:746-754`),
+    /// un âne et une monture de cavalerie à moins de trente (même classe
+    /// `AbstractHorse`), un cheval à exactement trente (borne incluse,
+    /// `:754`), un cheval dans le coin du cube à (+30, +30) (distance
+    /// sphérique > 30 : écarté), un cheval à +31 (hors boîte : écarté) et
+    /// un item lointain (hors enclos : écarté).
+    #[test]
+    fn un_cheval_errant_rejoint_nearby_horses_pas_les_animaux() {
+        let saved = Saved::with_hut(Job::Stablemaster, [10, 64, -10], 1);
+        let mut host = SanteHost::new(None);
+        host.inner.level.spawn(21, "minecraft:sheep", Vec::new()).at = [11, 64, -9];
+        host.inner.level.spawn(31, "minecraft:horse", Vec::new()).at = [30, 64, -10];
+        host.inner.level.spawn(32, "minecraft:horse", Vec::new()).at = [41, 64, -10];
+        host.inner.level.spawn(33, "minecraft:horse", Vec::new()).at = [40, 64, 20];
+        host.inner.level.spawn(34, "minecraft:horse", Vec::new()).at = [40, 64, -10];
+        host.inner.level.spawn(35, "minecraft:donkey", Vec::new()).at = [10, 64, 20];
+        host.inner
+            .level
+            .spawn(36, "minecraft:cavalry_horse", Vec::new())
+            .at = [25, 64, -10];
+        host.inner.level.spawn(41, "minecraft:item", Vec::new()).at = [12, 64, -10];
+        host.inner.level.spawn(42, "minecraft:item", Vec::new()).at = [100, 64, 100];
+        let dimension = host.inner.level.dimension();
+        let facts = saved.hut_facts(WorldFacts::default(), Some(&host), dimension);
+        let pen = facts
+            .pen()
+            .expect("un palefrenier avec hutte rend JobFacts::Pen, pas Unported");
+        let animal_ids: Vec<u32> = pen.animals.iter().map(|animal| animal.id).collect();
+        assert_eq!(
+            animal_ids,
+            vec![21],
+            "seule la brebis de la boîte de l'enclos est dans `animals`"
+        );
+        let nearby_ids: Vec<u32> = pen
+            .nearby_horses
+            .iter()
+            .map(|animal| animal.id)
+            .collect();
+        assert_eq!(
+            nearby_ids,
+            vec![31, 34, 35, 36],
+            "les chevaux des environs dans l'ordre du monde : celui de +20, \
+             celui de la borne +30, l'âne et la monture de cavalerie — ni le \
+             coin du cube (+30, +30), ni celui de +31"
+        );
+        assert!(
+            pen.nearby_horses
+                .iter()
+                .all(|animal| animal.kind.is_horse()),
+            "que des `AbstractHorse` (`VanillaHorse`/`CavalryMount`)"
+        );
+        assert_eq!(
+            pen.by_id(31).map(|animal| animal.at),
+            Some(crate::ai::Pos::new(30, 64, -10)),
+            "la bête errante se retrouve par `by_id`, comme `horseToRetrieve`"
+        );
+        assert_eq!(
+            pen.ground_items,
+            vec![crate::ai::Pos::new(12, 64, -10)],
+            "l'item au sol de l'enclos, à sa position ; l'item lointain est écarté"
+        );
     }
 
     /// **Le berger sans hutte ne trouve aucun enclos.** Sans position de
