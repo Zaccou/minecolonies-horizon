@@ -330,9 +330,12 @@ impl StudyAi {
         StudyAi { machine }
     }
 
-    /// A scene on `world` carrying empty student facts.
+    /// A scene on `world`, whose student facts are read off it: the shelf is
+    /// the library hut's position and arrival is measured within 4 blocks
+    /// ([`StudyFacts::from_world`]).
     pub fn scene(&self, world: WorldFacts) -> StudyScene {
-        StudyScene::new(world, StudyFacts::default())
+        let job = StudyFacts::from_world(&world);
+        StudyScene::new(world, job)
     }
 
     /// A scene on `world` and `job`.

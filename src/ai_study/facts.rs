@@ -139,11 +139,11 @@ pub struct StudyFacts {
 
 impl Default for StudyFacts {
     /// A library with no shelf list (so the shelf *is* the hut), no registered study
-    /// item, a student already standing there, and both rolls at zero.
+    /// item, no arrival reported, and both rolls at zero.
     fn default() -> StudyFacts {
         StudyFacts {
             book_shelf: Pos::new(0, 64, 0),
-            at_book_shelf: true,
+            at_book_shelf: false,
             items: Vec::new(),
             item_draw: 0,
             break_roll: 0,
@@ -152,6 +152,32 @@ impl Default for StudyFacts {
 }
 
 impl StudyFacts {
+    /// The student's facts read off `world`: the shelf is the library hut's
+    /// position, and arrival is measured against it.
+    ///
+    /// `BuildingLibrary.getRandomBookShelf` (`BuildingLibrary.java:111-124`)
+    /// answers the hut's own position when the bookcase list is empty or the
+    /// drawn shelf is no longer a bookshelf, so the shelf falls back to
+    /// `world.building.position` — never the origin by default. Arrival is
+    /// `walkToSafePos`'s reach (`AbstractEntityAIBasic.java:830-832`):
+    /// `walkToPos(worker, pos, 4, true)`, the inclusive euclidean test
+    /// [`Pos::is_within_reach`] makes, same form as
+    /// `crate::ai_work_10::facts::arrived`.
+    ///
+    /// A hut that was never reported sits at the defaults of both
+    /// `BuildingFacts` and `WorkerFacts` (`(0, 64, 0)` in `crate::ai::facts`):
+    /// absent is not arrived, so that coincidence does not claim the student
+    /// is already at the shelf.
+    pub fn from_world(world: &WorldFacts) -> StudyFacts {
+        let book_shelf = world.building.position;
+        let unreported = book_shelf == Pos::new(0, 64, 0) && world.worker.at == Pos::new(0, 64, 0);
+        StudyFacts {
+            book_shelf,
+            at_book_shelf: !unreported && world.worker.at.is_within_reach(book_shelf, 4),
+            ..StudyFacts::default()
+        }
+    }
+
     /// The items the student holds, in the order the caller reported them — Java's
     /// `availableItemKeys` (`EntityAIStudy.java:126-136`).
     pub fn available(&self) -> Vec<&StudyItem> {
@@ -386,7 +412,8 @@ mod tests {
         // position, so the default shelf is `WorldFacts::new()`'s building position.
         let default = StudyFacts::default();
         assert_eq!(default.book_shelf, WorldFacts::new().building.position);
-        assert!(default.at_book_shelf);
+        // No world reported an arrival: absent is not arrived.
+        assert!(!default.at_book_shelf);
         assert_eq!(default.break_roll, 0);
         let scene = StudyScene::default();
         assert!(scene.effects.is_empty());

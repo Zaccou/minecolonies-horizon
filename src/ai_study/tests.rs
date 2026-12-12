@@ -101,6 +101,7 @@ fn passes(outcomes: &[StudyOutcome], rule: &str) -> usize {
 fn nominal() -> StudyScene {
     let job = StudyFacts {
         book_shelf: Pos::new(2, 65, 2),
+        at_book_shelf: true,
         items: vec![StudyItem::new("book", 10, 20).held(3)],
         break_roll: 50,
         ..StudyFacts::default()
@@ -237,6 +238,7 @@ fn a_library_holding_a_study_item_sends_the_student_to_fetch_it() {
     // `:140-150` — the first `bSlot > -1` wins, then `return GATHERING_REQUIRED_MATERIALS`.
     let mut ai = StudyAi::new();
     let job = StudyFacts {
+        at_book_shelf: true,
         items: vec![StudyItem::new("book", 10, 20).stored()],
         ..StudyFacts::default()
     };
@@ -275,6 +277,7 @@ fn no_item_anywhere_is_requested_and_the_default_roll_still_pays() {
     // `:151-162` — a `StackList` of every registered item, then the 1-in-8 roll.
     let mut ai = StudyAi::new();
     let job = StudyFacts {
+        at_book_shelf: true,
         items: vec![
             StudyItem::new("book", 10, 20),
             StudyItem::new("paper", 10, 10),
@@ -319,6 +322,7 @@ fn the_item_breaks_on_an_inclusive_roll_and_a_zero_chance_still_breaks_on_zero()
     // `:176` — `nextInt(100) <= breakChance`, so 20 breaks on a roll of 20, and a
     // zero-chance item breaks on the 1% roll of zero.
     let held = |roll: u32, break_chance: u32| StudyFacts {
+        at_book_shelf: true,
         items: vec![StudyItem::new("book", 10, break_chance).held(3)],
         break_roll: roll,
         ..StudyFacts::default()
@@ -423,4 +427,35 @@ fn the_hut_reach_is_four_blocks_and_inclusive() {
     assert!(at(4, 0), "exactly four blocks away");
     assert!(!at(5, 0), "five is too far");
     assert!(!at(3, 3), "3² + 3² = 18 > 16");
+}
+
+#[test]
+fn the_scene_takes_its_shelf_from_the_library_hut() {
+    // `BuildingLibrary.java:111-124` — no bookcase, the shelf is the hut.
+    let mut world = WorldFacts::new();
+    world.building.position = Pos::new(10, 64, 10);
+    let scene = StudyAi::new().scene(world);
+    assert_eq!(scene.job.book_shelf, Pos::new(10, 64, 10));
+}
+
+#[test]
+fn the_scene_measures_arrival_at_the_shelf_in_four_blocks() {
+    // `AbstractEntityAIBasic.java:830-832` — `walkToSafePos` reaches 4 blocks.
+    let at = |z: i32| {
+        let mut world = WorldFacts::new();
+        world.building.position = Pos::new(10, 64, 10);
+        world.worker.at = Pos::new(10, 64, z);
+        StudyAi::new().scene(world).job.at_book_shelf
+    };
+    assert!(at(12), "two blocks from the shelf");
+    assert!(at(14), "exactly four blocks away");
+    assert!(!at(20), "ten blocks from the shelf");
+}
+
+#[test]
+fn a_scene_without_a_reported_hut_does_not_claim_arrival_at_the_shelf() {
+    // Hut and citizen both at the `(0, 64, 0)` defaults: nothing was reported,
+    // so the scene must not claim the student is already at the shelf.
+    let scene = StudyAi::new().scene(WorldFacts::new());
+    assert!(!scene.job.at_book_shelf);
 }
