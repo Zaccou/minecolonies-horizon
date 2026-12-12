@@ -235,13 +235,24 @@ blocs linéaires.
 **Ce que le SDK offre.** Aucune notion d'effet ni d'icône : `host/` n'expose ni
 `add_effect`, ni `visible_status`.
 
-**Fait à la place.** Des booléens et des entiers d'intention :
-`guard::Scene::regenerating`, `guard::Scene::speed_effect: Option<i32>` (l'amplitude
-calculée), `guard::Scene::glowing`, `SickState`/`SleepState` étant déjà l'info
-affichable.
+**Fait à la place.** Des durées et un couple d'intention, sans exécution :
+`guard::Scene::regenerating: Option<i32>` (durée en ticks, 200 — `:379`),
+`guard::Scene::speed_effect: Option<(i32, i32)>` (amplificateur, durée en ticks —
+fuite 200 ticks `:399`, ralliement `5 * TICKS_SECOND` = 100 ticks `:475-476`),
+`guard::Scene::glowing: Option<i32>` (600 ticks, `GLOW_EFFECT_DURATION` `:700`),
+`SickState`/`SleepState` étant déjà l'info affichable. La scène publie ; elle
+n'applique rien (aucun consommateur dans `src/` à ce jour — branchement à part).
 
-**Coût.** L'icône au-dessus du citoyen est à l'appelant. L'amplitude, elle, est
-calculée exactement : `Mth.clamp(Adaptability / 30, 0, 3)` (`:477`).
+**Coût.** L'icône au-dessus du citoyen et l'application des effets sont à
+l'appelant. L'amplitude, elle, est calculée exactement :
+`Mth.clamp(Adaptability / 30, 0, 3)` (`:477`).
+
+**Manque lié (T-0302).** `guard::Scene::helping` reste un booléen :
+`startHelpCitizen(attacker)` (`AbstractEntityAIGuard.java:628-635`) ajoute la
+menace de l'attaquant (`addThreat(attacker, 20)`) avant `canHelp(pos)`
+(`:643-657`) ; le port ne reçoit que la position (`help_scene(scene, pos, ...)`)
+et la scène ne garde que le fait qu'elle aide — l'attaquant n'est porté ni en
+paramètre ni en champ, donc pas improvisé ici.
 
 ---
 
