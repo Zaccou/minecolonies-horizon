@@ -22,6 +22,8 @@
 //! l'intervalle Java (`% 10`, `% len`, `% 60`) : un tirage hors bornes ne panique
 //! jamais, il est ramené.
 
+use mod_api::{Compound, Tag};
+
 use crate::ai::facts::{Pos, WorldFacts};
 
 use super::state::PupilRefusal;
@@ -208,6 +210,97 @@ impl Default for PupilMemory {
     }
 }
 
+/// La version du compound écrit par [`PupilMemory::to_compound`].
+const PUPIL_MEMORY_VERSION: i32 = 1;
+
+/// La clé de version du compound de mémoire d'écolier.
+const KEY_PUPIL_MEMORY_VERSION: &str = "version";
+
+impl PupilMemory {
+    /// La mémoire de l'écolier en compound : une clé `version`, puis un champ
+    /// par nom de Java (`studyPos`, `sittingTicks`, `maxSittingTicks`,
+    /// `riding`), une position en `{x, y, z}` ([`crate::hut::position`]) —
+    /// `studyPos` écrit seulement quand il est `Some`, absent se relit `None`.
+    /// Même forme que `ServiceMemory::to_compound`
+    /// (`crate::ai_work_12::ServiceMemory`), sans sous-compound : il n'y a
+    /// qu'un métier ici, et pas de champ `base` à exclure.
+    pub fn to_compound(&self) -> Compound {
+        let mut inner = Compound::from([
+            (
+                KEY_PUPIL_MEMORY_VERSION.into(),
+                Tag::Int(PUPIL_MEMORY_VERSION),
+            ),
+            (
+                "sittingTicks".into(),
+                Tag::Int(i32::try_from(self.sitting_ticks).unwrap_or(i32::MAX)),
+            ),
+            (
+                "maxSittingTicks".into(),
+                Tag::Int(i32::try_from(self.max_sitting_ticks).unwrap_or(i32::MAX)),
+            ),
+            ("riding".into(), Tag::Byte(if self.riding { 1 } else { 0 })),
+        ]);
+        if let Some(pos) = self.study_pos {
+            inner.insert(
+                "studyPos".into(),
+                crate::hut::position([pos.x, pos.y, pos.z]),
+            );
+        }
+        inner
+    }
+
+    /// La mémoire relue d'un compound de [`PupilMemory::to_compound`], champ
+    /// par champ et tolérant : une clé absente ou d'un tag du mauvais type
+    /// laisse son champ au défaut et garde les autres — un compound sans ces
+    /// clés (d'avant ce codec) rend le défaut, jamais un refus ni une panique.
+    ///
+    /// `None` seulement si le compound porte une `version` lisible que ce
+    /// codec ne sait pas lire (≠ 1). Une version illisible (mauvais tag)
+    /// vaut une version absente — tolérance comme les autres champs.
+    pub fn from_compound(data: &Compound) -> Option<PupilMemory> {
+        if let Some(version) = pupil_int(data, KEY_PUPIL_MEMORY_VERSION) {
+            if version != PUPIL_MEMORY_VERSION {
+                return None;
+            }
+        }
+        let defaults = PupilMemory::default();
+        Some(PupilMemory {
+            study_pos: pupil_pos(data, "studyPos"),
+            sitting_ticks: pupil_u32(data, "sittingTicks").unwrap_or(defaults.sitting_ticks),
+            max_sitting_ticks: pupil_u32(data, "maxSittingTicks")
+                .unwrap_or(defaults.max_sitting_ticks),
+            riding: pupil_int(data, "riding")
+                .map(|value| value != 0)
+                .unwrap_or(defaults.riding),
+        })
+    }
+}
+
+/// Un entier relu du compound, dans la largeur où il a été écrit, comme
+/// `CompoundTag.getInt` les accepte toutes ; un autre tag est illisible
+/// (`None`), jamais une panique.
+fn pupil_int(data: &Compound, key: &str) -> Option<i32> {
+    match data.get(&key.into())? {
+        Tag::Byte(value) => Some(i32::from(*value)),
+        Tag::Short(value) => Some(i32::from(*value)),
+        Tag::Int(value) => Some(*value),
+        Tag::Long(value) => i32::try_from(*value).ok(),
+        _ => None,
+    }
+}
+
+/// Un compteur relu du compound : absent, illisible ou négatif, `None` —
+/// le champ repart alors au défaut de [`PupilMemory`].
+fn pupil_u32(data: &Compound, key: &str) -> Option<u32> {
+    pupil_int(data, key).and_then(|value| u32::try_from(value).ok())
+}
+
+/// Une position relue du compound ([`crate::hut::position_in`]) :
+/// absente ou illisible, `None` — pas de position devinée.
+fn pupil_pos(data: &Compound, key: &str) -> Option<Pos> {
+    crate::hut::position_in(data, key).map(|[x, y, z]| Pos::new(x, y, z))
+}
+
 /// La scène d'un tick : le monde, les faits du métier, la mémoire, et le dernier refus.
 ///
 /// Même découpage que `crate::ai_gather::GatherScene`, à deux détails de nom près : son
@@ -310,5 +403,78 @@ mod tests {
         assert!(scene.asks.is_empty(), "un tick n'a encore rien demandé");
         assert_eq!(scene.facts.seat_sources(), (0, 1));
         assert!(scene.facts.has_paper, "l'école de test a du papier");
+    }
+
+    #[test]
+    fn pupil_memory_round_trips_a_filled_memory() {
+        let memory = PupilMemory {
+            study_pos: Some(Pos::new(3, 64, -1)),
+            sitting_ticks: 42,
+            max_sitting_ticks: 90,
+            riding: true,
+        };
+        assert_eq!(
+            PupilMemory::from_compound(&memory.to_compound()),
+            Some(memory),
+        );
+    }
+
+    #[test]
+    fn pupil_memory_default_round_trips_as_the_default() {
+        let data = PupilMemory::default().to_compound();
+        assert!(
+            data.get(&"studyPos".into()).is_none(),
+            "`None` n'est pas écrit"
+        );
+        assert_eq!(
+            PupilMemory::from_compound(&data),
+            Some(PupilMemory::default()),
+        );
+    }
+
+    #[test]
+    fn pupil_memory_reads_an_empty_compound_as_the_default() {
+        assert_eq!(
+            PupilMemory::from_compound(&Compound::new()),
+            Some(PupilMemory::default()),
+        );
+    }
+
+    #[test]
+    fn pupil_memory_from_another_version_is_not_readable() {
+        let data = Compound::from([("version".into(), Tag::Int(2))]);
+        assert_eq!(PupilMemory::from_compound(&data), None);
+    }
+
+    #[test]
+    fn an_unreadable_sitting_ticks_leaves_the_other_fields_alive() {
+        let data = Compound::from([
+            ("version".into(), Tag::Int(1)),
+            ("sittingTicks".into(), Tag::String("seven".into())),
+            ("maxSittingTicks".into(), Tag::Int(90)),
+            ("riding".into(), Tag::Byte(1)),
+            ("studyPos".into(), crate::hut::position([3, 64, -1])),
+        ]);
+        let decoded = PupilMemory::from_compound(&data)
+            .expect("un champ illisible ne refuse pas tout le compound");
+        assert_eq!(
+            decoded.sitting_ticks, 0,
+            "le champ illisible repart au défaut"
+        );
+        assert_eq!(decoded.max_sitting_ticks, 90);
+        assert!(decoded.riding);
+        assert_eq!(decoded.study_pos, Some(Pos::new(3, 64, -1)));
+    }
+
+    #[test]
+    fn an_unreadable_version_is_treated_as_an_absent_version() {
+        let data = Compound::from([
+            ("version".into(), Tag::String("one".into())),
+            ("riding".into(), Tag::Byte(1)),
+        ]);
+        let decoded =
+            PupilMemory::from_compound(&data).expect("une version illisible ne refuse pas");
+        assert!(decoded.riding, "les autres champs vivent");
+        assert_eq!(decoded.sitting_ticks, 0);
     }
 }
