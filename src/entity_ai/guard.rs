@@ -209,6 +209,8 @@ impl Scene {
     /// (`AbstractEntityAIGuard.java:184`); `building.citizen_has_tool` is `hasTool()`;
     /// `worker.skill_levels[Adaptability]` is `getLevel(Skill.Adaptability)`
     /// (`AbstractEntityAIGuard.java:278`, `:477`), clamped to `>= 0`.
+    /// `arrived_at_building` is `walkToBuilding()` (`:403`): the guard within
+    /// [`crate::ai::worker::BUILDING_REACH_DIST`] of the hut, inclusive.
     /// Everything else in [`GuardFacts`] is not in `WorldFacts` — see the report's
     /// list of missing facts.
     pub fn from_world(world: &WorldFacts, trade: Trade) -> Scene {
@@ -221,6 +223,10 @@ impl Scene {
                 at: world.worker.at,
                 building_at: world.building.position,
                 guard_pos: world.building.position,
+                arrived_at_building: world
+                    .worker
+                    .at
+                    .is_within_reach(world.building.position, crate::ai::worker::BUILDING_REACH_DIST),
                 has_tool: world.building.citizen_has_tool,
                 adaptability: world.worker.skill_levels[Skills::index(Skill::Adaptability)].max(0),
                 ..GuardFacts::default()
@@ -961,6 +967,25 @@ mod tests {
         assert_eq!(scene.facts.guard_pos, Pos::new(20, 70, 8));
         assert_eq!(scene.memory.last_action_pos, Pos::new(20, 70, 8));
         assert!(!scene.facts.has_tool);
+    }
+
+    #[test]
+    fn a_guard_within_reach_of_the_hut_stops_fleeing_and_regenerates() {
+        // `walkToBuilding()` (`AbstractEntityAIGuard.java:403`) : à
+        // `BUILDING_REACH_DIST` (4) de la hutte, inclusif, `flee` passe à
+        // `GUARD_REGEN` ; à 5 blocs il continue de fuir.
+        let mut world = WorldFacts::new();
+        world.building.position = Pos::new(0, 64, 0);
+        world.worker.at = Pos::new(4, 64, 0);
+
+        let mut scene = Scene::from_world(&world, Trade::Knight);
+        assert!(scene.facts.arrived_at_building);
+        assert_eq!(flee_home(&mut scene), Some(GuardGoal::GuardRegen));
+
+        world.worker.at = Pos::new(5, 64, 0);
+        let mut scene = Scene::from_world(&world, Trade::Knight);
+        assert!(!scene.facts.arrived_at_building);
+        assert_eq!(flee_home(&mut scene), Some(GuardGoal::GuardFlee));
     }
 
     #[test]
