@@ -14,7 +14,9 @@
 use super::*;
 use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::WorkerState;
-use crate::ai_gather::{GatherJob, GatherState};
+use crate::ai_gather::{
+    FieldFacts, FieldStage, GatherJob, GatherMemory, GatherRefusal, GatherState,
+};
 use crate::entity::data::Skills;
 use crate::jobs::Skill;
 
@@ -29,6 +31,15 @@ fn bare_world() -> WorldFacts {
 fn world_with_skill(skill: Skill, level: i32) -> WorldFacts {
     let mut world = WorldFacts::new();
     world.worker.skill_levels[Skills::index(skill)] = level;
+    world
+}
+
+/// Le monde nu, avec une hutte construite au niveau `level` (0 : aucune hutte
+/// rapportée, `building.level` seul fait foi).
+fn world_with_hut_level(level: u8) -> WorldFacts {
+    let mut world = WorldFacts::new();
+    world.building.level = level;
+    world.building.exists = level > 0;
     world
 }
 
@@ -437,6 +448,79 @@ fn the_fisherman_reads_his_agility_from_the_citizen_sheet() {
     assert_eq!(
         crate::ai_gather::fisherman::random_chance_bound(facts.secondary_skill),
         10
+    );
+}
+
+#[test]
+fn the_farmer_scene_carries_the_hut_level_from_the_world() {
+    // `building.getBuildingLevel()` (`EntityAIWorkFarmer.java:212`) : la porte de
+    // `prepare_for_farming` refuse `NoField` sous le niveau 1 — sans le niveau du
+    // monde, le fermier refusait tous ses champs.
+    let scene = AgriScene::farmer(world_with_hut_level(5));
+    let GatherJob::Farmer(facts) = &scene.gather().expect("farmer scene").job else {
+        panic!("farmer scene must carry farmer facts");
+    };
+    assert_eq!(facts.building_level, 5);
+    // Un champ hoé prêt à planter : sans champ, `prepare_field` (`:253`) rendrait
+    // aussi `NoField` et masquerait la porte du niveau de hutte.
+    let mut ready = facts.clone();
+    ready.field = Some(FieldFacts {
+        position: Pos::new(0, 65, 0),
+        stage: FieldStage::Hoed,
+        radius: [3, 3, 3, 3],
+        has_seed: true,
+        seed_slot: Some(4),
+        seed_is_crop: false,
+        part_of_field: true,
+    });
+    ready.has_extensions = true;
+    ready.has_hoe = true;
+    let decision = crate::ai_gather::farmer::prepare_for_farming(
+        scene.world(),
+        &ready,
+        &mut GatherMemory::default(),
+    );
+    assert_ne!(decision.refusal, Some(GatherRefusal::NoField));
+}
+
+#[test]
+fn the_florist_scene_carries_the_hut_level_from_the_world() {
+    // `building.getBuildingLevel()` (`EntityAIWorkFlorist.java:236`, `:326`) : le
+    // seuil de vidage et la chance de croissance suivent le niveau de la hutte.
+    let scene = AgriScene::florist(world_with_hut_level(5));
+    let facts = &scene.florist_scene().expect("florist scene").facts;
+    assert_eq!(facts.building_level, 5);
+    assert_eq!(
+        florist::actions_until_dumping(facts.building_level),
+        5 * florist::HARVEST_ACTIONS_TO_DUMP
+    );
+    assert!((florist::growth_chance(facts.building_level) - 0.15).abs() < 1e-12);
+}
+
+#[test]
+fn a_world_without_a_hut_keeps_the_farmer_refusal_and_the_florist_default() {
+    // Aucune hutte rapportée (`building.level == 0`) : le fermier garde son refus
+    // de hutte non bâtie (`EntityAIWorkFarmer.java:212-216`), le fleuriste garde
+    // le défaut documenté de `FloristFacts` (1, jamais un vidage à chaque tick).
+    let scene = AgriScene::farmer(world_with_hut_level(0));
+    let gather = scene.gather().expect("farmer scene");
+    let GatherJob::Farmer(facts) = &gather.job else {
+        panic!("farmer scene must carry farmer facts");
+    };
+    assert_eq!(facts.building_level, 0);
+    let decision = crate::ai_gather::farmer::prepare_for_farming(
+        &gather.facts,
+        facts,
+        &mut GatherMemory::default(),
+    );
+    assert_eq!(decision.refusal, Some(GatherRefusal::NoField));
+
+    let scene = AgriScene::florist(world_with_hut_level(0));
+    let facts = &scene.florist_scene().expect("florist scene").facts;
+    assert_eq!(facts.building_level, 1);
+    assert_eq!(
+        florist::actions_until_dumping(facts.building_level),
+        florist::HARVEST_ACTIONS_TO_DUMP
     );
 }
 
