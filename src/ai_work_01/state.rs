@@ -331,6 +331,22 @@ impl WorkOutcome {
     }
 }
 
+/// Les ticks qu'un passage d'accélération demande pour une station :
+/// `(secondaire / 10) * 2` (`EntityAIWorkAlchemist.java:473`,
+/// `AbstractEntityAIRequestSmelter.java:122`).
+///
+/// Java avance la station dans la même passe (`:474-492`, `:124-141`) ; le port
+/// ne peut pas appeler le tick du block entity, donc il écrit la demande ici et
+/// l'appelant l'applique à la station `at` — première station chargée et en
+/// fonctionnement dans les faits (alambic qui brasse, four allumé).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Acceleration {
+    /// La station à faire avancer : son alambic ou son four.
+    pub at: crate::ai::Pos,
+    /// Le nombre de ticks à lui offrir à ce passage.
+    pub ticks: u32,
+}
+
 /// Ce que l'IA retient d'un tick à l'autre — **pas** un fait sur le monde.
 ///
 /// Référence Java : `AbstractEntityAIBasic.delay` (`:121`),
@@ -363,6 +379,19 @@ pub struct WorkMemory {
     /// `needsCurrently` (`AbstractEntityAIBasic.java:156`) : la quantité de ce que la
     /// cueillette en cours doit ramener. `None` veut dire « aucune cueillette ».
     pub need: Option<u32>,
+    /// La demande du dernier passage d'`accelerateBrewingStand`
+    /// (`EntityAIWorkAlchemist.java:471-494`) ou d'`accelerateFurnaces`
+    /// (`AbstractEntityAIRequestSmelter.java:120-142`) : les ticks que l'appelant
+    /// doit faire avancer la station. Chaque passage d'accélération le
+    /// **réécrit** (remis à `None` en entrée, puis rempli depuis les faits) :
+    /// jamais accumulé d'un passage à l'autre. Entre deux passages — l'événement
+    /// tire toutes les secondes (`EntityAIWorkAlchemist.java:106`,
+    /// `AbstractEntityAIRequestSmelter.java:74`) — il garde la dernière demande,
+    /// que l'appelant n'applique que le passage où l'événement a tiré ; le reset
+    /// à chaque tick de `WorkAi` (`mod.rs`, hors du périmètre de ce ticket) reste
+    /// à faire là-bas. `None` veut dire « rien à accélérer » (aucun fait du
+    /// métier, ou aucune station en fonctionnement).
+    pub accelerate: Option<Acceleration>,
 }
 
 /// Les faits plus la mémoire : ce qu'une transition lit et écrit.
