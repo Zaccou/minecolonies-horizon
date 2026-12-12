@@ -204,4 +204,53 @@ impl Trade {
             Trade::Smelter => smelter::ai().transitions().len(),
         }
     }
+
+    /// Les faits du métier, avec la compétence réelle du colon lue dans ses onze
+    /// niveaux (`&[i32; 11]` dans l'ordre de `crate::jobs::Skill::ALL`, indexé par
+    /// `crate::entity::data::Skills::index`).
+    ///
+    /// Java : le crible lit `getSecondarySkillLevel()` dans la formule
+    /// `progress > MAX_LEVEL - (getEffectiveSkillLevel(getSecondarySkillLevel()) / 2)`
+    /// (`EntityAIWorkSifter.java:188`), et le fondeur lit le niveau primaire dans
+    /// `(getPrimarySkillLevel() / 10) * 2`
+    /// (`AbstractEntityAIRequestSmelter.java:122`). Les deux compétences sont relues
+    /// dans la table des modules (`crate::jobs::kinds::skills_of`) : la secondaire
+    /// du crible, la primaire du fondeur.
+    ///
+    /// Deux types différents, bornés avant conversion à `0..=99`
+    /// (`crate::jobs::MAX_CITIZEN_LEVEL`) : le crible porte un `i32` que
+    /// `sift_hits` refuse négatif, le fondeur un `u8`. Une feuille corrompue
+    /// (négative ou au-dessus du plafond) retombe donc sur la borne, jamais sur
+    /// un refus. Le sawmill n'a ni l'un ni l'autre champ : ses faits restent
+    /// ceux par défaut.
+    pub fn job_facts_with_levels(
+        &self,
+        levels: &[i32; 11],
+    ) -> crate::ai::facts::JobFacts {
+        let bounded = |skill: crate::jobs::Skill| {
+            levels[crate::entity::data::Skills::index(skill)]
+                .clamp(0, crate::jobs::MAX_CITIZEN_LEVEL)
+        };
+        match self {
+            Trade::Sawmill => crate::ai::facts::JobFacts::Sawmill(
+                crate::ai_build::crafter::CraftFacts::default(),
+            ),
+            Trade::Sifter => {
+                let mut facts = SiftFacts::default();
+                facts.secondary_skill_level = crate::jobs::kinds::skills_of(self.job())
+                    .map(|(_, secondary)| bounded(secondary))
+                    .unwrap_or(0);
+                crate::ai::facts::JobFacts::Sifter(facts)
+            }
+            Trade::Smelter => {
+                let mut facts = SmelterFacts::new();
+                let level = crate::jobs::kinds::skills_of(self.job())
+                    .map(|(primary, _)| bounded(primary))
+                    .unwrap_or(0);
+                // Déjà borné à 0..=99 ci-dessus : la conversion ne peut pas échouer.
+                facts.primary_skill_level = u8::try_from(level).unwrap_or(u8::MAX);
+                crate::ai::facts::JobFacts::Smelter(facts)
+            }
+        }
+    }
 }
