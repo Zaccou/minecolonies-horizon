@@ -84,6 +84,7 @@ pub mod state;
 mod tests;
 
 use crate::ai::Machine;
+use crate::jobs::Skill;
 
 pub use facts::{CrusherFacts, Furnace, Recipe, Skills, Slot, SmelterFacts, TradeJob};
 pub use state::{
@@ -169,6 +170,105 @@ impl Trade {
             Trade::Chef => TradeJob::chef(SmelterFacts::default()),
             Trade::Dyer => TradeJob::dyer(SmelterFacts::default()),
             Trade::Crusher => TradeJob::crusher(CrusherFacts::default()),
+        }
+    }
+
+    /// La hutte, dans l'énumération que `crate::building` connaît déjà.
+    pub fn hut(self) -> crate::building::Kind {
+        match self {
+            Trade::Chef => crate::building::Kind::Kitchen,
+            Trade::Dyer => crate::building::Kind::Dyer,
+            Trade::Crusher => crate::building::Kind::Crusher,
+        }
+    }
+
+    /// Le métier, dans l'énumération que `crate::jobs` connaît déjà.
+    pub fn job(self) -> crate::jobs::Job {
+        match self {
+            Trade::Chef => crate::jobs::Job::Chef,
+            Trade::Dyer => crate::jobs::Job::Dyer,
+            Trade::Crusher => crate::jobs::Job::Crusher,
+        }
+    }
+
+    /// La compétence primaire du module de travail — **relue**, pas recopiée, dans
+    /// `crate::jobs::employment` : `Creativity` pour le cuisinier
+    /// (`BuildingModules.java:451-457`) et le teinturier (`:289-297`), `Stamina`
+    /// pour le concasseur (`:280`). C'est elle qui plafonne les fours utilisables
+    /// (`AbstractEntityAIRequestSmelter.java:675`).
+    ///
+    /// `None` si la hutte n'emploie pas ce métier dans cette table, ce qui serait
+    /// une incohérence des deux modules et non un cas de jeu.
+    pub fn primary_skill(self) -> Option<Skill> {
+        crate::jobs::employ(self.hut(), self.job())
+            .ok()
+            .and_then(|employment| employment.skills())
+            .map(|(primary, _)| primary)
+    }
+
+    /// La compétence secondaire, même source : `Knowledge` pour le cuisinier
+    /// (`BuildingModules.java:451-457`), `Dexterity` pour le teinturier
+    /// (`:289-297`), `Strength` pour le concasseur (`:280`). C'est elle qui accélère
+    /// les fours (`AbstractEntityAIRequestSmelter.java:122`) et qui abaisse le seuil
+    /// du concasseur (`EntityAIWorkCrusher.java:127`).
+    pub fn secondary_skill(self) -> Option<Skill> {
+        crate::jobs::employ(self.hut(), self.job())
+            .ok()
+            .and_then(|employment| employment.skills())
+            .map(|(_, secondary)| secondary)
+    }
+
+    /// La compétence de la vitesse de recette, en [`Skill`] :
+    /// `CraftingWorkerBuildingModule.getCraftSpeedSkill()`
+    /// (`CraftingWorkerBuildingModule.java:49-52`), lue par
+    /// `AbstractEntityAICrafting.java:735`. [`Trade::craft_speed_skill`] donne le
+    /// même choix en nom et en ligne Java.
+    ///
+    /// **Ce n'est pas toujours la primaire.** Au cuisinier elle vaut `Knowledge`
+    /// (`BuildingModules.java:456`, sixième argument du constructeur à sept
+    /// arguments), au teinturier `Dexterity` (`:295`). Le concasseur, lui, prend
+    /// le constructeur à cinq arguments (`:280-281`), qui pose
+    /// `craftingSpeedSkill = primary` (`CraftingWorkerBuildingModule.java:34-43`) :
+    /// `Stamina`.
+    pub fn craft_speed(self) -> Skill {
+        match self {
+            Trade::Chef => Skill::Knowledge,
+            Trade::Dyer => Skill::Dexterity,
+            Trade::Crusher => Skill::Stamina,
+        }
+    }
+
+    /// Les faits du métier, avec les trois compétences lues dans les onze niveaux
+    /// du citoyen (`worker.skill_levels`, dans l'ordre de `Skill::ALL`).
+    ///
+    /// C'est la scène d'un colon qui a une feuille : `job_facts` reste celle d'un
+    /// colon sans feuille, tous niveaux à zéro. Un niveau négatif ou absent de la
+    /// table vaut zéro — le plancher est posé ici (`max(0)`), jamais en `u32` sec,
+    /// comme le demande le cas négatif commenté dans [`facts`]
+    /// (`max_usable_furnaces`, `acceleration_ticks`).
+    pub fn job_facts_with_levels(self, levels: &[i32; 11]) -> TradeJob {
+        let at = |skill: Skill| levels[crate::entity::data::Skills::index(skill)].max(0);
+        let skills = Skills::new(
+            self.primary_skill().map(at).unwrap_or(0),
+            self.secondary_skill().map(at).unwrap_or(0),
+            at(self.craft_speed()),
+        );
+        match self {
+            Trade::Chef => {
+                let mut facts = SmelterFacts::default();
+                facts.skills = skills;
+                TradeJob::chef(facts)
+            }
+            Trade::Dyer => {
+                let mut facts = SmelterFacts::default();
+                facts.skills = skills;
+                TradeJob::dyer(facts)
+            }
+            Trade::Crusher => {
+                let mut facts = CrusherFacts::default();
+                facts.skills = skills;
+                TradeJob::crusher(facts)
+            }
         }
     }
 
