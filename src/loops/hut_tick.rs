@@ -18,8 +18,9 @@ pub struct HutTick {
     /// L'état de caserne du tick lent : les espions armés et l'or du rack ne
     /// vivent dans aucun compound (Java : `RaidManager`, jamais sérialisé),
     /// donc le slot garde l'état d'un tick lent à l'autre. `None` tant
-    /// qu'aucune caserne n'a été vue ; ses faits (raid en cours, or du rack)
-    /// restent au neutre faute de lecteur dans le compound de la caserne.
+    /// qu'aucune caserne n'a été vue ; son fait « raid en cours » est
+    /// recalculé au tick lent depuis le `Lifecycle` gardé ci-dessous, et
+    /// son or du rack reste au neutre faute d'inventaire de hutte dans le port.
     barracks: Option<ported_minecolonies::ui_window_08::spies::State>,
     /// L'état des raids du tick lent : les événements en cours de
     /// l'`EventManager` ne vivent dans aucun compound en Java, donc le slot
@@ -157,7 +158,7 @@ impl BlockEntityTickSlot for HutTick {
                 let mut town_hall = None;
                 let mut graves = Vec::new();
                 let mut tavern = None;
-                let mut barracks_seen = false;
+                let mut barracks = None;
                 for (other_pos, other) in tick.game.world.block_entities.iter_mut() {
                     let BlockEntity::Mod(other) = other else {
                         continue;
@@ -183,8 +184,8 @@ impl BlockEntityTickSlot for HutTick {
                         Some("minecolonies:tavern") if tavern.is_none() => {
                             tavern = Some((other_at, compound.clone()));
                         }
-                        Some("minecolonies:barracks") => {
-                            barracks_seen = true;
+                        Some("minecolonies:barracks") if barracks.is_none() => {
+                            barracks = Some((other_at, compound.clone()));
                         }
                         _ => {}
                     }
@@ -195,15 +196,29 @@ impl BlockEntityTickSlot for HutTick {
                 if let Some((town_hall_at, town_hall_data)) = &town_hall {
                     let grave_compounds: Vec<_> =
                         graves.iter().map(|(_, compound)| compound.clone()).collect();
-                    let barracks_state = if barracks_seen {
-                        self.barracks.take().or_else(|| {
-                            Some(ported_minecolonies::ui_window_08::spies::State::new(
-                                false, false, 0, 0,
-                            ))
-                        })
-                    } else {
-                        None
+                    // La caserne ramassée comme la taverne : sa position et
+                    // son compound partent au tick lent avec l'état gardé
+                    // (neuf au neutre à la première vue — son `raiding` sera
+                    // recalculé là-bas depuis le `Lifecycle` ci-dessous).
+                    let barracks_pass = match &barracks {
+                        Some((barracks_at, barracks_data)) => {
+                            Some(ported_minecolonies::tile_entities::slow::BarracksInput {
+                                state: self.barracks.take().unwrap_or_else(|| {
+                                    ported_minecolonies::ui_window_08::spies::State::new(
+                                        false, false, 0, 0,
+                                    )
+                                }),
+                                at: *barracks_at,
+                                compound: barracks_data.clone(),
+                            })
+                        }
+                        None => None,
                     };
+                    // Même copie de secours que les raids ci-dessous : sur
+                    // un refus de la taverne, l'état repris doit être celui
+                    // d'avant les tranches dues.
+                    let barracks_backup =
+                        barracks_pass.as_ref().map(|input| input.state);
                     // Les raids vivent chez la mairie comme la caserne vit
                     // chez la sienne : la mairie vue suffit à ouvrir un
                     // `Lifecycle` vide, gardé ensuite d'un tick à l'autre.
@@ -293,7 +308,7 @@ impl BlockEntityTickSlot for HutTick {
                         &watch,
                         &grave_compounds,
                         tavern.as_ref().map(|(_, compound)| compound),
-                        barracks_state,
+                        barracks_pass,
                         raids_state,
                         citizen_manager_state,
                         citizens,
@@ -326,6 +341,17 @@ impl BlockEntityTickSlot for HutTick {
                                 writes.push((*tavern_at, compound.clone()));
                             }
                         }
+                        if let Some(barracks_at) = written.barracks_at {
+                            if let Some(compound) = &written.barracks_compound {
+                                if barracks_at == at {
+                                    data = compound.clone();
+                                } else if let Some((_, barracks_data)) = &barracks
+                                    && compound != barracks_data
+                                {
+                                    writes.push((barracks_at, compound.clone()));
+                                }
+                            }
+                        }
                         for ((grave_at, grave_data), compound) in
                             graves.iter().zip(written.graves.iter())
                         {
@@ -352,6 +378,9 @@ impl BlockEntityTickSlot for HutTick {
                             tick.game.container_changed(changed_pos);
                         }
                     } else {
+                        if let Some(state) = barracks_backup {
+                            self.barracks = Some(state);
+                        }
                         self.raids = raids_backup;
                         self.citizen_manager = citizen_manager_backup;
                     }

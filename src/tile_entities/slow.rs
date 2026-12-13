@@ -48,8 +48,8 @@
 //! et `Lifecycle::tick` n'avait aucun appelant de production).
 //!
 //! **Le slot appelle [`tick_slow`].** Le slot de boucle
-//! (`src/loops/hut_tick.rs`) ramasse les compounds de la mairie, des tombes
-//! et de la taverne dans le monde, les lui remet avec les états de caserne,
+//! (`src/loops/hut_tick.rs`) ramasse les compounds de la mairie, des tombes,
+//! de la taverne et de la caserne dans le monde, les lui remet avec les états de caserne,
 //! de raids et du gestionnaire de citoyens qu'il porte, et recopie les compounds rendus dans les block
 //! entities.
 //! `advance_town_hall` y garde sa garde anti-double : une hutte visitée
@@ -605,6 +605,28 @@ pub fn tick_barracks(state: &mut BarracksState, dues: u64) -> Vec<BarracksTransi
     transitions
 }
 
+/// Ce que le slot remet au tick lent pour la caserne : son état gardé entre
+/// passages, sa position et son compound ramassés dans le monde comme ceux
+/// de la taverne. L'état n'est sérialisé nulle part (`RaidManager.java` ne
+/// sérialise pas `spiesEnabled`) : le slot le porte d'un passage à l'autre
+/// et le reçoit de retour dans [`SlowWritten::barracks`]. Le compound, lui,
+/// traverse et revient inchangé dans [`SlowWritten::barracks_compound`] :
+/// le tick de caserne n'écrit aucune clé (l'or du rack et du joueur restent
+/// ceux de l'état passé — le port n'a pas d'inventaire de hutte à les lire),
+/// mais la position et le compound rendus permettent au slot de recopier
+/// dans le bon block entity, comme pour la taverne.
+#[derive(Clone, Debug)]
+pub struct BarracksInput {
+    /// L'état de caserne gardé par le slot (`spies::State`) ; son champ
+    /// `raiding` est recalculé par [`tick_slow_with`] depuis le `Lifecycle`
+    /// passé (voir là-bas), jamais lu du compound.
+    pub state: BarracksState,
+    /// La position du block entity de la caserne dans le monde.
+    pub at: [i32; 3],
+    /// Le compound de la caserne, tel que ramassé par le slot.
+    pub compound: Compound,
+}
+
 /// Les clés sauvées de la taverne (`TavernBuildingModule.java:68`, `:254-255` :
 /// `novisit` est le compte à rebours, `visitors` la liste des invités, chaque
 /// entrée `{visitor: id}` à `:250`). Java les écrit dans le compound du
@@ -620,7 +642,10 @@ const KEY_VISITOR: &str = "visitor";
 /// `graves` est parallèle au `graves` passé à [`tick_slow`] (même ordre,
 /// même nombre) ; `tavern` est le compound réécrit de la taverne quand une
 /// taverne était passée, sinon `None`. L'état de caserne rentre par
-/// [`SlowWritten::barracks`] — c'est lui qui a été tické, pas un compound.
+/// [`SlowWritten::barracks`] — c'est lui qui a été tické, pas un compound —,
+/// et sa position et son compound passés rentrent tels quels dans
+/// [`SlowWritten::barracks_at`] et [`SlowWritten::barracks_compound`],
+/// pour que l'appelant recopie dans le block entity de la caserne.
 /// Les raids rentrent de même par [`SlowWritten::raids`] : `EventManager`
 /// ne sérialise pas ses événements en cours en Java, donc aucun compound
 /// ne les porte et l'appelant garde l'état d'un passage à l'autre. Le
@@ -655,6 +680,12 @@ pub struct SlowWritten {
     /// espions n'ont pas de compound en Java (`RaidManager.java` ne sérialise
     /// pas `spiesEnabled`) ni dans le port, donc aucun compound ne les rend.
     pub barracks: Option<BarracksState>,
+    /// La position de la caserne passée à [`tick_slow_with`], rendue telle
+    /// quelle pour la recopie dans son block entity ; `None` sans caserne.
+    pub barracks_at: Option<[i32; 3]>,
+    /// Le compound de la caserne passé à [`tick_slow_with`], rendu inchangé :
+    /// le tick de caserne n'écrit aucune clé. `None` sans caserne.
+    pub barracks_compound: Option<Compound>,
     /// Une transition par tranche due de la caserne, dans l'ordre.
     pub barracks_transitions: Vec<BarracksTransition>,
     /// L'état des raids après ses ticks, à garder par l'appelant : les
@@ -703,8 +734,19 @@ pub struct SlowWritten {
 /// cité ici plutôt qu'un ordre inventé), `Lifecycle::tick` une fois par
 /// tranche due sur l'état des raids passé, [`tick_tavern`] sur le compound de la
 /// taverne reconstruit par [`tavern_from_compound`] et réécrit par
-/// [`tavern_merge`], [`tick_barracks`] sur l'état passé, [`tick_grave`] sur
+/// [`tavern_merge`], [`tick_barracks`] sur l'état de la caserne passée, [`tick_grave`] sur
 /// chaque compound de tombe relu et refusionné.
+///
+/// **Le `raiding` de la caserne se recalcule ici, après le tick des raids et
+/// avant celui de la caserne** : quand un `Lifecycle` est passé,
+/// `state.raiding = lifecycle.ids().iter().any(|id| lifecycle.is_active(*id))`
+/// (`IColonyRaidEvent.isRaidActive()`, `raid.rs:254`). Sans `Lifecycle`
+/// (`None`), l'état passé garde son `raiding` : aucune information n'est
+/// venue, rien n'est inventé. Un `Lifecycle` vide rend donc `false` — c'est
+/// le cas de production aujourd'hui : `Lifecycle::add` (`raid.rs:229`) n'a
+/// d'appelant qu'en test, donc aucun raid n'est actif en production et
+/// `raiding` y reste faux. Ce calcul rend le fait juste ; il ne rend pas le
+/// raid vivant.
 ///
 /// Les faits que seul le monde connaît (nombre de citoyens et plafond pour
 /// le délai de la taverne, visiteurs vivants, tirage, et la sonde
@@ -723,7 +765,7 @@ pub fn tick_slow_with(
     watch: &Watch,
     graves: &[Compound],
     tavern: Option<&Compound>,
-    barracks: Option<BarracksState>,
+    barracks: Option<BarracksInput>,
     raids: Option<Lifecycle>,
     citizen_manager: Option<CitizenManager>,
     citizens: i32,
@@ -789,9 +831,19 @@ pub fn tick_slow_with(
             tavern_written = Some(written);
         }
     }
-    let mut barracks_state = barracks;
+    let (mut barracks_state, barracks_at, barracks_compound) = match barracks {
+        Some(input) => (Some(input.state), Some(input.at), Some(input.compound)),
+        None => (None, None, None),
+    };
     let mut barracks_transitions = Vec::new();
     if let Some(state) = barracks_state.as_mut() {
+        // Le fait « raid en cours » se lit sur le `Lifecycle` déjà tické
+        // ci-dessus, pas sur l'état figé passé par l'appelant : un raid
+        // actif arme le tick qui suit, un `Lifecycle` vide le désarme.
+        // Sans `Lifecycle`, rien n'est recalculé (voir la doc ci-dessus).
+        if let Some(lifecycle) = raids_state.as_ref() {
+            state.raiding = lifecycle.ids().iter().any(|id| lifecycle.is_active(*id));
+        }
         barracks_transitions = tick_barracks(state, dues);
     }
 
@@ -819,6 +871,8 @@ pub fn tick_slow_with(
         tavern: tavern_written,
         tavern_steps,
         barracks: barracks_state,
+        barracks_at,
+        barracks_compound,
         barracks_transitions,
         raids: raids_state,
         raid_steps,
@@ -837,7 +891,7 @@ pub fn tick_slow(
     game_time: u64,
     graves: &[Compound],
     tavern: Option<&Compound>,
-    barracks: Option<BarracksState>,
+    barracks: Option<BarracksInput>,
     raids: Option<Lifecycle>,
     citizen_manager: Option<CitizenManager>,
     citizens: i32,
@@ -1567,6 +1621,25 @@ mod tests {
         )
     }
 
+    /// Le compound d'une caserne ramassée par le slot, et la position où
+    /// elle était : les deux que [`barracks_input`] remet au tick lent.
+    fn barracks_compound() -> Compound {
+        Compound::from([(
+            crate::tile_entities::building::KEY_BUILDING_TYPE.into(),
+            Tag::String("minecolonies:barracks".into()),
+        )])
+    }
+
+    const BARRACKS_AT: [i32; 3] = [7, 64, -3];
+
+    fn barracks_input(state: BarracksState) -> BarracksInput {
+        BarracksInput {
+            state,
+            at: BARRACKS_AT,
+            compound: barracks_compound(),
+        }
+    }
+
     #[test]
     fn tick_slow_avant_500_ne_declenche_aucun_dispatcher() {
         let (hall, graves, tavern, barracks) = slow_scene();
@@ -1576,7 +1649,7 @@ mod tests {
             499,
             &graves,
             Some(&tavern),
-            Some(barracks),
+            Some(barracks_input(barracks)),
             None,
             None,
             10,
@@ -1607,7 +1680,7 @@ mod tests {
             500,
             &graves,
             Some(&tavern),
-            Some(barracks),
+            Some(barracks_input(barracks)),
             None,
             None,
             10,
@@ -1649,7 +1722,7 @@ mod tests {
             1_000,
             &graves,
             Some(&tavern),
-            Some(barracks),
+            Some(barracks_input(barracks)),
             None,
             None,
             10,
@@ -1693,7 +1766,7 @@ mod tests {
                 game_time,
                 &graves,
                 Some(&tavern),
-                Some(barracks),
+                Some(barracks_input(barracks)),
                 None,
                 None,
                 0,
@@ -1736,7 +1809,7 @@ mod tests {
             1_000,
             &graves,
             Some(&tavern),
-            Some(barracks),
+            Some(barracks_input(barracks)),
             None,
             None,
             0,
@@ -1785,7 +1858,7 @@ mod tests {
             1_000,
             &graves,
             Some(&tavern),
-            Some(barracks),
+            Some(barracks_input(barracks)),
             None,
             None,
             10,
@@ -1841,7 +1914,7 @@ mod tests {
             500,
             &graves,
             Some(&tavern),
-            Some(barracks),
+            Some(barracks_input(barracks)),
             None,
             None,
             10,
@@ -1870,6 +1943,11 @@ mod tests {
         assert_eq!(written.dues, 1);
         assert_eq!(written.tavern, None);
         assert_eq!(written.barracks, None);
+        assert_eq!(written.barracks_at, None, "sans caserne, aucune position rendue");
+        assert_eq!(
+            written.barracks_compound, None,
+            "sans caserne, aucun compound rendu"
+        );
         assert!(written.raids.is_none());
         assert!(written.tavern_steps.is_empty());
         assert!(written.barracks_transitions.is_empty());
@@ -1884,6 +1962,115 @@ mod tests {
             .unwrap();
         lifecycle.set_status(id, status).unwrap();
         (lifecycle, id)
+    }
+
+    #[test]
+    fn tick_slow_taverne_et_caserne_la_position_de_la_caserne_arrive_au_tick_lent() {
+        let (hall, graves, tavern, barracks) = slow_scene();
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            500,
+            &graves,
+            Some(&tavern),
+            Some(barracks_input(barracks)),
+            None,
+            None,
+            10,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(written.dues, 1, "une tranche due pour les deux bâtiments");
+        assert_eq!(
+            written.barracks_at,
+            Some(BARRACKS_AT),
+            "la position ramassée par le slot arrive au tick lent et en revient"
+        );
+        assert_eq!(
+            written.barracks_compound,
+            Some(barracks_compound()),
+            "le compound de la caserne traverse inchangé pendant que la taverne est réécrite"
+        );
+        assert_eq!(
+            crate::tile_entities::nbt::int(written.tavern.as_ref().unwrap(), KEY_NOVISIT),
+            Some(9_500),
+            "la taverne du même passage a bien tické"
+        );
+        assert_eq!(
+            written.barracks_transitions,
+            vec![BarracksTransition::PaidFromRack { spent: 5, left: 0 }],
+            "et la caserne aussi, à sa position rendue"
+        );
+    }
+
+    #[test]
+    fn tick_slow_raid_actif_rend_raiding_vrai_au_tick_de_caserne() {
+        let (hall, graves, _, _) = slow_scene();
+        let (raids, id) = raids_with(RaidStatus::Progressing);
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            500,
+            &graves,
+            None,
+            Some(barracks_input(BarracksState::new(false, false, 0, 5))),
+            Some(raids),
+            None,
+            0,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(
+            written.barracks_transitions,
+            vec![BarracksTransition::PaidFromRack { spent: 5, left: 0 }],
+            "raiding recalculé vrai depuis le raid actif : la caserne paie ses espions"
+        );
+        assert_eq!(
+            written.barracks,
+            Some(BarracksState::new(true, true, 0, 0)),
+            "l'état rendu porte raiding vrai, espions armés, rack vidé"
+        );
+        assert_eq!(
+            written.raids.unwrap().status(id),
+            Some(RaidStatus::Progressing),
+            "le raid actif reste dans le Lifecycle rendu"
+        );
+    }
+
+    #[test]
+    fn tick_slow_lifecycle_vide_rend_raiding_faux() {
+        // Le cas de production : `Lifecycle::add` n'a d'appelant qu'en test,
+        // donc le Lifecycle passé est vide et l'ancien `raiding` figé tombe.
+        let (hall, graves, _, _) = slow_scene();
+        let mut draw = || 0;
+        let written = tick_slow(
+            &hall,
+            500,
+            &graves,
+            None,
+            Some(barracks_input(BarracksState::new(true, true, 0, 5))),
+            Some(Lifecycle::new()),
+            None,
+            0,
+            20,
+            &everyone,
+            &mut draw,
+        )
+        .unwrap();
+        assert_eq!(
+            written.barracks_transitions,
+            vec![BarracksTransition::SpiesDisabled],
+            "sans raid actif, le tick de caserne désarme les espions"
+        );
+        assert_eq!(
+            written.barracks,
+            Some(BarracksState::new(false, false, 0, 5)),
+            "le Lifecycle vide rend raiding faux, rack et joueur intacts"
+        );
     }
 
     #[test]
