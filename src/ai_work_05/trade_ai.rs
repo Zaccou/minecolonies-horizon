@@ -247,8 +247,9 @@ impl TradeAi {
     /// feuille du colon (`world.worker.skill_levels`), par [`craft_speed_level`].
     /// Java lit ce niveau à chaque recette (`AbstractEntityAICrafting.java:734-738`) ;
     /// le défaut le figeait à zéro, donc trente coups par recette quel que soit
-    /// le colon. Les deux autres métiers ne lisent rien dans `world` : leurs
-    /// scènes par défaut sont inchangées.
+    /// le colon. L'écolier lit `world` pour mesurer son arrivée à l'école
+    /// (`scene.world` posée, `at_building` re-mesuré) ; le fondeur ne lit
+    /// rien dans `world` : sa scène par défaut est inchangée.
     ///
     /// Depuis T-0311, le tick rend la scène qu'il a construite **et** la
     /// décision de la machine ([`TradeTick`]), au lieu de les jeter. L'état de
@@ -279,6 +280,8 @@ impl TradeAi {
             Trade::Pupil => {
                 let machine = self.pupil.as_mut()?;
                 let mut scene = PupilScene::new(PupilFacts::default());
+                scene.world = world.clone();
+                scene.measure_at_building();
                 let fired = machine.tick(&mut scene);
                 Some(TradeTick::Pupil { scene, fired })
             }
@@ -574,6 +577,30 @@ mod tests {
             }
             other => panic!("l'écolier rend sa scène : {other:?}"),
         }
+    }
+
+    /// Loin de son école dans le monde passé, la porte mesure l'arrivée :
+    /// la scène rendue porte `at_building` faux et demande la marche.
+    #[test]
+    fn tick_with_far_from_school_measures_at_building_false() {
+        use crate::ai::Pos;
+        use crate::ai_work_05::PupilAsk;
+
+        let mut world = WorldFacts::new();
+        world.worker.at = Pos::new(100, 64, 0);
+        world.building.position = Pos::new(0, 64, 0);
+        let mut pupil = TradeAi::new(Trade::Pupil);
+        let mut walked = false;
+        for _ in 0..40 {
+            match pupil.tick_with(&world) {
+                Some(TradeTick::Pupil { scene, .. }) => {
+                    assert!(!scene.facts.at_building, "mesuré loin de l'école");
+                    walked |= scene.asks.contains(&PupilAsk::WalkToBuilding);
+                }
+                other => panic!("l'écolier rend sa scène : {other:?}"),
+            }
+        }
+        assert!(walked, "loin de l'école, la marche doit être demandée");
     }
 
     /// T-0311 : `experience()` lit la mémoire de la scène du fondeur — le seul
