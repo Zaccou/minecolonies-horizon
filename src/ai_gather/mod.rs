@@ -432,8 +432,22 @@ impl GatherAi {
     }
 
     /// A scene on `world` carrying this trade's facts, empty.
+    ///
+    /// The miner's hut level (`world.building.level`, from `Saved.hut_level` in
+    /// `crate::wire_tick`) is copied into [`MinerFacts::building_level`]: without
+    /// it the facts stay at the `Default` 0, so
+    /// [`GatherTrade::actions_until_dumping`] is `0 * MAX_BLOCKS_MINED` (the miner
+    /// dumps every tick) and `BuildingMiner.getDepthLimit` falls through to the
+    /// world floor. `FarmerFacts`/`FishermanFacts` are not touched (those trades
+    /// are dispatched by `crate::ai_work_08`), and `LumberjackFacts` carries no
+    /// level. As in `crate::ai_work_09::WorkAi::scene`, `scene_with` stays the
+    /// caller's own facts, level included.
     pub fn scene(&self, world: WorldFacts) -> GatherScene {
-        GatherScene::new(world, self.trade.job_facts())
+        let mut job = self.trade.job_facts();
+        if let GatherJob::Miner(facts) = &mut job {
+            facts.building_level = u32::from(world.building.level);
+        }
+        GatherScene::new(world, job)
     }
 
     /// A scene on `world` and `job`. A forester handed a miner's facts answers
@@ -600,3 +614,48 @@ macro_rules! gather_action {
 }
 
 pub(crate) use gather_action;
+
+#[cfg(test)]
+mod miner_hut_level_tests {
+    use crate::ai::facts::WorldFacts;
+
+    use super::{miner, GatherAi, GatherTrade};
+
+    #[test]
+    fn a_level_3_hut_gives_the_miner_a_threshold_of_three_times_max_blocks_mined() {
+        // `getActionsDoneUntilDumping` (`EntityAIStructureMiner.java:222-225`):
+        // `building.getBuildingLevel() * MAX_BLOCKS_MINED`, with the level now
+        // copied from `world.building.level` by `GatherAi::scene`.
+        let ai = GatherAi::new(GatherTrade::Miner);
+        let mut world = WorldFacts::new();
+        world.building.level = 3;
+        let scene = ai.scene(world);
+        assert_eq!(scene.miner().map(|facts| facts.building_level), Some(3));
+        assert_eq!(
+            GatherTrade::Miner.actions_until_dumping(&scene),
+            3 * miner::MAX_BLOCKS_MINED
+        );
+        assert_eq!(miner::actions_until_dumping(&scene), 3 * miner::MAX_BLOCKS_MINED);
+    }
+
+    #[test]
+    fn a_hut_with_no_level_keeps_the_miner_threshold_at_zero() {
+        // `MinerFacts::default()` is the floor: no hut reported (`level` 0)
+        // must stay 0, not be invented from anything else.
+        let ai = GatherAi::new(GatherTrade::Miner);
+        let scene = ai.scene(WorldFacts::new());
+        assert_eq!(scene.miner().map(|facts| facts.building_level), Some(0));
+        assert_eq!(GatherTrade::Miner.actions_until_dumping(&scene), 0);
+    }
+
+    #[test]
+    fn the_hut_level_is_not_copied_into_the_farmer_facts() {
+        // `Job::Farmer` is dispatched by `crate::ai_work_08`; this module only
+        // fills the miner (ticket perimeter).
+        let ai = GatherAi::new(GatherTrade::Farmer);
+        let mut world = WorldFacts::new();
+        world.building.level = 3;
+        let scene = ai.scene(world);
+        assert_eq!(scene.farmer().map(|facts| facts.building_level), Some(0));
+    }
+}
