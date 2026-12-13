@@ -806,7 +806,21 @@ impl Saved {
     ) -> Result<(Option<CitizenStep>, Option<Outcome>), IllegalTransition> {
         // Hors hook, pas d'hôte : le baril du composteur garde `done`/`working`
         // à faux (voir [`Saved::hut_facts`]).
-        self.advance_with_facts(situation, job, facts_of(situation), None, "", None)
+        self.advance_with_facts(situation, job, facts_of(situation), None, "")
+    }
+
+    /// [`Saved::advance_with_facts_with_entity`] sans entité : signature
+    /// historique (les tests de `citizen_tests.rs` l'appellent ainsi).
+    /// Hors hook, aucun geste sur l'entité n'est joué.
+    fn advance_with_facts(
+        &mut self,
+        situation: &Situation,
+        job: Option<Job>,
+        facts: WorldFacts,
+        host: Option<&mut dyn ServerHost>,
+        dimension: &str,
+    ) -> Result<(Option<CitizenStep>, Option<Outcome>), IllegalTransition> {
+        self.advance_with_facts_with_entity(situation, job, facts, host, dimension, None)
     }
 
     /// [`Saved::advance_reporting`] on an explicit scene: the hook's path, where
@@ -814,7 +828,9 @@ impl Saved {
     /// read keeps the scene's own defaults instead of the situation's origin.
     /// `host` et `dimension` voyagent jusqu'à [`Saved::hut_facts`] pour le
     /// baril du composteur : `None` hors hook (voir [`Saved::advance_reporting`]).
-    fn advance_with_facts(
+    /// `entity` ne voyage que par le hook ([`entity_tick`]) jusqu'aux gestes
+    /// sur le travailleur ([`execute_worker_effects`]).
+    fn advance_with_facts_with_entity(
         &mut self,
         situation: &Situation,
         job: Option<Job>,
@@ -831,7 +847,7 @@ impl Saved {
         self.state = citizen.state;
         self.last = citizen.last;
         let ai = if step == Some(CitizenStep::JobAi) {
-            self.job_ai_reporting(job, facts, situation, host, dimension, entity).1
+            self.job_ai_reporting_with_entity(job, facts, situation, host, dimension, entity).1
         } else {
             None
         };
@@ -909,7 +925,7 @@ impl Saved {
     pub fn job_ai(&mut self, job: Option<Job>) -> JobAiStep {
         // Hors hook, la situation est celle des défauts aussi (saturation
         // pleine, `Situation::default`) : même convention que la scène.
-        self.job_ai_reporting(job, WorldFacts::default(), &Situation::default(), None, "", None)
+        self.job_ai_reporting(job, WorldFacts::default(), &Situation::default(), None, "")
             .0
     }
 
@@ -1106,7 +1122,22 @@ impl Saved {
     /// [`Saved::job_ai`], plus l'[`Outcome`] quand la table a tiqué : c'est ce que
     /// `Saved::advance_reporting` rend pour nommer la règle tirée. La variante
     /// publique [`JobAiStep::Ticked`] ne garde que l'état.
+    ///
+    /// [`Saved::job_ai_reporting_with_entity`] sans entité : signature
+    /// historique (les tests de `citizen_tests.rs` l'appellent ainsi).
+    /// Hors hook, aucun geste sur l'entité n'est joué.
     fn job_ai_reporting(
+        &mut self,
+        job: Option<Job>,
+        facts: WorldFacts,
+        situation: &Situation,
+        host: Option<&mut dyn ServerHost>,
+        dimension: &str,
+    ) -> (JobAiStep, Option<Outcome>) {
+        self.job_ai_reporting_with_entity(job, facts, situation, host, dimension, None)
+    }
+
+    fn job_ai_reporting_with_entity(
         &mut self,
         job: Option<Job>,
         facts: WorldFacts,
@@ -2314,7 +2345,14 @@ pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
     let job = saved.job;
     let health_before = situation.needs.health;
     if saved
-        .advance_with_facts(&situation, job, facts, Some(host), event.dimension, Some(event.entity))
+        .advance_with_facts_with_entity(
+            &situation,
+            job,
+            facts,
+            Some(host),
+            event.dimension,
+            Some(event.entity),
+        )
         .is_err()
     {
         // Une transition illégale n'est pas un tick : rien n'est réécrit.
