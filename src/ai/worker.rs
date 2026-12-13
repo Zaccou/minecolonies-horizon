@@ -791,6 +791,13 @@ pub struct JobAi {
     /// rewrites it from the scene afterwards — same carry as
     /// [`JobAi::service_memory`].
     pupil_memory: crate::ai_work_05::PupilMemory,
+    /// The `PupilAsk` orders the pupil ticks so far decided (the
+    /// `WalkToBuilding` of a pupil measured far from its school, the
+    /// `WalkToSeat` toward its seat…): collected beside the carried
+    /// memory in the pupil branch of [`JobAi::tick`] and drained by the
+    /// caller that owns a host ([`JobAi::take_pupil_asks`]) — the pure
+    /// tick executes none of them.
+    pupil_asks: Vec<crate::ai_work_05::PupilAsk>,
     /// The trade's own machine, for the quarrier `crate::quarrier` ports.
     quarrier: Option<crate::quarrier::QuarrierAi>,
     /// The last state of the quarrier machine that [`WorkerState`] can name.
@@ -967,6 +974,7 @@ impl JobAi {
             pupil: None,
             pupil_base: WorkerState::Init,
             pupil_memory: crate::ai_work_05::PupilMemory::default(),
+            pupil_asks: Vec::new(),
             quarrier: None,
             quarrier_base: WorkerState::Init,
         }
@@ -1153,6 +1161,19 @@ impl JobAi {
     /// [`JobAi::take_service_heals`]. The pure tick executes none of them.
     pub fn take_agri_works(&mut self) -> Vec<crate::ai_work_08::AgriWork> {
         std::mem::take(&mut self.agri_works)
+    }
+
+    /// Drain the `PupilAsk` orders collected by the pupil ticks so far,
+    /// in tick order: the caller that owns a host plays them on the
+    /// world (`WalkToBuilding` walks to the school — see
+    /// `crate::wire_tick::citizen`) and the vec restarts empty, so an
+    /// order is played at most once per drain. The pure tick executes
+    /// none of them — same patron as [`JobAi::take_agri_works`].
+    /// `WalkToSeat` is carried here too, without any executor at the
+    /// site: its target carpet (`PupilFacts::carpets`) has no
+    /// production writer yet.
+    pub fn take_pupil_asks(&mut self) -> Vec<crate::ai_work_05::PupilAsk> {
+        std::mem::take(&mut self.pupil_asks)
     }
 
     /// The `ai_study` memory carried into this AI ([`JobAi::set_study_memory`]),
@@ -2010,8 +2031,11 @@ impl JobAi {
     ///
     /// **A pupil ticks the same way.** It gets a default pupil scene
     /// (`PupilScene::new` on the default facts) on the facts the caller
-    /// passed, and one tick; [`Outcome`] reports the last base state, which
-    /// does not move while the machine stands in `STUDY` or `RECESS`.
+    /// passed, its arrival at the school measured on those facts
+    /// ([`crate::ai_work_05::facts::PupilScene::measure_at_building`]),
+    /// and one tick; its `PupilAsk` orders are buffered for
+    /// [`JobAi::take_pupil_asks`]. [`Outcome`] reports the last base state,
+    /// which does not move while the machine stands in `STUDY` or `RECESS`.
     ///
     /// **A quarrier ticks the same way.** It gets the module's default scene
     /// (`QuarrierAi::scene`) and one tick; [`Outcome`] reports the base state
@@ -2406,7 +2430,15 @@ impl JobAi {
             // carried memory so the seat and the lesson's seconds survive the
             // rebuild (see [`JobAi::set_pupil_memory`]).
             pupil_scene.memory = self.pupil_memory;
+            // Arrival at the school is measured on the scene's world
+            // every tick — not left at the default `true`, which let
+            // the pupil study from anywhere in the colony: far from
+            // its school it now refuses `NotAtBuilding` and asks to
+            // walk there (`WalkToBuilding`, buffered below for the
+            // caller that owns a host).
+            pupil_scene.measure_at_building();
             let outcome = ai.tick(&mut pupil_scene);
+            self.pupil_asks.extend(pupil_scene.asks.iter().copied());
             self.pupil_memory = pupil_scene.memory;
             if let Some(base) = outcome.state.worker() {
                 self.pupil_base = base;
@@ -3209,6 +3241,57 @@ mod agri_edu_experience_tests {
         assert!(
             ai.take_agri_works().is_empty(),
             "un tick non-agri ne décide aucun ordre agricole"
+        );
+    }
+
+    /// **La branche pupil garde les demandes du tick au lieu de les jeter.**
+    /// Loin de son école (mesurée sur les faits de la scène commune à
+    /// chaque tick), l'écolier refuse et demande `WalkToBuilding` : après
+    /// ses ticks, le tampon le rend une fois, et le drainage le vide.
+    #[test]
+    fn a_pupil_tick_far_from_school_buffers_its_walk_ask() {
+        use crate::ai::Pos;
+        use crate::ai_work_05::PupilAsk;
+
+        let mut facts = WorldFacts::new();
+        facts.worker.at = Pos::new(100, 64, 0);
+        facts.building.position = Pos::new(0, 64, 0);
+        let mut ai = JobAi::for_job(Job::Pupil).expect("l'écolier est porté");
+        let mut scene = ai.scene(facts);
+        for _ in 0..40 {
+            ai.tick(&mut scene);
+        }
+        let asks = ai.take_pupil_asks();
+        assert!(
+            asks.contains(&PupilAsk::WalkToBuilding),
+            "loin de l'école, la marche doit être tamponnée : {asks:?}"
+        );
+        assert!(
+            ai.take_pupil_asks().is_empty(),
+            "le drainage vide le tampon : un second appel ne rend rien"
+        );
+    }
+
+    /// **À portée de l'école, la marche n'est plus demandée.** Même
+    /// scène, écolier à `BUILDING_REACH_DIST` exacts de la position de
+    /// l'école : plus aucun `WalkToBuilding` tamponné.
+    #[test]
+    fn a_pupil_tick_at_school_buffers_no_walk_ask() {
+        use crate::ai::Pos;
+        use crate::ai_work_05::PupilAsk;
+
+        let mut facts = WorldFacts::new();
+        facts.worker.at = Pos::new(4, 64, 0);
+        facts.building.position = Pos::new(0, 64, 0);
+        let mut ai = JobAi::for_job(Job::Pupil).expect("l'écolier est porté");
+        let mut scene = ai.scene(facts);
+        for _ in 0..40 {
+            ai.tick(&mut scene);
+        }
+        let asks = ai.take_pupil_asks();
+        assert!(
+            !asks.contains(&PupilAsk::WalkToBuilding),
+            "à portée, plus de marche vers l'école : {asks:?}"
         );
     }
 }

@@ -1250,6 +1250,13 @@ impl Saved {
                 // drainés ici, une fois. Sans hôte (hors hook), rien n'est
                 // joué.
                 let agri_works = ai.take_agri_works();
+                // Les demandes de l'écolier du tick (`PupilAsk`, dont le
+                // `WalkToBuilding` d'un écolier mesuré loin de son école) :
+                // tamponnées par la table pendant le tick pur
+                // (`JobAi::take_pupil_asks`, même patron que les ordres
+                // agricoles) et drainées ici, une fois. Sans hôte (hors
+                // hook), rien n'est joué.
+                let pupil_asks = ai.take_pupil_asks();
                 if let Some(host) = host.as_deref_mut() {
                     heal_players(host, &heals);
                     // La tombe creusée (`Effect::Dug`, `digGrave` →
@@ -1279,6 +1286,21 @@ impl Saved {
                         self.hut_pos,
                         scene.facts.worker.at,
                         &outcome.effects,
+                    );
+                    // La marche de l'écolier vers son école
+                    // (`PupilAsk::WalkToBuilding`) : décidée pendant le
+                    // tick pur, jouée ici, une fois, sur l'entité tickée —
+                    // `move_to` vers `building.position` de la scène.
+                    // Sans école portée (`building.exists` faux), rien.
+                    walk_pupil_to_school(
+                        host,
+                        entity,
+                        scene
+                            .facts
+                            .building
+                            .exists
+                            .then_some(scene.facts.building.position),
+                        &pupil_asks,
                     );
                 }
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
@@ -1841,6 +1863,55 @@ fn execute_worker_effects(
             }
             _ => {}
         }
+    }
+}
+
+/// **La marche de l'écolier vers son école, jouée sur l'hôte** — l'exécuteur
+/// de [`crate::ai_work_05::PupilAsk::WalkToBuilding`], drainé de la table
+/// après son tick par [`Saved::job_ai_reporting`] : le tick pur n'a pas
+/// d'hôte, la marche ne peut donc se jouer qu'ici, une fois après le
+/// tick, sur l'entité tickée ([`entity_tick`] la fait voyager jusqu'ici).
+///
+/// `WalkToBuilding` : `MobRef::move_to` vers la position de l'école
+/// (`building.position` de la scène du tick, passée portée), aux
+/// coordonnées du bloc, à la vitesse du citoyen
+/// ([`crate::citizen::SPEED`]) — le même patron que
+/// [`crate::ai_work_12::Effect::WalkToHut`] dans
+/// [`execute_worker_effects`]. Sans école portée, sans entité (`None` :
+/// appel hors hook) ou sans `WalkToBuilding`, l'hôte n'est pas touché,
+/// pas même résolu. Une entité que `host.entity` ne rend pas ne fait ni
+/// panique ni geste : le payload est passé sous silence, comme les
+/// autres replis du tick.
+///
+/// `WalkToSeat` (la marche vers le tapis de l'écolier) reste une demande
+/// enregistrée (`PupilFacts::carpets` n'a pas d'écrivain en production) :
+/// cet exécuteur ne la joue volontairement pas.
+fn walk_pupil_to_school(
+    host: &mut dyn ServerHost,
+    entity_id: Option<u32>,
+    building: Option<crate::ai::Pos>,
+    asks: &[crate::ai_work_05::PupilAsk],
+) {
+    use crate::ai_work_05::PupilAsk;
+    if !asks.contains(&PupilAsk::WalkToBuilding) {
+        return;
+    }
+    let Some(entity_id) = entity_id else {
+        return;
+    };
+    let Some(school) = building else {
+        return;
+    };
+    if let Some(mob) = host.entity(entity_id).and_then(|e| host.mob(e)) {
+        let _ = mob.move_to(
+            &mut *host,
+            [
+                f64::from(school.x),
+                f64::from(school.y),
+                f64::from(school.z),
+            ],
+            crate::citizen::SPEED,
+        );
     }
 }
 

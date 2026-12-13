@@ -171,6 +171,17 @@ impl PupilFacts {
     }
 }
 
+/// L'arrivée à l'école, mesurée sur le monde : le même patron que
+/// `at_hut` (`crate::ai_work_12::at_hut`) — `worker.at` à
+/// `BUILDING_REACH_DIST` (4, `EntityNavigationUtils.java:20`) de
+/// `building.position` ou moins, arrivée inclusive (`dist <= reach`).
+pub fn at_school(world: &WorldFacts) -> bool {
+    world
+        .worker
+        .at
+        .is_within_reach(world.building.position, crate::ai::worker::BUILDING_REACH_DIST)
+}
+
 /// Ce que l'IA retient entre deux ticks — les quatre champs privés du métier.
 ///
 /// Référence Java : `maxSittingTicks` (`EntityAIWorkPupil.java:52`), `sittingTicks`
@@ -344,6 +355,15 @@ impl PupilScene {
             ..PupilFacts::default()
         })
     }
+
+    /// Mesure l'arrivée à l'école depuis le monde de la scène
+    /// ([`at_school`]) et range le résultat dans `facts.at_building` :
+    /// à appeler avant chaque tick, pour que le défaut `true` de
+    /// [`PupilFacts::default`] ne fasse plus étudier l'écolier depuis
+    /// n'importe où dans la colonie.
+    pub fn measure_at_building(&mut self) {
+        self.facts.at_building = at_school(&self.world);
+    }
 }
 
 #[cfg(test)]
@@ -366,6 +386,55 @@ mod tests {
         assert_eq!(memory.max_sitting_ticks, 0);
         assert!(!memory.riding, "`worker.vehicle == null`");
         assert_eq!(memory.study_pos, None);
+    }
+
+    #[test]
+    fn a_pupil_far_from_school_refuses_not_at_building_and_asks_to_walk() {
+        use crate::ai_work_05::pupil::{PupilAi, PupilAsk};
+        use crate::ai_work_05::state::PupilRefusal;
+
+        let mut world = WorldFacts::new();
+        world.worker.at = Pos::new(100, 64, 0);
+        world.building.position = Pos::new(0, 64, 0);
+        assert!(!at_school(&world), "à 100 blocs, pas à portée (4)");
+
+        let mut ai = PupilAi::new();
+        let mut scene = PupilScene::new(PupilFacts::default());
+        scene.world = world;
+        let mut refused = false;
+        for _ in 0..40 {
+            scene.measure_at_building();
+            assert!(!scene.facts.at_building);
+            let outcome = ai.tick(&mut scene);
+            if outcome.why_not() == Some(PupilRefusal::NotAtBuilding) {
+                assert!(scene.asks.contains(&PupilAsk::WalkToBuilding), "{:?}", scene.asks);
+                refused = true;
+            }
+        }
+        assert!(refused, "le refus NotAtBuilding doit être produit loin de l'école");
+    }
+
+    #[test]
+    fn a_pupil_within_reach_of_school_no_longer_refuses() {
+        use crate::ai_work_05::pupil::{PupilAi, PupilAsk};
+        use crate::ai_work_05::state::PupilRefusal;
+
+        let mut world = WorldFacts::new();
+        // Exactement BUILDING_REACH_DIST (4) : arrivée inclusive.
+        world.worker.at = Pos::new(4, 64, 0);
+        world.building.position = Pos::new(0, 64, 0);
+        assert!(at_school(&world), "à portée exacte, arrivé");
+
+        let mut ai = PupilAi::new();
+        let mut scene = PupilScene::new(PupilFacts::default());
+        scene.world = world;
+        for _ in 0..40 {
+            scene.measure_at_building();
+            assert!(scene.facts.at_building);
+            let outcome = ai.tick(&mut scene);
+            assert_ne!(outcome.why_not(), Some(PupilRefusal::NotAtBuilding));
+            assert!(!scene.asks.contains(&PupilAsk::WalkToBuilding), "{:?}", scene.asks);
+        }
     }
 
     #[test]
