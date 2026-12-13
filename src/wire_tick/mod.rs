@@ -16,9 +16,9 @@
 //! moteur : `server_tick` est global et sans niveau (`hooks/server_tick.rs:9-12`),
 //! `level_tick_pre` donne un niveau et pas une colonie, et rien ne donne « la
 //! colonie X ». [`tick_colony`] reste une fonction, mais elle tourne en jeu :
-//! [`tick_town_hall`] l'appelle, via `advance_town_hall` (`src/tile_entities/
-//! slow.rs:196`, dans `tick_slow` `:354`), appelé par le slot (`src/loops/
-//! hut_tick.rs:198`) — voir MANQUANT.md §3 pour la chaîne complète.
+//! [`tick_town_hall`] l'appelle, via `tick_slow_with`
+//! (`src/tile_entities/slow.rs:720`), appelé par le slot
+//! (`src/loops/hut_tick.rs:274`).
 //!
 //! **La règle qui structure tout : un pas par tick.** La machine d'état de la
 //! colonie s'arrête au premier pas qui produit un état
@@ -98,9 +98,11 @@ pub enum SlowStep {
     /// Le temps hors ligne, `:499-511` : `System.currentTimeMillis()` et
     /// `ONE_HOUR_IN_MILLIS`. Une horloge murale, que le port n'a pas.
     OfflineTime,
-    /// `updateChildTime()` (`:513`). Règle portée (module `child_time`),
-    /// appelée en production par `tile_entities::slow::advance_child_time`
-    /// (`tick_slow` → `advance_town_hall`, `slow.rs:213`) — voir MANQUANT.md §6.
+    /// `updateChildTime()` (`:513`). Règle portée (module `child_time`,
+    /// `src/wire_tick/child_time.rs:46`), appelée en production par
+    /// `tile_entities::slow::advance_child_time` (`src/tile_entities/slow.rs:255`),
+    /// elle-même appelée `src/tile_entities/slow.rs:233` par
+    /// `advance_town_hall_with`, dans `tick_slow_with`.
     ChildTime,
     /// `updateChunkLoadTimer()` (`:514`).
     ChunkLoadTimer,
@@ -127,36 +129,54 @@ impl SlowStep {
     /// Le module du port qui répond, ou la raison nommée de son absence.
     ///
     /// **Nommer un module ne prouve pas un appelant.** Qui appelle quoi dans le
-    /// chemin lent est dit au §6 du MANQUANT : `tick_slow` ne dispatch aujourd'hui
-    /// que taverne/caserne/tombes (`slow.rs:362`/`:371`/`:380`). Pour `ChildTime`,
-    /// l'appelant est nommé dans sa chaîne ci-dessous :
-    /// `tile_entities::slow::advance_child_time` (appelé par `advance_town_hall`
-    /// à `slow.rs:213`, lui-même appelé par `tick_slow`) applique la règle
-    /// `wire_tick::child_time::update_child_time`.
+    /// chemin lent : `tick_slow_with` (`src/tile_entities/slow.rs:720`), appelé
+    /// par le slot (`src/loops/hut_tick.rs:274`), appelle ses dispatchers
+    /// `src/tile_entities/slow.rs:745` (bâtiments disparus), `:758` (citoyens),
+    /// `:765` (visiteurs), `:775` (raids/événements), `:786` et `:795`
+    /// (taverne, caserne — partiel) et `:804` (tombes) ; `ChildTime` passe par
+    /// `advance_town_hall_with` (`src/tile_entities/slow.rs:233`). Les autres
+    /// pas n'ont aucun appelant de production, et leur chaîne nomme la donnée
+    /// du port — ou l'API — qui manque.
     pub fn module(self) -> &'static str {
         match self {
             Self::CleanUpBuildings => {
-                "tile_entities::slow::clean_up_buildings (tick_slow_with, sonde building_present_probe de l'appelant) — record de colonie ; sync du registre manager_05 non faite ici"
+                "tourne : tile_entities::slow::clean_up_buildings (src/tile_entities/slow.rs:455), appelée src/tile_entities/slow.rs:745 — record seul, registre manager_05 non synchronisé (src/tile_entities/slow.rs:452)"
             }
-            Self::Citizens => "manager_04::citizens::Manager::on_tick",
-            Self::Visitors => "manager_07::visitors::Visitors::tick_plan",
-            Self::Animals => "manager_03::animal — Java n'y fait rien (AnimalManager.java:361-364)",
+            Self::Citizens => {
+                "tourne : tile_entities::slow::advance_citizens (src/tile_entities/slow.rs:327), appelée src/tile_entities/slow.rs:758 → manager_04::citizens::Manager::on_tick (src/manager_04/citizens.rs:538)"
+            }
+            Self::Visitors => {
+                "tourne : tile_entities::slow::advance_visitors (src/tile_entities/slow.rs:383), appelée src/tile_entities/slow.rs:765 → manager_07::visitors::Visitors::tick_plan (src/manager_07/visitors.rs:511)"
+            }
+            Self::Animals => {
+                "rien ne tourne, et Java non plus : AnimalManager.java:361-364 est un no-op ; manager_03::animal::Registry (src/manager_03/animal.rs:299) n'a aucune fonction de tick"
+            }
             Self::AttackingPlayers => {
-                "combat_threat::AttackingPlayers (règle, visiteurs en argument) — absent : visitingPlayers n'est pas porté (MANQUANT.md §6)"
+                "aucun appelant de production : règle combat_threat::AttackingPlayers::update_attacking_players (src/combat_threat/registry.rs:416) — donnée du port manquante : livre tenu nulle part dans le chemin de jeu et états de garde (src/game_events/attacking_player.rs:266) non assemblés ; visiting_players existe (src/colony/colonie.rs:326)"
             }
-            Self::Events => "manager_05::events::EventBook",
-            Self::Buildings => "building::Building + modules (AbstractBuilding.java:735-739)",
-            Self::Graves => "manager_05::graves::Graves::tick",
-            Self::Reproduction => "manager_06::reproduction::decide",
-            Self::Quests => "manager_09::quests::QuestBook::tick",
+            Self::Events => {
+                "tourne : events::raid::Lifecycle::tick (src/events/raid.rs:278), appelée src/tile_entities/slow.rs:775"
+            }
+            Self::Buildings => {
+                "partiel : tick_tavern (src/tile_entities/slow.rs:555) appelée src/tile_entities/slow.rs:786 et tick_barracks (src/tile_entities/slow.rs:600) appelée src/tile_entities/slow.rs:795 — aucun balayage générique des modules tickants ; le slot ne ramasse que la taverne (src/loops/hut_tick.rs:183) et la caserne (src/loops/hut_tick.rs:186)"
+            }
+            Self::Graves => {
+                "tourne : tile_entities::slow::tick_grave (src/tile_entities/slow.rs:538), appelée src/tile_entities/slow.rs:804 → tile_entities::grave::Grave::on_colony_tick (src/tile_entities/grave.rs:134)"
+            }
+            Self::Reproduction => {
+                "aucun appelant de production : règle manager_06::reproduction::decide (src/manager_06/reproduction.rs:604) — donnée du port manquante : Situation (src/manager_06/reproduction.rs:562) jamais assemblée en jeu, faits de famille absents de Citizen (src/colony/colonie.rs:134), move_in sans source (src/tile_entities/slow.rs:319)"
+            }
+            Self::Quests => {
+                "aucun appelant de production : règle manager_09::quests::QuestBook::tick (src/manager_09/quests.rs:418) — donnée du port manquante : aucune implémentation de production du trait Actor (src/manager_09/quests.rs:253), livre et registre non tenus par le slot"
+            }
             Self::OfflineTime => {
-                "absent : horloge murale (System.currentTimeMillis, :499) — aucun wall_clock dans le SDK (MANQUANT.md §6)"
+                "aucun appelant de production : règle du seuil util_api::time::offline_seconds (src/util_api/time.rs:176) — API manquante : horloge murale en millisecondes absente du SDK ; donnée du port manquante : lastOnlineTime absent du record Colony (src/colony/colonie.rs:300)"
             }
             Self::ChildTime => {
                 "tile_entities::slow::advance_child_time (tick_slow) → wire_tick::child_time::update_child_time"
             }
             Self::ChunkLoadTimer => {
-                "absent dans le port : tickets SDK non utilisés (chunk_set_mod_forced, host/levels.rs:924) (MANQUANT.md §6)"
+                "aucun appelant de production : donnée du port manquante — timers et listes de chunks non tenus, tickets non posés (src/wire_tick/gate.rs:79), force_load seulement lu (src/wire_tick/gate.rs:165) ; l'API de tickets du SDK existe, c'est l'usage côté port qui manque"
             }
         }
     }
