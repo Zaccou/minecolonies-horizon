@@ -1086,7 +1086,14 @@ impl Saved {
                 facts.job = trade.job_facts_with_levels(&facts.worker.skill_levels);
                 match &mut facts.job {
                     JobFacts::Sawmill(craft) => craft.at_building = at_building,
-                    JobFacts::Sifter(sift) => sift.craft.at_building = at_building,
+                    JobFacts::Sifter(sift) => {
+                        sift.craft.at_building = at_building;
+                        // Le plafond journalier suit le niveau de la hutte
+                        // (`BuildingSifter.java:80-90` : niveau² × 64,
+                        // illimité dès le niveau 5), pas le défaut 64 des faits.
+                        sift.max_daily_quantity =
+                            crate::ai_work_04::sifter_max_daily_quantity(self.hut_level);
+                    }
                     _ => {}
                 }
             } else if self.job == Some(Job::Smelter) {
