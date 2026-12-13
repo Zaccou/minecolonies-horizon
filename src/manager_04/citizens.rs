@@ -430,6 +430,49 @@ impl Manager {
         Ok(id)
     }
 
+    /// Populate `heads` from the colony record's citizens — the slow-tick slot's
+    /// job (`src/loops/hut_tick.rs`), so that hiring, courier and quarry module
+    /// ticks can name a citizen through [`jobless`](Self::jobless) at all.
+    ///
+    /// The record carries no job, name or household, so a populated head is
+    /// jobless, awake and unattached until this manager's own rules — or an
+    /// entity joining through [`register`](Self::register) — say otherwise.
+    /// `child` is the one trait the record does carry, and it is copied.
+    ///
+    /// **The uuid is the entity id, widened.** Java compares the `UUID` a
+    /// `CitizenData` was created with (`registerCivilian`, `:137`); the port's
+    /// colony record names no UUID, only the entity the citizen was spawned as
+    /// (`Citizen.entity`, `crate::colony`), so that id stands in as the uuid. A
+    /// citizen whose record names no entity still enters, with `uuid = 0` and
+    /// `attached = false`: 0 is nobody's uuid, and unattached is what
+    /// [`Head::new`] already says of a head no entity has joined. Naming an
+    /// entity in the record does not attach either — attachment is proven only
+    /// when an entity actually registers.
+    ///
+    /// Insert-only: a head already held under a record id is left exactly as it
+    /// is, job and attachment included, so a later tick never erases state taken
+    /// since the first population. Records that lose a citizen are this
+    /// manager's owners' business ([`remove`](Self::remove)), not this walk's.
+    pub fn populate_from_record(&mut self, colony: &Colony) {
+        for citizen in &colony.citizens {
+            if self.heads.contains_key(&citizen.id) {
+                continue;
+            }
+            let uuid = citizen.entity.map(u128::from).unwrap_or(0);
+            self.heads.insert(
+                citizen.id,
+                Head {
+                    id: citizen.id,
+                    uuid,
+                    job: None,
+                    child: citizen.child,
+                    asleep: false,
+                    attached: false,
+                },
+            );
+        }
+    }
+
     /// `registerCivilian` (`:122-160`): four branches, and only one of them attaches.
     ///
     /// The order is Java's: the id must exist (and not be zero), the uuid must match,
@@ -685,6 +728,89 @@ mod tests {
         let colony = colony_with(1, &[]);
         let phase = Phase::of(&colony, false, false);
         assert_eq!((phase.citizens, phase.females), (0, 0));
+    }
+
+    /// `(id, child, entity)` triples, in the record's own terms.
+    fn record_of(specs: &[(i32, bool, Option<u32>)]) -> Colony {
+        let mut colony = Colony::new(1, "colony", "minecraft:overworld", [0, 64, 0], 1);
+        for (id, child, entity) in specs {
+            let mut citizen = Citizen::new(*id, "citizen");
+            citizen.child = *child;
+            if let Some(entity) = entity {
+                citizen = citizen.with_entity(*entity);
+            }
+            colony.citizens.push(citizen);
+        }
+        colony
+    }
+
+    #[test]
+    fn populating_from_a_record_of_three_citizens_puts_three_heads_and_a_jobless_id() {
+        let colony = record_of(&[
+            (1, false, Some(101)),
+            (2, false, None),
+            (3, true, Some(103)),
+        ]);
+        let mut manager = Manager::new();
+        manager.populate_from_record(&colony);
+
+        assert_eq!(manager.heads().len(), 3);
+        // The first adult with no job: the child (3) is not a candidate.
+        assert_eq!(manager.jobless(), Some(1));
+        // The record's entity id stands in as the uuid, widened; the trait it
+        // does carry (child) is copied, the job stays None, and naming an
+        // entity does not attach — only `register` does.
+        let first = manager.head(1).expect("citizen 1");
+        assert_eq!(
+            first,
+            &Head {
+                id: 1,
+                uuid: 101,
+                job: None,
+                child: false,
+                asleep: false,
+                attached: false,
+            }
+        );
+        let child = manager.head(3).expect("citizen 3");
+        assert_eq!(
+            (child.uuid, child.child, child.attached),
+            (103, true, false)
+        );
+    }
+
+    #[test]
+    fn populating_from_an_empty_record_leaves_heads_empty() {
+        let colony = record_of(&[]);
+        let mut manager = Manager::new();
+        manager.populate_from_record(&colony);
+
+        assert!(manager.heads().is_empty());
+        assert_eq!(manager.jobless(), None);
+    }
+
+    #[test]
+    fn a_citizen_without_an_entity_enters_with_uuid_zero_and_unattached() {
+        let colony = record_of(&[(5, false, None)]);
+        let mut manager = Manager::new();
+        manager.populate_from_record(&colony);
+
+        let head = manager.head(5).expect("citizen 5");
+        assert_eq!((head.uuid, head.attached, head.job), (0, false, None));
+    }
+
+    #[test]
+    fn populating_twice_never_erases_a_head_already_held() {
+        let colony = record_of(&[(1, false, Some(101))]);
+        let mut manager = Manager::new();
+        let mut held = Head::new(1, 101);
+        held.asleep = true;
+        manager.heads.insert(1, held);
+        manager.populate_from_record(&colony);
+        manager.populate_from_record(&colony);
+
+        assert_eq!(manager.heads().len(), 1);
+        assert!(manager.head(1).expect("citizen 1").asleep);
     }
 
     #[test]
