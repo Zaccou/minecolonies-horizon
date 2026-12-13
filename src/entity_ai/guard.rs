@@ -220,6 +220,9 @@ impl Scene {
     /// is also Java's default guard post (`guardPos = this.getID()`,
     /// `AbstractBuildingGuards.java:117`) and the seed of `lastGuardActionPos`
     /// (`AbstractEntityAIGuard.java:184`); `building.citizen_has_tool` is `hasTool()`;
+    /// `building.level` is `getBuildingLevelEquivalent()` — only a reported hut
+    /// (1..=5) sets it, 0 (« no hut reported ») stays 0 rather than the `1` of
+    /// [`GuardFacts`]' `Default`, like `training.rs`'s `scene_from`;
     /// `worker.skill_levels[Adaptability]` is `getLevel(Skill.Adaptability)`
     /// (`AbstractEntityAIGuard.java:278`, `:477`), clamped to `>= 0`.
     /// `arrived_at_building` is `walkToBuilding()` (`:403`): the guard within
@@ -227,6 +230,14 @@ impl Scene {
     /// Everything else in [`GuardFacts`] is not in `WorldFacts` — see the report's
     /// list of missing facts.
     pub fn from_world(world: &WorldFacts, trade: Trade) -> Scene {
+        // `building.getBuildingLevelEquivalent()` : only a reported hut
+        // (1..=5) sets the level — 0 keeps « no hut reported » at 0 instead
+        // of the `1` of `GuardFacts::default()`, as in `training.rs`.
+        let building_level = if (1..=5).contains(&world.building.level) {
+            i32::from(world.building.level)
+        } else {
+            0
+        };
         Scene {
             memory: Memory {
                 last_action_pos: world.building.position,
@@ -241,6 +252,7 @@ impl Scene {
                     .at
                     .is_within_reach(world.building.position, crate::ai::worker::BUILDING_REACH_DIST),
                 has_tool: world.building.citizen_has_tool,
+                building_level,
                 adaptability: world.worker.skill_levels[Skills::index(Skill::Adaptability)].max(0),
                 ..GuardFacts::default()
             },
@@ -984,6 +996,34 @@ mod tests {
         assert_eq!(scene.facts.guard_pos, Pos::new(20, 70, 8));
         assert_eq!(scene.memory.last_action_pos, Pos::new(20, 70, 8));
         assert!(!scene.facts.has_tool);
+    }
+
+    #[test]
+    fn a_barracks_of_level_four_gives_a_dumping_threshold_of_four_times_five() {
+        // `AbstractEntityAIGuard.java:63,450-454` : cinq coups par niveau de
+        // caserne ; le niveau lu est celui que `world.building.level` rapporte.
+        let mut world = WorldFacts::new();
+        world.building.level = 4;
+
+        let scene = Scene::from_world(&world, Trade::Knight);
+
+        assert_eq!(scene.facts.building_level, 4);
+        assert_eq!(
+            actions_until_dumping(scene.facts.building_level),
+            4 * (ACTIONS_UNTIL_DUMPING.v() as i32)
+        );
+
+        // Level 0 is « no hut reported » (`BuildingFacts::level`) : it must
+        // not fall back to the `1` of `GuardFacts::default()`, and neither
+        // must a level outside 1..=5 — same rule as `training.rs`.
+        for level in [0u8, 6] {
+            world.building.level = level;
+            assert_eq!(
+                Scene::from_world(&world, Trade::Knight).facts.building_level,
+                0,
+                "level {level} ne rapporte pas de caserne 1..=5"
+            );
+        }
     }
 
     #[test]
