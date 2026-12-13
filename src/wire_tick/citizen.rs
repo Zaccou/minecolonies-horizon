@@ -71,7 +71,7 @@
 
 use mod_api::{
     AttachmentCodec, AttachmentError, AttachmentType, Compound, EntityRef, EntityTickPreEvent,
-    Holder, ServerHost, Tag,
+    Hand, Holder, RandomSource, ServerHost, Tag,
 };
 
 use crate::ai::state::ENTITY_AI_TICKRATE;
@@ -809,11 +809,9 @@ impl Saved {
         self.advance_with_facts(situation, job, facts_of(situation), None, "")
     }
 
-    /// [`Saved::advance_reporting`] on an explicit scene: the hook's path, where
-    /// the facts came from the host (`host_facts`) and a position it could not
-    /// read keeps the scene's own defaults instead of the situation's origin.
-    /// `host` et `dimension` voyagent jusqu'à [`Saved::hut_facts`] pour le
-    /// baril du composteur : `None` hors hook (voir [`Saved::advance_reporting`]).
+    /// [`Saved::advance_with_facts_with_entity`] sans entité : signature
+    /// historique (les tests de `citizen_tests.rs` l'appellent ainsi).
+    /// Hors hook, aucun geste sur l'entité n'est joué.
     fn advance_with_facts(
         &mut self,
         situation: &Situation,
@@ -821,6 +819,25 @@ impl Saved {
         facts: WorldFacts,
         host: Option<&mut dyn ServerHost>,
         dimension: &str,
+    ) -> Result<(Option<CitizenStep>, Option<Outcome>), IllegalTransition> {
+        self.advance_with_facts_with_entity(situation, job, facts, host, dimension, None)
+    }
+
+    /// [`Saved::advance_reporting`] on an explicit scene: the hook's path, where
+    /// the facts came from the host (`host_facts`) and a position it could not
+    /// read keeps the scene's own defaults instead of the situation's origin.
+    /// `host` et `dimension` voyagent jusqu'à [`Saved::hut_facts`] pour le
+    /// baril du composteur : `None` hors hook (voir [`Saved::advance_reporting`]).
+    /// `entity` ne voyage que par le hook ([`entity_tick`]) jusqu'aux gestes
+    /// sur le travailleur ([`execute_worker_effects`]).
+    fn advance_with_facts_with_entity(
+        &mut self,
+        situation: &Situation,
+        job: Option<Job>,
+        facts: WorldFacts,
+        host: Option<&mut dyn ServerHost>,
+        dimension: &str,
+        entity: Option<u32>,
     ) -> Result<(Option<CitizenStep>, Option<Outcome>), IllegalTransition> {
         let mut citizen = Citizen {
             state: self.state,
@@ -830,7 +847,7 @@ impl Saved {
         self.state = citizen.state;
         self.last = citizen.last;
         let ai = if step == Some(CitizenStep::JobAi) {
-            self.job_ai_reporting(job, facts, situation, host, dimension).1
+            self.job_ai_reporting_with_entity(job, facts, situation, host, dimension, entity).1
         } else {
             None
         };
@@ -1105,13 +1122,29 @@ impl Saved {
     /// [`Saved::job_ai`], plus l'[`Outcome`] quand la table a tiqué : c'est ce que
     /// `Saved::advance_reporting` rend pour nommer la règle tirée. La variante
     /// publique [`JobAiStep::Ticked`] ne garde que l'état.
+    ///
+    /// [`Saved::job_ai_reporting_with_entity`] sans entité : signature
+    /// historique (les tests de `citizen_tests.rs` l'appellent ainsi).
+    /// Hors hook, aucun geste sur l'entité n'est joué.
     fn job_ai_reporting(
+        &mut self,
+        job: Option<Job>,
+        facts: WorldFacts,
+        situation: &Situation,
+        host: Option<&mut dyn ServerHost>,
+        dimension: &str,
+    ) -> (JobAiStep, Option<Outcome>) {
+        self.job_ai_reporting_with_entity(job, facts, situation, host, dimension, None)
+    }
+
+    fn job_ai_reporting_with_entity(
         &mut self,
         job: Option<Job>,
         facts: WorldFacts,
         situation: &Situation,
         mut host: Option<&mut dyn ServerHost>,
         dimension: &str,
+        entity: Option<u32>,
     ) -> (JobAiStep, Option<Outcome>) {
         let Some(job) = job else {
             return (JobAiStep::NoTrade, None);
@@ -1221,6 +1254,20 @@ impl Saved {
                     // dimension. Sans hôte (hors hook), rien n'est joué —
                     // et l'`Outcome` rendu garde sa liste intacte.
                     destroy_dug_graves(host, dimension, &outcome.effects);
+                    // Les gestes sur l'entité du travailleur (`WalkToHut`,
+                    // `Wander`, `EmptyMainHand`) : décidés pendant le tick
+                    // pur, joués ici, une fois, sur l'entité tickée.
+                    // `entity` ne voyage que par le hook (`entity_tick`) ;
+                    // sans lui, rien n'est joué — et l'`Outcome` rendu garde
+                    // sa liste intacte, comme pour le `Dug`.
+                    execute_worker_effects(
+                        host,
+                        dimension,
+                        entity,
+                        self.hut_pos,
+                        scene.facts.worker.at,
+                        &outcome.effects,
+                    );
                 }
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
             }
@@ -1634,6 +1681,104 @@ fn destroy_dug_graves(
                 None,
                 false,
             );
+        }
+    }
+}
+
+/// **Les gestes sur l'entité du travailleur, joués sur l'hôte** —
+/// l'exécuteur de [`crate::ai_work_12::Effect::WalkToHut`],
+/// [`crate::ai_work_12::Effect::Wander`] et
+/// [`crate::ai_work_12::Effect::EmptyMainHand`], drainé de l'`Outcome` du
+/// tick de service par [`Saved::job_ai_reporting`] : le tick pur n'a pas
+/// d'hôte, ces gestes ne peuvent donc se jouer qu'ici, une fois après le
+/// tick, sur l'entité tickée ([`entity_tick`] la fait voyager jusqu'ici).
+///
+/// - `WalkToHut` : `MobRef::move_to` vers [`Saved::hut_pos`] (les
+///   coordonnées du bloc, telles que nommées par le ticket), à la vitesse
+///   du citoyen ([`crate::citizen::SPEED`]). Sans hutte portée, rien.
+/// - `Wander { range }` : `MobRef::move_to` vers une position tirée dans
+///   le rayon autour de la position du citoyen dans la scène du tick
+///   (`at`), offsets en `-range..=range` sur x et z, y inchangé — le tirage
+///   se fait sur le flot du niveau (`LevelRef::with_random`, le seul tirage
+///   qu'un mod ait, `EntityAIWorkUndertaker.java:159` côté Java :
+///   `walkToRandomPosWithin(worker, 10, ...)` part de la position de
+///   l'entité). Aucun tirage n'est inventé : si le niveau ne rend pas son
+///   flot, le geste est passé sous silence.
+/// - `EmptyMainHand` : `LivingRef::set_hand_item(Hand::Main, None)`
+///   (`worker.setItemInHand(MAIN_HAND, ItemStack.EMPTY)`,
+///   `EntityAIWorkEnchanter.java:123`).
+///
+/// Aucun autre variant n'est exécuté ici. Sans entité (`None` : appel hors
+/// hook) ou sans effet des trois, l'hôte n'est pas touché, pas même résolu
+/// — les tests de cadence comptent les appels du faux hôte. Une entité que
+/// `host.entity` ne rend pas ne fait ni panique ni geste : le payload est
+/// passé sous silence, comme les autres replis du tick.
+fn execute_worker_effects(
+    host: &mut dyn ServerHost,
+    dimension: &str,
+    entity_id: Option<u32>,
+    hut_pos: Option<[i32; 3]>,
+    at: crate::ai::Pos,
+    effects: &[crate::ai_work_12::Effect],
+) {
+    use crate::ai_work_12::Effect;
+    if !effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::WalkToHut | Effect::Wander { .. } | Effect::EmptyMainHand
+        )
+    }) {
+        return;
+    }
+    let Some(entity_id) = entity_id else {
+        return;
+    };
+    for effect in effects {
+        match effect {
+            Effect::WalkToHut => {
+                if let Some(hut) = hut_pos {
+                    if let Some(mob) = host.entity(entity_id).and_then(|e| host.mob(e)) {
+                        let _ = mob.move_to(
+                            &mut *host,
+                            [f64::from(hut[0]), f64::from(hut[1]), f64::from(hut[2])],
+                            crate::citizen::SPEED,
+                        );
+                    }
+                }
+            }
+            Effect::Wander { range } => {
+                // `range` est un `u32` du payload (10 chez le seul
+                // producteur, le croque-mort) : saturé à `i32::MAX` plutôt
+                // que tronqué, jamais de débordement.
+                let range = i32::try_from(*range).unwrap_or(i32::MAX);
+                if let Some(mob) = host.entity(entity_id).and_then(|e| host.mob(e)) {
+                    if let Some(level) = host.level(dimension) {
+                        let drawn = level.with_random(&mut *host, |random| {
+                            (
+                                random.next_int_between_inclusive(-range, range).unwrap_or(0),
+                                random.next_int_between_inclusive(-range, range).unwrap_or(0),
+                            )
+                        });
+                        if let Some((dx, dz)) = drawn {
+                            let _ = mob.move_to(
+                                &mut *host,
+                                [
+                                    f64::from(at.x.saturating_add(dx)),
+                                    f64::from(at.y),
+                                    f64::from(at.z.saturating_add(dz)),
+                                ],
+                                crate::citizen::SPEED,
+                            );
+                        }
+                    }
+                }
+            }
+            Effect::EmptyMainHand => {
+                if let Some(living) = host.entity(entity_id).and_then(|e| host.living(e)) {
+                    let _ = living.set_hand_item(&mut *host, Hand::Main, None);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -2200,7 +2345,14 @@ pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
     let job = saved.job;
     let health_before = situation.needs.health;
     if saved
-        .advance_with_facts(&situation, job, facts, Some(host), event.dimension)
+        .advance_with_facts_with_entity(
+            &situation,
+            job,
+            facts,
+            Some(host),
+            event.dimension,
+            Some(event.entity),
+        )
         .is_err()
     {
         // Une transition illégale n'est pas un tick : rien n'est réécrit.
@@ -3052,6 +3204,342 @@ mod dug_effect_tests {
             host.inner.calls().is_empty(),
             "l'hôte n'est pas touché, pas même résolu : {:?}",
             host.inner.calls()
+        );
+    }
+}
+
+#[cfg(test)]
+mod worker_effect_tests {
+    use super::*;
+
+    use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
+    use mod_api::{
+        Backend, BackendMut, BackendMutRef, BackendRef, BlockKey, EntityRef, Hand, Host,
+        ItemStack, LegacyRandom, LevelRef, LivingRef, MobRef, PlayerRef, StackWriteError,
+    };
+
+    /// Un hôte de test pour [`execute_worker_effects`] : `FakeHost` n'a ni
+    /// `living`/`living_set_hand_item` ni le flot aléatoire du niveau
+    /// (`level_random`/`level_set_random`) — le double délègue tout le reste
+    /// au `FakeHost` intérieur (résolution d'entité et de niveau, marche
+    /// journalisée comprise, sur le squelette de `DugHost`) et ne note que
+    /// les mains vidées (`hand_clears` : entité, main, pile « vide » ou non —
+    /// aucun `Call` ne nomme cet appel, `src/harness/calls.rs` est fermé).
+    /// Le flot du niveau est un `LegacyRandom` de graine fixe, gardé en
+    /// réserve comme le jeu garde le sien : `level_random` le rend en copie,
+    /// `level_set_random` le range — le geste de `LevelRef::with_random`.
+    struct EffectHost {
+        inner: crate::harness::FakeHost,
+        hand_clears: Vec<(u32, Hand, bool)>,
+        random: Option<LegacyRandom>,
+    }
+
+    impl EffectHost {
+        fn new() -> EffectHost {
+            EffectHost {
+                inner: crate::harness::FakeHost::new(),
+                hand_clears: Vec::new(),
+                random: Some(LegacyRandom::new(42)),
+            }
+        }
+
+        fn spawn(&mut self, id: u32) {
+            self.inner.level.spawn(id, crate::citizen::KIND, Vec::new());
+        }
+
+        fn path(&self, id: u32) -> Option<([f64; 3], f64)> {
+            self.inner.level.mob(id).and_then(|mob| mob.path)
+        }
+    }
+
+    impl mod_api::prelude::EntitiesHost for EffectHost {
+        fn entity(&self, id: u32) -> Option<EntityRef> {
+            <crate::harness::FakeHost as mod_api::prelude::EntitiesHost>::entity(
+                &self.inner, id,
+            )
+        }
+
+        fn level(&self, dimension: &str) -> Option<LevelRef> {
+            <crate::harness::FakeHost as mod_api::prelude::EntitiesHost>::level(
+                &self.inner, dimension,
+            )
+        }
+    }
+
+    /// Le vivant du faux monde, comme `SanteHost` : un mob présent a un
+    /// vivant de même entité, absent rien — sans journaliser (aucun `Call`
+    /// ne nomme cette résolution).
+    impl mod_api::prelude::LivingHost for EffectHost {
+        fn living(&self, entity: EntityRef) -> Option<LivingRef> {
+            self.inner
+                .level
+                .mob(entity.id())
+                .map(|_| LivingRef::new(entity))
+        }
+    }
+
+    impl mod_api::prelude::MobsHost for EffectHost {
+        fn mob(&self, entity: EntityRef) -> Option<MobRef> {
+            <crate::harness::FakeHost as mod_api::prelude::MobsHost>::mob(&self.inner, entity)
+        }
+    }
+
+    /// Les lectures de niveau que le faux monde sait rendre, déléguées telles
+    /// quelles (journal compris) — le geste de `DugHost` — plus le flot
+    /// aléatoire gardé en réserve : `level_random` le rend en copie, le
+    /// tirage de `Wander` y pioche via `with_random`.
+    impl mod_api::prelude::LevelsBackend for EffectHost {
+        fn level_block(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockKey> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_block(
+                &self.inner, level, pos,
+            )
+        }
+
+        fn level_block_property(
+            &self,
+            level: LevelRef,
+            pos: [i32; 3],
+            key: &str,
+        ) -> Option<String> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_block_property(
+                &self.inner, level, pos, key,
+            )
+        }
+
+        fn level_all_entities(&self, level: LevelRef) -> Option<Vec<EntityRef>> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_all_entities(
+                &self.inner, level,
+            )
+        }
+
+        fn level_day_time(&self, level: LevelRef) -> Option<i64> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_day_time(
+                &self.inner, level,
+            )
+        }
+
+        fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_is_raining_at(
+                &self.inner, level, pos,
+            )
+        }
+
+        fn level_online_players(&self, level: LevelRef) -> Option<Vec<PlayerRef>> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_online_players(
+                &self.inner, level,
+            )
+        }
+
+        fn level_random(&self, _level: LevelRef) -> Option<LegacyRandom> {
+            self.random.clone()
+        }
+    }
+
+    impl mod_api::prelude::LevelsBackendMut for EffectHost {
+        fn level_set_random(&mut self, _level: LevelRef, random: LegacyRandom) -> bool {
+            self.random = Some(random);
+            true
+        }
+    }
+
+    /// La main vidée par l'exécuteur : notée dans [`EffectHost::hand_clears`]
+    /// (entité, main, pile absente ou non), rendue « posée ».
+    impl mod_api::prelude::LivingBackendMut for EffectHost {
+        fn living_set_hand_item(
+            &mut self,
+            living: LivingRef,
+            hand: Hand,
+            stack: Option<ItemStack>,
+        ) -> Result<bool, StackWriteError> {
+            self.hand_clears
+                .push((living.entity().id(), hand, stack.is_none()));
+            Ok(true)
+        }
+    }
+
+    /// La marche délègue au faux monde : elle y est journalisée
+    /// (`Call::MoveTo`) et posée sur le mob (`FakeMob::path`), comme chez
+    /// `SanteHost`.
+    impl mod_api::prelude::MobsBackendMut for EffectHost {
+        fn mob_move_to(&mut self, mob: MobRef, at: [f64; 3], speed: f64) -> bool {
+            <crate::harness::FakeHost as mod_api::prelude::MobsBackendMut>::mob_move_to(
+                &mut self.inner, mob, at, speed,
+            )
+        }
+    }
+
+    impl mod_api::LevelHost for EffectHost {}
+
+    impl Host for EffectHost {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(<BackendRef<'_> as BackendRefOf<'_>>::of(self))
+        }
+    }
+
+    impl ServerHost for EffectHost {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(<BackendMutRef<'_> as BackendMutRefOf<'_>>::of(self))
+        }
+    }
+
+    impl Backend for EffectHost {}
+    impl BackendMut for EffectHost {}
+
+    mod_api::impl_host_areas!(EffectHost, except(entities, living, mobs));
+    mod_api::impl_server_host_areas!(EffectHost);
+    mod_api::impl_backend_areas!(EffectHost, except(levels));
+    mod_api::impl_backend_mut_areas!(EffectHost, except(levels, living, mobs));
+
+    /// **`WalkToHut` marche vers la position de la hutte portée.** L'entité
+    /// tickée reçoit un seul `move_to`, à la position de `Saved::hut_pos`
+    /// et à la vitesse du citoyen.
+    #[test]
+    fn walk_to_hut_marche_vers_la_position_de_la_hutte() {
+        let mut host = EffectHost::new();
+        host.spawn(7);
+        execute_worker_effects(
+            &mut host,
+            "minecraft:overworld",
+            Some(7),
+            Some([10, 64, -10]),
+            crate::ai::Pos::new(0, 64, 0),
+            &[crate::ai_work_12::Effect::WalkToHut],
+        );
+        assert_eq!(
+            host.path(7),
+            Some(([10.0, 64.0, -10.0], crate::citizen::SPEED)),
+            "une seule marche, vers la hutte portée, à la vitesse du citoyen"
+        );
+    }
+
+    /// **`EmptyMainHand` vide la main principale.** Le vivant de l'entité
+    /// tickée reçoit un seul `set_hand_item(Hand::Main, None)`.
+    #[test]
+    fn empty_main_hand_vide_la_main_principale() {
+        let mut host = EffectHost::new();
+        host.spawn(7);
+        execute_worker_effects(
+            &mut host,
+            "minecraft:overworld",
+            Some(7),
+            None,
+            crate::ai::Pos::new(0, 64, 0),
+            &[crate::ai_work_12::Effect::EmptyMainHand],
+        );
+        assert_eq!(
+            host.hand_clears,
+            vec![(7, Hand::Main, true)],
+            "la main principale de l'entité tickée, vidée une fois"
+        );
+        assert_eq!(host.path(7), None, "aucune marche n'est poussée");
+    }
+
+    /// **`Wander` marche dans le rayon tiré autour du citoyen.** La
+    /// destination est tirée sur le flot du niveau : à ±10 blocs en x/z de
+    /// la position de la scène, dans le rayon du payload ; y inchangé.
+    #[test]
+    fn wander_marche_dans_le_rayon_tire_autour_du_citoyen() {
+        let origin = crate::ai::Pos::new(3, 64, -2);
+        let mut host = EffectHost::new();
+        host.spawn(7);
+        execute_worker_effects(
+            &mut host,
+            "minecraft:overworld",
+            Some(7),
+            None,
+            origin,
+            &[crate::ai_work_12::Effect::Wander { range: 10 }],
+        );
+        let (at, speed) = host
+            .path(7)
+            .expect("la flânerie pousse une marche sur l'entité tickée");
+        assert_eq!(speed, crate::citizen::SPEED, "vitesse du citoyen");
+        assert!(
+            (at[0] - f64::from(origin.x)).abs() <= 10.0,
+            "x tiré dans le rayon, lu {at:?}"
+        );
+        assert_eq!(at[1], f64::from(origin.y), "y inchangé, lu {at:?}");
+        assert!(
+            (at[2] - f64::from(origin.z)).abs() <= 10.0,
+            "z tiré dans le rayon, lu {at:?}"
+        );
+    }
+
+    /// **Aucun autre variant n'est exécuté.** Un `Say` passé à l'exécuteur
+    /// comme le fait le site ne touche pas l'hôte : pas même une résolution
+    /// d'entité dans le journal du faux monde.
+    #[test]
+    fn un_autre_variant_ne_touche_pas_l_hote() {
+        let mut host = EffectHost::new();
+        host.spawn(7);
+        execute_worker_effects(
+            &mut host,
+            "minecraft:overworld",
+            Some(7),
+            Some([10, 64, -10]),
+            crate::ai::Pos::new(0, 64, 0),
+            &[crate::ai_work_12::Effect::Say { key: "say" }],
+        );
+        assert_eq!(host.path(7), None, "aucune marche");
+        assert!(host.hand_clears.is_empty(), "aucune main vidée");
+        assert!(
+            host.inner.calls().is_empty(),
+            "l'hôte n'est pas touché, pas même résolu : {:?}",
+            host.inner.calls()
+        );
+    }
+
+    /// **Sans entité, rien ne se joue — et rien ne panique.** `None` (l'appel
+    /// hors hook) laisse le journal vide, pas même une résolution ; un id
+    /// absent du monde est passé sous silence, sans marche ni main vidée.
+    #[test]
+    fn sans_entite_rien_ne_se_joue() {
+        let effects = [
+            crate::ai_work_12::Effect::WalkToHut,
+            crate::ai_work_12::Effect::Wander { range: 10 },
+            crate::ai_work_12::Effect::EmptyMainHand,
+        ];
+        let mut host = EffectHost::new();
+        host.spawn(7);
+        execute_worker_effects(
+            &mut host,
+            "minecraft:overworld",
+            None,
+            Some([10, 64, -10]),
+            crate::ai::Pos::new(0, 64, 0),
+            &effects,
+        );
+        assert!(
+            host.inner.calls().is_empty(),
+            "sans entité, l'hôte n'est pas touché : {:?}",
+            host.inner.calls()
+        );
+        assert_eq!(host.path(7), None, "aucune marche sans entité");
+        assert!(host.hand_clears.is_empty(), "aucune main vidée sans entité");
+
+        execute_worker_effects(
+            &mut host,
+            "minecraft:overworld",
+            Some(99),
+            Some([10, 64, -10]),
+            crate::ai::Pos::new(0, 64, 0),
+            &effects,
+        );
+        assert_eq!(host.path(7), None, "aucune marche pour un id absent");
+        assert!(host.hand_clears.is_empty(), "aucune main vidée pour un id absent");
+    }
+
+    /// **Sans hôte, le tick de l'enchanteur passe et ne panique pas.** Le
+    /// chemin hors hook (`Saved::job_ai`, entité `None`) garde sa liste
+    /// d'effets sans rien jouer : `job_ai_reporting` ne rend l'exécuteur
+    /// que sous `if let Some(host)`.
+    #[test]
+    fn sans_hote_le_tick_passe_sans_rien_jouer() {
+        let mut saved = Saved::new();
+        let step = saved.job_ai(Some(Job::Enchanter));
+        assert!(
+            matches!(step, JobAiStep::Ticked(_)),
+            "le tick hors hook aboutit, lu {step:?}"
         );
     }
 }
