@@ -1142,6 +1142,20 @@ impl Saved {
                 let mut service_memory = self.service_memory;
                 service_memory.base = scene.memory;
                 ai.set_service_memory(service_memory);
+                // Les joueurs blessés près de la hutte, relevés sur l'hôte
+                // (`EntityAIWorkHealer.java:217-220`) : sans hutte ni hôte,
+                // rien n'est relevé et la table garde ses faits vides —
+                // `NoPlayerToHeal`, comme avant.
+                if job == Job::Healer && self.hut_pos.is_some() {
+                    if let Some(host) = host {
+                        let players = injured_players_near(
+                            host,
+                            dimension,
+                            scene.facts.building.position,
+                        );
+                        ai.set_service_players(players);
+                    }
+                }
                 // Les deux mémoires d'école du passage précédent, rendues à la
                 // table neuve de la même façon : celle de l'étudiant avec sa
                 // `base` recopiée depuis la mémoire de la scène commune (déjà
@@ -1482,6 +1496,59 @@ fn pen_animal(
         }
     }
     Some(animal)
+}
+
+/// **Les joueurs blessés près de la hutte, relevés sur l'hôte** — le pendant
+/// joueur de [`pen_animal`] pour le guérisseur :
+/// `WorldUtil.getEntitiesWithinBuilding(world, Player.class, building, …)`
+/// (`EntityAIWorkHealer.java:217-220`), borné au rayon
+/// [`crate::ai_work_12::healer::PLAYER_RANGE_SQR`] autour de la hutte.
+///
+/// Chaque joueur en ligne du niveau de `dimension` dont la position se lit
+/// et qui n'est pas plus loin que la borne entre dans la liste, avec sa
+/// santé et sa santé maximale lues sur le vivant (`host.living`) ; un joueur
+/// illisible (position, vivant, santé) est passé sous silence, il n'entre pas
+/// dans la liste. Le prédicat de blessure
+/// (`health < max - 10 - 2 * niveau`, `:220`) ne filtre pas ici : il est
+/// porté par [`crate::ai_work_12::InjuredPlayer::wounded`] et appliqué par
+/// la table du guérisseur. Niveau absent ou liste absente : liste vide.
+fn injured_players_near(
+    host: &dyn ServerHost,
+    dimension: &str,
+    hut: crate::ai::Pos,
+) -> Vec<crate::ai_work_12::InjuredPlayer> {
+    let Some(level) = host.level(dimension) else {
+        return Vec::new();
+    };
+    let Some(online) = level.online_players(host) else {
+        return Vec::new();
+    };
+    let mut players = Vec::new();
+    for player in online {
+        let entity = player.entity();
+        let Some(at) = entity.block_position(host) else {
+            continue;
+        };
+        let at = crate::ai::Pos::new(at[0], at[1], at[2]);
+        if at.dist_sqr(hut) > crate::ai_work_12::healer::PLAYER_RANGE_SQR {
+            continue;
+        }
+        let Some(living) = host.living(entity) else {
+            continue;
+        };
+        let (Some(health), Some(max_health)) =
+            (living.health(host), living.max_health(host))
+        else {
+            continue;
+        };
+        players.push(crate::ai_work_12::InjuredPlayer {
+            id: entity.id(),
+            at,
+            health: f64::from(health),
+            max_health: f64::from(max_health),
+        });
+    }
+    players
 }
 
 /// **La concordance métier/hutte, lue dans le blueprint.** Vrai ssi le métier

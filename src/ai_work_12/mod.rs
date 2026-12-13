@@ -217,6 +217,20 @@ impl ServiceTrade {
         }
     }
 
+    /// Les faits du métier avec les joueurs blessés que l'appelant a relevés
+    /// près de la hutte (`EntityAIWorkHealer.java:217-220`) : le guérisseur
+    /// est le seul métier dont les faits portent des joueurs, les deux autres
+    /// rendent leurs faits vides ([`Self::job_facts`]).
+    pub fn job_facts_with_players(self, players: Vec<InjuredPlayer>) -> ServiceJob {
+        match self {
+            ServiceTrade::Healer => ServiceJob::Healer(HealerFacts {
+                players,
+                ..HealerFacts::default()
+            }),
+            _ => self.job_facts(),
+        }
+    }
+
     /// Enregistre les cibles du métier — le corps du `super.registerTargets(...)` de son
     /// constructeur.
     pub fn register(self, machine: &mut Machine<ServiceState, ServiceScene>) {
@@ -659,7 +673,24 @@ impl ServiceAi {
     /// n'est pas arrivé. Les autres faits du métier restent au défaut (canal
     /// colonial, autre sujet).
     pub fn scene(&self, world: WorldFacts) -> ServiceScene {
-        let mut job = self.trade.job_facts();
+        self.scene_from(world, self.trade.job_facts())
+    }
+
+    /// [`Self::scene`] avec les joueurs blessés relevés par l'appelant
+    /// ([`ServiceTrade::job_facts_with_players`]) : le même enrichissement
+    /// depuis le monde, les joueurs en plus.
+    pub fn scene_with_players(
+        &self,
+        world: WorldFacts,
+        players: Vec<InjuredPlayer>,
+    ) -> ServiceScene {
+        self.scene_from(world, self.trade.job_facts_with_players(players))
+    }
+
+    /// L'enrichissement commun de [`Self::scene`] et
+    /// [`Self::scene_with_players`] : les faits du métier `job` complétés
+    /// depuis le monde `world`.
+    fn scene_from(&self, world: WorldFacts, mut job: ServiceJob) -> ServiceScene {
         if let ServiceJob::Healer(facts) = &mut job {
             let unreported = world.building.position == Pos::new(0, 64, 0)
                 && world.worker.at == Pos::new(0, 64, 0);

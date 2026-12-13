@@ -665,6 +665,14 @@ pub struct JobAi {
     /// the healer's current patient. The service branch seeds `service_scene.memory`
     /// from it before ticking and rewrites it from the kept scene afterwards.
     service_memory: crate::ai_work_12::ServiceMemory,
+    /// The injured players handed in by the caller
+    /// ([`JobAi::set_service_players`]), applied to the service scene on its
+    /// first tick and then dropped: a rebuilt table has no kept scene, so
+    /// without this carry the healer's `players`
+    /// (`EntityAIWorkHealer.java:217-220`) would restart empty at every
+    /// passage. `None` when no caller handed any — a kept scene then keeps
+    /// the players it already holds.
+    service_players: Option<Vec<crate::ai_work_12::InjuredPlayer>>,
     /// The hospital's patient files (`patients`, `BuildingHospital.java:58-60`),
     /// kept beside `service_scene`/`service_memory` so the healer's file effects
     /// (`CreatePatientFile`, `DropPatientFile`, `SetPatientState`) land in the
@@ -914,6 +922,7 @@ impl JobAi {
             service_base: WorkerState::Init,
             service_scene: None,
             service_memory: crate::ai_work_12::ServiceMemory::default(),
+            service_players: None,
             patient_book: crate::colony_buildings::hospital::PatientBook::new(),
             station_book: crate::colony_buildings::enchanter::StationBook::new(),
             herd: None,
@@ -1093,6 +1102,18 @@ impl JobAi {
     /// unchanged ([`JobAi::service_memory`]).
     pub fn set_service_memory(&mut self, memory: crate::ai_work_12::ServiceMemory) {
         self.service_memory = memory;
+    }
+
+    /// Hand this AI the injured players the caller read near the hut
+    /// (`EntityAIWorkHealer.java:217-220`): the service branch applies them
+    /// to its scene before ticking — a fresh scene through
+    /// [`crate::ai_work_12::ServiceAi::scene_with_players`], a kept one by
+    /// replacing its healer facts' `players` — and drops the hand-in, so a
+    /// kept scene carries them tick after tick until the caller hands a new
+    /// list. On a table that is not the healer the list is only carried and
+    /// dropped at the first service tick.
+    pub fn set_service_players(&mut self, players: Vec<crate::ai_work_12::InjuredPlayer>) {
+        self.service_players = Some(players);
     }
 
     /// The `ai_study` memory carried into this AI ([`JobAi::set_study_memory`]),
@@ -2157,8 +2178,21 @@ impl JobAi {
             // between ticks (the healer's current patient,
             // `EntityAIWorkHealer.java:118-215`).
             let mut service_scene = match self.service_scene.take() {
-                Some(kept) => kept,
-                None => ai.scene(scene.facts.clone()),
+                Some(mut kept) => {
+                    // The caller's injured players (`set_service_players`),
+                    // when handed in: they replace the kept scene's list —
+                    // a player who left the hut's reach is no longer healed.
+                    if let Some(players) = self.service_players.take() {
+                        if let crate::ai_work_12::ServiceJob::Healer(facts) = &mut kept.job {
+                            facts.players = players;
+                        }
+                    }
+                    kept
+                }
+                None => match self.service_players.take() {
+                    Some(players) => ai.scene_with_players(scene.facts.clone(), players),
+                    None => ai.scene(scene.facts.clone()),
+                },
             };
             service_scene.facts = scene.facts.clone();
             // A rebuilt table starts with no kept scene (or a caller's fresh
