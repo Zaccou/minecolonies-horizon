@@ -220,11 +220,27 @@ impl BlockEntityTickSlot for HutTick {
                     // Même patron pour le gestionnaire de citoyens : la
                     // mairie vue suffit à ouvrir un `CitizenManager` neuf,
                     // gardé ensuite d'un tick lent à l'autre.
-                    let citizen_manager_state = Some(
+                    let mut citizen_manager_state = Some(
                         self.citizen_manager
                             .take()
                             .unwrap_or_else(ported_minecolonies::manager_04::CitizenManager::new),
                     );
+                    // Peuplement depuis le record de la mairie : sans
+                    // citoyens dans `heads`, `jobless()` ne rend jamais
+                    // d'id et ni l'embauche, ni le courrier, ni la
+                    // carrière ne peuvent designer personne. Le record lu
+                    // est le même que celui que les tranches liront, et le
+                    // peuplement précède la copie de secours ci-dessous
+                    // pour que le refus de la taverne le garde aussi.
+                    if let Some(manager) = citizen_manager_state.as_mut() {
+                        if let Some(record) =
+                            ported_minecolonies::wire_tick::hut::record_in(town_hall_data)
+                        {
+                            manager.populate_from_record(
+                                &ported_minecolonies::colony::Colony::from_compound(record),
+                            );
+                        }
+                    }
                     let citizen_manager_backup = citizen_manager_state.clone();
                     // Citoyens et plafond lus du record de la mairie
                     // (`loops::tavern_facts_of`, la dérivation que `cargo
