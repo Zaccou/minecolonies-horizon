@@ -696,6 +696,14 @@ pub struct JobAi {
     /// the caller that owns a host ([`JobAi::take_service_heals`]) — the pure
     /// tick has none.
     service_heals: Vec<(u32, f64)>,
+    /// The `Dug` skill-xp payloads of the service ticks ticked so far
+    /// (`addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`,
+    /// `EntityAIWorkUndertaker.java:270`): (primary skill, xp), collected
+    /// beside `scene.experience` in `tick_service_branch` — `Effect::xp()`
+    /// deliberately excludes `Dug` from trade xp — and drained by the caller
+    /// that owns the citizen's skills sheet
+    /// ([`JobAi::take_service_skill_xp`]).
+    service_skill_xp: Vec<(crate::jobs::Skill, f64)>,
     /// The trade's own machine, for the three jobs `ai_work_10` ports.
     herd: Option<(crate::ai_work_10::HerdTrade, crate::ai_work_10::HerdAi)>,
     /// The last state of the herd machine that [`WorkerState`] can name. The pen
@@ -952,6 +960,7 @@ impl JobAi {
             patient_book: crate::colony_buildings::hospital::PatientBook::new(),
             station_book: crate::colony_buildings::enchanter::StationBook::new(),
             service_heals: Vec::new(),
+            service_skill_xp: Vec::new(),
             herd: None,
             herd_base: WorkerState::Init,
             work07: None,
@@ -1152,6 +1161,18 @@ impl JobAi {
     /// it after every tick.
     pub fn take_service_heals(&mut self) -> Vec<(u32, f64)> {
         std::mem::take(&mut self.service_heals)
+    }
+
+    /// Drain the `Dug` skill-xp payloads (primary skill, xp) collected by
+    /// the service ticks so far, in tick order: the caller that owns the
+    /// citizen's skills sheet credits them (`skill::grant`, the port of
+    /// `addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`,
+    /// `EntityAIWorkUndertaker.java:270`) and the vec restarts empty, so a
+    /// payload is credited at most once per drain — the same patron as
+    /// [`JobAi::take_service_heals`]. Undrained, the vec keeps every tick's
+    /// payloads.
+    pub fn take_service_skill_xp(&mut self) -> Vec<(crate::jobs::Skill, f64)> {
+        std::mem::take(&mut self.service_skill_xp)
     }
 
     /// Drain the `AgriWork` orders collected by the agricultural ticks so
@@ -2550,6 +2571,17 @@ impl JobAi {
             if let crate::ai_work_12::Effect::HealedPlayer { player, amount, .. } = effect {
                 self.service_heals.push((*player, *amount));
             }
+            // `Dug` (`addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`,
+            // `EntityAIWorkUndertaker.java:270`): skill xp, not trade xp —
+            // `Effect::xp()` above already left it out of
+            // `scene.experience`. Collected for the caller that owns the
+            // skills sheet ([`JobAi::take_service_skill_xp`]); the primary
+            // skill is read from this job's employment row (`skills_of`).
+            if let crate::ai_work_12::Effect::Dug { xp, .. } = effect {
+                if let Ok((skill, _)) = crate::jobs::kinds::skills_of(self.job) {
+                    self.service_skill_xp.push((skill, *xp));
+                }
+            }
             self.patient_book.apply(effect);
             self.station_book.apply(effect);
         }
@@ -3799,6 +3831,82 @@ mod work04_sawmill_experience_tests {
             outcome.state,
             WorkerState::InventoryFull,
             "le tick payant est `finalizeCraftingTask` (`:646`)"
+        );
+    }
+}
+
+/// Les cas `Dug` de T-0387 vivent ici plutôt que dans `worker_tests.rs` :
+/// le ticket ne possède que `src/ai/worker.rs` (« Tout autre fichier est
+/// refusé par la porte »), alors que le scénario du croque-mort y est déjà
+/// écrit. Même précédent que les modules T-0309/T-0311 ci-dessus ; le
+/// périmètre tranche.
+#[cfg(test)]
+mod dug_skill_xp_tests {
+    use super::*;
+
+    /// **Le croque-mort qui creuse une tombe collecte son XP de Force à
+    /// part, sans toucher l'XP de métier.** Même scénario forcé que
+    /// `tests::an_undertaker_digging_a_grave_adds_no_trade_experience_to_the_common_scene`
+    /// (`worker_tests.rs`) : le tick qui atteint `BURY_CITIZEN` produit
+    /// `Effect::Dug { xp: XP_PER_DIG }`, un gain de Force
+    /// (`addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`,
+    /// `EntityAIWorkUndertaker.java:270`), pas un gain de métier. La
+    /// branche `service` le laisse donc hors de `scene.experience`
+    /// (`Effect::xp()` rend 0,0 pour `Dug`) et le tamponne pour
+    /// [`JobAi::take_service_skill_xp`], qui le rend une fois puis vide.
+    #[test]
+    fn an_undertaker_digging_a_grave_collects_strength_xp_apart_from_trade_xp() {
+        use crate::ai_work_12::ServiceState;
+        use crate::ai_work_12::facts::{ServiceJob, ServiceScene, UndertakerFacts};
+        use crate::jobs::Skill;
+        use crate::jobs::kinds::service::XP_PER_DIG;
+
+        let mut ai = JobAi::for_job(Job::Undertaker).expect("porté par ai_work_12");
+        let facts = UndertakerFacts {
+            grave_to_work_on: Some(crate::ai::Pos::new(3, 64, 3)),
+            grave_is_grave: true,
+            grave_empty: true,
+            at_grave: true,
+            dig_done: true,
+            // Un seul geste d'effort atteint les 400 points de mana requis ;
+            // le tirage à 1,0 perd toujours et envoie creuser (`:378`).
+            mana_level: 400,
+            resurrect_roll: 1.0,
+            ..UndertakerFacts::default()
+        };
+        ai.service_scene = Some(ServiceScene::new(
+            WorldFacts::new(),
+            ServiceJob::Undertaker(facts),
+        ));
+        let mut scene = ai.scene(WorldFacts::new());
+        let mut dug = false;
+        for _ in 0..500 {
+            ai.tick(&mut scene);
+            if matches!(
+                ai.service.as_ref().map(|(_, service)| service.state()),
+                Some(ServiceState::BuryCitizen)
+            ) {
+                dug = true;
+                break;
+            }
+        }
+        assert!(
+            dug,
+            "le croque-mort n'atteint jamais BURY_CITIZEN après `Effect::Dug` : il reste {:?}",
+            ai.service.as_ref().map(|(_, service)| service.state())
+        );
+        assert_eq!(
+            scene.experience, 0.0,
+            "`Effect::Dug` porte l'expérience de Force (`addXpToSkill`, `EntityAIWorkUndertaker.java:270`), pas l'expérience de métier"
+        );
+        assert_eq!(
+            ai.take_service_skill_xp(),
+            vec![(Skill::Strength, XP_PER_DIG)],
+            "la Force du croque-mort (`skills_of(Undertaker)`), tamponnée pour le site qui possède la feuille"
+        );
+        assert!(
+            ai.take_service_skill_xp().is_empty(),
+            "le drain vide la file : un `Dug` n'est crédité qu'une fois"
         );
     }
 }

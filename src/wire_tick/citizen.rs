@@ -1207,6 +1207,14 @@ impl Saved {
                 ai.set_pupil_memory(self.pupil_memory);
                 let outcome = ai.tick(&mut scene);
                 self.credit_scene_experience(Some(job), scene.experience, situation);
+                // L'XP de compétence du `Dug` du même tick (`Effect::Dug`,
+                // `addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`,
+                // `EntityAIWorkUndertaker.java:270`) : hors de
+                // `scene.experience` (`Effect::xp()` rend 0 pour `Dug`),
+                // drainée de la table et créditée à la feuille — voir
+                // [`Saved::credit_skill_experience`].
+                let skill_xp = ai.take_service_skill_xp();
+                self.credit_skill_experience(&skill_xp);
                 self.memory = scene.memory;
                 // Hors de portée de sa hutte, ces trois métiers marchent
                 // vers elle : la marche se pose après la recopie, qu'elle
@@ -1366,6 +1374,36 @@ impl Saved {
             experience,
             &context,
         );
+    }
+
+    /// Crédite à [`Saved::skills`] l'XP de compétence drainée de la table
+    /// du métier ([`JobAi::take_service_skill_xp`]) : les `(competence, xp)`
+    /// des `Effect::Dug` du tick (`addXpToSkill(getPrimarySkill(),
+    /// XP_PER_DIG, ...)`, `EntityAIWorkUndertaker.java:270`).
+    ///
+    /// Crédit **direct**, sans le partage de
+    /// [`Saved::credit_scene_experience`] : Java verse l'XP de `Dug` à la
+    /// seule compétence primaire, en entier — pas le `xp_grant` en six
+    /// parts de `addExperience`. Et `Effect::xp()` rendant 0 pour `Dug`,
+    /// rien de ce montant n'a atteint `scene.experience` sur le même tick :
+    /// pas de double paie métier + compétence.
+    ///
+    /// Le résultat est **ignoré**, comme celui de `credit` : au cap de la
+    /// maison, Java retourne en silence (`addXpToSkill` `:189-193`), et
+    /// `Home::HOMELESS` est le même `home_level = 0` que ci-dessus
+    /// (`Saved` ne persiste aucune maison). À `0` ou non fini, rien
+    /// n'est écrit (`gain` rend inchangé) et rien ne panique.
+    fn credit_skill_experience(&mut self, skill_xp: &[(Skill, f64)]) {
+        for &(skill, xp) in skill_xp {
+            if xp > 0.0 {
+                let _ = crate::citizen_handlers::skill::grant(
+                    &mut self.skills,
+                    skill,
+                    xp,
+                    crate::citizen_handlers::skill::Home::HOMELESS,
+                );
+            }
+        }
     }
 }
 
@@ -3928,6 +3966,72 @@ mod harvest_effect_tests {
             host.inner.calls().is_empty(),
             "l'hôte n'est pas touché, pas même résolu : {:?}",
             host.inner.calls()
+        );
+    }
+}
+
+/// Les cas du crédit de compétence de T-0387 vivent ici plutôt que dans
+/// `citizen_tests.rs` : même précédent que les modules inline ci-dessus
+/// (le ticket ne possède que `src/wire_tick/citizen.rs`).
+#[cfg(test)]
+mod dug_skill_credit_tests {
+    use super::*;
+
+    /// **Un `Effect::Dug { xp }` fait monter la compétence primaire du
+    /// colon de `xp`, et pas l'XP de métier.** Le croque-mort creuse
+    /// (`addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`,
+    /// `EntityAIWorkUndertaker.java:270`) : la branche `service` laisse
+    /// `Effect::xp()` à 0,0 pour `Dug`, donc `scene.experience` — la somme
+    /// que `credit_scene_experience` verse au métier sur le même tick —
+    /// ne bouge pas ; le `(competence, xp)` drainé de la table
+    /// (`JobAi::take_service_skill_xp`, la primaire des `skills_of`) est
+    /// crédité en entier à la feuille par `skill::grant`, sans partage.
+    #[test]
+    fn un_dug_credite_la_force_sans_toucher_l_experience_de_metier() {
+        let dug = crate::ai_work_12::Effect::Dug {
+            at: crate::ai::Pos::new(3, 64, 3),
+            xp: crate::jobs::kinds::service::XP_PER_DIG,
+        };
+        assert_eq!(
+            dug.xp(),
+            0.0,
+            "`Effect::Dug` est exclu de l'XP de métier : `scene.experience` ne bouge pas sur le même tick"
+        );
+        let (primary, xp) = match &dug {
+            crate::ai_work_12::Effect::Dug { xp, .. } => (
+                crate::jobs::kinds::skills_of(Job::Undertaker)
+                    .expect("le croque-mort a une table d'emploi")
+                    .0,
+                *xp,
+            ),
+            other => panic!("le scénario doit produire un `Dug`, pas {:?}", other),
+        };
+        assert_eq!(primary, Skill::Strength, "la primaire du croque-mort");
+
+        let mut saved = Saved::new();
+        // `experience()` est l'XP portée dans le niveau courant : depuis le
+        // niveau 1, 7,5 franchit le niveau 2 et le reste (1,495) est porté.
+        // Le delta qui compte est donc le total (paliers + porté).
+        let total = |skills: &crate::entity::data::Skills| {
+            crate::jobs::experience::total_xp_for_level(skills.level(Skill::Strength))
+                + skills.experience(Skill::Strength)
+        };
+        let before = total(&saved.skills);
+        saved.credit_skill_experience(&[(primary, xp)]);
+        let gained = total(&saved.skills) - before;
+        assert!(
+            (gained - xp).abs() < 1e-9,
+            "la Force gagne l'XP_PER_DIG du `Dug`, en entier : delta {gained}, attendu {xp}"
+        );
+        assert_eq!(
+            saved.skills.level(Skill::Strength),
+            2,
+            "7,5 XP depuis le niveau 1 franchit le palier du niveau 2 (6,005)"
+        );
+        assert_eq!(
+            saved.skills.experience(Skill::Mana),
+            0.0,
+            "la secondaire ne reçoit rien : pas de partage `xp_grant` pour un `Dug`"
         );
     }
 }
