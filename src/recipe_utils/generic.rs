@@ -15,12 +15,13 @@
 //! What this file adds is the two things that conversion does not do: the
 //! restriction list and the sort level, which `create` applies on top.
 //!
-//! **One field is missing from the port's `GenericRecipe`, and it is Java's.** The
-//! class has a `restrictions` supplier (`GenericRecipe.java:52`, `:422-426`) and
-//! `crafting_api`'s does not. This module may not add it there, so [`Restricted`]
-//! carries the pair — the recipe the crate already knows plus the lines Java would
-//! have stored on it. When that field arrives, [`Restricted`] collapses into a
-//! `GenericRecipe` and nothing else here changes.
+//! **The `restrictions` field is Java's, and `create` now writes it.** The class
+//! has a `restrictions` supplier (`GenericRecipe.java:52`, `:422-426`) and
+//! `crafting_api`'s `GenericRecipe` carries the field (`from_storage` leaves it
+//! empty, the supplier's default). [`Restricted`] still carries the pair — the
+//! recipe plus the same lines — for the callers that already read them there;
+//! `RecipeStorage::generic` is the production caller that takes the recipe
+//! alone, restrictions included.
 //!
 //! **The Domum rule, and why it inverts the default.** For most recipes an
 //! ingredient the filter knows nothing about is *kept* — "don't remove what you
@@ -73,8 +74,9 @@ pub trait TexturedBlocks {
 ///
 /// `recipe` is `crafting_api`'s value, already shaped by
 /// `GenericRecipe::from_storage`; `restrictions` is what `calculateRestrictions`
-/// produced, and `recipe.level_sort` has been set to the custom recipe's minimum
-/// level (`GenericRecipeUtils.java:62-67`).
+/// produced, the same lines `create` also stored on `recipe.restrictions`, and
+/// `recipe.level_sort` has been set to the custom recipe's minimum level
+/// (`GenericRecipeUtils.java:62-67`).
 #[derive(Clone, Debug)]
 // exhaustive: this port's own value, not a `mod_api` type
 pub struct Restricted {
@@ -138,7 +140,11 @@ pub fn create(
     // `:66` — `withLevelSort(customRecipe.getMinBuildingLevel())`, which is *not*
     // the `-1` `from_storage` leaves behind.
     recipe.level_sort = custom.min_level;
-    Restricted { recipe, restrictions: calculate_restrictions(custom, tree) }
+    // `:65` — `withRestrictions(calculateRestrictions(customRecipe))`: the lines
+    // land on the recipe itself, not only beside it.
+    let restrictions = calculate_restrictions(custom, tree);
+    recipe.restrictions = restrictions.clone();
+    Restricted { recipe, restrictions }
 }
 
 /// `isDomumRecipe` (`:117-127`): a recipe with no output is not one, and an output
