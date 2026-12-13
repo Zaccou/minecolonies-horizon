@@ -40,7 +40,7 @@
 //! before any of those: which inputs remain, what one craft costs, and whether an
 //! output is the classic one or one of several.
 
-use crate::crafting::StorageType;
+use crate::crafting::{ItemId, StorageType};
 use crate::jobs::ToolKind;
 use crate::network::common::{self, ItemStack};
 use mod_api::{Compound, Identifier, Tag};
@@ -235,6 +235,88 @@ impl RecipeStorage {
             common::text(&format!("minecolonies:{}", self.required_tool().name())),
         );
         compound
+    }
+
+    /// `RecipeStorageFactory.deserialize` (`RecipeStorageFactory.java:154-215`):
+    /// the eleven elements, read in Java's order, refused by name.
+    ///
+    /// The token comes back beside the recipe (see [`Self::to_compound`]): the
+    /// `Token` tag as written (`:177`), never interpreted. Absent, it is an
+    /// empty compound — `getCompound`'s empty, whose token Java reads as null.
+    ///
+    /// The input list has the two forms `:161` states: a compound carrying
+    /// `Type`/`NType` is the factory controller's — `{NType, Data:{…}}`
+    /// (`StandardFactoryController.java:267-268`, `:291-305`) — read through
+    /// [`super::factory::from_compound`] on its `Data`; anything else is a
+    /// bare stack (`ItemStack.of`, `:167-169`), read through
+    /// [`common::stack_in`] then [`ItemStorage::new`]. **One divergence,
+    /// stated:** this port's [`Self::to_compound`] writes the factory form
+    /// flat (`stack`/`size`, no `NType` wrapper — the factory module owns no
+    /// controller), so a flat `stack` key is read as the factory form too;
+    /// without it this port's own compounds would not round-trip. Alternate
+    /// outputs are read the same two ways, for the same reason: Java writes
+    /// them bare (`:124-131`), this port's `to_compound` writes them through
+    /// the factory.
+    ///
+    /// The rest, key by key: the primary output sits flat on this compound
+    /// (`:172`) — no `item` key is `ItemStack.EMPTY`, hence `None`; `block`
+    /// absent (or air) is `None` (`:174`); a `grid` outside 1..=3 is
+    /// [`Refusal::GridSize`] (`:176`); `source`/`loot-table` absent are `None`
+    /// (`:179`, `:201`); `type` absent is classic, present is read lowercased
+    /// (`:181`) and checked against the type derived from the outputs
+    /// (`StorageType::for_outputs`, `RecipeStorage.java:336-338`) — this port
+    /// stores no type to set, so a present-and-contradictory one is
+    /// [`Refusal::WrongType`] on `"type"`, never ignored; `tool` has its
+    /// `minecolonies:` prefix stripped and is resolved by
+    /// [`ToolKind::from_name`], unknown being refused by name (`:202`).
+    /// Absent `input`/`alternate-output`/`secondary-output` lists read empty,
+    /// as Java's `getList` does.
+    pub fn from_compound(data: &Compound) -> Result<(RecipeStorage, Tag), Refusal> {
+        // `:156-170`.
+        let input = storage_list(data, "input")?;
+        // `:172`.
+        let primary_output = primary_output_of(data)?;
+        // `:174`.
+        let intermediate = block_of(data)?;
+        // `:176`.
+        let grid_size = grid_of(data)?;
+        // `:177`.
+        let token = data
+            .get(&"Token".into())
+            .cloned()
+            .unwrap_or_else(|| Tag::Compound(Compound::new()));
+        // `:179`.
+        let source = identifier_of(data, "source")?;
+        // `:181` — read now, checked against the alternates once they are in.
+        let declared_type = declared_type_of(data)?;
+        // `:183-190`.
+        let alternate_outputs = storage_list(data, "alternate-output")?;
+        // `:192-199` — the combined tools-and-secondaries list; `build`
+        // re-derives the split, as `Builder.from_storage` relies on.
+        let secondary_outputs = storage_list(data, "secondary-output")?;
+        // `:201`.
+        let loot_table = identifier_of(data, "loot-table")?;
+        // `:202`.
+        let required_tool = tool_of(data)?;
+        if let Some(declared) = declared_type {
+            if declared != StorageType::for_outputs(!alternate_outputs.is_empty()) {
+                return Err(Refusal::WrongType { field: "type" });
+            }
+        }
+        // `:204-215` — the port's builder has no token setter (returned
+        // above) and no type setter (derived, checked above).
+        let recipe = Self::builder()
+            .with_source(source)
+            .with_inputs(input)
+            .with_primary_output(primary_output)
+            .with_alternate_outputs(alternate_outputs)
+            .with_secondary_outputs(secondary_outputs)
+            .with_grid_size(grid_size)
+            .with_intermediate(intermediate)
+            .with_required_tool(required_tool)
+            .with_loot_table(loot_table)
+            .build()?;
+        Ok((recipe, token))
     }
 
     /// What the recipe's item slot shows, in order.
@@ -459,6 +541,159 @@ fn same_output(left: Option<&ItemStorage>, right: Option<&ItemStorage>) -> bool 
         (Some(left), Some(right)) => left.same_item(right),
         _ => false,
     }
+}
+
+/// A compound reader's refusal under this module's names, keeping the field
+/// it named (`item`, `count`, `size`, …).
+fn named(found: common::Refusal) -> Refusal {
+    match found {
+        common::Refusal::Missing { key } => Refusal::MissingField { field: key },
+        common::Refusal::Kind { key } | common::Refusal::Name { key } => {
+            Refusal::WrongType { field: key }
+        }
+        common::Refusal::Size { key, .. } | common::Refusal::Number { key, .. } => {
+            Refusal::WrongType { field: key }
+        }
+    }
+}
+
+/// The factory reader's refusal under this module's names. The context
+/// variants never come out of `from_compound`; they fall back to the list
+/// field being read.
+fn named_factory(found: super::factory::Refusal, field: &'static str) -> Refusal {
+    match found {
+        super::factory::Refusal::Compound(inner) => named(inner),
+        super::factory::Refusal::MissingStack => Refusal::MissingField { field: "stack" },
+        super::factory::Refusal::NegativeSize { found } => {
+            Refusal::AmountOutOfRange { field: "size", found }
+        }
+        super::factory::Refusal::TooFewParameters { .. }
+        | super::factory::Refusal::WrongParameter { .. } => Refusal::WrongType { field },
+    }
+}
+
+/// One entry of a stack list (`input`, `alternate-output`, `secondary-output`):
+/// the factory form when the compound carries `Type`/`NType`, a flat `stack`
+/// (this port's `to_compound`), or a `Data` wrapper (Java's controller);
+/// otherwise a bare stack, whose absent `item` is Java's `ItemStack.EMPTY`.
+fn storage_of(tag: &Tag, field: &'static str) -> Result<ItemStorage, Refusal> {
+    let compound = match tag {
+        Tag::Compound(compound) => compound,
+        _ => return Err(Refusal::WrongType { field }),
+    };
+    let is_factory = compound.get(&"Type".into()).is_some()
+        || compound.get(&"NType".into()).is_some()
+        || compound.get(&"stack".into()).is_some()
+        || matches!(compound.get(&"Data".into()), Some(Tag::Compound(_)));
+    if is_factory {
+        let inner = match compound.get(&"Data".into()) {
+            Some(Tag::Compound(inner)) => inner,
+            _ => compound,
+        };
+        return super::factory::from_compound(inner).map_err(|e| named_factory(e, field));
+    }
+    if compound.get(&"item".into()).is_none() {
+        return Ok(ItemStorage::empty());
+    }
+    let stack = common::stack_in(tag).map_err(named)?;
+    let amount = u32::try_from(stack.count).map_err(|_| Refusal::AmountOutOfRange {
+        field: "count",
+        found: i64::from(stack.count),
+    })?;
+    Ok(ItemStorage::new(ItemId::of(stack.item), amount))
+}
+
+/// A list of stacks under `field`; absent reads empty, as `getList` does.
+fn storage_list(data: &Compound, field: &'static str) -> Result<Vec<ItemStorage>, Refusal> {
+    match data.get(&field.into()) {
+        None => Ok(Vec::new()),
+        Some(Tag::List(entries)) => entries.iter().map(|e| storage_of(e, field)).collect(),
+        Some(_) => Err(Refusal::WrongType { field }),
+    }
+}
+
+/// The primary output, flat on the compound (`:172`): no `item` key is the
+/// empty stack, hence `None`; a present-but-unreadable one is refused by name.
+fn primary_output_of(data: &Compound) -> Result<Option<ItemStorage>, Refusal> {
+    if data.get(&"item".into()).is_none() {
+        return Ok(None);
+    }
+    let stack = common::stack_in(&Tag::Compound(data.clone())).map_err(named)?;
+    let amount = u32::try_from(stack.count).map_err(|_| Refusal::AmountOutOfRange {
+        field: "count",
+        found: i64::from(stack.count),
+    })?;
+    Ok(Some(ItemStorage::new(ItemId::of(stack.item), amount)))
+}
+
+/// The `block` compound's `Name` (`:174`); absent, or air, is `None`.
+fn block_of(data: &Compound) -> Result<Option<Identifier>, Refusal> {
+    let Some(tag) = data.get(&"block".into()) else {
+        return Ok(None);
+    };
+    if !matches!(tag, Tag::Compound(_)) {
+        return Err(Refusal::WrongType { field: "block" });
+    }
+    let name = common::text_in(tag, "Name").map_err(named)?;
+    let id = Identifier::parse(&name).map_err(|_| Refusal::WrongType { field: "block" })?;
+    if id.to_string() == "minecraft:air" {
+        Ok(None)
+    } else {
+        Ok(Some(id))
+    }
+}
+
+/// The `grid` int (`:176`): absent is Java's `getInt` zero, hence refused as
+/// a grid size like any other outside 1..=3.
+fn grid_of(data: &Compound) -> Result<u8, Refusal> {
+    let found = match data.get(&"grid".into()) {
+        None => 0,
+        Some(_) => i64::from(common::int_of(data, "grid").map_err(named)?),
+    };
+    if (1..=3).contains(&found) {
+        // Checked just above: the value fits a `u8` by construction.
+        return Ok(u8::try_from(found).expect("1..=3 fits a u8"));
+    }
+    match u8::try_from(found) {
+        Ok(found) => Err(Refusal::GridSize { found }),
+        Err(_) => Err(Refusal::AmountOutOfRange { field: "grid", found }),
+    }
+}
+
+/// An optional identifier string (`source` `:179`, `loot-table` `:201`).
+fn identifier_of(data: &Compound, field: &'static str) -> Result<Option<Identifier>, Refusal> {
+    if data.get(&field.into()).is_none() {
+        return Ok(None);
+    }
+    let text = common::text_of(data, field).map_err(named)?;
+    Identifier::parse(&text)
+        .map(Some)
+        .map_err(|_| Refusal::WrongType { field })
+}
+
+/// The `type` string (`:181`), lowercased as Java lowercases it; only the two
+/// registry ids (`ModRecipeTypes.java:11-12`) are admitted.
+fn declared_type_of(data: &Compound) -> Result<Option<StorageType>, Refusal> {
+    if data.get(&"type".into()).is_none() {
+        return Ok(None);
+    }
+    let text = common::text_of(data, "type").map_err(named)?.to_lowercase();
+    match text.as_str() {
+        "minecolonies:classic" => Ok(Some(StorageType::Classic)),
+        "minecolonies:multi_output" => Ok(Some(StorageType::MultiOutput)),
+        _ => Err(Refusal::WrongType { field: "type" }),
+    }
+}
+
+/// The `tool` string (`:202`): `minecolonies:pickaxe` in the file,
+/// `pickaxe` for [`ToolKind::from_name`]; absent or unknown is refused.
+fn tool_of(data: &Compound) -> Result<ToolKind, Refusal> {
+    if data.get(&"tool".into()).is_none() {
+        return Err(Refusal::MissingField { field: "tool" });
+    }
+    let text = common::text_of(data, "tool").map_err(named)?;
+    let path = text.strip_prefix("minecolonies:").unwrap_or(&text);
+    ToolKind::from_name(path).ok_or(Refusal::WrongType { field: "tool" })
 }
 
 /// `RecipeStorage.Builder` (`:132-300`), same field names, same defaults.
@@ -1433,5 +1668,352 @@ mod tests {
         // input, item, count, grid, Token, type, alternate-output,
         // secondary-output, tool — nothing else.
         assert_eq!(compound.len(), 9);
+    }
+
+    /// A recipe compound written by hand at Java's keys
+    /// (`RecipeStorageFactory.java:40-90`, `:100-149`), in neither this port's
+    /// `to_compound` shape nor through any helper of it.
+    fn java_recipe_compound() -> Compound {
+        Compound::from([
+            (
+                "input".into(),
+                Tag::List(vec![
+                    // `:161-164` — the controller's factory form; `size` (3),
+                    // not the stack's count (1), is the amount.
+                    Tag::Compound(Compound::from([
+                        ("NType".into(), Tag::Short(7)),
+                        (
+                            "Data".into(),
+                            Tag::Compound(Compound::from([
+                                (
+                                    "stack".into(),
+                                    Tag::Compound(Compound::from([
+                                        (
+                                            "item".into(),
+                                            Tag::String("minecraft:oak_planks".into()),
+                                        ),
+                                        ("count".into(), Tag::Int(1)),
+                                    ])),
+                                ),
+                                ("size".into(), Tag::Int(3)),
+                                ("ignoreDamage".into(), Tag::Byte(0)),
+                                ("ignoreNBT".into(), Tag::Byte(1)),
+                            ])),
+                        ),
+                    ])),
+                    // `:167-169` — the bare-stack form.
+                    Tag::Compound(Compound::from([
+                        ("item".into(), Tag::String("minecraft:stick".into())),
+                        ("count".into(), Tag::Int(2)),
+                    ])),
+                ]),
+            ),
+            // `:172` — the primary output, flat on the compound.
+            ("item".into(), Tag::String("minecraft:wooden_pickaxe".into())),
+            ("count".into(), Tag::Int(1)),
+            // `:174`.
+            (
+                "block".into(),
+                Tag::Compound(Compound::from([(
+                    "Name".into(),
+                    Tag::String("minecraft:crafting_table".into()),
+                )])),
+            ),
+            ("grid".into(), Tag::Int(2)),
+            (
+                "Token".into(),
+                Tag::compound([
+                    ("NType", Tag::Short(0)),
+                    (
+                        "Data",
+                        Tag::compound([
+                            ("Id_LSB", Tag::Long(11)),
+                            ("Id_MSB", Tag::Long(22)),
+                        ]),
+                    ),
+                ]),
+            ),
+            (
+                "source".into(),
+                Tag::String("minecolonies:handmade_pickaxe".into()),
+            ),
+            // `:181` — uppercased on purpose: Java lowercases before reading.
+            ("type".into(), Tag::String("MINECOLONIES:MULTI_OUTPUT".into())),
+            (
+                "alternate-output".into(),
+                Tag::List(vec![Tag::Compound(Compound::from([
+                    ("item".into(), Tag::String("minecraft:stone_pickaxe".into())),
+                    ("count".into(), Tag::Int(1)),
+                ]))]),
+            ),
+            (
+                "secondary-output".into(),
+                Tag::List(vec![Tag::Compound(Compound::from([
+                    ("item".into(), Tag::String("minecraft:bucket".into())),
+                    ("count".into(), Tag::Int(1)),
+                ]))]),
+            ),
+            (
+                "loot-table".into(),
+                Tag::String("minecolonies:treasure".into()),
+            ),
+            ("tool".into(), Tag::String("minecolonies:pickaxe".into())),
+        ])
+    }
+
+    #[test]
+    fn from_compound_reads_a_hand_written_java_compound() {
+        // `RecipeStorageFactory.java:154-215`, the eleven elements in order.
+        let compound = java_recipe_compound();
+        let (recipe, token) = RecipeStorage::from_compound(&compound).expect("a java compound");
+
+        // `:161-169` — both input forms.
+        assert_eq!(recipe.input().len(), 2);
+        let factory_input = &recipe.input()[0];
+        assert_eq!(factory_input.item().name().as_str(), "minecraft:oak_planks");
+        assert_eq!(factory_input.amount(), 3, "size, not the stack count");
+        assert!(factory_input.ignore_nbt());
+        assert!(!factory_input.ignore_damage());
+        let bare_input = &recipe.input()[1];
+        assert_eq!(bare_input.item().name().as_str(), "minecraft:stick");
+        assert_eq!(bare_input.amount(), 2);
+        assert!(!bare_input.ignore_damage() && !bare_input.ignore_nbt());
+        // `build()` derives the cleaned input from the raw list.
+        assert_eq!(recipe.cleaned_input().len(), 2);
+        assert_eq!(recipe.cleaned_input()[0].storage().amount(), 3);
+        assert_eq!(recipe.cleaned_input()[1].storage().amount(), 2);
+
+        // `:172`, `:174`, `:176`, `:177`, `:179`, `:181`.
+        let primary = recipe.primary_output().expect("a primary output");
+        assert_eq!(primary.item().name().as_str(), "minecraft:wooden_pickaxe");
+        assert_eq!(primary.amount(), 1);
+        assert_eq!(
+            recipe.intermediate().map(Identifier::to_string),
+            Some("minecraft:crafting_table".to_owned())
+        );
+        assert_eq!(recipe.grid_size(), 2);
+        assert_eq!(
+            token,
+            Tag::compound([
+                ("NType", Tag::Short(0)),
+                (
+                    "Data",
+                    Tag::compound([("Id_LSB", Tag::Long(11)), ("Id_MSB", Tag::Long(22))]),
+                ),
+            ]),
+            "the token comes back as written, uninterpreted"
+        );
+        assert_eq!(
+            recipe.source().map(Identifier::to_string),
+            Some("minecolonies:handmade_pickaxe".to_owned())
+        );
+        assert_eq!(recipe.storage_type(), StorageType::MultiOutput);
+
+        // `:183-190`, `:192-199`, `:201`, `:202`.
+        assert_eq!(recipe.alternate_outputs().len(), 1);
+        assert_eq!(
+            recipe.alternate_outputs()[0].item().name().as_str(),
+            "minecraft:stone_pickaxe"
+        );
+        assert_eq!(recipe.secondary_outputs().len(), 1);
+        assert_eq!(
+            recipe.secondary_outputs()[0].item().name().as_str(),
+            "minecraft:bucket"
+        );
+        assert!(
+            recipe.tools().is_empty(),
+            "no input is the bucket, so nothing became a tool"
+        );
+        assert_eq!(
+            recipe.loot_table().map(Identifier::to_string),
+            Some("minecolonies:treasure".to_owned())
+        );
+        assert_eq!(recipe.required_tool(), ToolKind::Pickaxe);
+    }
+
+    #[test]
+    fn from_compound_round_trips_to_compound_field_by_field() {
+        // All eleven elements, written then read back identical.
+        let token = Tag::compound([
+            ("NType", Tag::Short(0)),
+            ("Data", Tag::compound([("Id_LSB", Tag::Long(11))])),
+        ]);
+        let recipe = RecipeStorage::builder()
+            .with_source(Some(id("minecolonies:handmade_pickaxe")))
+            .with_inputs(vec![planks(), one("minecraft:bucket"), ItemStorage::empty()])
+            .with_primary_output(Some(one("minecraft:wooden_pickaxe")))
+            .with_alternate_outputs(vec![
+                one("minecraft:stone_pickaxe"),
+                stack("minecraft:iron_pickaxe", 2),
+            ])
+            .with_secondary_outputs(vec![
+                one("minecraft:bucket"),
+                one("minecraft:bone"),
+                stack("minecraft:stick", 2),
+            ])
+            .with_grid_size(2)
+            .with_intermediate(Some(id("minecraft:crafting_table")))
+            .with_required_tool(ToolKind::Pickaxe)
+            .with_loot_table(Some(id("minecolonies:treasure")))
+            .build()
+            .expect("a valid recipe");
+
+        let (reread, reread_token) =
+            RecipeStorage::from_compound(&recipe.to_compound(token.clone()))
+                .expect("our own compound reads back");
+        assert_eq!(reread_token, token);
+
+        let fields = |storage: &ItemStorage| {
+            (
+                storage.item().name().to_string(),
+                storage.amount(),
+                storage.ignore_damage(),
+                storage.ignore_nbt(),
+            )
+        };
+        let list = |storages: &[ItemStorage]| {
+            storages.iter().map(fields).collect::<Vec<_>>()
+        };
+        assert_eq!(reread.source(), recipe.source());
+        assert_eq!(list(reread.input()), list(recipe.input()));
+        assert_eq!(
+            reread
+                .cleaned_input()
+                .iter()
+                .map(|input| fields(input.storage()))
+                .collect::<Vec<_>>(),
+            recipe
+                .cleaned_input()
+                .iter()
+                .map(|input| fields(input.storage()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            reread.primary_output().map(fields),
+            recipe.primary_output().map(fields)
+        );
+        assert_eq!(list(reread.alternate_outputs()), list(recipe.alternate_outputs()));
+        assert_eq!(list(reread.secondary_outputs()), list(recipe.secondary_outputs()));
+        assert_eq!(list(reread.tools()), list(recipe.tools()));
+        assert_eq!(reread.grid_size(), recipe.grid_size());
+        assert_eq!(reread.intermediate(), recipe.intermediate());
+        assert_eq!(reread.required_tool(), recipe.required_tool());
+        assert_eq!(reread.loot_table(), recipe.loot_table());
+        assert_eq!(reread.storage_type(), recipe.storage_type());
+    }
+
+    #[test]
+    fn from_compound_refuses_an_unreadable_input_by_name() {
+        // A bare entry whose `item` is an int: a named refusal, no recipe.
+        let mut compound = java_recipe_compound();
+        compound.insert(
+            "input".into(),
+            Tag::List(vec![Tag::Compound(Compound::from([
+                ("item".into(), Tag::Int(42)),
+                ("count".into(), Tag::Int(1)),
+            ]))]),
+        );
+        let err = RecipeStorage::from_compound(&compound).err();
+        assert_eq!(err, Some(Refusal::WrongType { field: "item" }));
+        assert_eq!(
+            err.map(|e| e.name()),
+            Some("crafting.api.refusal.wrong_type")
+        );
+
+        // A factory-form entry with no stack: the factory reader's refusal,
+        // kept by name.
+        let mut compound = java_recipe_compound();
+        compound.insert(
+            "input".into(),
+            Tag::List(vec![Tag::Compound(Compound::from([
+                ("NType".into(), Tag::Short(7)),
+                (
+                    "Data".into(),
+                    Tag::Compound(Compound::from([("size".into(), Tag::Int(1))])),
+                ),
+            ]))]),
+        );
+        assert_eq!(
+            RecipeStorage::from_compound(&compound).err(),
+            Some(Refusal::MissingField { field: "stack" })
+        );
+    }
+
+    #[test]
+    fn from_compound_refuses_a_contradictory_type_a_bad_grid_and_an_unknown_tool() {
+        // `classic` declared over alternates present: never silently ignored.
+        let mut compound = java_recipe_compound();
+        compound.insert(
+            "type".into(),
+            Tag::String("minecolonies:classic".into()),
+        );
+        assert_eq!(
+            RecipeStorage::from_compound(&compound).err(),
+            Some(Refusal::WrongType { field: "type" })
+        );
+
+        let mut compound = java_recipe_compound();
+        compound.insert("grid".into(), Tag::Int(4));
+        assert_eq!(
+            RecipeStorage::from_compound(&compound).err(),
+            Some(Refusal::GridSize { found: 4 })
+        );
+
+        let mut compound = java_recipe_compound();
+        compound.insert("tool".into(), Tag::String("minecolonies:laser".into()));
+        assert_eq!(
+            RecipeStorage::from_compound(&compound).err(),
+            Some(Refusal::WrongType { field: "tool" })
+        );
+
+        // A primary `item` that is not a string is present but unreadable.
+        let mut compound = java_recipe_compound();
+        compound.insert("item".into(), Tag::Int(7));
+        assert_eq!(
+            RecipeStorage::from_compound(&compound).err(),
+            Some(Refusal::WrongType { field: "item" })
+        );
+    }
+
+    #[test]
+    fn from_compound_defaults_absent_keys_as_java_does() {
+        // No lists, no primary, no block/source/loot/type: empty lists, the
+        // empty primary (`None`), classic by derivation, and the tool's
+        // `none` kind — never a refusal.
+        let compound = Compound::from([
+            ("grid".into(), Tag::Int(1)),
+            ("Token".into(), Tag::Int(9)),
+            ("tool".into(), Tag::String("minecolonies:none".into())),
+        ]);
+        let (recipe, token) = RecipeStorage::from_compound(&compound).expect("a minimal compound");
+        assert!(recipe.input().is_empty());
+        assert!(recipe.primary_output().is_none());
+        assert!(recipe.intermediate().is_none());
+        assert!(recipe.source().is_none());
+        assert!(recipe.alternate_outputs().is_empty());
+        assert!(recipe.secondary_outputs().is_empty());
+        assert!(recipe.loot_table().is_none());
+        assert_eq!(recipe.storage_type(), StorageType::Classic);
+        assert_eq!(recipe.required_tool(), ToolKind::None);
+        assert_eq!(token, Tag::Int(9));
+    }
+
+    #[test]
+    fn from_compound_reads_a_loot_only_recipe_with_no_primary_output() {
+        // `:172` — no flat stack on the compound is `None`, not a refusal.
+        let recipe = RecipeStorage::builder()
+            .with_inputs(vec![planks()])
+            .with_loot_table(Some(id("minecolonies:adventure")))
+            .build()
+            .expect("a valid recipe");
+        let (reread, token) =
+            RecipeStorage::from_compound(&recipe.to_compound(Tag::Int(3)))
+                .expect("a loot-only compound");
+        assert!(reread.primary_output().is_none());
+        assert_eq!(
+            reread.loot_table().map(Identifier::to_string),
+            Some("minecolonies:adventure".to_owned())
+        );
+        assert_eq!(token, Tag::Int(3));
     }
 }
