@@ -1244,6 +1244,12 @@ impl Saved {
                 // drainés d'elle et joués ici, une fois, sur le joueur
                 // désigné. Sans hôte (hors hook), rien n'est joué.
                 let heals = ai.take_service_heals();
+                // Les ordres agricoles du tick (`AgriWork`, le `Harvest` du
+                // fleuriste) : tamponnés par la table pendant le tick pur
+                // (`JobAi::take_agri_works`, même patron que les soins) et
+                // drainés ici, une fois. Sans hôte (hors hook), rien n'est
+                // joué.
+                let agri_works = ai.take_agri_works();
                 if let Some(host) = host.as_deref_mut() {
                     heal_players(host, &heals);
                     // La tombe creusée (`Effect::Dug`, `digGrave` →
@@ -1254,6 +1260,12 @@ impl Saved {
                     // dimension. Sans hôte (hors hook), rien n'est joué —
                     // et l'`Outcome` rendu garde sa liste intacte.
                     destroy_dug_graves(host, dimension, &outcome.effects);
+                    // La fleur cueillie (`AgriWork::Harvest`, `mineBlock`
+                    // du fleuriste, `EntityAIWorkFlorist.java:272`) :
+                    // la table l'a décidée pendant le tick pur ; son bloc
+                    // est cassé ici, une fois, sur le niveau de la
+                    // dimension. Sans hôte (hors hook), rien n'est joué.
+                    destroy_harvested_flowers(host, dimension, &agri_works);
                     // Les gestes sur l'entité du travailleur (`WalkToHut`,
                     // `Wander`, `EmptyMainHand`) : décidés pendant le tick
                     // pur, joués ici, une fois, sur l'entité tickée.
@@ -1674,6 +1686,55 @@ fn destroy_dug_graves(
     }
     if let Some(level) = host.level(dimension) {
         for at in graves {
+            let _ = level.destroy_block(
+                &mut *host,
+                [at.x, at.y, at.z],
+                true,
+                None,
+                false,
+            );
+        }
+    }
+}
+
+/// **La fleur cueillie, cassée sur l'hôte** — l'exécuteur de
+/// [`crate::ai_work_08::AgriWork::Harvest`] (`mineBlock(harvestPosition)`,
+/// `EntityAIWorkFlorist.java:272`), drainé du tampon agri après le tick par
+/// [`Saved::job_ai_reporting`] (`take_agri_works`) : le tick pur n'a pas
+/// d'hôte, le bloc ne peut donc se casser qu'ici.
+///
+/// Chaque `Harvest` détruit le bloc de sa fleur sur le niveau de
+/// `dimension` (`LevelRef::destroy_block`, items lâchés au sol, pas de
+/// collecte — les mêmes drapeaux que `destroy_dug_graves` et le bloc à
+/// casser de `play_memory_orders` ; `drop: true` suit `getDrops: true` du
+/// `mineBlock(pos)` mono-argument, `AbstractEntityAIInteract.java:122-137`,
+/// dont le versement des drops dans l'inventaire du citoyen n'est pas joué
+/// ici). Le niveau n'est résolu que s'il y a au moins un `Harvest` : une
+/// liste sans `Harvest` — tick non-agri, ou agri sans cueillette — ne
+/// touche pas l'hôte, pas même pour la résolution. Sans niveau pour
+/// `dimension`, le payload est passé sous silence, comme les autres replis
+/// du tick. L'xp du `Harvest` n'est **pas** repayée ici : elle l'est déjà
+/// pendant le tick par `credit_agri_experience`
+/// (`src/ai/worker.rs`, branche agri de `JobAi::tick`), et le champ
+/// `experience` est ignoré. Aucun autre variant n'est exécuté par ce
+/// ticket.
+fn destroy_harvested_flowers(
+    host: &mut dyn ServerHost,
+    dimension: &str,
+    works: &[crate::ai_work_08::AgriWork],
+) {
+    let flowers: Vec<_> = works
+        .iter()
+        .filter_map(|work| match work {
+            crate::ai_work_08::AgriWork::Harvest { position, .. } => Some(*position),
+            _ => None,
+        })
+        .collect();
+    if flowers.is_empty() {
+        return;
+    }
+    if let Some(level) = host.level(dimension) {
+        for at in flowers {
             let _ = level.destroy_block(
                 &mut *host,
                 [at.x, at.y, at.z],
@@ -3540,6 +3601,255 @@ mod worker_effect_tests {
         assert!(
             matches!(step, JobAiStep::Ticked(_)),
             "le tick hors hook aboutit, lu {step:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod harvest_effect_tests {
+    use super::*;
+
+    use crate::ai_work_08::{
+        AgriAi, AgriScene, AgriTrade, AgriWork, FloristFacts, GoalAnswers, PlantGround,
+    };
+    use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
+    use mod_api::{
+        Backend, BackendMut, BackendMutRef, BackendRef, BlockKey, EntityRef, Host, ItemStack,
+        LevelRef, PlayerRef, StackWriteError,
+    };
+
+    /// Un hôte de test minimal pour l'exécuteur du `Harvest`, sur le
+    /// squelette de `DugHost` : `FakeHost` suit le défaut paniquant du SDK
+    /// pour `level_destroy_block` — le double délègue tout au `FakeHost`
+    /// intérieur (résolution du niveau et journal compris) et ne note que
+    /// les blocs détruits (`destroyed`, position, les drapeaux
+    /// `drop`/`collect` et l'absence d'outil).
+    struct HarvestHost {
+        inner: crate::harness::FakeHost,
+        destroyed: Vec<([i32; 3], bool, bool, bool)>,
+    }
+
+    impl HarvestHost {
+        fn new() -> HarvestHost {
+            HarvestHost {
+                inner: crate::harness::FakeHost::new(),
+                destroyed: Vec::new(),
+            }
+        }
+    }
+
+    impl mod_api::prelude::EntitiesHost for HarvestHost {
+        fn entity(&self, id: u32) -> Option<EntityRef> {
+            <crate::harness::FakeHost as mod_api::prelude::EntitiesHost>::entity(
+                &self.inner, id,
+            )
+        }
+
+        fn level(&self, dimension: &str) -> Option<LevelRef> {
+            <crate::harness::FakeHost as mod_api::prelude::EntitiesHost>::level(
+                &self.inner, dimension,
+            )
+        }
+    }
+
+    /// Les lectures de niveau déléguées au faux monde intérieur, comme
+    /// `DugHost` : le trait composé `Backend` exige `LevelsBackend` même
+    /// quand `impl_backend_areas!` saute l'aire `levels`.
+    impl mod_api::prelude::LevelsBackend for HarvestHost {
+        fn level_block(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockKey> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_block(
+                &self.inner, level, pos,
+            )
+        }
+
+        fn level_block_property(
+            &self,
+            level: LevelRef,
+            pos: [i32; 3],
+            key: &str,
+        ) -> Option<String> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_block_property(
+                &self.inner, level, pos, key,
+            )
+        }
+
+        fn level_all_entities(&self, level: LevelRef) -> Option<Vec<EntityRef>> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_all_entities(
+                &self.inner, level,
+            )
+        }
+
+        fn level_day_time(&self, level: LevelRef) -> Option<i64> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_day_time(
+                &self.inner, level,
+            )
+        }
+
+        fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_is_raining_at(
+                &self.inner, level, pos,
+            )
+        }
+
+        fn level_online_players(&self, level: LevelRef) -> Option<Vec<PlayerRef>> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_online_players(
+                &self.inner, level,
+            )
+        }
+    }
+
+    /// Le bloc cassé par l'exécuteur : noté dans [`HarvestHost::destroyed`],
+    /// rendu « cassé, rien lâché ».
+    impl mod_api::prelude::LevelsBackendMut for HarvestHost {
+        fn level_destroy_block(
+            &mut self,
+            _level: LevelRef,
+            pos: [i32; 3],
+            drop: bool,
+            tool: Option<&ItemStack>,
+            collect: bool,
+        ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
+            self.destroyed.push((pos, drop, tool.is_none(), collect));
+            Ok(Some(Vec::new()))
+        }
+    }
+
+    impl mod_api::LevelHost for HarvestHost {}
+
+    impl Host for HarvestHost {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(<BackendRef<'_> as BackendRefOf<'_>>::of(self))
+        }
+    }
+
+    impl ServerHost for HarvestHost {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(<BackendMutRef<'_> as BackendMutRefOf<'_>>::of(self))
+        }
+    }
+
+    impl Backend for HarvestHost {}
+    impl BackendMut for HarvestHost {}
+
+    mod_api::impl_host_areas!(HarvestHost, except(entities));
+    mod_api::impl_server_host_areas!(HarvestHost);
+    mod_api::impl_backend_areas!(HarvestHost, except(levels));
+    mod_api::impl_backend_mut_areas!(HarvestHost, except(levels));
+
+    /// **`AgriWork::Harvest` casse le bloc de la fleur sur l'hôte, une
+    /// fois.** Le `Harvest` ne peut pas naître sous `JobAi::tick`, qui
+    /// mesure l'arrivée mais laisse `mined: false`
+    /// (`measured_answers`, `src/ai_work_08/facts.rs:554`) — même limite
+    /// que le test du tampon dans `src/ai/worker.rs`. Le scénario tique
+    /// donc la vraie machine publique du fleuriste (`AgriAi::new`) avec
+    /// des réponses `broken()` jusqu'à ce que son `AgriOutcome` porte le
+    /// `Harvest` ; drainés comme le fait le site (`job_ai_reporting`, sur
+    /// `take_agri_works()`), ses ordres sont passés à l'exécuteur — et le
+    /// double enregistre un seul `destroy_block` à la fleur, items
+    /// lâchés, main vide, pas de collecte.
+    #[test]
+    fn un_harvest_casse_le_bloc_de_la_fleur_sur_l_hote() {
+        let ground = crate::ai::Pos::new(1, 64, 1);
+        let mut machine = AgriAi::new(AgriTrade::Florist);
+        let mut scene = AgriScene::florist_with(
+            WorldFacts::new(),
+            FloristFacts::ready(1)
+                .with_ground(PlantGround::with_flower(ground))
+                .with_compost(2),
+        );
+        let mut works = Vec::new();
+        for index in 0..30 {
+            let answers = if index >= 7 {
+                GoalAnswers::broken()
+            } else if index >= 3 {
+                GoalAnswers::arrived()
+            } else {
+                GoalAnswers::default()
+            };
+            let outcome = machine.tick(&mut scene, answers);
+            if outcome
+                .works
+                .iter()
+                .any(|work| matches!(work, AgriWork::Harvest { .. }))
+            {
+                works = outcome.works;
+                break;
+            }
+        }
+        assert!(
+            works.contains(&AgriWork::Harvest {
+                position: crate::ai::Pos::new(1, 65, 1),
+                experience: crate::ai_work_08::florist::harvest_experience(),
+            }),
+            "la machine du fleuriste a tiré le `Harvest` au-dessus de la terre, lu {works:?}"
+        );
+
+        let mut host = HarvestHost::new();
+        destroy_harvested_flowers(&mut host, "minecraft:overworld", &works);
+        assert_eq!(
+            host.destroyed,
+            vec![([1, 65, 1], true, true, false)],
+            "un seul bloc détruit, à la fleur, items lâchés, main vide et non collectés"
+        );
+    }
+
+    /// **Un tick non-agri ne touche pas l'hôte.** Le mineur tourne sur la
+    /// branche `gather`, qui ne remplit pas le tampon agri : drainé comme
+    /// le fait le site, l'ordre est vide, et l'exécuteur ne détruit rien —
+    /// le niveau n'est même pas résolu, le journal du faux monde reste
+    /// vide.
+    #[test]
+    fn un_tick_non_agri_ne_touche_pas_l_hote() {
+        let mut ai = JobAi::for_job(Job::Miner).expect("le mineur est porté");
+        let mut scene = ai.scene(WorldFacts::new());
+        ai.tick(&mut scene);
+        let works = ai.take_agri_works();
+        assert!(
+            works.is_empty(),
+            "un tick non-agri ne décide aucun ordre agricole, lu {works:?}"
+        );
+
+        let mut host = HarvestHost::new();
+        destroy_harvested_flowers(&mut host, "minecraft:overworld", &works);
+        assert!(
+            host.destroyed.is_empty(),
+            "aucun bloc détruit sur un tampon vide, lu {:?}",
+            host.destroyed
+        );
+        assert!(
+            host.inner.calls().is_empty(),
+            "l'hôte n'est pas touché, pas même résolu : {:?}",
+            host.inner.calls()
+        );
+    }
+
+    /// **Aucun autre variant n'est exécuté.** `RequestCompost`, `Compost`
+    /// et `RemovePlantableGround` passés à l'exécuteur ne cassent rien et
+    /// ne touchent pas l'hôte : seul `Harvest` est joué par ce ticket.
+    #[test]
+    fn les_autres_variants_agri_ne_cassent_rien() {
+        let at = crate::ai::Pos::new(3, 64, -2);
+        let works = vec![
+            AgriWork::RequestCompost { quantity: 16 },
+            AgriWork::Compost {
+                position: at,
+                flower: "minecraft:poppy".to_owned(),
+                chance: 0.5,
+            },
+            AgriWork::RemovePlantableGround { position: at },
+        ];
+
+        let mut host = HarvestHost::new();
+        destroy_harvested_flowers(&mut host, "minecraft:overworld", &works);
+        assert!(
+            host.destroyed.is_empty(),
+            "aucun bloc détruit hors `Harvest`, lu {:?}",
+            host.destroyed
+        );
+        assert!(
+            host.inner.calls().is_empty(),
+            "l'hôte n'est pas touché, pas même résolu : {:?}",
+            host.inner.calls()
         );
     }
 }
