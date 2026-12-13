@@ -56,7 +56,7 @@ mod tests;
 use core::fmt;
 
 use crate::ai::Stage;
-use crate::ai::facts::Pos;
+use crate::ai::facts::{Pos, WorldFacts};
 use crate::ai::state::{
     Action, Blocking, ENTITY_AI_TICKRATE, Fired, Machine, Transition, WorkerState,
 };
@@ -370,6 +370,18 @@ impl QuarrierAi {
     /// Une scène portant explicitement `facts`.
     pub fn scene_with(&self, facts: QuarrierFacts) -> Scene {
         Scene::new(facts)
+    }
+
+    /// Une scène construite depuis `world` — la hutte de mineur que [`WorldFacts`]
+    /// porte déjà, et [`QuarrierFacts::default`] pour le reste.
+    ///
+    /// C'est le site de tick de `JobAi` (`src/ai/worker.rs`, branche quarrier) qui
+    /// l'appelle : avant lui, la machine tournait sur `scene()` seule, donc sur une
+    /// `Scene::default()`. Ce que `WorldFacts` ne porte pas — la carrière elle-même,
+    /// le work order du puits, le bloc à miner — reste au défaut et est nommé dans
+    /// `.bureau/questions.md` ; voir [`QuarrierFacts::from_world`].
+    pub fn scene_from_world(&self, world: &WorldFacts) -> Scene {
+        Scene::new(QuarrierFacts::from_world(world))
     }
 
     /// L'état dans lequel la machine est.
@@ -783,4 +795,78 @@ pub fn ai() -> Machine<QuarrierState, Scene> {
     let mut machine = Machine::new(Trade::entry(), ENTITY_AI_TICKRATE);
     register(&mut machine);
     machine
+}
+
+#[cfg(test)]
+mod scene_from_world_tests {
+    use crate::ai::facts::{Block, WorldFacts};
+
+    use super::*;
+
+    // Hors `tests.rs` : le périmètre du ticket (T-0379) ne couvre que
+    // `facts.rs`, `mod.rs` et `src/ai/worker.rs`.
+
+    #[test]
+    fn scene_from_world_reads_the_miner_hut_position() {
+        // `building.getPosition()` (`EntityAIQuarrier.java:142`) : la hutte de
+        // mineur que `WorldFacts` porte est le `claimedBy` du work order du puits.
+        let mut world = WorldFacts::new();
+        world.building.position = Pos::new(8, 64, 8);
+        let scene = QuarrierAi::new().scene_from_world(&world);
+        assert_eq!(scene.facts.miner_hut, Pos::new(8, 64, 8));
+        assert_eq!(
+            QuarrierFacts::from_world(&world).miner_hut,
+            Pos::new(8, 64, 8)
+        );
+    }
+
+    #[test]
+    fn scene_from_world_invents_no_quarry_work_order_or_mining_fact() {
+        // Ni le niveau de la hutte, ni un bloc d'eau déclaré, ni le
+        // `working_at` du citoyen ne créent une carrière, un work order ou un
+        // fait de minage : `findQuarry()` (`JobQuarrier.java:66-84`) cherche un
+        // autre bâtiment, et le `blockToMine` est une mémoire du placeur
+        // (`:553`), pas `currentWorkingLocation` (`:303` de l'interact).
+        let mut world = WorldFacts::new();
+        world.building.position = Pos::new(8, 64, 8);
+        world.building.level = 3;
+        world.worker.working_at = Some(Pos::new(1, 60, 1));
+        world.blocks.set(Pos::new(1, 60, 2), Block::Water);
+        world.blocks.set(Pos::new(1, 60, 1), Block::Solid);
+        let facts = QuarrierFacts::from_world(&world);
+        assert_eq!(facts.quarry, None);
+        assert!(!facts.at_quarry);
+        assert!(!facts.has_structure_to_build);
+        assert_eq!(facts.work_order, None);
+        assert!(!facts.blueprint_missing);
+        assert_eq!(facts.blueprint_height, 0);
+        assert_eq!(facts.progress_pos, None);
+        assert_eq!(facts.progress_stage, None);
+        assert!(!facts.step_finished);
+        assert_eq!(facts.request_pass, RequestPass::Running);
+        assert_eq!(facts.fill_block, None);
+        assert!(!facts.at_work_site);
+        assert!(facts.fluids_around.is_empty());
+        assert!(!facts.block_to_mine_is_air);
+        assert!(!facts.mine_done);
+        assert!(!facts.block_to_mine_is_ore);
+        assert_eq!(facts.min_build_height, 0);
+        assert_eq!(facts.cleared_y, None);
+    }
+
+    #[test]
+    fn a_world_scene_ticks_and_carries_the_miner_hut() {
+        // Le site de tick de `JobAi` passe par `scene_from_world` : sans
+        // carrière (fait que le monde ne porte pas), `startWorkingAtOwnBuilding`
+        // refuse `NoQuarry` (`:100-105`) et rend `IDLE`, et la hutte extraite
+        // survit dans la scène tiquée.
+        let mut world = WorldFacts::new();
+        world.building.position = Pos::new(8, 64, 8);
+        let mut ai = QuarrierAi::new();
+        let mut scene = ai.scene_from_world(&world);
+        let outcome = ai.tick(&mut scene);
+        assert_eq!(outcome.goal(), QuarrierState::Base(WorkerState::Idle));
+        assert_eq!(outcome.why_not(), Some(Refusal::NoQuarry));
+        assert_eq!(scene.facts.miner_hut, Pos::new(8, 64, 8));
+    }
 }

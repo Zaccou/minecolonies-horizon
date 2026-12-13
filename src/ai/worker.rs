@@ -2040,10 +2040,14 @@ impl JobAi {
     /// [`JobAi::take_pupil_asks`]. [`Outcome`] reports the last base state,
     /// which does not move while the machine stands in `STUDY` or `RECESS`.
     ///
-    /// **A quarrier ticks the same way.** It gets the module's default scene
-    /// (`QuarrierAi::scene`) and one tick; [`Outcome`] reports the base state
-    /// (`BUILDING_STEP` for a layer state) and carries neither transition nor
-    /// refusal.
+    /// **A quarrier ticks the same way.** It gets
+    /// `QuarrierAi::scene_from_world(scene.facts)` — the miner hut position
+    /// `WorldFacts` already carries (`building.getPosition()`, the shaft work
+    /// order's `claimedBy`), with `QuarrierFacts`' defaults for the rest (the
+    /// quarry itself, the shaft work order and the block to mine, which
+    /// `WorldFacts` does not carry) — and one tick; [`Outcome`] reports the base
+    /// state (`BUILDING_STEP` for a layer state) and carries neither transition
+    /// nor refusal.
     pub fn tick(&mut self, scene: &mut Scene) -> Outcome {
         if let Some((_, ai)) = self.herd.as_mut() {
             let mut herd_scene = ai.scene(scene.facts.clone());
@@ -2454,7 +2458,7 @@ impl JobAi {
             };
         }
         if let Some(ai) = self.quarrier.as_mut() {
-            let mut quarrier_scene = ai.scene();
+            let mut quarrier_scene = ai.scene_from_world(&scene.facts);
             let outcome = ai.tick(&mut quarrier_scene);
             if let Some(base) = outcome.state.base() {
                 self.quarrier_base = base;
