@@ -28,7 +28,7 @@
 //! carrière finie ; `fill_block: None` est la clé `FILL_BLOCK` absente de la hutte,
 //! que Java transformerait en exception (`AbstractEntityAIStructure.java:1152-1155`).
 
-use crate::ai::facts::{Pos, Stage};
+use crate::ai::facts::{Pos, Stage, WorldFacts};
 use crate::blueprint_iterators::{RequestLadder, RequestStage};
 
 /// Un bloc, nommé par l'identifiant que le monde lui donne.
@@ -178,6 +178,44 @@ impl QuarrierFacts {
     /// finie (`:100-114`, `:465-474`).
     pub fn has_work(&self) -> bool {
         self.quarry.as_ref().is_some_and(|quarry| !quarry.finished)
+    }
+
+    /// Les faits de la carrière pour `world` — ce que [`WorldFacts`] porte déjà
+    /// (`miner_hut`), et le défaut partout ailleurs.
+    ///
+    /// Extrait, avec sa source Java :
+    ///
+    /// - `miner_hut` ← `world.building.position`, `building.getPosition()`
+    ///   (`EntityAIQuarrier.java:142`, le `claimedBy` du work order du puits ;
+    ///   repli de [`super::dump_building`] quand aucune carrière n'est trouvée).
+    ///
+    /// Tout le reste reste au défaut, faute de source dans `WorldFacts` — rien
+    /// n'est inventé : `quarry` (et `at_quarry`, l'arrivée de `walkToBuilding(quarry)`
+    /// `:115-119`) est la hutte extérieure que `job.findQuarry()` cherche parmi les
+    /// bâtiments de la colonie (`JobQuarrier.java:66-84`), distincte de la hutte de
+    /// mineur que `WorldFacts::building` porte (`citizenData.getWorkBuilding()`) ;
+    /// ni son identité, ni sa position, ni `finished`, schéma, pack, rotation ou tags
+    /// n'y figurent, et il n'existe pas de variante `JobFacts::Quarrier` — le niveau
+    /// de la hutte (`building.level`) n'a donc pas de champ libre, il vivrait dans
+    /// `QuarryFacts::building_level` (`:518`), que seule une carrière trouvée porterait.
+    /// Même absence pour le work order, le blueprint, la progression et le placeur
+    /// (`work_order`, `blueprint_missing`, `blueprint_height`, `progress_pos`,
+    /// `progress_stage`, `step_finished`, `request_pass`, `has_structure_to_build`),
+    /// pour le réglage `FILL_BLOCK` de la hutte (`fill_block`, `:596-599`, que
+    /// `BuildingFacts` ne porte pas), et pour les réponses du minage (`at_work_site`,
+    /// `fluids_around`, `block_to_mine_is_air`, `mine_done`, `block_to_mine_is_ore`,
+    /// `min_build_height`, `cleared_y`) : elles dépendent du `blockToMine` du placeur
+    /// (une mémoire, `:553`), de `walkToConstructionSite` (`:657-685`), du résultat
+    /// de `mineBlock` (`:579-586`) et de `level.getMinBuildHeight()` (`:304`), qu'aucun
+    /// champ de `WorldFacts` ne porte — `working_at` (`currentWorkingLocation`, posé
+    /// dans `mineBlock` après l'arrivée, `AbstractEntityAIInteract.java:303`) n'est pas
+    /// ce `blockToMine`-là et aucun producteur ne l'écrit : on ne le confond pas.
+    /// Détail dans `.bureau/questions.md`.
+    pub fn from_world(world: &WorldFacts) -> QuarrierFacts {
+        QuarrierFacts {
+            miner_hut: world.building.position,
+            ..QuarrierFacts::default()
+        }
     }
 }
 
