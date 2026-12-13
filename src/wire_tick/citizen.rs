@@ -2830,8 +2830,8 @@ mod dug_effect_tests {
 
     use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
     use mod_api::{
-        Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, ItemStack, LevelRef,
-        StackWriteError,
+        Backend, BackendMut, BackendMutRef, BackendRef, BlockKey, EntityRef, Host, ItemStack,
+        LevelRef, PlayerRef, StackWriteError,
     };
 
     /// Un hôte de test minimal pour l'exécuteur du `Dug` : `FakeHost` suit
@@ -2866,6 +2866,57 @@ mod dug_effect_tests {
         fn level(&self, dimension: &str) -> Option<LevelRef> {
             <crate::harness::FakeHost as mod_api::prelude::EntitiesHost>::level(
                 &self.inner, dimension,
+            )
+        }
+    }
+
+    /// Les lectures de niveau que le faux monde sait rendre, déléguées telles
+    /// quelles (journal compris) : le trait composé `Backend` exige
+    /// `LevelsBackend` même quand `impl_backend_areas!` saute l'aire `levels`
+    /// (`except(levels)` ci-dessous) — sans cette implémentation, la porte
+    /// échoue sur `DugHost: LevelsBackend is not satisfied` (le geste de
+    /// `SanteHost`, `citizen_tests.rs:224-288`). Les lectures que le faux
+    /// monde ne rend pas gardent le défaut paniquant du SDK, comme lui-même
+    /// (`src/harness/host.rs:4-12`) : rien ici ne les exerce.
+    impl mod_api::prelude::LevelsBackend for DugHost {
+        fn level_block(&self, level: LevelRef, pos: [i32; 3]) -> Option<BlockKey> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_block(
+                &self.inner, level, pos,
+            )
+        }
+
+        fn level_block_property(
+            &self,
+            level: LevelRef,
+            pos: [i32; 3],
+            key: &str,
+        ) -> Option<String> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_block_property(
+                &self.inner, level, pos, key,
+            )
+        }
+
+        fn level_all_entities(&self, level: LevelRef) -> Option<Vec<EntityRef>> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_all_entities(
+                &self.inner, level,
+            )
+        }
+
+        fn level_day_time(&self, level: LevelRef) -> Option<i64> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_day_time(
+                &self.inner, level,
+            )
+        }
+
+        fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_is_raining_at(
+                &self.inner, level, pos,
+            )
+        }
+
+        fn level_online_players(&self, level: LevelRef) -> Option<Vec<PlayerRef>> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_online_players(
+                &self.inner, level,
             )
         }
     }
