@@ -28,8 +28,13 @@ absent du conteneur, lu via `/workspace/port-minecolonies/.horizon/…`).
 
 ## Les canaux d'appel, mesurés une fois
 
-- Le tick pur n'a pas d'hôte et ne rend aucun effet à l'appelant :
-  `Outcome` n'a que trois champs (`src/ai/worker.rs:832-839`).
+- Le tick service rend bien ses effets, mais ils ne remontent pas au
+  site hôte : `ServiceOutcome.effects` (`src/ai_work_12/mod.rs:573-581`)
+  est consommé par `JobAi::tick` (`src/ai/worker.rs:2177-2191`) puis
+  perdu, car `JobAi::tick` ne rend qu'un `Outcome` à trois champs
+  (`state`/`fired`/`refusal`, `src/ai/worker.rs:832-839`, construit
+  `src/ai/worker.rs:2201-2205`) et `job_ai_reporting` ne reçoit que ce
+  dernier (`src/wire_tick/citizen.rs:1154`).
 - Le consommateur de production actuel vit dans la branche service de
   `JobAi::tick` (`src/ai/worker.rs:2154`) : il paie l'XP
   (`scene.experience += effect.xp()`, `src/ai/worker.rs:2177-2178`),
@@ -92,16 +97,16 @@ absent du conteneur, lu via `/workspace/port-minecolonies/.horizon/…`).
 | `EmptiedGrave` | `src/ai_work_12/undertaker.rs:216` | `at: Pos` (`src/ai_work_12/mod.rs:504-507`) | partiel : côté tombe `ItemPlace::BlockEntity` (`src/block/item_place.rs:48`) ; destinataire citoyen sans place (`src/block/item_place.rs:23`) | `job_ai_reporting` (`src/wire_tick/citizen.rs:1108-1114`) — *API absente* | place d'inventaire de citoyen destinataire |
 | `Dug` | `src/ai_work_12/undertaker.rs:251` | `at: Pos`, `xp` (`src/ai_work_12/mod.rs:510-515`) | `LevelRef::destroy_block` (`mod_api_generated_host.rs:G2241`, `&mut ServerHost`) via `host.level(dimension)` (`host/entities.rs:39`, dimension `src/wire_tick/citizen.rs:1114`) | `job_ai_reporting` après le tick, moyennant le canal d'effets — *atteignable* | XP de Force non payée : `xp()` l'exclut exprès (`src/ai_work_12/mod.rs:547-548`) et `awarded()` (`src/ai_work_12/facts.rs:913-924`) n'a aucun appelant prod |
 | `Resurrected` | `src/ai_work_12/undertaker.rs:287` | `at: Pos` (`src/ai_work_12/mod.rs:517-520`) | composition générée : `LevelRef::spawn_mob` (`mod_api_generated_host.rs:G2173` ; `summon` trait seul `host/entities.rs:78` non compté), `LevelRef::set_block` (`G2210`), `BlockEntityRef::replace_data` (`G92`) | `job_ai_reporting` (`src/wire_tick/citizen.rs:1108-1114`) — *donnée absente* | `GraveData`/données du citoyen à restaurer absentes de la charge (`at` seul, `src/ai_work_12/mod.rs:517-520`) |
-| `Buried` | `src/ai_work_12/undertaker.rs:330` | `at: Pos` (`src/ai_work_12/mod.rs:522-525`) | composition générée : `LevelRef::set_block` (`mod_api_generated_host.rs:G2210`), `BlockEntityRef::merge_data`/`replace_data` (`G87`, `G92`) via `host.level` (`host/entities.rs:39`) | `job_ai_reporting` (`src/wire_tick/citizen.rs:1108-1114`) — *atteignable* | canal d'effets `Outcome` → reporting à construire (`Outcome` sans effects, `src/ai/worker.rs:832-839`) |
+| `Buried` | `src/ai_work_12/undertaker.rs:330` | `at: Pos` (`src/ai_work_12/mod.rs:522-525`) | composition générée : `LevelRef::set_block` (`mod_api_generated_host.rs:G2210`), `BlockEntityRef::merge_data`/`replace_data` (`G87`, `G92`, receveur `Compound`) via `host.level` (`host/entities.rs:39`) | `job_ai_reporting` (`src/wire_tick/citizen.rs:1108-1114`) — *donnée absente* | le `Compound` du `GraveData` (nom/métier/NBT citoyen, `src/graves/data.rs:76-84` ; Java `/workspace/minecolonies-src/src/main/java/com/minecolonies/core/colony/buildings/modules/GraveyardManagementModule.java:339-355`) et le facing (même fichier, `:323-331`) absents de la charge (`at` seul) et des faits (booléen seul `src/ai_work_12/facts.rs:445` ; direction réduite à la position `src/ai_work_12/facts.rs:600-602`) ; même cas que `Resurrected` |
 | `TotemBurned` | `src/ai_work_12/undertaker.rs:280` | aucune (`src/ai_work_12/mod.rs:527`) | partiel : `LevelRef::play_sound` (`mod_api_generated_host.rs:G2417`) ; extraction du totem de l'inventaire citoyen sans place (`src/block/item_place.rs:23`) | `job_ai_reporting` (`src/wire_tick/citizen.rs:1108-1114`) — *API absente* | place de citoyen pour le slot du totem ; seul le son est atteignable |
 | `DumpInventory` | `src/ai_work_12/undertaker.rs:332` | aucune (`src/ai_work_12/mod.rs:530`) | carnet : `UndertakerMemory.should_dump_inventory` (`src/ai_work_12/facts.rs:599`), persisté via `serviceMemory` (`src/wire_tick/citizen.rs:1598`) | `job_ai_reporting` via `Saved.service_memory` (`src/wire_tick/citizen.rs:1142-1144`) — *atteignable* | consommateur du drapeau au site service non branché (lecture déjà là : `src/ai_work_12/mod.rs:793`) |
 | `Wander` | `src/ai_work_12/undertaker.rs:176` | `range: u32` (`src/ai_work_12/mod.rs:532-535`) | `MobRef::move_to` (`mod_api_generated_host.rs:G3815`) / `MobRef::restrict_to` (`G3963`), `&mut ServerHost`, via patron `src/citizen.rs:38-41` | `job_ai_reporting` (`src/wire_tick/citizen.rs:1108-1114`) — *donnée absente* | poignée `MobRef` du travailleur : id d'entité absent de `WorkerFacts` (`src/ai/facts.rs:237`) |
 | `WalkToHut` | `src/ai_work_12/undertaker.rs:181` | aucune (`src/ai_work_12/mod.rs:537`) | `MobRef::move_to` (`mod_api_generated_host.rs:G3815`) via patron `src/citizen.rs:38-41` | `job_ai_reporting` (`src/wire_tick/citizen.rs:1108-1114`) — *donnée absente* | même poignée `MobRef` absente ; la position de hutte seule ne suffit pas sans `MobRef` |
 
-Comptage des verdicts : *atteignable* 10 (`ActionsDone`,
+Comptage des verdicts : *atteignable* 9 (`ActionsDone`,
 `SetDrainTarget`, `MarkStationGathered`, `DropStation`,
 `CreatePatientFile`, `DropPatientFile`, `SetPatientState`, `Dug`,
-`Buried`, `DumpInventory`) ; *donnée absente* 14 ; *API absente* 7 ;
+`DumpInventory`) ; *donnée absente* 15 ; *API absente* 7 ;
 *client, hors SPEC* 1 (`Say`). Total 32/32.
 
 ## Les 44 autres variants (ligne collective, non re-mesurés)
