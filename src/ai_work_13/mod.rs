@@ -56,6 +56,7 @@ mod tests;
 
 use core::fmt;
 
+use crate::ai::facts::WorldFacts;
 use crate::ai::state::{Fired, Machine};
 use crate::ai_build::crafter::CraftState;
 
@@ -163,6 +164,18 @@ impl ConcreteAi {
     /// Une scène portant explicitement `facts`.
     pub fn scene_with(&self, facts: ConcreteFacts) -> Scene {
         Scene::new(facts)
+    }
+
+    /// Une scène construite depuis `world` — les faits que [`WorldFacts`] porte
+    /// déjà, et [`ConcreteFacts::default`] pour le reste.
+    ///
+    /// C'est le site de tick de `JobAi` (`src/ai/worker.rs`, branche concrete) qui
+    /// l'appelle : avant lui, la machine tournait sur `scene()` seule, donc sur une
+    /// scène vide. Ce que `WorldFacts` ne porte pas — les positions d'eau de la
+    /// hutte, la recette, le contenu des emplacements — reste au défaut et est
+    /// nommé dans `.bureau/questions.md` ; voir [`ConcreteFacts::from_world`].
+    pub fn scene_from_world(&self, world: &WorldFacts) -> Scene {
+        Scene::new(ConcreteFacts::from_world(world))
     }
 
     /// L'état dans lequel la machine est.

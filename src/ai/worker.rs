@@ -2020,8 +2020,11 @@ impl JobAi {
     /// refusal.
     ///
     /// **An `crate::ai_work_13` trade ticks the same way.** The concrete mixer
-    /// gets the module's default scene (`ConcreteAi::scene`, which takes no
-    /// facts — its `ConcreteFacts` are its own) and one tick; [`Outcome`]
+    /// gets `ConcreteAi::scene_from_world(scene.facts)` — the facts
+    /// `WorldFacts` already carries (its building, its arrival, its walk, its
+    /// actions done, its primary-skill level), with `ConcreteFacts`' defaults
+    /// for the rest (the hut's water positions, the recipe, the powder slots,
+    /// which `WorldFacts` does not carry) — and one tick; [`Outcome`]
     /// reports the base state and carries neither transition nor refusal.
     ///
     /// **An `crate::ai_study` trade ticks the same way.** The student gets the
@@ -2392,7 +2395,7 @@ impl JobAi {
             };
         }
         if let Some(ai) = self.concrete.as_mut() {
-            let mut concrete_scene = ai.scene();
+            let mut concrete_scene = ai.scene_from_world(&scene.facts);
             let outcome = ai.tick(&mut concrete_scene);
             if let Some(base) = concrete_base(outcome.state) {
                 self.concrete_base = base;
@@ -2686,8 +2689,11 @@ impl JobAi {
         self.service_scene.as_mut()
     }
 
-    /// The module's default scene for this trade — `ConcreteAi::scene` takes no
-    /// facts, so this is all the scene there is.
+    /// The module's default scene for this trade. The tick path builds its
+    /// scene from the world instead (`ConcreteAi::scene_from_world` in
+    /// [`JobAi::tick`]); this hands a caller-owned default scene to
+    /// [`JobAi::tick_concrete`], to complete with the facts `WorldFacts`
+    /// does not carry.
     ///
     /// `None` for every other job: they have no `crate::ai_work_13` scene.
     pub fn concrete_scene(&self) -> Option<crate::ai_work_13::Scene> {
