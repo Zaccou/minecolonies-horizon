@@ -1213,6 +1213,14 @@ impl Saved {
                 let heals = ai.take_service_heals();
                 if let Some(host) = host.as_deref_mut() {
                     heal_players(host, &heals);
+                    // La tombe creusée (`Effect::Dug`, `digGrave` →
+                    // `digIfAble`/`mineBlock`,
+                    // `EntityAIWorkUndertaker.java:269-273`, `:286-301`) :
+                    // la table l'a décidée pendant le tick pur ; son bloc
+                    // est cassé ici, une fois, sur le niveau de la
+                    // dimension. Sans hôte (hors hook), rien n'est joué —
+                    // et l'`Outcome` rendu garde sa liste intacte.
+                    destroy_dug_graves(host, dimension, &outcome.effects);
                 }
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
             }
@@ -1581,6 +1589,51 @@ fn heal_players(host: &mut dyn ServerHost, heals: &[(u32, f64)]) {
             .and_then(|entity| host.living(entity))
         {
             let _ = living.heal(host, amount as f32);
+        }
+    }
+}
+
+/// **La tombe creusée, cassée sur l'hôte** — l'exécuteur de
+/// [`crate::ai_work_12::Effect::Dug`] (`digIfAble` → `mineBlock` sur la
+/// tombe, `EntityAIWorkUndertaker.java:286-301`, décidé à `:269-273`),
+/// drainé de l'`Outcome` du tick de service par
+/// [`Saved::job_ai_reporting`] : le tick pur n'a pas d'hôte, le bloc ne
+/// peut donc se casser qu'ici.
+///
+/// Chaque `Dug` détruit le bloc de sa tombe sur le niveau de `dimension`
+/// (`LevelRef::destroy_block`, items lâchés au sol, pas de collecte — les
+/// mêmes drapeaux que le bloc à casser de `play_memory_orders`). Le niveau
+/// n'est résolu que s'il y a au moins un `Dug` : une liste sans `Dug` —
+/// tick non-service, ou service sans creusage — ne touche pas l'hôte, pas
+/// même pour la résolution. Sans niveau pour `dimension`, le payload est
+/// passé sous silence, comme les autres replis du tick. L'xp du `Dug`
+/// n'est **pas** payée ici : [`crate::ai_work_12::Effect::xp`] la rend à
+/// `0.0` (compétence Force, pas expérience de métier), rien n'est repayé.
+/// Aucun autre variant n'est exécuté par ce ticket.
+fn destroy_dug_graves(
+    host: &mut dyn ServerHost,
+    dimension: &str,
+    effects: &[crate::ai_work_12::Effect],
+) {
+    let graves: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            crate::ai_work_12::Effect::Dug { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    if graves.is_empty() {
+        return;
+    }
+    if let Some(level) = host.level(dimension) {
+        for at in graves {
+            let _ = level.destroy_block(
+                &mut *host,
+                [at.x, at.y, at.z],
+                true,
+                None,
+                false,
+            );
         }
     }
 }
@@ -2767,6 +2820,187 @@ mod school_memory_tests {
         assert!(
             rebuilt.study_memory().walk_delay > walked,
             "la table reconstruite reprend le budget où l'autre l'a laissé"
+        );
+    }
+}
+
+#[cfg(test)]
+mod dug_effect_tests {
+    use super::*;
+
+    use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
+    use mod_api::{
+        Backend, BackendMut, BackendMutRef, BackendRef, EntityRef, Host, ItemStack, LevelRef,
+        StackWriteError,
+    };
+
+    /// Un hôte de test minimal pour l'exécuteur du `Dug` : `FakeHost` suit
+    /// le défaut paniquant du SDK pour `level_destroy_block` et aucun
+    /// `Call` ne nomme cet appel (`src/harness/calls.rs` est fermé, et
+    /// `src/harness/` est hors du périmètre de ce ticket) — le double
+    /// délègue donc tout au `FakeHost` intérieur (résolution du niveau et
+    /// journal compris, sur le squelette de `SanteHost`,
+    /// `citizen_tests.rs`) et ne note que les blocs détruits
+    /// (`destroyed`, position et les deux drapeaux `drop`/`collect`).
+    struct DugHost {
+        inner: crate::harness::FakeHost,
+        destroyed: Vec<([i32; 3], bool, bool)>,
+    }
+
+    impl DugHost {
+        fn new() -> DugHost {
+            DugHost {
+                inner: crate::harness::FakeHost::new(),
+                destroyed: Vec::new(),
+            }
+        }
+    }
+
+    impl mod_api::prelude::EntitiesHost for DugHost {
+        fn entity(&self, id: u32) -> Option<EntityRef> {
+            <crate::harness::FakeHost as mod_api::prelude::EntitiesHost>::entity(
+                &self.inner, id,
+            )
+        }
+
+        fn level(&self, dimension: &str) -> Option<LevelRef> {
+            <crate::harness::FakeHost as mod_api::prelude::EntitiesHost>::level(
+                &self.inner, dimension,
+            )
+        }
+    }
+
+    /// Le bloc cassé par l'exécuteur : noté dans [`DugHost::destroyed`],
+    /// rendu « cassé, rien lâché » — ce que le faux monde rendrait pour un
+    /// bloc sans butin.
+    impl mod_api::prelude::LevelsBackendMut for DugHost {
+        fn level_destroy_block(
+            &mut self,
+            _level: LevelRef,
+            pos: [i32; 3],
+            drop: bool,
+            _tool: Option<&ItemStack>,
+            collect: bool,
+        ) -> Result<Option<Vec<ItemStack>>, StackWriteError> {
+            self.destroyed.push((pos, drop, collect));
+            Ok(Some(Vec::new()))
+        }
+    }
+
+    impl mod_api::LevelHost for DugHost {}
+
+    impl Host for DugHost {
+        fn backend(&self) -> Option<BackendRef<'_>> {
+            Some(<BackendRef<'_> as BackendRefOf<'_>>::of(self))
+        }
+    }
+
+    impl ServerHost for DugHost {
+        fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
+            Some(<BackendMutRef<'_> as BackendMutRefOf<'_>>::of(self))
+        }
+    }
+
+    impl Backend for DugHost {}
+    impl BackendMut for DugHost {}
+
+    mod_api::impl_host_areas!(DugHost, except(entities));
+    mod_api::impl_server_host_areas!(DugHost);
+    mod_api::impl_backend_areas!(DugHost, except(levels));
+    mod_api::impl_backend_mut_areas!(DugHost, except(levels));
+
+    /// **`Effect::Dug` casse le bloc de sa tombe sur l'hôte, une fois.** La
+    /// vraie table du croque-mort est tiquée (`JobAi::tick`, le chemin de
+    /// production) jusqu'à ce que son `Outcome.effects` porte le `Dug` ;
+    /// drainé comme le fait le site (`job_ai_reporting`, sur
+    /// `&outcome.effects`), il est passé à `destroy_dug_graves` — et le
+    /// double enregistre un seul `destroy_block` à la tombe, items lâchés,
+    /// pas de collecte. Les faits de tombe sont armés sur la scène gardée
+    /// (`service_scene_mut`, le geste du guérisseur) : fait de fixture,
+    /// dit comme tel — aucun producteur ne mesure encore `UndertakerFacts`
+    /// en production (suivi au rapport du ticket). Le tirage de
+    /// résurrection est posé à `1.0`, au-dessus du plafond de chance
+    /// (`MAX_RESURRECTION_CHANCE` = 0,025) : l'échec est certain et le
+    /// chemin va à `DigGrave`.
+    #[test]
+    fn un_dug_casse_le_bloc_de_la_tombe_sur_l_hote() {
+        let hut = crate::ai::Pos::new(10, 64, -10);
+        let grave = crate::ai::Pos::new(12, 64, -8);
+        let mut world = WorldFacts::new();
+        world.worker.at = hut;
+        world.worker.hired = true;
+        world.building.position = hut;
+        world.building.exists = true;
+        world.building.level = 1;
+        let mut ai = JobAi::for_job(Job::Undertaker).expect("le croque-mort est porté");
+        let mut scene = ai.scene(world);
+        let mut effects = Vec::new();
+        for _ in 0..1000 {
+            let outcome = ai.tick(&mut scene);
+            if let Some(kept) = ai.service_scene_mut() {
+                if let crate::ai_work_12::ServiceJob::Undertaker(facts) = &mut kept.job {
+                    facts.grave_to_work_on = Some(grave);
+                    facts.grave_is_grave = true;
+                    facts.grave_empty = true;
+                    facts.at_grave = true;
+                    facts.dig_done = true;
+                    facts.shovel_missing = false;
+                    facts.mana_level = crate::ai_work_12::undertaker::EFFORT_RESURRECT;
+                    facts.resurrect_roll = 1.0;
+                }
+            }
+            if outcome
+                .effects
+                .iter()
+                .any(|effect| matches!(effect, crate::ai_work_12::Effect::Dug { .. }))
+            {
+                effects = outcome.effects;
+                break;
+            }
+        }
+        assert!(
+            effects.contains(&crate::ai_work_12::Effect::Dug {
+                at: grave,
+                xp: crate::ai_work_12::undertaker::XP_PER_DIG,
+            }),
+            "la table du croque-mort a tiré le `Dug` à la tombe, lu {effects:?}"
+        );
+
+        let mut host = DugHost::new();
+        destroy_dug_graves(&mut host, "minecraft:overworld", &effects);
+        assert_eq!(
+            host.destroyed,
+            vec![([grave.x, grave.y, grave.z], true, false)],
+            "un seul bloc détruit, à la tombe, items lâchés et non collectés"
+        );
+    }
+
+    /// **Un tick non-service ne touche pas l'hôte.** La branche éducation
+    /// (enseignant) rend une liste d'effets vide sur l'`Outcome` ; passée à
+    /// l'exécuteur comme le fait le site, elle ne détruit rien — et le
+    /// niveau n'est même pas résolu : le journal du faux monde reste vide.
+    #[test]
+    fn un_tick_non_service_ne_touche_pas_l_hote() {
+        let mut ai = JobAi::for_job(Job::Teacher).expect("l'enseignant est porté");
+        let mut scene = ai.scene(WorldFacts::new());
+        let outcome = ai.tick(&mut scene);
+        assert!(
+            outcome.effects.is_empty(),
+            "branche non-service : liste vide, lu {:?}",
+            outcome.effects
+        );
+
+        let mut host = DugHost::new();
+        destroy_dug_graves(&mut host, "minecraft:overworld", &outcome.effects);
+        assert!(
+            host.destroyed.is_empty(),
+            "aucun bloc détruit sur une liste vide, lu {:?}",
+            host.destroyed
+        );
+        assert!(
+            host.inner.calls().is_empty(),
+            "l'hôte n'est pas touché, pas même résolu : {:?}",
+            host.inner.calls()
         );
     }
 }
