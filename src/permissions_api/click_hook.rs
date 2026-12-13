@@ -16,22 +16,15 @@ use mod_api::{
     AttachmentStore, Attachments, Backend, BackendMut, BackendMutRef, BackendRef, BlockClick,
     BlockEntityRef, BlockHit, BlockKey, Commands, Compound, EntityRef, FillBucketEvent, Flow,
     Hand, Host, InteractionResult, ItemKey, ItemStack, LevelDimension, LevelRef, Levels,
-    LogicalSide, PlayerRef, Players, RightClickBlockEvent, ServerHost, Tag, TriState,
+    LogicalSide, PlayerRef, Players, RightClickBlockEvent, ServerHost, TriState,
 };
 
-use crate::colony::Building as Record;
-use crate::colony::Colony;
 use crate::colony::permissions::{Action, Rank};
 use crate::harness::{FakeHost, block_key};
-use crate::manager::Manager;
-use crate::wire_founding::{KEY_STORE, OVERWORLD, TOWN_HALL_BLOCK};
-use crate::wiring::colony_claims;
 
 use super::clicks::{self, Gesture, decide};
 use super::policy::{Allowance, Decision, Denial, Held, Touch};
 
-/// Le propriétaire de la colonie montée par [`ClickHost::found`].
-const OWNER: u128 = 1;
 /// Un officier : les deux bits `BREAK_BLOCKS` et `PLACE_HUTS` (`permissions.rs:113-125`).
 const OFFICER: u128 = 2;
 /// Ni membre ni opérateur : `Neutral`.
@@ -39,7 +32,6 @@ const STRANGER: u128 = 3;
 /// Un membre : ni `BREAK_HUTS` ni `BREAK_BLOCKS` (`Permissions.java:192-205`), les
 /// deux bits que l'officier a — c'est là que le refus nomme l'action demandée.
 const FRIEND: u128 = 4;
-const ID: i32 = 3;
 /// La mairie, et le claim de quatre chunks qu'elle pose.
 const MAIN: [i32; 3] = [100, 64, 100];
 /// Un bloc du claim de [`MAIN`].
@@ -85,34 +77,21 @@ impl ClickHost {
         self.host.players().acting_player()
     }
 
-    /// Une colonie dont `OWNER` est propriétaire, `OFFICER` officier, `FRIEND`
-    /// membre, à [`MAIN`], dont la mairie garde le manager et l'index l'entrée.
-    /// Deux bâtiments y sont enregistrés : l'hôtel de ville à [`MAIN`] et une hutte
-    /// de constructeur à [`BUILDER`], ce que Java lit par `getBuilding` (`:224`).
+    /// Une colonie dont `OFFICER` est officier, `FRIEND` membre, à [`MAIN`],
+    /// dont la mairie garde le manager et l'index l'entrée — le montage de
+    /// [`super::gesture_hook::found_colony`], auquel ce hook ajoute ses deux
+    /// bâtiments : l'hôtel de ville à [`MAIN`] et une hutte de constructeur à
+    /// [`BUILDER`], ce que Java lit par `getBuilding` (`:224`).
     fn found(&mut self) {
-        let mut manager = Manager::new();
-        let mut colony = Colony::new(ID, "Bridgewater", OVERWORLD, MAIN, OWNER);
-        colony.members.set(OFFICER, Rank::Officer);
-        colony.members.set(FRIEND, Rank::Friend);
-        colony
-            .buildings
-            .push(Record::new("minecolonies:townhall", MAIN, 1));
-        colony
-            .buildings
-            .push(Record::new("minecolonies:builder", BUILDER, 1));
-        manager.insert(colony).expect("a free id");
-        manager
-            .claim_ground(OVERWORLD, MAIN, 4, ID)
-            .expect("a known colony");
-        self.host.level.put_block(MAIN, TOWN_HALL_BLOCK, None);
-        self.host.level.put_data(
-            MAIN,
-            Compound::from([(
-                KEY_STORE.into(),
-                Tag::Compound(crate::manager::persist::write(&manager)),
-            )]),
+        super::gesture_hook::found_colony(
+            &mut self.host,
+            &mut self.store,
+            &[(OFFICER, Rank::Officer), (FRIEND, Rank::Friend)],
+            &[
+                ("minecolonies:townhall", MAIN),
+                ("minecolonies:builder", BUILDER),
+            ],
         );
-        assert!(colony_claims::remember(&mut self.store, MAIN, ID));
     }
 
     /// Une pile d'`name`, enregistrée pour que `ItemKey::id` la nomme. La clé

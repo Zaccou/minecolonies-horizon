@@ -20,31 +20,23 @@ use mod_api::{
     BackendRef, BlockEntityRef, BlockInteraction, Commands, Compound, DamageContainer,
     EntityRef, ExplosionStartEvent, Flow, Holder, Host, HurtSource, ItemStack, LevelHost,
     LevelRandomHost,
-    LevelRef, Levels, LivingDamagePreEvent, PlayerRef, Players, ServerHost, Tag,
+    LevelRef, Levels, LivingDamagePreEvent, PlayerRef, Players, ServerHost,
 };
 
-use crate::colony::Colony;
 use crate::colony::permissions::{Action, Rank};
 use crate::harness::FakeHost;
-use crate::manager::Manager;
-use crate::wire_founding::{KEY_STORE, OVERWORLD, TOWN_HALL_BLOCK};
+use crate::wire_founding::OVERWORLD;
 use crate::wire_tick::citizen::{CITIZEN, Saved};
-use crate::wiring::colony_claims;
 
 use super::damage::{self, attacker_is_citizen, decide, decide_citizen_hurt};
 use super::explosions::Explosions;
 use super::policy::{Allowance, Config, Decision, Denial};
 
-/// Le propriétaire de la colonie montée par [`DamageHost::found`].
-const OWNER: u128 = 1;
 /// Ni membre ni opérateur : `Neutral` — pas de `SHOOT_ARROW`.
 const STRANGER: u128 = 3;
 /// Un membre : `SHOOT_ARROW` est un bit d'ami (`Permissions.java:200`).
 const FRIEND: u128 = 4;
-const ID: i32 = 3;
-/// La mairie, et le claim de quatre chunks qu'elle pose.
-const MAIN: [i32; 3] = [100, 64, 100];
-/// Un bloc du claim de [`MAIN`] : là où le tireur du fixture se tient.
+/// Un bloc du claim de la mairie `[100, 64, 100]` : là où le tireur du fixture se tient.
 const INSIDE: [i32; 3] = [101, 64, 100];
 /// Un bloc de personne.
 const OUTSIDE: [i32; 3] = [500, 64, 500];
@@ -83,25 +75,16 @@ impl DamageHost {
         self.host.players().acting_player()
     }
 
-    /// Une colonie dont `OWNER` est propriétaire, `FRIEND` membre, à [`MAIN`],
-    /// dont la mairie garde le manager et l'index l'entrée.
+    /// Une colonie dont `FRIEND` est membre, à `[100, 64, 100]`, dont la mairie garde
+    /// le manager et l'index l'entrée — le montage de
+    /// [`super::gesture_hook::found_colony`], sans bâtiment ni officier.
     fn found(&mut self) {
-        let mut manager = Manager::new();
-        let mut colony = Colony::new(ID, "Bridgewater", OVERWORLD, MAIN, OWNER);
-        colony.members.set(FRIEND, Rank::Friend);
-        manager.insert(colony).expect("a free id");
-        manager
-            .claim_ground(OVERWORLD, MAIN, 4, ID)
-            .expect("a known colony");
-        self.host.level.put_block(MAIN, TOWN_HALL_BLOCK, None);
-        self.host.level.put_data(
-            MAIN,
-            Compound::from([(
-                KEY_STORE.into(),
-                Tag::Compound(crate::manager::persist::write(&manager)),
-            )]),
+        super::gesture_hook::found_colony(
+            &mut self.host,
+            &mut self.store,
+            &[(FRIEND, Rank::Friend)],
+            &[],
         );
-        assert!(colony_claims::remember(&mut self.store, MAIN, ID));
     }
 
     /// Pose l'attachement citoyen sur l'entité `id`, comme `enrol` le fait à
