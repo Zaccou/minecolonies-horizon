@@ -819,7 +819,7 @@ impl Saved {
         situation: &Situation,
         job: Option<Job>,
         facts: WorldFacts,
-        host: Option<&dyn ServerHost>,
+        host: Option<&mut dyn ServerHost>,
         dimension: &str,
     ) -> Result<(Option<CitizenStep>, Option<Outcome>), IllegalTransition> {
         let mut citizen = Citizen {
@@ -1110,7 +1110,7 @@ impl Saved {
         job: Option<Job>,
         facts: WorldFacts,
         situation: &Situation,
-        host: Option<&dyn ServerHost>,
+        mut host: Option<&mut dyn ServerHost>,
         dimension: &str,
     ) -> (JobAiStep, Option<Outcome>) {
         let Some(job) = job else {
@@ -1125,7 +1125,7 @@ impl Saved {
                 (JobAiStep::Unported(job), None)
             }
             Ok(mut ai) => {
-                let mut scene = ai.scene(self.hut_facts(facts, host, dimension));
+                let mut scene = ai.scene(self.hut_facts(facts, host.as_deref(), dimension));
                 // `AbstractEntityAIBasic.java:191-197` : un métier étranger à
                 // sa hutte vide le métier (`:194`, `setJob(null)`) ; les
                 // autres refus gardent leur chemin.
@@ -1147,7 +1147,7 @@ impl Saved {
                 // rien n'est relevé et la table garde ses faits vides —
                 // `NoPlayerToHeal`, comme avant.
                 if job == Job::Healer && self.hut_pos.is_some() {
-                    if let Some(host) = host {
+                    if let Some(host) = host.as_deref_mut() {
                         let players = injured_players_near(
                             host,
                             dimension,
@@ -1205,6 +1205,15 @@ impl Saved {
                 self.pupil_memory = ai.pupil_memory();
                 self.delays = TransitionDelays::from_counters(ai.counters());
                 self.worker = outcome.state;
+                // Le soin du joueur blessé (`player.heal(amount)`,
+                // `EntityAIWorkHealer.java:463`) : la table l'a décidé pendant
+                // le tick pur, qui n'a pas d'hôte ; ses `HealedPlayer` sont
+                // drainés d'elle et joués ici, une fois, sur le joueur
+                // désigné. Sans hôte (hors hook), rien n'est joué.
+                let heals = ai.take_service_heals();
+                if let Some(host) = host.as_deref_mut() {
+                    heal_players(host, &heals);
+                }
                 (JobAiStep::Ticked(outcome.state), Some(outcome))
             }
         }
@@ -1549,6 +1558,31 @@ fn injured_players_near(
         });
     }
     players
+}
+
+/// **Les points de vie du joueur blessé, rendus sur l'hôte** — l'exécuteur de
+/// [`crate::ai_work_12::Effect::HealedPlayer`] (`playerToHeal.heal(max - health
+/// - 5 - niveau)`, `EntityAIWorkHealer.java:463`), drainé de la table après
+/// son tick par [`Saved::job_ai_reporting`] : le tick pur n'a pas d'hôte, le
+/// soin ne peut donc se jouer qu'ici.
+///
+/// Chaque payload résout son joueur par la poignée de son entité — l'id est le
+/// `player.getId()` u32 porté par les faits (`src/ai_work_12/facts.rs:312`) —
+/// puis le vivant par `host.living`, et lui rend `amount` (f64 de l'effet,
+/// f32 de [`LivingRef::heal`], même cast que le soin du citoyen au hook).
+/// `heal` plafonne au maximum de santé et refuse une entité morte : la borne
+/// reste celle du SDK, rien n'est réécrit ici. Un id que `host.entity` ne rend
+/// pas (joueur parti entre la décision et le soin) ne fait ni panique ni
+/// soin : le payload est passé sous silence, comme les autres replis du tick.
+fn heal_players(host: &mut dyn ServerHost, heals: &[(u32, f64)]) {
+    for &(player, amount) in heals {
+        if let Some(living) = host
+            .entity(player)
+            .and_then(|entity| host.living(entity))
+        {
+            let _ = living.heal(host, amount as f32);
+        }
+    }
 }
 
 /// **La concordance métier/hutte, lue dans le blueprint.** Vrai ssi le métier
@@ -2113,7 +2147,7 @@ pub fn entity_tick(host: &mut dyn ServerHost, event: &EntityTickPreEvent<'_>) {
     let job = saved.job;
     let health_before = situation.needs.health;
     if saved
-        .advance_with_facts(&situation, job, facts, Some(&*host), event.dimension)
+        .advance_with_facts(&situation, job, facts, Some(host), event.dimension)
         .is_err()
     {
         // Une transition illégale n'est pas un tick : rien n'est réécrit.
