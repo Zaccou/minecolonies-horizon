@@ -14,6 +14,11 @@
 //! the state a finished level unlocks (`core/colony/buildings/AbstractBuilding.java:653-668`,
 //! `:939-975`, `api/colony/buildings/IBuilding.java:460-467`).
 //!
+//! Le census des événements de bâtiment vit dans `docs/building_events_api.md` ;
+//! ce module est l'écrivain ([`complete`], `complete.rs:252`), la livraison
+//! est `crate::events::bus`. Voir aussi `src/_audit/ORPHELINS.md` §9
+//! (l'ancienne table des événements de bâtiment, morte par construction).
+//!
 //! | File | Question |
 //! | --- | --- |
 //! | here | the four types, the registry names, and which work order makes which one |
