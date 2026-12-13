@@ -5,8 +5,8 @@
     use mod_api::__private::resolved_entity_type_key;
     use mod_api::{
         Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityRef, EntityRef,
-        EntityTypeKey, Host, ItemStack, LevelRef, LivingRef, MobRef, StackWriteError,
-        WorldEpoch,
+        EntityTypeKey, Host, ItemStack, LevelRef, LivingRef, MobRef, PlayerRef,
+        StackWriteError, WorldEpoch,
     };
 
     /// Un hôte de test pour les lectures de santé : `FakeHost` n'implémente ni
@@ -210,6 +210,16 @@
         fn level_is_raining_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<bool> {
             <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_is_raining_at(
                 &self.inner, level, pos,
+            )
+        }
+
+        /// Les joueurs en ligne du faux monde (`level_online_players`,
+        /// `host/levels.rs:322`) : le guérisseur les lit près de sa hutte
+        /// (`injured_players_near`, T-0354) — sans cette délégation, le
+        /// défaut généré panique au premier passage.
+        fn level_online_players(&self, level: LevelRef) -> Option<Vec<PlayerRef>> {
+            <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_online_players(
+                &self.inner, level,
             )
         }
 
@@ -2854,5 +2864,146 @@
             from_compound(&broken).skills,
             Skills::new(),
             "une étiquette illisible ne refuse pas le citoyen"
+        );
+    }
+
+    /// **Le guérisseur voit le joueur blessé de sa hutte et le soigne.**
+    /// La lecture des joueurs près de la hutte (`injured_players_near`,
+    /// `EntityAIWorkHealer.java:217-220`) était livrée sans jamais être
+    /// compilée ni testée (T-0354) : ce test la prouve bout en bout.
+    ///
+    /// Deux couches, parce que le passage du citoyen ne peut pas montrer
+    /// l'effet seul : chaque passage reconstruit la table (`JobAi::at`,
+    /// la machine de service repart à `IDLE`), et `Outcome` ne porte pas
+    /// les effets — seul `ServiceAi` gardée en vie les rend. Le test lit
+    /// donc la liste sur l'hôte, fait passer le citoyen guérisseur par le
+    /// chemin du hook (qui lit la même liste via `set_service_players`),
+    /// puis tique la machine de service sur cette liste jusqu'à l'effet.
+    #[test]
+    fn le_guerisseur_soigne_le_joueur_blesse_pres_de_sa_hutte() {
+        let hut = crate::ai::Pos::new(10, 64, -10);
+        let mut host = SanteHost::new(Some(4.0));
+        host.join(1_337);
+        host.level
+            .spawn(crate::harness::PLAYER_ENTITY, "minecraft:player", Vec::new()).at =
+            [12, 64, -8];
+
+        // La lecture sur l'hôte : le joueur joint, à [12, 64, -8], lu à
+        // 4 PV sur un maximum de 20 (`living_health`/`living_max_health`
+        // du double, `block_position` du faux monde).
+        let players = injured_players_near(&host, "minecraft:overworld", hut);
+        assert_eq!(
+            players,
+            vec![crate::ai_work_12::InjuredPlayer {
+                id: crate::harness::PLAYER_ENTITY,
+                at: crate::ai::Pos::new(12, 64, -8),
+                health: 4.0,
+                max_health: 20.0,
+            }],
+            "le joueur en ligne près de la hutte, lisible et blessé, entre dans la liste"
+        );
+
+        // Le passage du citoyen guérisseur, par le chemin du hook : il
+        // relève la même liste sur l'hôte et la tend à sa table.
+        let mut saved = Saved::with_hut(Job::Healer, [10, 64, -10], 2);
+        passage_ia(&mut saved, Some(&host), "minecraft:overworld");
+
+        // La décision, sur la machine de service gardée en vie : hutte de
+        // niveau 2 au pied du guérisseur, joueurs relevés ci-dessus.
+        let mut world = WorldFacts::new();
+        world.worker.at = hut;
+        world.worker.hired = true;
+        world.building.position = hut;
+        world.building.exists = true;
+        world.building.level = 2;
+        let mut ai =
+            crate::ai_work_12::ServiceAi::new(crate::ai_work_12::ServiceTrade::Healer);
+        let mut scene = ai.scene_with_players(world, players);
+        // `at_target` : fait de fixture. La production ne le pose jamais
+        // (`scene_from` ne le touche pas) ; les tests du guérisseur le
+        // posent de même (`healer.rs`, `at_target: true`) — le guérisseur
+        // est au chevet du joueur (`:458`), sans quoi `cure_player`
+        // refuse `NotAtPatient`.
+        if let crate::ai_work_12::ServiceJob::Healer(facts) = &mut scene.job {
+            facts.at_target = true;
+        }
+        let mut healed = None;
+        for _ in 0..200 {
+            let outcome = ai.tick(&mut scene);
+            if let Some(effect) = outcome.effects.iter().find(|effect| {
+                matches!(effect, crate::ai_work_12::Effect::HealedPlayer { .. })
+            }) {
+                healed = Some(effect.clone());
+                break;
+            }
+        }
+        assert_eq!(
+            healed,
+            Some(crate::ai_work_12::Effect::HealedPlayer {
+                player: crate::harness::PLAYER_ENTITY,
+                // `heal(max - health - 5 - niveau)` (`:463`) : 20 − 4 − 5 − 2.
+                // Pas une constante du test : chaque terme vient des faits
+                // lus sur l'hôte et du niveau de la hutte.
+                amount: 20.0 - 4.0 - 5.0 - 2.0,
+                xp: crate::ai_work_12::healer::XP_PER_PLAYER_HEAL,
+            }),
+            "le joueur blessé relevé près de la hutte est soigné du montant de Java"
+        );
+    }
+
+    /// **Sans joueur en ligne autour de la hutte, aucun soin de joueur.**
+    /// La branche vide de `injured_players_near` : la liste est vide, le
+    /// passage du guérisseur tique quand même, et la machine de service
+    /// ne rend jamais `HealedPlayer`. Le refus observé est `NoPatient`
+    /// (`healer.rs:233`, `decide` sans personne à soigner) — pas
+    /// `NoPlayerToHeal`, qui n'arrive que si `CurePlayer` est atteint
+    /// sans joueur désigné, ce que la garde de `decide` empêche.
+    #[test]
+    fn sans_joueur_en_ligne_autour_de_la_hutte_aucun_soin_de_joueur() {
+        let hut = crate::ai::Pos::new(10, 64, -10);
+        let mut host = SanteHost::new(Some(4.0));
+        // Un corps « joueur » traîne près de la hutte, mais personne n'a
+        // rejoint : `level_online_players` est vide, rien n'est relevé.
+        host.level
+            .spawn(crate::harness::PLAYER_ENTITY, "minecraft:player", Vec::new()).at =
+            [12, 64, -8];
+        let players = injured_players_near(&host, "minecraft:overworld", hut);
+        assert!(
+            players.is_empty(),
+            "aucun joueur en ligne : la liste relevée est vide"
+        );
+
+        let mut saved = Saved::with_hut(Job::Healer, [10, 64, -10], 2);
+        passage_ia(&mut saved, Some(&host), "minecraft:overworld");
+
+        let mut world = WorldFacts::new();
+        world.worker.at = hut;
+        world.worker.hired = true;
+        world.building.position = hut;
+        world.building.exists = true;
+        world.building.level = 2;
+        let mut ai =
+            crate::ai_work_12::ServiceAi::new(crate::ai_work_12::ServiceTrade::Healer);
+        let mut scene = ai.scene_with_players(world, players);
+        if let crate::ai_work_12::ServiceJob::Healer(facts) = &mut scene.job {
+            facts.at_target = true;
+        }
+        let mut refused_without_patient = false;
+        for _ in 0..100 {
+            let outcome = ai.tick(&mut scene);
+            assert!(
+                !outcome.effects.iter().any(|effect| matches!(
+                    effect,
+                    crate::ai_work_12::Effect::HealedPlayer { .. }
+                )),
+                "liste vide : aucun joueur n'est soigné"
+            );
+            if outcome.why_not() == Some(crate::ai_work_12::ServiceRefusal::NoPatient) {
+                refused_without_patient = true;
+            }
+        }
+        assert!(
+            refused_without_patient,
+            "`decide` (`EntityAIWorkHealer.java:233`) refuse faute de patient"
         );
     }
