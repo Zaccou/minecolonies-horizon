@@ -1,27 +1,32 @@
 # Les faits que le tick vivant laisse au défaut
 
-**Base mesurée** : `bureau/integration` @ **b76bd3d0** (2026-12-12, branche
-`bureau/T-0285-les-faits-que-le-tick-vivant-laisse-au-d`, HEAD = base au moment de la mesure).
-Audit T-0285 : aucun code de production, une page de mesure.
+**Base mesurée** : `79b9d4e7c3b2e21c0af48d3207bc455db7599cb4` (HEAD du jour
+2026-12-13, branche `bureau/T-0369-les-trois-pages-de-faits-disent-l-integr`).
+Re-mesure T-0369 de la page T-0285 (base `b76bd3d0`) : aucun code de production,
+une page de mesure. Chaque `fichier:ligne` ci-dessous a été re-greppé le jour sur
+cette base ; les lignes périmées sont retirées ou remplacées par la mesure du jour,
+aucun verdict n'est recopié de l'ancienne base.
 
 ## Re-vérification (que les fichiers cités n'ont pas bougé)
 
 ```
 git rev-parse --short HEAD
-git diff --stat b76bd3d0..HEAD -- src/ai/worker.rs src/wire_tick/citizen.rs src/ai/facts.rs src/ai_work_12 src/ai_work_10 src/ai_work_06 src/hut.rs src/jobs/tool.rs src/_audit/DEMANDES_API.md
 grep -n 'fn hut_facts\|fn facts_of\|fn host_facts' src/wire_tick/citizen.rs
 grep -n 'pub at_hospital' src/ai_work_12/facts.rs
+grep -n 'pub struct WorldFacts' src/ai/facts.rs
 ```
 Sortie non vide ou ligne déplacée = relire les lignes citées avant de croire la table.
 
 ## Méthode et univers
 
 - **Univers** : les champs de `WorldFacts` et sous-structs (`WorkerFacts`, `InventoryFacts`,
-  `BuildingFacts`, `Blocks`, `JobFacts` — `src/ai/facts.rs:1007-1015`) **plus** les faits
+  `BuildingFacts`, `Blocks`, `JobFacts` — `src/ai/facts.rs:1018-1028`) **plus** les faits
   dérivés que les constructeurs de scène des branches vivantes posent à leur défaut
-  (`at_hospital`, `building_level`, miroirs `primary_skill`/`secondary_skill`, …), groupés
+  (`building_level`, miroirs `primary_skill`/`secondary_skill`, …), groupés
   **par fait logique**, pas par branche : une ligne par champ (≈ 450 champs `*Facts` en
   39 structs) rendrait la page illisible, et `building_level` seul a 19 définitions.
+  Recomptage du jour : les **35 faits logiques** de T-0285 se répartissent en
+  **8 remplis**, **1 mort** (retiré) et **26 restés au défaut** (table ci-dessous).
 - **Exclus** : les mémoires de scène (état propre à la scène, pas un fait du monde) et les
   tirages aléatoires (`coin`/`roll` `src/ai/facts.rs:269,273`, `*_roll`, `draw` : « Not a
   Java call », fournis par l'appelant).
@@ -30,7 +35,7 @@ Sortie non vide ou ligne déplacée = relire les lignes citées avant de croire 
 - **Verdicts** : `deja-la` = calculable depuis `WorldFacts` déjà porté (position citoyen,
   position hutte, plafond d'outil, onze niveaux) ; `compound` = vient de la colonie/hutte,
   le tick le pourrait depuis la block entity — le champ de `Saved`
-  (`src/wire_tick/citizen.rs:491`) ou la clé de compound est nommé, avec ce qui manque ;
+  (`src/wire_tick/citizen.rs:569`) ou la clé de compound est nommé, avec ce qui manque ;
   `api-absente` = primitive nommée dans `src/_audit/DEMANDES_API.md` (numéro + ligne) ou
   décrite en une phrase + module qui l'attend. Opérationnalisation des cas limites :
   `compound` si la donnée existe en état persistant lisible sans nouvelle primitive SDK
@@ -38,90 +43,104 @@ Sortie non vide ou ligne déplacée = relire les lignes citées avant de croire 
 - Les onze modules orphelins (`CONSTAT-ORPHELINS-20261211.md`, absent de cet arbre) sont
   cités ici seulement comme attente éventuelle, jamais rouverts.
 
-## Ce que le tick vivant remplit réellement (rappel mesuré)
+## Ce que le tick vivant remplit réellement (rappel re-mesuré)
 
-Quatre faits seulement, sur `WorldFacts::default()` :
+Sur `WorldFacts::default()`, `hut_facts` (`src/wire_tick/citizen.rs:1024-1103`)
+remplit désormais, à chaque tick :
 
-- les onze niveaux : `facts.worker.skill_levels[…]` dans `hut_facts`
-  (`src/wire_tick/citizen.rs:763`, fonction `citizen.rs:761-773`) ;
-- la position de hutte : `facts.building.position` depuis `Saved.hut_pos`
-  (`citizen.rs:766-767` ; champ `Saved.hut_pos:507`) ;
-- le plafond d'outil : `facts.building.max_equipment_level` depuis `Saved.hut_level`
-  (`citizen.rs:768-772` ; `Saved.hut_level:512`) ;
-- la position du citoyen : `facts_of` (`citizen.rs:1301-1305` : `facts.worker.at =
+- les six champs inconditionnels : `hired` (`citizen.rs:1030`), `building.exists`
+  (`:1031`), `deliveryman` (`:1032`), `inventory.actions_done` (`:1033`), `paused`
+  (`:1034`), `should_restart` (`:1035`) ;
+- les onze niveaux (`citizen.rs:1036-1038`, boucle `Skill::ALL`) ;
+- la position de hutte depuis `Saved.hut_pos` (`:1040` ; champ `Saved.hut_pos:575`) ;
+- `job_matches_building` conditionnel (`:1045-1046`, via `hut_job_matches:1599`,
+  sinon défaut `true`) ;
+- le plafond d'outil **et** le niveau de hutte : `facts.building.max_equipment_level`
+  (`:1099`) et `facts.building.level` (`:1100`) depuis `Saved.hut_level`
+  (`citizen.rs:580`, clé `KEY_HUT_LEVEL:431`) — deux champs, le niveau tel quel, sans
+  passer par le plafond ;
+- la position du citoyen : `facts_of` (`citizen.rs:2255` : `facts.worker.at =
   situation.at`), chemin `Situation` hors hook ; le chemin hook lit la position dans
-  `host_facts` (`citizen.rs:1339`).
+  `host_facts` (`citizen.rs:2297`), qui pose aussi `navigation_done` (`:2326`).
 
-`host_facts` le documente lui-même : « Les autres faits restent aux défauts — effets,
-inventaire, repas, maladie, deuil, raid » (`citizen.rs:1337-1338` ; le ticket citait
-1345-1347, décalage constaté sur cette base). Tout le reste de `WorldFacts::default()`
-reste donc au défaut en production — y compris les branches dont le constructeur de scène
-reçoit bien `scene.facts.clone()` (ex. herd `src/ai/worker.rs:1760`, service
-`worker.rs:1903`) : elles héritent des mêmes défauts.
+Les branches dont le constructeur de scène reçoit `scene.facts.clone()` héritent de
+ces valeurs ; tout le reste de `WorldFacts::default()` (inventaire, requêtes,
+ramassage, blocs…) reste au défaut en production.
+
+## Faits remplis ou retirés depuis T-0285 (re-mesure du jour, hors table)
+
+- `at_hospital` (`src/ai_work_12/facts.rs:370`) : rempli à la création
+  (`ServiceAi::scene_from`, `src/ai_work_12/mod.rs:697`) **et rafraîchi à chaque tick**
+  (`ServiceAi::tick`, `mod.rs:779`, `facts.at_hospital = arrived`, `at_hut:800`) ;
+  porte `src/ai_work_12/healer.rs:125`. L'ancienne ligne « jamais posé, non rafraîchi »
+  est retirée.
+- `hired` (`src/ai/facts.rs:241`) ← `citizen.rs:1030` ; `building.exists`
+  (`src/ai/facts.rs:384`) ← `citizen.rs:1031` ; `deliveryman`
+  (`src/ai/facts.rs:259`) ← `citizen.rs:1032` ; `inventory.actions_done`
+  (`src/ai/facts.rs:321`) ← `citizen.rs:1033` (relu `:1190`, champ `Saved:697`, clé
+  `KEY_ACTIONS_DONE:413`) ; `paused` (`src/ai/facts.rs:251`) ← `citizen.rs:1034`
+  (champ `Saved.paused:680`, clé `KEY_PAUSED:464`, écrit `:766`) ; `should_restart`
+  (`src/ai/facts.rs:253`) ← `citizen.rs:1035` (champ `Saved:687`, clé
+  `KEY_SHOULD_RESTART:472`, posé `:776`). Lecteurs : `src/ai/worker/base.rs:511`
+  (`hired`/`exists`), `:465` (`deliveryman`), `:429` (`paused`), `:493`
+  (`should_restart`), `:463` (`actions_done`).
+- `navigation_done` (`src/ai/facts.rs:256`) ← `host_facts` (`citizen.rs:2326`,
+  repli défaut `true` documenté `:2287`) ; lecteur `src/ai/worker/base.rs:774`.
+- `MinerFacts.at_building` (`src/ai_gather/facts.rs:406`) : **retirée** — aucun
+  lecteur (`rg '\.at_building' src/ai_gather/miner.rs` vide hors `at_hut` :
+  `miner.rs:377`, `:579`), aucun écrivain ; champ mort, pas un fait resté au défaut.
 
 ## Table des faits restés au défaut, par fait logique
 
 | fait | champ (fichier:ligne) | branche qui le lit (fichier:ligne) | site Java | canal | verdict |
 | --- | --- | --- | --- | --- | --- |
-| arrivée à l'hôpital | `at_hospital` (`src/ai_work_12/facts.rs:368`) | `healer::decide` refuse sinon (`src/ai_work_12/healer.rs:125`) ; `ServiceAi::scene` ne le pose jamais (`src/ai_work_12/mod.rs:626`) | `EntityAIWorkHealer.java:104-106` (`walkToBuilding()`, vérifié dans `/workspace/minecolonies-src`) | `worker.at` vs `building.position`, patron `arrived` (`src/ai_work_10/facts.rs:54`) | deja-la |
-| arrivée à l'étagère (repli hutte) | `at_book_shelf` (`src/ai_work_06/facts.rs:95`, `src/ai_study/facts.rs:127`) | `src/ai_work_06/researcher.rs:132` | `AbstractEntityAIBasic.java:800` (doc `facts.rs` work_06) ; `EntityAIWorkResearcher.java:68-75` vérifié | `worker.at` vs `building.position` (repli hutte quand pas d'étagère), patron `arrived:54` | deja-la |
-| arrivée à la hutte (générique) | `at_building` (`src/ai_gather/facts.rs:406`) | `src/ai_work_01/brewing.rs:718` | `walkToBuilding` (même famille, `EntityAIWorkHealer.java:106`) | `worker.at` vs `building.position`, `arrived:54` | deja-la |
-| compétence primaire recopiée | `primary_skill` (`src/ai_gather/facts.rs:521`) | `src/ai_gather/farmer.rs:514` | `AbstractEntityAICrafting.java:736` (doc `src/ai/facts.rs:282`) | `worker.skill_levels` déjà porté (`citizen.rs:763`) : recopie branche par branche (déjà faite herd/agri/craft, pas partout) | deja-la |
-| compétence secondaire recopiée | `secondary_skill` (`src/ai_gather/facts.rs:622`) | `src/ai_work_01/brewing.rs:1124` | idem | idem | deja-la |
-| niveau de hutte | `building_level` (`src/ai_gather/facts.rs:384`, 19 définitions au total) | `src/ai_gather/farmer.rs:334` | `building.getBuildingLevel()` (`BuildingMiner.java:177`, doc) | `Saved.hut_level` (`citizen.rs:512`, clé `KEY_HUT_LEVEL:379` / hut `KEY_LEVEL` `src/hut.rs:110`) — aujourd'hui converti en plafond seul (`citizen.rs:768-772`) et la conversion n'est pas injective (`src/jobs/tool.rs:206-214` : 0/1→1, ≥ max→`i32::MAX`) : recopier `hut_level` tel quel | compound |
-| embauché | `hired` (`src/ai/facts.rs:241`, défaut `true` `:291`) | machine de base (`src/ai/worker.rs:2655`) | `AbstractEntityAIBasic.java:448` | `Saved.hut_pos.is_some()` + `Saved.job` (`citizen.rs:507,501`) ; manque le câblage (le défaut `true` fait foi aujourd'hui) | compound |
-| métier = celui de la hutte | `job_matches_building` (`src/ai/facts.rs:245`) | `src/ai/worker.rs:2680` | `AbstractEntityAIBasic.java:191` | `Saved.job` (`citizen.rs:501`) vs **kind de hutte absent de `Saved`** (seuls pos+level y sont) : manque le kind (lisible `core/blocks kind_of`, cf. `src/hut.rs:202` zone `jobs_of_block`) | compound |
-| métier = cette IA | `job_is_this_ai` (`src/ai/facts.rs:249`) | `src/ai/worker.rs:2659` | `AbstractEntityAIBasic.java:453` | `Saved.job == JobAi` courant (`citizen.rs:501`) | compound |
-| livreur | `deliveryman` (`src/ai/facts.rs:259`) | `src/ai/worker.rs:2609` | `AbstractEntityAIBasic.java:415` (`job instanceof JobDeliveryman`) | `Saved.job == Deliveryman` (`citizen.rs:501`) | compound |
-| en pause | `paused` (`src/ai/facts.rs:251`) | `src/ai/worker.rs:2573` | `citizenData.isPaused()` (`AbstractEntityAIBasic.java:1833`, doc) | **aucun champ `Saved`** : manque `Saved.paused` (+ clé compound citoyen) à créer | compound |
-| redémarrage demandé | `should_restart` (`src/ai/facts.rs:253`) | `src/ai/worker.rs:2637` | `citizenData.shouldRestart()` (`:1879`, doc) | idem : manque `Saved.should_restart` | compound |
-| hutte existe | `building.exists` (`src/ai/facts.rs:384`) | `src/ai/worker.rs:2655` | `citizenData.getWorkBuilding() != null` (`:191`, doc) | `Saved.hut_pos.is_some()` (`citizen.rs:507`) | compound |
-| cible de travail courante | `working_at` (`src/ai/facts.rs:265`) | `src/ai/worker.rs:2697` | `currentWorkingLocation` (`AbstractEntityAIBasic.java:116`, doc) | mémoire persistée du tick précédent : `Saved.memory` (`citizen.rs:525`) — le `walk_to` y est déjà | compound |
-| actions faites (seuil de vidage) | `actions_done` (`src/ai/facts.rs:321`) | `src/ai/worker.rs:2607` | `job.getActionsDone()` (`:413`, doc) | compteur produit par la machine elle-même : **aucun champ `Saved`** — manque un compteur persisté | compound |
-| inventaire du citoyen (plein, slots, main vide, compostable, dump…) | `InventoryFacts` (`src/ai/facts.rs:315,317,319,325,328,331,333,336`) | `src/ai/worker.rs:2606` (`full`), `src/ai/composter.rs:316` (`compostable`) | `worker.getInventoryCitizen()` (`:412,:1239-1255,:1683`, doc `facts.rs:309-313`) | primitive **lecture d'inventaire d'entité** absente de la surface SDK et de `DEMANDES_API.md` (seul R-13 identité de stack, ligne 227, est interne au port) : `entity_inventory(entity) -> slots`, attendue par `ai_work_12`, `ai_gather`, `ai_work_08` | api-absente |
-| outil en main / dans inventaire | `citizen_has_tool` (`src/ai/facts.rs:414`) | `src/entity_ai/guard.rs:224` (`from_world` le recopie :209) | `hasTool()` (doc `guard.rs:209-214`) | même primitive inventaire d'entité (ci-dessus) | api-absente |
-| outil en conteneur + requêtes d'outils | `container_has_tool`, `open_tool_requests`, `completed_tool_requests` (`src/ai/facts.rs:416-420`) | `src/ai/worker.rs:2439,2443,2444` | `building.hasTool` / requêtes (`:997,:271`, doc) | contenu de conteneur hutte : les clés BE lues (`src/hut.rs:107-121` : style/mirror/blueprint/level/hired/colony/main) ne portent **aucun** inventaire ; primitive lecture conteneur absente, attendue par `worker.rs` (base) et guard | api-absente |
-| requêtes ouvertes/complétées, coffre au needed | `has_open_sync_request`, `completed_requests/sync/async`, `chest_with_needed` (`src/ai/facts.rs:395-411`) | `src/ai/worker.rs:2626,2632,2875` | `AbstractBuilding.java:1565-1579` (doc `facts.rs:401`) | état des requêtes côté colonie : `colony_tick` **DEMANDES n°24, ligne 160** (hors liste, non bloquant — se construit sur `server_tick`+horloge) ; aucune clé requête dans le compound hutte | api-absente |
-| priorité de ramassage | `pickup_priority` (`src/ai/facts.rs:390`) | `src/ai/worker.rs:2712` | `building.getPickUpPriority()` (`:1179`, doc) | réglage de bâtiment côté colonie : **DEMANDES n°24 ligne 160** | api-absente |
-| ramassage : entité / items présents | `pickup_has_entity`, `pickup_items_present` (`src/ai/facts.rs:425,428`) | `src/ai/worker.rs:2844,2848` | `getPickUpEntity` / items (doc `facts.rs:425-428`) | scan d'entités/items au sol dans un rayon : primitive absente (à demander), module attente = machine de base `worker.rs` | api-absente |
-| navigation terminée / chemins | `navigation_done` (`src/ai/facts.rs:256`) ; `path`, `path_reaching`, `path_failed` (`src/ai_gather/facts.rs:280,592-596`) | `src/ai/worker.rs:2918` ; `src/ai_gather/fisherman.rs:266` | `getNavigation().isDone()` (`:1853`, doc) | **`find_path` DEMANDES n°11, ligne 147** (+ `recalc`/blocage) | api-absente |
-| blocs du monde (arbre, cultures, eau…) | `Blocks` (`src/ai/facts.rs:161`, `at()` `:185`) ; `tree_candidate` (`src/ai_gather/facts.rs:282`) | `src/ai_gather/lumberjack.rs:302` | `world.getBlockState(pos)` (doc `Blocks::at`) | lecture **unitaire** `level_block_state` existante (`host/levels.rs:330` per DEMANDES) mais aucune lecture vrac : **`level_block_states` DEMANDES n°27, ligne 163** | api-absente |
-| position de l'étagère | `book_shelf` (`src/ai_work_06/facts.rs:91`) | `src/ai_work_06/researcher.rs:114` | `BuildingSchool.getRandomBookShelf()` (`BuildingSchool.java:124`, doc ; `EntityAIWorkResearcher.java:71` vérifié) | scan des blocs de la hutte : **DEMANDES n°27 ligne 163** (l'arrivée, elle, est `deja-la` via le repli hutte) | api-absente |
-| patients / malades proches | `sick_nearby`, `patients` (`src/ai_work_12/facts.rs:371,373`) | `src/ai_work_12/healer.rs:130,133` | `WorldUtil.getEntitiesWithinBuilding` (`EntityAIWorkHealer.java:112-115`, vérifié) | citoyens malades du bâtiment : **DEMANDES n°24 ligne 160** (état colonie) + scan borné au bâtiment | api-absente |
-| menu / nourriture du cuisinier | `menu_empty`, `menu_has_minecolonies_food`, `food_in_inventory` (`src/ai_work_11/facts.rs:242,245,267`) | `src/ai_work_11/cook.rs:507` | `menuModule.getMenu().isEmpty()` (`:153`, doc) | menu = module de bâtiment côté colonie (**n°24 ligne 160**) ; valeur alimentaire : **`item_nutrition` DEMANDES n°4, ligne 149** | api-absente |
-| animaux / montures proches | `animals` (`src/ai_work_10/facts.rs:267`), `mounts` (`:445`) | `src/ai_work_10/stablemaster.rs:187,343` | `EntityAIWorkStablemaster.java:640` (doc) | scan d'entités dans un rayon : primitive absente (à demander), modules en attente `ai_work_10`, `ai_work_09` | api-absente |
-| saturation et effets actifs | `saturation` (`src/ai_work_07/facts.rs:425`) ; effets (aucun champ `WorldFacts`) | `src/ai_work_07/nether.rs:683` | `citizenData.getSaturation()` (`:963`, doc) ; effets cités `citizen.rs:1337` | `host.living().health` **existe** et `host_facts` lit déjà la santé pour `Situation` (`citizen.rs:1339` s.), mais ni saturation ni liste d'effets en lecture entité : primitive à demander, module `ai_work_07` | api-absente |
-| effets de recherche débloqués | `teaching_effect` (`src/ai_work_06/facts.rs:231`) | `src/ai_work_06/teacher.rs:216` | `getResearchEffects().getEffectStrength(TEACHING)` (`ResearchConstants.java:138`, doc) | recherche de colonie : **DEMANDES n°24 ligne 160** | api-absente |
-| mortel / invisible | `worker_dead`, `worker_invisible` (`src/ai_work_07/facts.rs:413,411`) | `src/ai_work_07/nether.rs:428,583` | `CitizenData.java:980,:645` (doc) | état citoyen côté colonie (un mort quitte les citoyens) : **n°24 ligne 160** | api-absente |
-| arrivée arbre / eau (positions terrain) | `at_tree`, `at_water`, `ponds` (`src/ai_gather/facts.rs:310,606,588`) | `src/ai_gather/lumberjack.rs:360`, `src/ai_gather/fisherman.rs:190` | `walkToTree` / `walkToSafePos` (doc `facts.rs:310,606`) | la **position cible** (arbre, étang) vient du scan blocs (**n°27 ligne 163**) et du chemin (**n°11 ligne 147**) — contrairement à `at_building`, la cible n'est pas déjà portée | api-absente |
-| postes de métier (tombe, champ, fourneau, poste de travail) | `at_grave` (`src/ai_work_12/facts.rs:454`), `at_field` (`src/ai_work_09/facts.rs:196`), `at_furnace` (`src/ai_work_03/facts.rs:231`), `at_work_pos` (`src/ai_work_01/facts.rs:321`) | `src/ai_work_12/undertaker.rs:196`, `src/ai_work_09/planter.rs:203` | `walkToSafePos(module.getPositionToWalkTo(world, actionPosition))` (doc `has_tool`, `src/ai_work_09/facts.rs:201`) | positions de postes = registres de modules de bâtiment côté colonie (**n°24 ligne 160**) et/ou scan blocs (**n°27**) ; `at_furnace` mesuré seulement (module tenu par T-0262, aucun fix proposé ici) | api-absente |
-| extensions de hutte | `has_extensions` (`src/ai_gather/facts.rs:503`, `src/ai_work_09/facts.rs:184`) | `src/ai_gather/farmer.rs:358`, `src/ai_work_09/planter.rs:175` | modules d'extension du bâtiment (doc) | registre colonie des huttes annexes : **n°24 ligne 160** (la clé `main` (`src/hut.rs:121`) lie une hutte à sa principale, sans énumérer les extensions) | api-absente |
-| ordres de travail | `has_work_order` (`src/ai_gather/facts.rs:381`) ; `work_order` quarrier (`src/quarrier/facts.rs:136`) | `src/ai_gather/miner.rs:388` | `building.getWorkOrder()` (`:189,:789`, doc) | ordres côté colonie : **n°24 ligne 160** | api-absente |
-| contenus des coffres de hutte | `compost_in_building` (`src/ai_work_08/facts.rs:136`), familles `*_in_building/*_in_hut` (fuel, seed, food…) | `src/ai_work_08/florist.rs:303` | `InventoryUtils` bâtiment (doc `facts.rs` work_08) | inventaires de conteneurs de hutte : aucune clé dans le compound (`src/hut.rs:107-121`) ; primitive lecture conteneur absente (cf. ligne outil-conteneur) | api-absente |
+| arrivée à l'étagère (repli hutte) | `at_book_shelf` (`src/ai_work_06/facts.rs:95`, `src/ai_study/facts.rs:129`) | `src/ai_work_06/researcher.rs:132` ; écrivain vivant `StudyFacts::from_world` (`src/ai_study/facts.rs:173-178`, appelé `src/ai_study/mod.rs:337`) | `AbstractEntityAIBasic.java:800` ; `EntityAIWorkResearcher.java:68-75` | `worker.at` vs `building.position`, patron `at_hut` (`src/ai_work_12/mod.rs:800`) ; branche researcher encore au `Default` `true` (`src/ai_work_06/facts.rs:109`) | deja-la (partiel : étude remplie, researcher au défaut) |
+| compétence primaire recopiée | `primary_skill` (`src/ai_gather/facts.rs:521`) | `src/ai_gather/farmer.rs:514` | `AbstractEntityAICrafting.java:736` | recopies faites branche par branche (`src/ai/worker/base.rs:58-63`, `src/ai_work_12/mod.rs:715,722`) mais **pas** farmer/pêcheur (`ai_gather` construit sa scène sans recopie) : `FarmerFacts.primary_skill` reste 0 | deja-la (partiel) |
+| compétence secondaire recopiée | `secondary_skill` (`src/ai_gather/facts.rs:622`) | `src/ai_work_01/brewing.rs:1124` | idem | idem (`src/ai/worker/base.rs:59,63`, `src/ai_work_12/mod.rs:719,723`) | deja-la (partiel) |
+| niveau de hutte | `building_level` (`src/ai_gather/facts.rs:384`, `:498`, 19 définitions au total) | `src/ai_gather/farmer.rs:334` | `building.getBuildingLevel()` (`BuildingMiner.java:177`, doc) | `hut_facts` pose `BuildingFacts.level` depuis `Saved.hut_level` (`citizen.rs:1100` ; `Saved.hut_level:580`, clé `KEY_HUT_LEVEL:431`) mais `GatherScene::new` (`src/ai_gather/facts.rs:794`) ne le recopie jamais vers `FarmerFacts`/`MinerFacts` — côté gather, reste 0 | deja-la (partiel : source remplie, recopie gather manquante) |
+| métier = celui de la hutte | `job_matches_building` (`src/ai/facts.rs:245`) | `src/ai/worker/base.rs:536` | `AbstractEntityAIBasic.java:191` | posé conditionnel (`citizen.rs:1045-1046` via `hut_job_matches:1599`) seulement si hutte + hôte + blueprint lisibles, sinon défaut `true` | compound (conditionnel) |
+| métier = cette IA | `job_is_this_ai` (`src/ai/facts.rs:249`) | `src/ai/worker/base.rs:515` | `AbstractEntityAIBasic.java:453` | aucun écrivain de production ; vrai par construction (doc `citizen.rs:961-963`) | compound |
+| cible de travail courante | `working_at` (`src/ai/facts.rs:265`) | `src/ai/worker/base.rs:553` (seul effacement `= None`) | `currentWorkingLocation` (`AbstractEntityAIBasic.java:116`, doc) | `Saved.memory` porte le `walk_to` mais n'est jamais recopié vers `working_at` | compound |
+| inventaire du citoyen (plein, slots, main vide, compostable, dump…) | `InventoryFacts` (`src/ai/facts.rs:313` ; `full:315`, `needed_count:325`, `empty_main_hand:328`, `compostable:331`, `has_space:333`) | `src/ai/worker/base.rs:462` (`full`), `src/ai/composter.rs:316` (`compostable`) | `worker.getInventoryCitizen()` (`:412,:1239-1255,:1683`, doc `facts.rs:309-313`) | primitive lecture d'inventaire d'entité : **DEMANDES n°30, ligne 167** (`entity_inventory`) ; `actions_done` sort de cette ligne (rempli, ci-dessus) | api-absente |
+| outil en main / dans inventaire | `citizen_has_tool` (`src/ai/facts.rs:422`) | `src/entity_ai/guard.rs:243` (`from_world:229`) ; `src/ai/worker/base.rs:285` | `hasTool()` (doc `guard.rs:222`) | même primitive inventaire d'entité (**n°30 ligne 167**) | api-absente |
+| outil en conteneur + requêtes d'outils | `container_has_tool`, `open_tool_requests`, `completed_tool_requests` (`src/ai/facts.rs:424,426,428`) | `src/ai/worker/base.rs:295,299-300` | `building.hasTool` / requêtes (`:997,:271`, doc) | contenu de conteneur hutte : **DEMANDES n°31, ligne 168** (`block_entity_slots`) ; compteurs de requêtes = état de bâtiment (**n°24 ligne 161**) | api-absente |
+| requêtes ouvertes/complétées, coffre au needed | `has_open_sync_request`, `completed_requests/sync/async`, `chest_with_needed` (`src/ai/facts.rs:403,405,409,412,419`) | `src/ai/worker/base.rs:482,488,668,731` | `AbstractBuilding.java:1565-1579` | état des requêtes côté colonie : **DEMANDES n°24, ligne 161** (`colony_tick`) | api-absente |
+| priorité de ramassage | `pickup_priority` (`src/ai/facts.rs:390`) | `src/ai/worker/base.rs:568,585` | `building.getPickUpPriority()` (`:1179`, doc) | réglage de bâtiment côté colonie : **DEMANDES n°24 ligne 161** | api-absente |
+| ramassage : entité / items présents | `pickup_has_entity`, `pickup_items_present` (`src/ai/facts.rs:433,436`) | `src/ai/worker/base.rs:700,704` | `getPickUpEntity` / items (doc `facts.rs:433-436`) | scan d'entités/items au sol dans un rayon : **DEMANDES n°32, ligne 139** (`entities_within_radius`) | api-absente |
+| blocs du monde (arbre, cultures, eau…) | `Blocks` (`src/ai/facts.rs:161`, `at()` `:187`) ; `tree_candidate` (`src/ai_gather/facts.rs:282`) | `src/ai_gather/miner.rs:216` (`facts.blocks.at`) | `world.getBlockState(pos)` (doc `Blocks::at`) | lecture **unitaire** `level_block_state` existante mais aucune lecture vrac : **`level_block_states` DEMANDES n°27, ligne 164** | api-absente |
+| position de l'étagère | `book_shelf` (`src/ai_work_06/facts.rs:91`) | `src/ai_work_06/researcher.rs:114` | `BuildingSchool.getRandomBookShelf()` (`BuildingSchool.java:124`, doc ; `EntityAIWorkResearcher.java:71`) | scan des blocs de la hutte : **DEMANDES n°27 ligne 164** (l'arrivée, elle, est `deja-la` via le repli hutte) | api-absente |
+| patients / malades proches | `sick_nearby`, `patients` (`src/ai_work_12/facts.rs:373,375`) | `src/ai_work_12/healer.rs:130,133` | `WorldUtil.getEntitiesWithinBuilding` (`EntityAIWorkHealer.java:112-115`) | citoyens malades du bâtiment : **DEMANDES n°32 ligne 139** (scan) + **n°24 ligne 161** (état colonie) | api-absente |
+| menu / nourriture du cuisinier | `menu_empty`, `menu_has_minecolonies_food`, `food_in_inventory` (`src/ai_work_11/facts.rs:242,245,267`) | `src/ai_work_11/cook.rs:507,351,689` | `menuModule.getMenu().isEmpty()` (`:153`, doc) | menu = module de bâtiment côté colonie (**n°24 ligne 161**) ; valeur alimentaire : **`item_nutrition` DEMANDES n°4, ligne 150** | api-absente |
+| animaux / montures proches | `animals` (`src/ai_work_10/facts.rs:267`), `nearby_horses` (`:280`), `ground_items` (`:282`), `mounts` (`:445`) | `src/ai_work_10/stablemaster.rs:373,281,187,343` | `EntityAIWorkStablemaster.java:640` (doc) | `animals`/`nearby_horses`/`ground_items` **remplis** par `pen_facts` (`citizen.rs:1361`, pose `:1416,1421`) → `JobFacts::Pen` → `HerdScene::new` (`src/ai_work_10/facts.rs:838`) ; `mounts` reste au défaut 0 : scan (**n°32 ligne 139**) | api-absente (partiel : animaux remplis, montures absentes) |
+| saturation et effets actifs | `saturation` (`src/ai_work_07/facts.rs:425`) ; effets (aucun champ `WorldFacts`) | `src/ai_work_07/nether.rs:683` | `citizenData.getSaturation()` (`:963`, doc) | saturation d'entité : **DEMANDES n°33, ligne 169** (« les effets actifs se lisent déjà ») | api-absente |
+| effets de recherche débloqués | `teaching_effect` (`src/ai_work_06/facts.rs:231`) | `src/ai_work_06/teacher.rs:216` | `getResearchEffects().getEffectStrength(TEACHING)` (`ResearchConstants.java:138`, doc) | recherche de colonie : **DEMANDES n°24 ligne 161** | api-absente |
+| mortel / invisible | `worker_dead`, `worker_invisible` (`src/ai_work_07/facts.rs:413,411`) | `src/ai_work_07/nether.rs:428,583` | `CitizenData.java:980,:645` (doc) | état citoyen côté colonie : **n°24 ligne 161** | api-absente |
+| arrivée arbre / eau (positions terrain) | `at_tree`, `at_water`, `ponds` (`src/ai_gather/facts.rs:310,606,588`) | `src/ai_gather/lumberjack.rs:360`, `src/ai_gather/fisherman.rs:190` | `walkToTree` / `walkToSafePos` (doc `facts.rs:310,606`) | la **position cible** (arbre, étang) vient du scan blocs (**n°27 ligne 164**) et du chemin (**n°11 ligne 148**) — contrairement à l'arrivée hutte, la cible n'est pas déjà portée | api-absente |
+| postes de métier (tombe, champ, fourneau, poste de travail) | `at_grave` (`src/ai_work_12/facts.rs:456`), `at_field` (`src/ai_work_09/facts.rs:196`), `at_furnace` (`src/ai_work_03/facts.rs:231`), `at_work_pos` (`src/ai_work_01/facts.rs:321`) | `src/ai_work_12/undertaker.rs:196`, `src/ai_work_09/planter.rs:203`, `src/ai_work_03/smelter.rs:323` (via `at_chosen_furnace()`), `src/ai_work_01/brewing.rs:197` | `walkToSafePos(module.getPositionToWalkTo(world, actionPosition))` (doc `has_tool`, `src/ai_work_09/facts.rs:201`) | positions de postes = registres de modules de bâtiment côté colonie (**n°24 ligne 161**) et/ou scan blocs (**n°27**) | api-absente |
+| extensions de hutte | `has_extensions` (`src/ai_gather/facts.rs:503`, `src/ai_work_09/facts.rs:184`) | `src/ai_gather/farmer.rs:358`, `src/ai_work_09/planter.rs:175` | modules d'extension du bâtiment (doc) | registre colonie des huttes annexes : **n°24 ligne 161** | api-absente |
+| ordres de travail | `has_work_order` (`src/ai_gather/facts.rs:381`) ; `work_order` quarrier (`src/quarrier/facts.rs:136`) | `src/ai_gather/miner.rs:388` | `building.getWorkOrder()` (`:189,:789`, doc) | ordres côté colonie : **n°24 ligne 161** | api-absente |
+| contenus des coffres de hutte | `compost_in_building` (`src/ai_work_08/facts.rs:136`), familles `*_in_building/*_in_hut` (fuel, seed, food…) | `src/ai_work_08/florist.rs:303` | `InventoryUtils` bâtiment (doc `facts.rs` work_08) | inventaires de conteneurs de hutte : **DEMANDES n°31 ligne 168** (`block_entity_slots`) | api-absente |
 
 ## Comptes et suite
 
-- **35 faits logiques** : **5 `deja-la`**, **10 `compound`**, **20 `api-absente`**.
-- **Sans attendre le SDK**, la prochaine vague peut traiter les 15 premiers :
-  les 5 `deja-la` (arrivées hutte/hôpital/étagère-en-repli par `arrived`, recopies des
-  compétences primaire/secondaire là où elles manquent) et les 10 `compound`
-  (`building_level` recopié depuis `Saved.hut_level` sans passer par le plafond,
-  `hired`/`job_matches_building`/`job_is_this_ai`/`deliveryman`/`building.exists`
-  depuis `Saved.job`+`Saved.hut_pos`, `working_at` depuis `Saved.memory`, plus les trois
-  champs `Saved` à créer : `paused`, `should_restart`, compteur `actions_done`).
-  `paused`/`should_restart`/`actions_done` demandent un champ `Saved` nouveau, pas une
-  primitive SDK.
-- **Bloqués sur le SDK** : les 20 `api-absente`. Déjà nommés dans `DEMANDES_API.md` :
-  n°27 `level_block_states` (163), n°11 `find_path` (147), n°24 `colony_tick` (160,
-  hors liste), n°4 `item_nutrition` (149). **À demander** (aucune entrée DEMANDES) :
-  lecture d'inventaire d'entité, lecture de conteneur de hutte, scan d'entités/items
-  dans un rayon, saturation + effets actifs en lecture entité. Modules en attente
-  principaux : `ai_work_12` (patients), `ai_gather` (arbres/étangs), `ai_work_10`
-  (animaux), `ai_work_11` (menu), machine de base `ai/worker.rs` (inventaire, requêtes,
-  ramassage).
+- **35 faits logiques** re-comptés : **8 remplis** (section ci-dessus), **1 retiré**
+  (mort, sans lecteur), **26 restés** : **4 `deja-la` partiels** (arrivée étagère,
+  `primary_skill`, `secondary_skill`, `building_level`), **3 `compound`**
+  (`job_matches_building` conditionnel, `job_is_this_ai` vrai par construction,
+  `working_at` jamais recopié), **19 `api-absente`** (dont `animaux` partiel : animaux
+  remplis, `mounts` absent).
+- **Sans attendre le SDK**, la suite courte : recopier `building_level` et les
+  compétences primaire/secondaire côté gather (la source `BuildingFacts.level` et
+  `worker.skill_levels` sont déjà remplies), brancher `working_at` depuis
+  `Saved.memory`, et poser `job_is_this_ai` à la construction de la scène ou accepter
+  le défaut documenté.
+- **Bloqués sur le SDK** : les 19 `api-absente`. Déjà nommés dans `DEMANDES_API.md` :
+  n°27 `level_block_states` (164), n°11 `find_path` (148), n°24 `colony_tick` (161,
+  hors liste), n°4 `item_nutrition` (150), n°30 `entity_inventory` (167),
+  n°31 `block_entity_slots` (168), n°32 `entities_within_radius` (139),
+  n°33 `entity_saturation` (169). Modules en attente principaux : `ai_work_12`
+  (patients), `ai_gather` (arbres/étangs), `ai_work_10` (`mounts`), `ai_work_11`
+  (menu), machine de base `src/ai/worker/base.rs` (inventaire, requêtes, ramassage).
 - Hors table, mesuré au passage : `host_facts` lit déjà santé/heure/pluie pour
-  `Situation` (`citizen.rs:1339` s.) — seule la scène du métier reste aux défauts ;
-  les branches craft (niveaux, `src/ai/worker.rs:1887` zone) et work05 (faits reçus,
-  `worker.rs:1970`) ont progressé depuis T-0252, et `work04` construit une scène
-  sans faits monde (défauts `SiftFacts`/`SmelterFacts::new()`, `src/ai/worker.rs:1939,1950`)
-  — ce sont des faits de scène, pas des faits monde portés par le tick.
+  `Situation` (`citizen.rs:2297` s.) — seule la scène du métier reste aux défauts
+  pour les faits listés ci-dessus.
