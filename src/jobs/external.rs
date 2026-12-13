@@ -61,23 +61,29 @@ pub fn external_work_stations(job: Job, facts: &QuarrierFacts) -> Vec<Pos> {
 }
 
 #[cfg(test)]
+use crate::quarrier::facts::QuarryFacts;
+
+/// The one test quarry shared by the quarrier scenarios and this module's
+/// tests: a hut at `(10, 64, 10)`, not finished. When [`QuarryFacts`] gains
+/// a field, this is the only place to update.
+#[cfg(test)]
+pub(crate) fn quarry() -> QuarryFacts {
+    QuarryFacts {
+        position: Pos::new(10, 64, 10),
+        finished: false,
+        building_level: 1,
+        schematic_name: "mine".to_string(),
+        blueprint_path: "infrastructure/mineshafts/mine.blueprint".to_string(),
+        has_tile_entity: true,
+        first_zero_tag: None,
+        structure_pack: "minecolonies".to_string(),
+        rotation: 0,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::quarrier::facts::QuarryFacts;
-
-    fn quarry() -> QuarryFacts {
-        QuarryFacts {
-            position: Pos::new(10, 64, 10),
-            finished: false,
-            building_level: 1,
-            schematic_name: "mine".to_string(),
-            blueprint_path: "infrastructure/mineshafts/mine.blueprint".to_string(),
-            has_tile_entity: true,
-            first_zero_tag: None,
-            structure_pack: "minecolonies".to_string(),
-            rotation: 0,
-        }
-    }
 
     fn facts_with_quarry() -> QuarrierFacts {
         QuarrierFacts {

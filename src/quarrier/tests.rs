@@ -5,24 +5,10 @@ use crate::ai::Pos;
 use crate::ai::Stage;
 use crate::ai::state::WorkerState;
 use crate::blueprint_iterators::{RequestLadder, RequestStage};
+use crate::jobs::external::quarry;
 use crate::jobs::job::Job;
 
 use super::*;
-
-/// La carrière des scénarios : une hutte posée en `(10, 64, 10)`, pas finie.
-fn quarry() -> QuarryFacts {
-    QuarryFacts {
-        position: Pos::new(10, 64, 10),
-        finished: false,
-        building_level: 1,
-        schematic_name: "mine".to_string(),
-        blueprint_path: "infrastructure/mineshafts/mine.blueprint".to_string(),
-        has_tile_entity: true,
-        first_zero_tag: None,
-        structure_pack: "minecolonies".to_string(),
-        rotation: 0,
-    }
-}
 
 /// Une scène prête à travailler : carrière trouvée, work order posé juste sous elle.
 fn facts() -> QuarrierFacts {
