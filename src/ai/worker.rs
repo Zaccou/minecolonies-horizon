@@ -2250,11 +2250,12 @@ impl JobAi {
             };
         }
         if let Some((_, ai)) = self.work04.as_mut() {
-            // `TradeAi::tick` builds the sifter's and smelter's scene itself and
-            // drops it, experience included; ticking their machines on a scene
-            // owned here is what lets the amount climb to the common scene. The
-            // sawmill's machine reads `CraftFacts`, which carries no experience,
-            // so its door tick is kept as is.
+            // The sifter's and smelter's scenes are ticked on a scene owned
+            // here, so their experience climbs to the common scene. The sawmill
+            // goes through `tick_with` (T-0368): its door applies
+            // `finalizeCraftingTask`'s experience
+            // (`AbstractEntityAICrafting.java:643`) to the returned scene, summed
+            // below like its sister branches.
             match ai.trade() {
                 crate::ai_work_04::Trade::Sifter => {
                     let mut sift = match &scene.facts.job {
@@ -2306,7 +2307,9 @@ impl JobAi {
                     self.work04_smelt_scene = Some(work04_scene);
                 }
                 crate::ai_work_04::Trade::Sawmill => {
-                    let _ = ai.tick(&scene.facts.job);
+                    if let Some(tick) = ai.tick_with(&scene.facts.job) {
+                        scene.experience += tick.experience();
+                    }
                 }
             }
             if let Some(base) = ai.state() {
@@ -3644,6 +3647,65 @@ mod service_effects_tests {
             outcome.effects.is_empty(),
             "branche non-service : liste vide, lu {:?}",
             outcome.effects
+        );
+    }
+}
+
+/// Les cas `work04` de T-0368 vivent ici plutôt que dans `worker_tests.rs` :
+/// le ticket ne possède que `src/ai/worker.rs` et
+/// `src/ai_work_04/trade_ai.rs` (« Tout autre fichier est refusé par la
+/// porte »). Même précédent que T-0309/T-0311 ci-dessus ; le périmètre tranche.
+#[cfg(test)]
+mod work04_sawmill_experience_tests {
+    use super::*;
+
+    /// **Le tick finalisant du scieur somme son expérience sur la scène
+    /// commune.** Quatre ticks de la table du crafter
+    /// (`IDLE` → `START_WORKING` → `QUERY_ITEMS` → `CRAFT`) : les trois
+    /// premiers ne paient rien, le quatrième est `finalizeCraftingTask`
+    /// (`AbstractEntityAICrafting.java:636-646`) et verse la moitié de la
+    /// requête de 8 — 4,0 au `:643` — que la branche `Sawmill` somme comme
+    /// le tamisier (`:2281`) et le fondeur (`:2305`).
+    #[test]
+    fn a_finalizing_sawmill_tick_sums_its_experience_on_the_common_scene() {
+        use crate::ai_build::crafter::{CraftFacts, Input};
+
+        let mut ai = JobAi::for_job(Job::Sawmill).expect("porté par ai_work_04");
+        let facts = WorldFacts {
+            job: crate::ai::facts::JobFacts::Sawmill(CraftFacts {
+                task_queue: 1,
+                current_task: true,
+                has_recipe: true,
+                has_request: true,
+                progress: 30, // skill 0 needs 30 hits (`:734-738`)
+                max_crafting_count: 1,
+                craft_counter: 0,
+                dumped: true,
+                inventory_needs_dump: true,
+                request_count: 8,
+                inputs: vec![Input::item(1, 0, 8)],
+                ..CraftFacts::default()
+            }),
+            ..WorldFacts::new()
+        };
+        let mut scene = ai.scene(facts);
+        let mut paid = None;
+        for _ in 0..10 {
+            let outcome = ai.tick(&mut scene);
+            if scene.experience > 0.0 {
+                paid = Some(outcome);
+                break;
+            }
+        }
+        let outcome = paid.expect("le tick finalisant ne paie jamais son expérience");
+        assert_eq!(
+            scene.experience, 4.0,
+            "moitié de la requête de 8 (`AbstractEntityAICrafting.java:643`)"
+        );
+        assert_eq!(
+            outcome.state,
+            WorkerState::InventoryFull,
+            "le tick payant est `finalizeCraftingTask` (`:646`)"
         );
     }
 }

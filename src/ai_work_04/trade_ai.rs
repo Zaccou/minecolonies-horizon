@@ -33,8 +33,8 @@
 //! three jobs and ticks it on `WorldFacts::job`.
 
 use crate::ai::facts::JobFacts;
-use crate::ai::{Machine, WorkerState};
-use crate::ai_build::crafter::{CraftFacts, CraftState};
+use crate::ai::{Fired, Machine, WorkerState};
+use crate::ai_build::crafter::{CraftFacts, CraftState, completion_experience};
 
 use super::facts::{Scene, SiftFacts, SmelterFacts};
 use super::sawmill;
@@ -42,6 +42,62 @@ use super::sifter;
 use super::smelter;
 use super::states::{SiftState, SmeltState};
 use super::Trade;
+
+/// One tick of a trade, with the scene that tick built instead of discarding it.
+///
+/// [`TradeAi::tick`] throws the scene away and answers only the base state; a
+/// caller that must credit what the tick produced (experience, for the sawmill)
+/// calls [`TradeAi::tick_with`] and reads the scene back here. The scene is still
+/// local to the tick: it is rendered to the caller, never retained between ticks.
+///
+/// The sawmill is why this enum carries a scene at all: its machine reads
+/// [`CraftFacts`], which has no experience field, and the crafter table's
+/// `Execution::Finalized` arm moves to `INVENTORY_FULL` without paying. Java pays
+/// on that same tick — `finalizeCraftingTask`
+/// (`AbstractEntityAICrafting.java:636-646`, experience at `:643`,
+/// `requestCount / 2.0`) — so [`TradeAi::tick_with`] applies
+/// [`completion_experience`] when the fired transition is that finalizing one
+/// (`CRAFT` → `INVENTORY_FULL`) and writes the amount into the scene's
+/// `experience`, where [`TradeTick::experience`] reads it. The sifter and the
+/// smelter already write their experience into their scenes; this enum renders
+/// all three through the one method.
+#[derive(Clone, Debug)]
+pub enum TradeTick {
+    /// The carpenter: the crafter facts after the tick, in a scene.
+    Sawmill {
+        /// The scene of this tick — its `experience` carries the finalizing
+        /// tick's `finalizeCraftingTask` amount (`:643`).
+        scene: Scene<CraftFacts>,
+        /// The transition that fired, if any.
+        fired: Option<Fired<CraftState>>,
+    },
+    /// The sifter: the scene of this tick.
+    Sifter {
+        /// The scene after the tick — it carries `SIFT_XP_GAIN` (`:211`).
+        scene: Scene<SiftFacts>,
+        /// The transition that fired, if any.
+        fired: Option<Fired<SiftState>>,
+    },
+    /// The smelter: the scene of this tick.
+    Smelter {
+        /// The scene after the tick — it carries the furnace experience.
+        scene: Scene<SmelterFacts>,
+        /// The transition that fired, if any.
+        fired: Option<Fired<SmeltState>>,
+    },
+}
+
+impl TradeTick {
+    /// The experience this tick awarded, to be summed into the common scene of
+    /// the citizen exercising the trade.
+    pub fn experience(&self) -> f64 {
+        match self {
+            TradeTick::Sawmill { scene, .. } => scene.experience,
+            TradeTick::Sifter { scene, .. } => scene.experience,
+            TradeTick::Smelter { scene, .. } => scene.experience,
+        }
+    }
+}
 
 /// The AI of one of the three trades: its trade and its machine, nothing else.
 ///
@@ -138,30 +194,83 @@ impl TradeAi {
     /// One AI tick of the trade on `facts`, answered as a base state a
     /// [`crate::ai::JobAi`] can name.
     ///
-    /// Only the variant of this trade is read: `JobFacts::Sawmill` for the carpenter,
-    /// `::Sifter` for the sifter, `::Smelter` for the smelter. The scene is built for
-    /// this tick — `Scene::new` on those facts for the sifter and the smelter, the
-    /// facts themselves for the carpenter, whose machine takes them without a
-    /// [`Scene`] wrapper. `Unported` (or another trade's variant) answers the
-    /// defaults the door ticked on before the wiring — `CraftFacts::default()`,
-    /// `SiftFacts::default()`, `SmelterFacts::new()` — so a base `WorldFacts` keeps
-    /// the pre-wiring behaviour instead of inventing observations. No observation is
-    /// invented either way: every field of the variant is one the caller observed.
+    /// Delegates to [`TradeAi::tick_with`] and discards the returned scene:
+    /// only the base state survives, exactly as before `tick_with` existed. A
+    /// caller that must credit what the tick produced — the sawmill's
+    /// experience — calls `tick_with` instead.
     ///
     /// `None` means the machine now stands in a state the base table cannot name — the
     /// sifter's `SIFT` (`AIWorkerState.java:546`), the smelter's `BREAK_ORES`
     /// (`:335`) and its four furnace states — so the caller keeps the last base state
     /// it had. `Some` is that base state, from the conversion functions below.
     pub fn tick(&mut self, facts: &JobFacts) -> Option<WorkerState> {
+        self.tick_with(facts)?;
+        self.state()
+    }
+
+    /// One AI tick of the trade on `facts`, with the scene of the tick rendered
+    /// back in a [`TradeTick`] instead of discarded.
+    ///
+    /// Only the variant of this trade is read: `JobFacts::Sawmill` for the carpenter,
+    /// `::Sifter` for the sifter, `::Smelter` for the smelter. The scene is built for
+    /// this tick — `Scene::new` on those facts for all three trades; the carpenter's
+    /// machine takes the scene's facts. `Unported` (or another trade's variant)
+    /// answers the defaults the door ticked on before the wiring —
+    /// `CraftFacts::default()`, `SiftFacts::default()`, `SmelterFacts::new()` — so a
+    /// base `WorldFacts` keeps the pre-wiring behaviour instead of inventing
+    /// observations. No observation is invented either way: every field of the
+    /// variant is one the caller observed.
+    ///
+    /// The carpenter's scene is where the experience lands: `CraftFacts` has no
+    /// experience field and the crafter table does not pay on finalizing, so
+    /// this door applies Java's `finalizeCraftingTask` rule
+    /// (`AbstractEntityAICrafting.java:636-646`) itself — when the tick fires
+    /// `CRAFT` → `INVENTORY_FULL`, the unique `finalizeCraftingTask` path,
+    /// [`completion_experience`] of the pre-tick `(request_count,
+    /// inventory_needs_dump, has_request)` is written into the scene's
+    /// `experience`. The sifter's and smelter's machines already write theirs
+    /// there. [`TradeTick::experience`] reads all three the same way.
+    ///
+    /// `None` now means only that the trade's machine is absent — the slot
+    /// [`TradeAi::new`] did not fill — which `new` makes impossible for the
+    /// trade asked. The base state stays readable through [`TradeAi::state`]
+    /// after the call, with the same `None` meaning as [`TradeAi::tick`]'s.
+    pub fn tick_with(&mut self, facts: &JobFacts) -> Option<TradeTick> {
         match self.trade {
             Trade::Sawmill => {
                 let machine = self.sawmill.as_mut()?;
-                let mut craft = match facts {
+                let craft = match facts {
                     JobFacts::Sawmill(craft) => craft.clone(),
                     _ => CraftFacts::default(),
                 };
-                let _ = machine.tick(&mut craft);
-                sawmill_state(machine.state())
+                // Read before the tick: `finalizeCraftingTask` tests these
+                // after `resetValues()` zeroes the job counters (`:639`,
+                // `:641`), and `completion_experience` says only these two —
+                // the dump flag and the open request — can still refuse.
+                let request_count = craft.request_count;
+                let inventory_needs_dump = craft.inventory_needs_dump;
+                let has_request = craft.has_request;
+                let mut scene = Scene::new(craft);
+                let fired = machine.tick(&mut scene.facts);
+                let finalized = matches!(
+                    fired,
+                    Some(Fired {
+                        from: CraftState::Craft,
+                        to: CraftState::InventoryFull,
+                        reset: false,
+                        ..
+                    })
+                );
+                if finalized {
+                    if let Some(xp) = completion_experience(
+                        request_count,
+                        inventory_needs_dump,
+                        has_request,
+                    ) {
+                        scene.experience += xp; // `:643`
+                    }
+                }
+                Some(TradeTick::Sawmill { scene, fired })
             }
             Trade::Sifter => {
                 let machine = self.sifter.as_mut()?;
@@ -170,8 +279,8 @@ impl TradeAi {
                     _ => SiftFacts::default(),
                 };
                 let mut scene = Scene::new(sift);
-                let _ = machine.tick(&mut scene);
-                sifter_state(machine.state())
+                let fired = machine.tick(&mut scene);
+                Some(TradeTick::Sifter { scene, fired })
             }
             Trade::Smelter => {
                 let machine = self.smelter.as_mut()?;
@@ -180,8 +289,8 @@ impl TradeAi {
                     _ => SmelterFacts::new(),
                 };
                 let mut scene = Scene::new(smelt);
-                let _ = machine.tick(&mut scene);
-                smelt_state(machine.state())
+                let fired = machine.tick(&mut scene);
+                Some(TradeTick::Smelter { scene, fired })
             }
         }
     }
@@ -427,6 +536,80 @@ mod tests {
         }
         for state in SmeltState::ALL {
             assert_eq!(smelt_state(state), state.base());
+        }
+    }
+
+    /// A carpenter one hit from finishing a request of eight: skill 0 needs
+    /// 30 hits (`AbstractEntityAICrafting.java:734-738`, as in the crafter
+    /// table's own finalize test), one planned run, and the dump pending —
+    /// exactly the shape `finalizeCraftingTask` pays on (`:636-646`).
+    fn finishing_craft_facts() -> CraftFacts {
+        CraftFacts {
+            task_queue: 1,
+            current_task: true,
+            has_recipe: true,
+            has_request: true,
+            progress: 30,
+            max_crafting_count: 1,
+            craft_counter: 0,
+            dumped: true,
+            inventory_needs_dump: true,
+            request_count: 8,
+            inputs: vec![crate::ai_build::crafter::Input::item(1, 0, 8)],
+            ..CraftFacts::default()
+        }
+    }
+
+    /// **The finalizing sawmill tick returns its experience in the scene.**
+    /// `IDLE` → `START_WORKING` → `QUERY_ITEMS` → `CRAFT` pay nothing; the
+    /// `CRAFT` → `INVENTORY_FULL` tick is `finalizeCraftingTask`
+    /// (`AbstractEntityAICrafting.java:636-646`), whose experience is half the
+    /// request's count (`:643`): 8 / 2 = 4.0, read back off the scene.
+    #[test]
+    fn a_finalizing_sawmill_tick_returns_the_experience_in_its_scene() {
+        let mut ai = TradeAi::new(Trade::Sawmill);
+        let facts = JobFacts::Sawmill(finishing_craft_facts());
+        for step in 1..=3 {
+            let tick = ai.tick_with(&facts).expect("the sawmill has its machine");
+            assert_eq!(tick.experience(), 0.0, "tick {step} before finalizing");
+        }
+        let tick = ai.tick_with(&facts).expect("the sawmill has its machine");
+        assert_eq!(tick.experience(), 4.0, "8 / 2 at `:643`");
+        match tick {
+            TradeTick::Sawmill { scene, fired } => {
+                assert_eq!(scene.experience, 4.0, "the scene carries the amount");
+                assert!(
+                    matches!(
+                        fired,
+                        Some(Fired {
+                            from: CraftState::Craft,
+                            to: CraftState::InventoryFull,
+                            reset: false,
+                            ..
+                        })
+                    ),
+                    "the finalizing transition, got {fired:?}"
+                );
+            }
+            other => panic!("a sawmill tick, got {other:?}"),
+        }
+    }
+
+    /// **A sawmill tick without action returns no experience.** `Unported` is
+    /// the idle default scene: nothing is crafted, nothing is finalized, the
+    /// scene's experience stays at zero.
+    #[test]
+    fn a_sawmill_tick_without_action_returns_no_experience() {
+        let mut ai = TradeAi::new(Trade::Sawmill);
+        let tick = ai
+            .tick_with(&JobFacts::Unported)
+            .expect("the sawmill has its machine");
+        assert_eq!(tick.experience(), 0.0);
+        match tick {
+            TradeTick::Sawmill { scene, .. } => {
+                assert_eq!(scene.experience, 0.0);
+            }
+            other => panic!("a sawmill tick, got {other:?}"),
         }
     }
 }
