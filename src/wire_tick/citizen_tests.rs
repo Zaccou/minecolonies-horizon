@@ -38,6 +38,10 @@
         online_players_reads: std::sync::atomic::AtomicUsize,
         navigation_done: Option<bool>,
         destroyed: Vec<([i32; 3], bool, bool)>,
+        /// Les soins reçus (`living_heal`) : entité soignée et montant, dans
+        /// l'ordre des appels — le journal propre au double de
+        /// `Effect::HealedPlayer`, aucun `Call` nouveau (liste fermée).
+        healed: Vec<(u32, f32)>,
         /// Force `block_entity_data` à `None` : le `FakeHost` ne rend une
         /// block entity que là où un compound est posé, donc il ne peut pas
         /// produire une entité présente au compound illisible (T-0332).
@@ -53,6 +57,7 @@
                 online_players_reads: std::sync::atomic::AtomicUsize::new(0),
                 navigation_done: None,
                 destroyed: Vec::new(),
+                healed: Vec::new(),
                 data_none: false,
             }
         }
@@ -326,7 +331,8 @@
     /// `citizens::needs` passaient. Le double applique le soin à sa propre santé,
     /// plafonné comme `LivingEntity.heal`, et refuse une entité sans santé.
     impl mod_api::prelude::LivingBackendMut for SanteHost {
-        fn living_heal(&mut self, _living: LivingRef, amount: f32) -> bool {
+        fn living_heal(&mut self, living: LivingRef, amount: f32) -> bool {
+            self.healed.push((living.entity().id(), amount));
             match self.health {
                 Some(health) if amount.is_finite() => {
                     self.health = Some((health + amount).min(MAX_HEALTH));
@@ -1452,7 +1458,7 @@
     /// passage de l'IA du métier, par le chemin du hook
     /// (`advance_with_facts` avec hôte) — celui qui fabrique les faits de
     /// hutte et appelle `constructor_check`.
-    fn passage_ia(saved: &mut Saved, host: Option<&dyn ServerHost>, dimension: &str) {
+    fn passage_ia(saved: &mut Saved, mut host: Option<&mut dyn ServerHost>, dimension: &str) {
         let situation = worker();
         let job = saved.job;
         saved.advance(&situation, job).expect("Idle -> Work est légal");
@@ -1462,8 +1468,22 @@
         assert_eq!(saved.state, CitizenState::Working);
         let mut ticked = false;
         for _ in 0..JOB_TICKRATE {
+            // Reborrow manuel plutôt que `as_deref_mut` : ce dernier lie la
+            // durée de vie du `dyn` prêté à celle reçue en paramètre, et le
+            // vérificateur refuse alors de réemprunter `host` à la boucle
+            // suivante.
+            let host_arg: Option<&mut dyn ServerHost> = match host.as_mut() {
+                Some(h) => Some(&mut **h),
+                None => None,
+            };
             let (step, _ai) = saved
-                .advance_with_facts(&situation, job, WorldFacts::default(), host, dimension)
+                .advance_with_facts(
+                    &situation,
+                    job,
+                    WorldFacts::default(),
+                    host_arg,
+                    dimension,
+                )
                 .expect("légal");
             if step == Some(CitizenStep::JobAi) {
                 ticked = true;
@@ -1475,10 +1495,10 @@
 
     /// Un repli de la concordance métier/hutte : le fait reste au défaut
     /// vrai, et un vrai passage de l'IA ne vide pas le métier.
-    fn affirme_repli(saved: &mut Saved, host: Option<&dyn ServerHost>, dimension: &str) {
+    fn affirme_repli(saved: &mut Saved, host: Option<&mut dyn ServerHost>, dimension: &str) {
         assert!(
             saved
-                .hut_facts(WorldFacts::default(), host, dimension)
+                .hut_facts(WorldFacts::default(), host.as_deref(), dimension)
                 .worker
                 .job_matches_building,
             "en repli, job_matches_building reste au défaut vrai"
@@ -1507,7 +1527,7 @@
                 .job_matches_building,
             "Farmer n'est pas un métier des modules du builder"
         );
-        passage_ia(&mut saved, Some(&host), dimension);
+        passage_ia(&mut saved, Some(&mut host), dimension);
         assert_eq!(
             saved.job, None,
             "WrongBuilding vide le métier, comme Java à :194"
@@ -1532,7 +1552,7 @@
                 .job_matches_building,
             "Farmer est le métier du module farmer_craft"
         );
-        passage_ia(&mut saved, Some(&host), dimension);
+        passage_ia(&mut saved, Some(&mut host), dimension);
         assert_eq!(saved.job, Some(Job::Farmer), "le métier concordant reste");
     }
 
@@ -1549,8 +1569,8 @@
     #[test]
     fn sans_niveau_la_concordance_reste_vraie() {
         let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
-        let host = SanteHost::new(None);
-        affirme_repli(&mut saved, Some(&host), "minecraft:the_nether");
+        let mut host = SanteHost::new(None);
+        affirme_repli(&mut saved, Some(&mut host), "minecraft:the_nether");
     }
 
     /// **Repli sans block entity à la hutte.** Rien n'a été posé au compound
@@ -1558,9 +1578,9 @@
     #[test]
     fn sans_block_entity_la_concordance_reste_vraie() {
         let mut saved = Saved::with_hut(Job::Farmer, [10, 64, -10], 1);
-        let host = SanteHost::new(None);
+        let mut host = SanteHost::new(None);
         let dimension = host.inner.level.dimension();
-        affirme_repli(&mut saved, Some(&host), dimension);
+        affirme_repli(&mut saved, Some(&mut host), dimension);
     }
 
     /// **Repli sans compound lisible.** La block entity est présente, mais
@@ -1575,7 +1595,7 @@
             .put_data([10, 64, -10], crate::hut::initial_data_for("builder"));
         host.data_none = true;
         let dimension = host.inner.level.dimension();
-        affirme_repli(&mut saved, Some(&host), dimension);
+        affirme_repli(&mut saved, Some(&mut host), dimension);
     }
 
     /// **Repli sans `KEY_BLUEPRINT`.** Le compound se lit, mais ne nomme
@@ -1589,7 +1609,7 @@
             Compound::from([(crate::hut::KEY_LEVEL.into(), Tag::Int(1))]),
         );
         let dimension = host.inner.level.dimension();
-        affirme_repli(&mut saved, Some(&host), dimension);
+        affirme_repli(&mut saved, Some(&mut host), dimension);
     }
 
     /// **Repli blueprint non-texte.** Un `blueprint` entier ne nomme aucun
@@ -1603,7 +1623,7 @@
             Compound::from([(crate::hut::KEY_BLUEPRINT.into(), Tag::Int(3))]),
         );
         let dimension = host.inner.level.dimension();
-        affirme_repli(&mut saved, Some(&host), dimension);
+        affirme_repli(&mut saved, Some(&mut host), dimension);
     }
 
     /// **Repli blueprint irrésoluble.** Le blueprint nomme un kind que le
@@ -1618,7 +1638,7 @@
             crate::hut::initial_data_for("pas_un_kind"),
         );
         let dimension = host.inner.level.dimension();
-        affirme_repli(&mut saved, Some(&host), dimension);
+        affirme_repli(&mut saved, Some(&mut host), dimension);
     }
 
     /// **Le composteur sans hutte ne trouve pas de baril inventé.** Sans
@@ -2929,7 +2949,7 @@
         let mut saved =
             Saved::with_hut(Job::Healer, [hut.x, hut.y, hut.z], i32::from(hut_level));
         let reads_before = host.online_players_reads();
-        passage_ia(&mut saved, Some(&host), "minecraft:overworld");
+        passage_ia(&mut saved, Some(&mut host), "minecraft:overworld");
         assert_eq!(
             host.online_players_reads() - reads_before,
             1,
@@ -3030,7 +3050,7 @@
         let mut saved =
             Saved::with_hut(Job::Healer, [hut.x, hut.y, hut.z], i32::from(hut_level));
         let reads_before = host.online_players_reads();
-        passage_ia(&mut saved, Some(&host), "minecraft:overworld");
+        passage_ia(&mut saved, Some(&mut host), "minecraft:overworld");
         assert_eq!(
             host.online_players_reads() - reads_before,
             1,
@@ -3072,5 +3092,100 @@
         assert!(
             refused_without_patient,
             "`decide` (`EntityAIWorkHealer.java:233`) refuse faute de patient"
+        );
+    }
+
+    /// **Le `HealedPlayer` drainé de la table est joué sur l'hôte, au montant
+    /// de l'effet.** Le pendant exécuteur du test de T-0360 ci-dessus : la
+    /// même fixture (santé et santé maximale lues sur le double, hutte au
+    /// niveau `hut_level`) laisse la table émettre son `HealedPlayer` ;
+    /// drainé par `take_service_heals` comme le fait le site de production
+    /// (`job_ai_reporting`, après le tick), il est passé à `heal_players` —
+    /// et le double enregistre l'entité soignée et le montant, liés aux
+    /// variables de la fixture (`max - health - marge - niveau`, `:463`),
+    /// jamais recopiés en constante. `at_target` reste un fait de fixture :
+    /// la production ne le mesure pas encore (suivi au rapport du ticket).
+    #[test]
+    fn le_guerisseur_rend_les_points_de_vie_au_joueur_blesse() {
+        let hut_level: u8 = 2;
+        let health: f32 = 4.0;
+        let max_health: f32 = 20.0;
+        let hut = crate::ai::Pos::new(10, 64, -10);
+        let player_at = crate::ai::Pos::new(12, 64, -8);
+        let mut host = SanteHost::new(Some(health));
+        host.max_health = max_health;
+        host.join(1_337);
+        host.level
+            .spawn(crate::harness::PLAYER_ENTITY, "minecraft:player", Vec::new()).at =
+            [player_at.x, player_at.y, player_at.z];
+
+        let players = injured_players_near(&host, "minecraft:overworld", hut);
+        assert_eq!(
+            players,
+            vec![crate::ai_work_12::InjuredPlayer {
+                id: crate::harness::PLAYER_ENTITY,
+                at: player_at,
+                health: f64::from(health),
+                max_health: f64::from(max_health),
+            }],
+            "le joueur relevé près de la hutte porte l'id que l'effet rendra"
+        );
+
+        let mut world = WorldFacts::new();
+        world.worker.at = hut;
+        world.worker.hired = true;
+        world.building.position = hut;
+        world.building.exists = true;
+        world.building.level = hut_level;
+        let mut ai = JobAi::for_job(Job::Healer).expect("le guérisseur est porté");
+        ai.set_service_players(players);
+        let mut scene = ai.scene(world);
+        let expected_amount = f64::from(max_health) - f64::from(health)
+            - crate::ai_work_12::healer::PLAYER_HEAL_MARGIN
+            - f64::from(hut_level);
+        let mut heals = Vec::new();
+        for _ in 0..500 {
+            ai.tick_service(&mut scene)
+                .expect("le guérisseur est un métier de service");
+            if let Some(kept) = ai.service_scene_mut() {
+                if let crate::ai_work_12::ServiceJob::Healer(facts) = &mut kept.job {
+                    facts.at_target = true;
+                }
+            }
+            heals = ai.take_service_heals();
+            if !heals.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(
+            heals,
+            vec![(crate::harness::PLAYER_ENTITY, expected_amount)],
+            "le payload drainé est celui de l'effet `HealedPlayer` émis par la table"
+        );
+
+        heal_players(&mut host, &heals);
+        assert_eq!(
+            host.healed,
+            vec![(crate::harness::PLAYER_ENTITY, expected_amount as f32)],
+            "le joueur désigné reçoit le montant de l'effet, une fois"
+        );
+        assert!(
+            ai.take_service_heals().is_empty(),
+            "le drain a vidé la table : rejouer ne soigne pas une seconde fois"
+        );
+    }
+
+    /// **Entité introuvable : ni panique ni soin.** Le payload désigne un id
+    /// absent du faux monde (`host.entity` rend `None`) — un joueur parti
+    /// entre la décision du tick et son exécution : `heal_players` passe le
+    /// payload sous silence et le double n'enregistre aucun appel.
+    #[test]
+    fn un_joueur_introuvable_ne_recoit_aucun_soin() {
+        let absent_id: u32 = 777_777;
+        let mut host = SanteHost::new(Some(4.0));
+        heal_players(&mut host, &[(absent_id, 9.0)]);
+        assert!(
+            host.healed.is_empty(),
+            "entité absente : zéro appel de soin, zéro panique"
         );
     }

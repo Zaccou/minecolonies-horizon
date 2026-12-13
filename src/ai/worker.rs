@@ -684,6 +684,12 @@ pub struct JobAi {
     /// (`MarkStationGathered`, `DropStation`) mark the drained station instead
     /// of being dropped with the outcome.
     station_book: crate::colony_buildings::enchanter::StationBook,
+    /// The `HealedPlayer` payloads of the service ticks ticked so far
+    /// (`player.heal(...)`, `EntityAIWorkHealer.java:463`): id and amount,
+    /// collected beside the xp/books in `tick_service_branch` and drained by
+    /// the caller that owns a host ([`JobAi::take_service_heals`]) — the pure
+    /// tick has none, and [`Outcome`] carries no effect.
+    service_heals: Vec<(u32, f64)>,
     /// The trade's own machine, for the three jobs `ai_work_10` ports.
     herd: Option<(crate::ai_work_10::HerdTrade, crate::ai_work_10::HerdAi)>,
     /// The last state of the herd machine that [`WorkerState`] can name. The pen
@@ -925,6 +931,7 @@ impl JobAi {
             service_players: None,
             patient_book: crate::colony_buildings::hospital::PatientBook::new(),
             station_book: crate::colony_buildings::enchanter::StationBook::new(),
+            service_heals: Vec::new(),
             herd: None,
             herd_base: WorkerState::Init,
             work07: None,
@@ -1114,6 +1121,16 @@ impl JobAi {
     /// dropped at the first service tick.
     pub fn set_service_players(&mut self, players: Vec<crate::ai_work_12::InjuredPlayer>) {
         self.service_players = Some(players);
+    }
+
+    /// Drain the `HealedPlayer` payloads (player id, amount) collected by the
+    /// service ticks so far, in tick order: the caller that owns a host plays
+    /// them on the world (`crate::wire_tick::citizen::heal_players`) and the
+    /// vec restarts empty, so a payload is played at most once per drain.
+    /// Undrained, the vec keeps every tick's payloads — the wire site drains
+    /// it after every tick.
+    pub fn take_service_heals(&mut self) -> Vec<(u32, f64)> {
+        std::mem::take(&mut self.service_heals)
     }
 
     /// The `ai_study` memory carried into this AI ([`JobAi::set_study_memory`]),
@@ -2434,6 +2451,13 @@ impl JobAi {
             // neither book accepts keeps its `xp()` and nothing else.
             if let crate::ai_work_12::Effect::ActionsDone { count } = effect {
                 scene.facts.inventory.actions_done += count;
+            }
+            // `HealedPlayer` (`player.heal(amount)`, `:463`) has no home on
+            // this scene or in the books: it is collected for the caller
+            // that owns a host to play after the tick
+            // ([`JobAi::take_service_heals`]).
+            if let crate::ai_work_12::Effect::HealedPlayer { player, amount, .. } = effect {
+                self.service_heals.push((*player, *amount));
             }
             self.patient_book.apply(effect);
             self.station_book.apply(effect);
