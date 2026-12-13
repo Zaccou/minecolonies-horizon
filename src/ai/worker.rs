@@ -571,6 +571,12 @@ pub struct JobAi {
     /// every tick (see [`JobAi::tick`]). Built lazily on the first tick; `None`
     /// for every other trade.
     agri_scene: Option<crate::ai_work_08::AgriScene>,
+    /// The `AgriWork` orders the agricultural ticks so far decided
+    /// (`outcome.works`: the florist's `Harvest`/`Compost`/…): collected beside
+    /// the credited experience in the `agri` branch of [`JobAi::tick`] and
+    /// drained by the caller that owns a world ([`JobAi::take_agri_works`]) —
+    /// the pure tick executes none of them.
+    agri_works: Vec<crate::ai_work_08::AgriWork>,
     /// The trade's own machine, for the two harvest jobs `ai_gather` ports.
     gather: Option<(crate::ai_gather::GatherTrade, crate::ai_gather::GatherAi)>,
     /// The last state of the harvest machine that [`WorkerState`] can name. The
@@ -912,6 +918,7 @@ impl JobAi {
             agri: None,
             agri_base: WorkerState::Init,
             agri_scene: None,
+            agri_works: Vec::new(),
             gather: None,
             gather_base: WorkerState::Init,
             trade: None,
@@ -1137,6 +1144,15 @@ impl JobAi {
     /// it after every tick.
     pub fn take_service_heals(&mut self) -> Vec<(u32, f64)> {
         std::mem::take(&mut self.service_heals)
+    }
+
+    /// Drain the `AgriWork` orders collected by the agricultural ticks so
+    /// far, in tick order: the caller that owns a world plays them on it and
+    /// the vec restarts empty, so an order is played at most once per drain.
+    /// Undrained, the vec keeps every tick's orders — the same patron as
+    /// [`JobAi::take_service_heals`]. The pure tick executes none of them.
+    pub fn take_agri_works(&mut self) -> Vec<crate::ai_work_08::AgriWork> {
+        std::mem::take(&mut self.agri_works)
     }
 
     /// The `ai_study` memory carried into this AI ([`JobAi::set_study_memory`]),
@@ -1871,7 +1887,9 @@ impl JobAi {
     /// T-0312/T-0313); the experience the tick produced (the farmer's harvest
     /// written into its scene
     /// memory, the florist's `Harvest` work) is added to the common scene's, by
-    /// [`credit_agri_experience`]. [`Outcome`] reports the base state
+    /// [`credit_agri_experience`], and the tick's `AgriWork` orders themselves
+    /// are buffered on `JobAi` for [`JobAi::take_agri_works`] — this tick
+    /// executes none of them. [`Outcome`] reports the base state
     /// ([`JobAi::state`]) and carries neither the agri transition nor the agri
     /// refusal — a caller that needs those asks [`JobAi::tick_agri`] with a scene it
     /// owns. `JobProfile` stays `BASE`: `crate::ai_work_08` keeps its own thresholds
@@ -2043,6 +2061,11 @@ impl JobAi {
                 crate::ai_work_08::facts::measured_answers(state, &agri_scene);
             let outcome = agri.tick(&mut agri_scene, answers);
             credit_agri_experience(scene, &mut agri_scene, &outcome);
+            // The tick's orders are kept, not executed here: the credit above
+            // has just read them (the florist's `Harvest` experience is paid
+            // there, once), and the caller that owns a world drains them with
+            // [`JobAi::take_agri_works`] — the same patron as `service_heals`.
+            self.agri_works.extend(outcome.works);
             self.agri_scene = Some(agri_scene);
             if let Some(base) = outcome.state.worker() {
                 self.agri_base = base;
@@ -3055,6 +3078,134 @@ mod agri_edu_experience_tests {
         assert_eq!(
             florist.world.inventory.actions_done, 0,
             "hors portée, le garde `!at_target` (`florist.rs:399`) refuse avant l'incrément (`florist.rs:408`) : le compteur d'actions ne bouge jamais"
+        );
+    }
+
+    /// **La branche `agri` garde les ordres du tick au lieu de les jeter.**
+    /// Avant T-0365, `outcome.works` n'était lu par personne : le `Compost`
+    /// décidé par le tick mourait avec lui. Même scène que
+    /// `a_florist_in_reach_of_its_compost_land_arrives_and_walks_to_it` (terre
+    /// à trois blocs, compost en main) : au tick où `compost` compte son
+    /// action, son ordre est dans le tampon, et `take_agri_works` le rend —
+    /// une fois, le drainage vide le tampon.
+    #[test]
+    fn a_florist_tick_buffers_the_compost_order_it_decides() {
+        use crate::ai::facts::Pos;
+        use crate::ai_work_08::{AgriScene, AgriWork};
+
+        let target = Pos::new(3, 64, 0);
+        let (mut ai, mut scene) = florist_job_with_compost_target(target);
+        let mut composted = false;
+        for _ in 0..500 {
+            ai.tick(&mut scene);
+            if let Some(AgriScene::Florist(florist)) = &ai.agri_scene {
+                if florist.world.inventory.actions_done > 0 {
+                    composted = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            composted,
+            "à trois blocs, `compost` doit poser son ordre : elle reste {:?}",
+            florist_state(&ai)
+        );
+        let works = ai.take_agri_works();
+        assert!(
+            works.contains(&AgriWork::Compost {
+                position: target,
+                flower: "minecraft:poppy".to_string(),
+                chance: crate::ai_work_08::florist::growth_chance(1),
+            }),
+            "le tampon doit rendre le `Compost` décidé par le tick : {works:?}"
+        );
+        assert!(
+            ai.take_agri_works().is_empty(),
+            "le drainage vide le tampon : un second appel ne rend rien"
+        );
+    }
+
+    /// **Le `Harvest` du fleuriste est gardé, et son xp n'est payée qu'une
+    /// fois.** Le `Harvest` ne peut pas naître sous `JobAi::tick`, qui mesure
+    /// l'arrivée (`measured_answers`, T-0313) mais laisse `mined: false` —
+    /// même limite que `a_florist_says_its_harvest_experience_to_the_common_scene`
+    /// ci-dessus. Le scénario rejoue donc la cueillette sur la machine que
+    /// `JobAi` porte, puis applique les deux lignes post-tick de la branche
+    /// (crédit, puis tampon) : l'ordre est rendu par `take_agri_works`, et
+    /// l'expérience créditée reste `harvest_experience`, pas son double.
+    #[test]
+    fn a_florist_harvest_is_buffered_and_its_xp_paid_once() {
+        use crate::ai::facts::Pos;
+        use crate::ai_work_08::{
+            AgriScene, AgriWork, FloristFacts, GoalAnswers, PlantGround,
+        };
+
+        let mut ai = JobAi::for_job(Job::Florist).expect("porté par ai_work_08");
+        let mut agri_scene = AgriScene::florist_with(
+            WorldFacts::new(),
+            FloristFacts::ready(1)
+                .with_ground(PlantGround::with_flower(Pos::new(1, 64, 1)))
+                .with_compost(2),
+        );
+        let mut common = Scene::new(WorldFacts::new());
+        let mut harvested = false;
+        for index in 0..30 {
+            let answers = if index >= 7 {
+                GoalAnswers::broken()
+            } else if index >= 3 {
+                GoalAnswers::arrived()
+            } else {
+                GoalAnswers::default()
+            };
+            let outcome = {
+                let (_, agri) = ai
+                    .agri
+                    .as_mut()
+                    .expect("un fleuriste porte sa machine agri");
+                agri.tick(&mut agri_scene, answers)
+            };
+            let has_harvest = outcome
+                .works
+                .iter()
+                .any(|work| matches!(work, AgriWork::Harvest { .. }));
+            credit_agri_experience(&mut common, &mut agri_scene, &outcome);
+            ai.agri_works.extend(outcome.works);
+            if has_harvest {
+                harvested = true;
+                break;
+            }
+        }
+        assert!(harvested, "le fleuriste ne cueille jamais sur ce scénario");
+        assert_eq!(
+            ai.take_agri_works(),
+            vec![AgriWork::Harvest {
+                position: Pos::new(1, 65, 1),
+                experience: crate::ai_work_08::florist::harvest_experience(),
+            }],
+            "le tampon rend le `Harvest` cueilli (`pos.above()`, `EntityAIWorkFlorist.java:354`)"
+        );
+        assert_eq!(
+            common.experience,
+            crate::ai_work_08::florist::harvest_experience(),
+            "l'xp du `Harvest` est créditée une fois par `credit_agri_experience`, pas une seconde par le tampon"
+        );
+        assert!(
+            ai.take_agri_works().is_empty(),
+            "après drainage, le tampon ne rend plus rien"
+        );
+    }
+
+    /// **Un tick non-agri ne remplit pas le tampon.** Le mineur tourne sur la
+    /// branche `gather`, qui ne touche pas `agri_works` : après son tick, le
+    /// drainage rend un vec vide.
+    #[test]
+    fn a_non_agri_tick_buffers_no_agri_work() {
+        let mut ai = JobAi::for_job(Job::Miner).expect("porté par ai_gather");
+        let mut scene = ai.scene(WorldFacts::new());
+        ai.tick(&mut scene);
+        assert!(
+            ai.take_agri_works().is_empty(),
+            "un tick non-agri ne décide aucun ordre agricole"
         );
     }
 }
