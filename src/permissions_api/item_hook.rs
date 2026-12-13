@@ -18,31 +18,22 @@ use mod_api::prelude::*;
 use mod_api::{
     AttachmentStore, Attachments, Backend, BackendMut, BackendMutRef, BackendRef, BlockEntityRef,
     Commands, Compound, EntityRef, Flow, Host, ItemEntityRef, ItemPickedUpEvent, ItemStack,
-    ItemTossEvent, LevelRef, Levels, PlayerDataRefusal, PlayerRef, Players, ServerHost, Tag,
+    ItemTossEvent, LevelRef, Levels, PlayerDataRefusal, PlayerRef, Players, ServerHost,
     TriState, WorldEpoch,
 };
 
-use crate::colony::Colony;
 use crate::colony::permissions::{Action, Rank};
 use crate::harness::{EPOCH, FakeHost};
-use crate::manager::Manager;
-use crate::wire_founding::{KEY_STORE, OVERWORLD, TOWN_HALL_BLOCK};
-use crate::wiring::colony_claims;
 
 use super::items::{self, Gesture, decide};
 use super::policy::{Allowance, Decision, Denial};
 
-/// Le propriétaire de la colonie montée par [`ItemHost::found`].
-const OWNER: u128 = 1;
 /// Ni membre ni opérateur : `Neutral` — ni `TOSS_ITEM`, ni `PICKUP_ITEM`.
 const STRANGER: u128 = 3;
 /// Un membre : `TOSS_ITEM` et `PICKUP_ITEM` sont dans ses bits propres
 /// (`colony/permissions.rs:126-131`).
 const FRIEND: u128 = 4;
-const ID: i32 = 3;
-/// La mairie, et le claim de quatre chunks qu'elle pose.
-const MAIN: [i32; 3] = [100, 64, 100];
-/// Un bloc du claim de [`MAIN`] : là où le joueur du fixture se tient.
+/// Un bloc du claim de la mairie `[100, 64, 100]` : là où le joueur du fixture se tient.
 const INSIDE: [i32; 3] = [101, 64, 100];
 /// Une entité que le fixture n'a pas posée : lanceur d'un objet « d'un autre ».
 const OTHER_ENTITY: u32 = 998;
@@ -88,25 +79,16 @@ impl ItemHost {
         self.host.players().acting_player()
     }
 
-    /// Une colonie dont `OWNER` est propriétaire, `FRIEND` membre, à
-    /// [`MAIN`], dont la mairie garde le manager et l'index l'entrée.
+    /// Une colonie dont `FRIEND` est membre, à `[100, 64, 100]`, dont la mairie garde
+    /// le manager et l'index l'entrée — le montage de
+    /// [`super::gesture_hook::found_colony`], sans bâtiment ni officier.
     fn found(&mut self) {
-        let mut manager = Manager::new();
-        let mut colony = Colony::new(ID, "Bridgewater", OVERWORLD, MAIN, OWNER);
-        colony.members.set(FRIEND, Rank::Friend);
-        manager.insert(colony).expect("a free id");
-        manager
-            .claim_ground(OVERWORLD, MAIN, 4, ID)
-            .expect("a known colony");
-        self.host.level.put_block(MAIN, TOWN_HALL_BLOCK, None);
-        self.host.level.put_data(
-            MAIN,
-            Compound::from([(
-                KEY_STORE.into(),
-                Tag::Compound(crate::manager::persist::write(&manager)),
-            )]),
+        super::gesture_hook::found_colony(
+            &mut self.host,
+            &mut self.store,
+            &[(FRIEND, Rank::Friend)],
+            &[],
         );
-        assert!(colony_claims::remember(&mut self.store, MAIN, ID));
     }
 
     /// Une entité-objet portant une pile neuve, lancée par `owner`.

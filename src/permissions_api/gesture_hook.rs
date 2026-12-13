@@ -50,6 +50,41 @@ const OUTSIDE: [i32; 3] = [500, 64, 500];
 const BUILDER: [i32; 3] = INSIDE;
 const BUILDER_HUT: &str = "minecolonies:blockhutbuilder";
 
+/// L'unique montage de colonie des cinq fixtures de ce module : une colonie
+/// dont `OWNER` est propriétaire, à [`MAIN`], dont la mairie garde le manager
+/// et l'index l'entrée, plus les `members` et `buildings` propres au hook
+/// appelant. `gesture_hook` et `click_hook` passent un officier et leurs deux
+/// bâtiments ; `item_hook`, `entity_hook` et `damage_hook` passent le seul
+/// ami et aucun bâtiment — le corps, lui, ne se recopie plus.
+pub(super) fn found_colony(
+    host: &mut FakeHost,
+    store: &mut Attachments,
+    members: &[(u128, Rank)],
+    buildings: &[(&str, [i32; 3])],
+) {
+    let mut manager = Manager::new();
+    let mut colony = Colony::new(ID, "Bridgewater", OVERWORLD, MAIN, OWNER);
+    for &(uuid, rank) in members {
+        colony.members.set(uuid, rank);
+    }
+    for &(kind, at) in buildings {
+        colony.buildings.push(Record::new(kind, at, 1));
+    }
+    manager.insert(colony).expect("a free id");
+    manager
+        .claim_ground(OVERWORLD, MAIN, 4, ID)
+        .expect("a known colony");
+    host.level.put_block(MAIN, TOWN_HALL_BLOCK, None);
+    host.level.put_data(
+        MAIN,
+        Compound::from([(
+            KEY_STORE.into(),
+            Tag::Compound(crate::manager::persist::write(&manager)),
+        )]),
+    );
+    assert!(colony_claims::remember(store, MAIN, ID));
+}
+
 /// `FakeHost` plus les quatre réponses qu'un joueur demande : son niveau, son
 /// créatif, son niveau d'opération et l'UUID de son entité.
 struct GestureHost {
@@ -87,29 +122,15 @@ impl GestureHost {
     /// Deux bâtiments y sont enregistrés : l'hôtel de ville à [`MAIN`] et une hutte
     /// de constructeur à [`BUILDER`], ce que Java lit par `getBuilding` (`:224`).
     fn found(&mut self) {
-        let mut manager = Manager::new();
-        let mut colony = Colony::new(ID, "Bridgewater", OVERWORLD, MAIN, OWNER);
-        colony.members.set(OFFICER, Rank::Officer);
-        colony.members.set(FRIEND, Rank::Friend);
-        colony
-            .buildings
-            .push(Record::new("minecolonies:townhall", MAIN, 1));
-        colony
-            .buildings
-            .push(Record::new("minecolonies:builder", BUILDER, 1));
-        manager.insert(colony).expect("a free id");
-        manager
-            .claim_ground(OVERWORLD, MAIN, 4, ID)
-            .expect("a known colony");
-        self.host.level.put_block(MAIN, TOWN_HALL_BLOCK, None);
-        self.host.level.put_data(
-            MAIN,
-            Compound::from([(
-                KEY_STORE.into(),
-                Tag::Compound(crate::manager::persist::write(&manager)),
-            )]),
+        found_colony(
+            &mut self.host,
+            &mut self.store,
+            &[(OFFICER, Rank::Officer), (FRIEND, Rank::Friend)],
+            &[
+                ("minecolonies:townhall", MAIN),
+                ("minecolonies:builder", BUILDER),
+            ],
         );
-        assert!(colony_claims::remember(&mut self.store, MAIN, ID));
     }
 
     /// La `BlockState` d'`name`, enregistrée pour que `BlockKey::id` la nomme.
