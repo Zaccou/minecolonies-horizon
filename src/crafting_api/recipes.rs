@@ -42,7 +42,8 @@
 
 use crate::crafting::StorageType;
 use crate::jobs::ToolKind;
-use mod_api::Identifier;
+use crate::network::common::{self, ItemStack};
+use mod_api::{Compound, Identifier, Tag};
 
 use super::grid::Requirement;
 use super::storage::{Immutable, ItemStorage};
@@ -145,6 +146,95 @@ impl RecipeStorage {
 
     pub fn loot_table(&self) -> Option<&Identifier> {
         self.loot_table.as_ref()
+    }
+
+    /// `RecipeStorageFactory.serialize` (`RecipeStorageFactory.java:100-149`):
+    /// the recipe as one compound, written in Java's order.
+    ///
+    /// The token is a **parameter**, not a field: Java's storage carries its
+    /// token (`:117` writes `TAG_TOKEN`, `"Token"` —
+    /// `NbtTagConstants.java:236`), but this port's storage has none, token
+    /// encoding belongs to the request system, and the caller hands in the
+    /// already-serialized `Tag`. No field is added for it.
+    ///
+    /// One divergence, stated: the `tool` key. Java writes the registry name
+    /// (`minecolonies:pickaxe`, `:147`), while [`ToolKind::name`] is the bare
+    /// path (`pickaxe`), so the namespace is prefixed here.
+    pub fn to_compound(&self, token: Tag) -> Compound {
+        let mut compound = Compound::new();
+        // `:104-109` — the raw input list, empty lines included.
+        compound.insert(
+            "input".into(),
+            Tag::List(
+                self.input
+                    .iter()
+                    .map(|input| Tag::Compound(super::factory::to_compound(input)))
+                    .collect(),
+            ),
+        );
+        // `:110` — the primary output saves **onto this compound**, with no
+        // key of its own: its stack entries land flat beside the keys above.
+        // `None` is Java's `ItemStack.EMPTY`, which saves nothing.
+        if let Some(primary) = self.primary_output() {
+            if let Tag::Compound(stack) = common::stack(&as_stack(primary)) {
+                for (key, value) in stack {
+                    compound.insert(key, value);
+                }
+            }
+        }
+        // `:112-115` — only when there is an intermediate. Java writes its
+        // default block state (`{Name: "…"}`); this port keeps no properties
+        // on an `Identifier`, so the name is all there is to write.
+        if let Some(intermediate) = self.intermediate() {
+            compound.insert(
+                "block".into(),
+                Tag::Compound(Compound::from([(
+                    "Name".into(),
+                    common::text(&intermediate.to_string()),
+                )])),
+            );
+        }
+        // `:116`.
+        compound.insert("grid".into(), common::int(i32::from(self.grid_size())));
+        // `:117` — the caller's token, under Java's `TAG_TOKEN`.
+        compound.insert("Token".into(), token);
+        // `:120-121` — only when there is a source.
+        if let Some(source) = self.source() {
+            compound.insert("source".into(), common::text(&source.to_string()));
+        }
+        // `:122` — always.
+        compound.insert("type".into(), common::text(self.storage_type().id()));
+        // `:124-131`.
+        compound.insert(
+            "alternate-output".into(),
+            Tag::List(
+                self.alternate_outputs
+                    .iter()
+                    .map(|output| Tag::Compound(super::factory::to_compound(output)))
+                    .collect(),
+            ),
+        );
+        // `:133-140` — tools first, then the secondary outputs
+        // (`getCraftingToolsAndSecondaryOutputs`, `kept_outputs` above).
+        compound.insert(
+            "secondary-output".into(),
+            Tag::List(
+                self.kept_outputs()
+                    .iter()
+                    .map(|output| common::stack(&as_stack(output)))
+                    .collect(),
+            ),
+        );
+        // `:142-145` — only when there is a loot table.
+        if let Some(loot_table) = self.loot_table() {
+            compound.insert("loot-table".into(), common::text(&loot_table.to_string()));
+        }
+        // `:147` — always, namespace prefixed (see the doc above).
+        compound.insert(
+            "tool".into(),
+            common::text(&format!("minecolonies:{}", self.required_tool().name())),
+        );
+        compound
     }
 
     /// What the recipe's item slot shows, in order.
@@ -348,6 +438,17 @@ fn same_list(left: &[ItemStorage], right: &[ItemStorage]) -> bool {
             .iter()
             .zip(right)
             .all(|(left, right)| left.same_item(right) && left.amount() == right.amount())
+}
+
+/// A storage as the network stack its Java `ItemStack` twin saves as: the
+/// item's name, the amount as the count. Past `i32::MAX` the count saturates
+/// where Java's `int` count cannot hold the amount either.
+fn as_stack(storage: &ItemStorage) -> ItemStack {
+    ItemStack {
+        item: storage.item().name().clone(),
+        count: i32::try_from(storage.amount()).unwrap_or(i32::MAX),
+        data: None,
+    }
 }
 
 /// `getPrimaryOutput` compared with `ItemStackUtils.isEmpty` on both sides
@@ -1166,5 +1267,171 @@ mod tests {
         assert_eq!(requirement.grid_size, 2);
         assert_eq!(requirement.slots.len(), 2);
         assert_eq!(requirement.slots[0].count, 1);
+    }
+
+    #[test]
+    fn to_compound_writes_every_key_of_a_complete_recipe() {
+        // `RecipeStorageFactory.java:100-149`, key by key, in order.
+        let token = Tag::compound([("NType", Tag::Short(0))]);
+        let alternate_a = one("minecraft:stone_pickaxe");
+        let alternate_b = stack("minecraft:iron_pickaxe", 2);
+        let recipe = RecipeStorage::builder()
+            .with_source(Some(id("minecolonies:handmade_pickaxe")))
+            .with_inputs(vec![
+                planks(),
+                one("minecraft:bucket"),
+                ItemStorage::empty()
+            ])
+            .with_primary_output(Some(one("minecraft:wooden_pickaxe")))
+            .with_alternate_outputs(vec![alternate_a.clone(), alternate_b.clone()])
+            .with_secondary_outputs(vec![
+                one("minecraft:bucket"),
+                one("minecraft:bone"),
+                stack("minecraft:stick", 2),
+            ])
+            .with_grid_size(2)
+            .with_intermediate(Some(id("minecraft:crafting_table")))
+            .with_required_tool(ToolKind::Pickaxe)
+            .with_loot_table(Some(id("minecolonies:treasure")))
+            .build()
+            .expect("a valid recipe");
+        // The bucket is an input that is also a secondary output: a tool
+        // (`:381-390`), so it leads `secondary-output` ahead of the bone and
+        // the sticks (`getCraftingToolsAndSecondaryOutputs`, `:875-881`).
+        assert_eq!(recipe.tools().len(), 1);
+        assert_eq!(recipe.secondary_outputs().len(), 2);
+
+        let compound = recipe.to_compound(token.clone());
+
+        // 12 keys: the 11 written elements, the primary output counting for
+        // two flat keys instead of one named key.
+        assert_eq!(compound.len(), 12);
+        // `:104-109` — the raw input list, the empty line included.
+        let Some(Tag::List(input)) = compound.get(&"input".into()) else {
+            panic!("input is a list");
+        };
+        assert_eq!(input.len(), 3);
+        assert_eq!(
+            input[0],
+            Tag::Compound(crate::crafting_api::factory::to_compound(&planks()))
+        );
+        assert_eq!(
+            input[2],
+            Tag::Compound(crate::crafting_api::factory::to_compound(
+                &ItemStorage::empty()
+            ))
+        );
+        // `:110` — the primary output, flat on the compound, under no key.
+        assert_eq!(
+            compound.get(&"item".into()),
+            Some(&Tag::String("minecraft:wooden_pickaxe".into()))
+        );
+        assert_eq!(compound.get(&"count".into()), Some(&Tag::Int(1)));
+        assert_eq!(compound.get(&"primary-output".into()), None);
+        // `:112-115` — the intermediate's default block state.
+        assert_eq!(
+            compound.get(&"block".into()),
+            Some(&Tag::Compound(Compound::from([(
+                "Name".into(),
+                Tag::String("minecraft:crafting_table".into())
+            )])))
+        );
+        // `:116`.
+        assert_eq!(compound.get(&"grid".into()), Some(&Tag::Int(2)));
+        // `:117` — the caller's tag, under `TAG_TOKEN` (`NbtTagConstants:236`).
+        assert_eq!(compound.get(&"Token".into()), Some(&token));
+        // `:120-121`.
+        assert_eq!(
+            compound.get(&"source".into()),
+            Some(&Tag::String("minecolonies:handmade_pickaxe".into()))
+        );
+        // `:122` — alternates present, so multi-output.
+        assert_eq!(
+            compound.get(&"type".into()),
+            Some(&Tag::String("minecolonies:multi_output".into()))
+        );
+        // `:124-131`.
+        let Some(Tag::List(alternates)) = compound.get(&"alternate-output".into()) else {
+            panic!("alternate-output is a list");
+        };
+        assert_eq!(alternates.len(), 2);
+        assert_eq!(
+            alternates[0],
+            Tag::Compound(crate::crafting_api::factory::to_compound(&alternate_a))
+        );
+        assert_eq!(
+            alternates[1],
+            Tag::Compound(crate::crafting_api::factory::to_compound(&alternate_b))
+        );
+        // `:133-140` — tool first, then the two secondary outputs, as stacks.
+        let Some(Tag::List(kept)) = compound.get(&"secondary-output".into()) else {
+            panic!("secondary-output is a list");
+        };
+        assert_eq!(kept.len(), 3);
+        for (entry, expected) in kept.iter().zip([
+            ("minecraft:bucket", 1),
+            ("minecraft:bone", 1),
+            ("minecraft:stick", 2),
+        ]) {
+            let Tag::Compound(stack) = entry else {
+                panic!("a kept output is a stack compound");
+            };
+            assert_eq!(
+                stack.get(&"item".into()),
+                Some(&Tag::String(expected.0.into()))
+            );
+            assert_eq!(stack.get(&"count".into()), Some(&Tag::Int(expected.1)));
+        }
+        // `:142-145`.
+        assert_eq!(
+            compound.get(&"loot-table".into()),
+            Some(&Tag::String("minecolonies:treasure".into()))
+        );
+        // `:147` — prefixed, where `ToolKind::name()` alone is bare.
+        assert_eq!(
+            compound.get(&"tool".into()),
+            Some(&Tag::String("minecolonies:pickaxe".into()))
+        );
+    }
+
+    #[test]
+    fn to_compound_omits_the_optional_keys_but_always_writes_type_and_tool() {
+        // `:112-115`, `:120-121`, `:142-145` skip nulls; `:122` and `:147`
+        // never skip.
+        let recipe = RecipeStorage::builder()
+            .with_inputs(vec![planks()])
+            .with_primary_output(Some(one("minecraft:oak_slab")))
+            .build()
+            .expect("a valid recipe");
+        let compound = recipe.to_compound(Tag::Int(7));
+
+        assert_eq!(compound.get(&"block".into()), None);
+        assert_eq!(compound.get(&"loot-table".into()), None);
+        assert_eq!(compound.get(&"source".into()), None);
+        assert_eq!(
+            compound.get(&"type".into()),
+            Some(&Tag::String("minecolonies:classic".into()))
+        );
+        assert_eq!(
+            compound.get(&"tool".into()),
+            Some(&Tag::String("minecolonies:none".into()))
+        );
+        assert_eq!(compound.get(&"Token".into()), Some(&Tag::Int(7)));
+        assert_eq!(compound.get(&"grid".into()), Some(&Tag::Int(1)));
+        assert_eq!(
+            compound.get(&"alternate-output".into()),
+            Some(&Tag::List(Vec::new()))
+        );
+        assert_eq!(
+            compound.get(&"secondary-output".into()),
+            Some(&Tag::List(Vec::new()))
+        );
+        assert_eq!(
+            compound.get(&"item".into()),
+            Some(&Tag::String("minecraft:oak_slab".into()))
+        );
+        // input, item, count, grid, Token, type, alternate-output,
+        // secondary-output, tool — nothing else.
+        assert_eq!(compound.len(), 9);
     }
 }
