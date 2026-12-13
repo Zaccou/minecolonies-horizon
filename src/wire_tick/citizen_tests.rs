@@ -28,6 +28,14 @@
     struct SanteHost {
         inner: crate::harness::FakeHost,
         health: Option<f32>,
+        /// La santé maximale rendue par `living_max_health` (20 par défaut,
+        /// la valeur des défauts du port) : un champ, pour que l'attendu d'un
+        /// test se lie à la variable de sa fixture, jamais recopiée.
+        max_health: f32,
+        /// Le nombre de lectures des joueurs en ligne (`level_online_players`)
+        /// déjà rendues : aucun `Call` ne nomme cet appel, le compteur est
+        /// propre au double — il prouve qu'un passage a relevé la liste.
+        online_players_reads: std::sync::atomic::AtomicUsize,
         navigation_done: Option<bool>,
         destroyed: Vec<([i32; 3], bool, bool)>,
         /// Force `block_entity_data` à `None` : le `FakeHost` ne rend une
@@ -41,10 +49,18 @@
             SanteHost {
                 inner: crate::harness::FakeHost::new(),
                 health,
+                max_health: 20.0,
+                online_players_reads: std::sync::atomic::AtomicUsize::new(0),
                 navigation_done: None,
                 destroyed: Vec::new(),
                 data_none: false,
             }
+        }
+
+        /// Les lectures des joueurs en ligne déjà rendues par ce double.
+        fn online_players_reads(&self) -> usize {
+            self.online_players_reads
+                .load(std::sync::atomic::Ordering::Relaxed)
         }
     }
 
@@ -218,6 +234,8 @@
         /// (`injured_players_near`, T-0354) — sans cette délégation, le
         /// défaut généré panique au premier passage.
         fn level_online_players(&self, level: LevelRef) -> Option<Vec<PlayerRef>> {
+            self.online_players_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             <crate::harness::FakeHost as mod_api::prelude::LevelsBackend>::level_online_players(
                 &self.inner, level,
             )
@@ -286,7 +304,7 @@
         }
 
         fn living_max_health(&self, living: LivingRef) -> Option<f32> {
-            self.inner.level.mob(living.entity().id()).map(|_| 20.0)
+            self.inner.level.mob(living.entity().id()).map(|_| self.max_health)
         }
     }
 
@@ -2870,66 +2888,99 @@
     /// **Le guérisseur voit le joueur blessé de sa hutte et le soigne.**
     /// La lecture des joueurs près de la hutte (`injured_players_near`,
     /// `EntityAIWorkHealer.java:217-220`) était livrée sans jamais être
-    /// compilée ni testée (T-0354) : ce test la prouve bout en bout.
+    /// compilée ni testée (T-0354) : ce test la prouve bout en bout, maillon
+    /// par maillon, sans réinjection manuelle de la liste :
     ///
-    /// Deux couches, parce que le passage du citoyen ne peut pas montrer
-    /// l'effet seul : chaque passage reconstruit la table (`JobAi::at`,
-    /// la machine de service repart à `IDLE`), et `Outcome` ne porte pas
-    /// les effets — seul `ServiceAi` gardée en vie les rend. Le test lit
-    /// donc la liste sur l'hôte, fait passer le citoyen guérisseur par le
-    /// chemin du hook (qui lit la même liste via `set_service_players`),
-    /// puis tique la machine de service sur cette liste jusqu'à l'effet.
+    /// 1. le passage du citoyen guérisseur, par le chemin du hook, relève
+    ///    les joueurs en ligne sur l'hôte — compté sur le double, donc
+    ///    couper le bloc de relevé `citizen.rs` fait échouer l'assertion
+    ///    (delta de lectures dedans le passage) ;
+    /// 2. un `JobAi` du guérisseur gardée en vie reçoit la liste relevée par
+    ///    `set_service_players` et la tique jusqu'à l'effet
+    ///    (`JobAi::tick_service`, la branche de tick de production) —
+    ///    couper son application à la scène (`scene_with_players`,
+    ///    `worker.rs`) laisse les faits vides et aucun soin ne sort.
+    ///
+    /// Le passage seul ne peut pas montrer l'effet : il reconstruit la
+    /// table (`JobAi::at`, la machine de service repart à `IDLE`) et ne
+    /// la tique qu'une fois. La table gardée en vie rejoue ce que Java
+    /// garde sur l'entité d'IA entre les ticks.
     #[test]
     fn le_guerisseur_soigne_le_joueur_blesse_pres_de_sa_hutte() {
+        // Les variables de la fixture : c'est à elles, jamais à des
+        // littéraux recopiés, que l'attendu se lie — santé lue sur l'hôte,
+        // santé maximale rendue par le double, niveau de la hutte.
+        let hut_level: u8 = 2;
+        let health: f32 = 4.0;
+        let max_health: f32 = 20.0;
         let hut = crate::ai::Pos::new(10, 64, -10);
-        let mut host = SanteHost::new(Some(4.0));
+        let player_at = crate::ai::Pos::new(12, 64, -8);
+        let mut host = SanteHost::new(Some(health));
+        host.max_health = max_health;
         host.join(1_337);
         host.level
             .spawn(crate::harness::PLAYER_ENTITY, "minecraft:player", Vec::new()).at =
-            [12, 64, -8];
+            [player_at.x, player_at.y, player_at.z];
 
-        // La lecture sur l'hôte : le joueur joint, à [12, 64, -8], lu à
-        // 4 PV sur un maximum de 20 (`living_health`/`living_max_health`
-        // du double, `block_position` du faux monde).
+        // Le passage du citoyen guérisseur, par le chemin du hook : il
+        // relève les joueurs en ligne sur l'hôte et les tend à sa table.
+        // Le compteur du double rend le relevé observable : sans lui,
+        // couper le bloc du hand-in ne changerait rien au reste du test.
+        let mut saved =
+            Saved::with_hut(Job::Healer, [hut.x, hut.y, hut.z], i32::from(hut_level));
+        let reads_before = host.online_players_reads();
+        passage_ia(&mut saved, Some(&host), "minecraft:overworld");
+        assert_eq!(
+            host.online_players_reads() - reads_before,
+            1,
+            "le passage du guérisseur relève les joueurs en ligne sur l'hôte \
+             exactement une fois (`injured_players_near`, hand-in \
+             `set_service_players`)"
+        );
+
+        // La liste relevée sur l'hôte : le joueur joint, à sa position,
+        // à la santé rendue par le double.
         let players = injured_players_near(&host, "minecraft:overworld", hut);
         assert_eq!(
             players,
             vec![crate::ai_work_12::InjuredPlayer {
                 id: crate::harness::PLAYER_ENTITY,
-                at: crate::ai::Pos::new(12, 64, -8),
-                health: 4.0,
-                max_health: 20.0,
+                at: player_at,
+                health: f64::from(health),
+                max_health: f64::from(max_health),
             }],
             "le joueur en ligne près de la hutte, lisible et blessé, entre dans la liste"
         );
 
-        // Le passage du citoyen guérisseur, par le chemin du hook : il
-        // relève la même liste sur l'hôte et la tend à sa table.
-        let mut saved = Saved::with_hut(Job::Healer, [10, 64, -10], 2);
-        passage_ia(&mut saved, Some(&host), "minecraft:overworld");
-
-        // La décision, sur la machine de service gardée en vie : hutte de
-        // niveau 2 au pied du guérisseur, joueurs relevés ci-dessus.
+        // La décision, sur le `JobAi` gardé en vie après le hand-in :
+        // hutte au niveau de la fixture au pied du guérisseur, joueurs
+        // relevés ci-dessus. C'est la branche de tick de production qui
+        // applique la liste à la scène, puis tique la machine.
         let mut world = WorldFacts::new();
         world.worker.at = hut;
         world.worker.hired = true;
         world.building.position = hut;
         world.building.exists = true;
-        world.building.level = 2;
-        let mut ai =
-            crate::ai_work_12::ServiceAi::new(crate::ai_work_12::ServiceTrade::Healer);
-        let mut scene = ai.scene_with_players(world, players);
-        // `at_target` : fait de fixture. La production ne le pose jamais
-        // (`scene_from` ne le touche pas) ; les tests du guérisseur le
-        // posent de même (`healer.rs`, `at_target: true`) — le guérisseur
-        // est au chevet du joueur (`:458`), sans quoi `cure_player`
-        // refuse `NotAtPatient`.
-        if let crate::ai_work_12::ServiceJob::Healer(facts) = &mut scene.job {
-            facts.at_target = true;
-        }
+        world.building.level = hut_level;
+        let mut ai = JobAi::for_job(Job::Healer).expect("le guérisseur est porté");
+        ai.set_service_players(players);
+        let mut scene = ai.scene(world);
         let mut healed = None;
-        for _ in 0..200 {
-            let outcome = ai.tick(&mut scene);
+        for _ in 0..500 {
+            let outcome = ai
+                .tick_service(&mut scene)
+                .expect("le guérisseur est un métier de service");
+            // `at_target` : fait de fixture, dit comme tel. La production
+            // ne le pose jamais (`scene_from` ne le touche pas ; Java le
+            // mesure par `walkToUnSafePos(player.blockPosition())`,
+            // `curePlayer:458`) — la mesure d'arrivée au chevet est un
+            // ticket de suivi, pas un maillon de cette chaîne. Sans lui,
+            // `cure_player` refuse `NotAtPatient`.
+            if let Some(kept) = ai.service_scene_mut() {
+                if let crate::ai_work_12::ServiceJob::Healer(facts) = &mut kept.job {
+                    facts.at_target = true;
+                }
+            }
             if let Some(effect) = outcome.effects.iter().find(|effect| {
                 matches!(effect, crate::ai_work_12::Effect::HealedPlayer { .. })
             }) {
@@ -2941,10 +2992,13 @@
             healed,
             Some(crate::ai_work_12::Effect::HealedPlayer {
                 player: crate::harness::PLAYER_ENTITY,
-                // `heal(max - health - 5 - niveau)` (`:463`) : 20 − 4 − 5 − 2.
-                // Pas une constante du test : chaque terme vient des faits
-                // lus sur l'hôte et du niveau de la hutte.
-                amount: 20.0 - 4.0 - 5.0 - 2.0,
+                // `heal(max - health - 5 - niveau)` (`:463`), chaque terme
+                // lié à sa variable de fixture : santé maximale et santé
+                // lues sur l'hôte, marge `PLAYER_HEAL_MARGIN`, niveau de
+                // hutte posé ci-dessus.
+                amount: f64::from(max_health) - f64::from(health)
+                    - crate::ai_work_12::healer::PLAYER_HEAL_MARGIN
+                    - f64::from(hut_level),
                 xp: crate::ai_work_12::healer::XP_PER_PLAYER_HEAL,
             }),
             "le joueur blessé relevé près de la hutte est soigné du montant de Java"
@@ -2953,13 +3007,18 @@
 
     /// **Sans joueur en ligne autour de la hutte, aucun soin de joueur.**
     /// La branche vide de `injured_players_near` : la liste est vide, le
-    /// passage du guérisseur tique quand même, et la machine de service
-    /// ne rend jamais `HealedPlayer`. Le refus observé est `NoPatient`
+    /// passage du guérisseur relève quand même les joueurs en ligne
+    /// (compté sur le double, comme dans le test du soin), et la machine
+    /// de service gardée en vie après le hand-in de la liste vide ne rend
+    /// jamais `HealedPlayer`. Le refus observé est `NoPatient`
     /// (`healer.rs:233`, `decide` sans personne à soigner) — pas
     /// `NoPlayerToHeal`, qui n'arrive que si `CurePlayer` est atteint
     /// sans joueur désigné, ce que la garde de `decide` empêche.
+    /// `at_target` n'est pas posé ici : `decide` refuse avant
+    /// `CurePlayer`, le fait d'arrivée n'intervient pas.
     #[test]
     fn sans_joueur_en_ligne_autour_de_la_hutte_aucun_soin_de_joueur() {
+        let hut_level: u8 = 2;
         let hut = crate::ai::Pos::new(10, 64, -10);
         let mut host = SanteHost::new(Some(4.0));
         // Un corps « joueur » traîne près de la hutte, mais personne n'a
@@ -2967,30 +3026,38 @@
         host.level
             .spawn(crate::harness::PLAYER_ENTITY, "minecraft:player", Vec::new()).at =
             [12, 64, -8];
+
+        let mut saved =
+            Saved::with_hut(Job::Healer, [hut.x, hut.y, hut.z], i32::from(hut_level));
+        let reads_before = host.online_players_reads();
+        passage_ia(&mut saved, Some(&host), "minecraft:overworld");
+        assert_eq!(
+            host.online_players_reads() - reads_before,
+            1,
+            "le passage du guérisseur relève les joueurs en ligne sur l'hôte \
+             exactement une fois, même quand la liste est vide"
+        );
+
         let players = injured_players_near(&host, "minecraft:overworld", hut);
         assert!(
             players.is_empty(),
             "aucun joueur en ligne : la liste relevée est vide"
         );
 
-        let mut saved = Saved::with_hut(Job::Healer, [10, 64, -10], 2);
-        passage_ia(&mut saved, Some(&host), "minecraft:overworld");
-
         let mut world = WorldFacts::new();
         world.worker.at = hut;
         world.worker.hired = true;
         world.building.position = hut;
         world.building.exists = true;
-        world.building.level = 2;
-        let mut ai =
-            crate::ai_work_12::ServiceAi::new(crate::ai_work_12::ServiceTrade::Healer);
-        let mut scene = ai.scene_with_players(world, players);
-        if let crate::ai_work_12::ServiceJob::Healer(facts) = &mut scene.job {
-            facts.at_target = true;
-        }
+        world.building.level = hut_level;
+        let mut ai = JobAi::for_job(Job::Healer).expect("le guérisseur est porté");
+        ai.set_service_players(players);
+        let mut scene = ai.scene(world);
         let mut refused_without_patient = false;
         for _ in 0..100 {
-            let outcome = ai.tick(&mut scene);
+            let outcome = ai
+                .tick_service(&mut scene)
+                .expect("le guérisseur est un métier de service");
             assert!(
                 !outcome.effects.iter().any(|effect| matches!(
                     effect,

@@ -2172,66 +2172,7 @@ impl JobAi {
                 refusal: None,
             };
         }
-        if let Some((_, ai)) = self.service.as_mut() {
-            // The scene is kept on `JobAi`: only its world facts are refreshed
-            // from the common scene — its trade facts and memory carry over
-            // between ticks (the healer's current patient,
-            // `EntityAIWorkHealer.java:118-215`).
-            let mut service_scene = match self.service_scene.take() {
-                Some(mut kept) => {
-                    // The caller's injured players (`set_service_players`),
-                    // when handed in: they replace the kept scene's list —
-                    // a player who left the hut's reach is no longer healed.
-                    if let Some(players) = self.service_players.take() {
-                        if let crate::ai_work_12::ServiceJob::Healer(facts) = &mut kept.job {
-                            facts.players = players;
-                        }
-                    }
-                    kept
-                }
-                None => match self.service_players.take() {
-                    Some(players) => ai.scene_with_players(scene.facts.clone(), players),
-                    None => ai.scene(scene.facts.clone()),
-                },
-            };
-            service_scene.facts = scene.facts.clone();
-            // A rebuilt table starts with no kept scene (or a caller's fresh
-            // memory): seed from the carried memory so the trade's own memory —
-            // the healer's current patient — survives the rebuild.
-            service_scene.memory = self.service_memory;
-            let outcome = ai.tick(&mut service_scene);
-            // Java pays on the effect: the enchanter's `Drained`
-            // (`EntityAIWorkEnchanter.java:88`, paid at `:427`), the healer's
-            // `Treated` (`EntityAIWorkHealer.java:336`, `:379`, `:433`) and
-            // `HealedPlayer`/`HealedRemote` (`:464`, `:501`).
-            // `Effect::xp()` deliberately excludes `Dug` (`mod.rs:509-514`):
-            // its xp is Strength skill experience from
-            // `addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`
-            // (`EntityAIWorkUndertaker.java:270`), not trade experience.
-            for effect in &outcome.effects {
-                scene.experience += effect.xp();
-                // Beyond the xp, three effects have a home on this scene or in
-                // the two books kept above: the enchanter's counted action
-                // (`incrementActionsDoneAndDecSaturation`,
-                // `EntityAIWorkEnchanter.java:281`, `:445`) climbs the common
-                // counter `inventory_needs_dump` reads (`base.rs`, `:413`), the
-                // healer's file effects land in the patient book, and the
-                // enchanter's station effects in the station book. An effect
-                // neither book accepts keeps its `xp()` and nothing else.
-                if let crate::ai_work_12::Effect::ActionsDone { count } = effect {
-                    scene.facts.inventory.actions_done += count;
-                }
-                self.patient_book.apply(effect);
-                self.station_book.apply(effect);
-            }
-            // Read the tick's memory back into the carry before storing the
-            // scene, so a rebuilt table (which drops the scene with it) resumes
-            // from what this passage left.
-            self.service_memory = service_scene.memory;
-            self.service_scene = Some(service_scene);
-            if let Some(base) = outcome.state.worker() {
-                self.service_base = base;
-            }
+        if self.tick_service_branch(scene).is_some() {
             return Outcome {
                 state: self.service_base,
                 fired: None,
@@ -2434,6 +2375,80 @@ impl JobAi {
         }
     }
 
+    /// The `ai_work_12` branch of [`JobAi::tick`], keeping its outcome: the
+    /// kept scene (or a fresh one, with the caller's hand-in
+    /// [`JobAi::set_service_players`] applied), the carried-memory seeding,
+    /// the effect xp and the books — everything the branch did inline before
+    /// [`JobAi::tick_service`] needed the outcome it used to discard.
+    ///
+    /// `None` for every job that is not a service trade.
+    fn tick_service_branch(
+        &mut self,
+        scene: &mut Scene,
+    ) -> Option<crate::ai_work_12::ServiceOutcome> {
+        let (_, ai) = self.service.as_mut()?;
+        // The scene is kept on `JobAi`: only its world facts are refreshed
+        // from the common scene — its trade facts and memory carry over
+        // between ticks (the healer's current patient,
+        // `EntityAIWorkHealer.java:118-215`).
+        let mut service_scene = match self.service_scene.take() {
+            Some(mut kept) => {
+                // The caller's injured players (`set_service_players`),
+                // when handed in: they replace the kept scene's list —
+                // a player who left the hut's reach is no longer healed.
+                if let Some(players) = self.service_players.take() {
+                    if let crate::ai_work_12::ServiceJob::Healer(facts) = &mut kept.job {
+                        facts.players = players;
+                    }
+                }
+                kept
+            }
+            None => match self.service_players.take() {
+                Some(players) => ai.scene_with_players(scene.facts.clone(), players),
+                None => ai.scene(scene.facts.clone()),
+            },
+        };
+        service_scene.facts = scene.facts.clone();
+        // A rebuilt table starts with no kept scene (or a caller's fresh
+        // memory): seed from the carried memory so the trade's own memory —
+        // the healer's current patient — survives the rebuild.
+        service_scene.memory = self.service_memory;
+        let outcome = ai.tick(&mut service_scene);
+        // Java pays on the effect: the enchanter's `Drained`
+        // (`EntityAIWorkEnchanter.java:88`, paid at `:427`), the healer's
+        // `Treated` (`EntityAIWorkHealer.java:336`, `:379`, `:433`) and
+        // `HealedPlayer`/`HealedRemote` (`:464`, `:501`).
+        // `Effect::xp()` deliberately excludes `Dug` (`mod.rs:509-514`):
+        // its xp is Strength skill experience from
+        // `addXpToSkill(getPrimarySkill(), XP_PER_DIG, ...)`
+        // (`EntityAIWorkUndertaker.java:270`), not trade experience.
+        for effect in &outcome.effects {
+            scene.experience += effect.xp();
+            // Beyond the xp, three effects have a home on this scene or in
+            // the two books kept above: the enchanter's counted action
+            // (`incrementActionsDoneAndDecSaturation`,
+            // `EntityAIWorkEnchanter.java:281`, `:445`) climbs the common
+            // counter `inventory_needs_dump` reads (`base.rs`, `:413`), the
+            // healer's file effects land in the patient book, and the
+            // enchanter's station effects in the station book. An effect
+            // neither book accepts keeps its `xp()` and nothing else.
+            if let crate::ai_work_12::Effect::ActionsDone { count } = effect {
+                scene.facts.inventory.actions_done += count;
+            }
+            self.patient_book.apply(effect);
+            self.station_book.apply(effect);
+        }
+        // Read the tick's memory back into the carry before storing the
+        // scene, so a rebuilt table (which drops the scene with it) resumes
+        // from what this passage left.
+        self.service_memory = service_scene.memory;
+        self.service_scene = Some(service_scene);
+        if let Some(base) = outcome.state.worker() {
+            self.service_base = base;
+        }
+        Some(outcome)
+    }
+
     /// The module's default scene for this trade, on `facts` — the pairing
     /// [`JobAi::tick`] makes on its own, for a caller that wants to own the scene.
     ///
@@ -2535,6 +2550,31 @@ impl JobAi {
             self.production_base = base;
         }
         Some(outcome)
+    }
+
+    /// One tick of the service machine on the common scene the caller owns,
+    /// keeping its [`crate::ai_work_12::ServiceOutcome`] — the tick
+    /// [`JobAi::tick`] runs (kept scene, the [`JobAi::set_service_players`]
+    /// hand-in applied, effect xp and books included), instead of the
+    /// base-only [`Outcome`] that discards the service outcome.
+    ///
+    /// `None` for every other job: their machine is [`JobAi::tick`]'s.
+    pub fn tick_service(
+        &mut self,
+        scene: &mut Scene,
+    ) -> Option<crate::ai_work_12::ServiceOutcome> {
+        self.tick_service_branch(scene)
+    }
+
+    /// The kept service scene, mutably — for a caller that keeps this AI
+    /// alive across ticks and must pose a trade fact the scene builders do
+    /// not measure (the healer's `at_target`, its arrival at the patient:
+    /// no production producer measures it yet).
+    ///
+    /// `None` until the first service tick has built the scene, and for
+    /// every other job.
+    pub fn service_scene_mut(&mut self) -> Option<&mut crate::ai_work_12::ServiceScene> {
+        self.service_scene.as_mut()
     }
 
     /// The module's default scene for this trade — `ConcreteAi::scene` takes no
