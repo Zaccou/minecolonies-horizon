@@ -688,7 +688,7 @@ pub struct JobAi {
     /// (`player.heal(...)`, `EntityAIWorkHealer.java:463`): id and amount,
     /// collected beside the xp/books in `tick_service_branch` and drained by
     /// the caller that owns a host ([`JobAi::take_service_heals`]) — the pure
-    /// tick has none, and [`Outcome`] carries no effect.
+    /// tick has none.
     service_heals: Vec<(u32, f64)>,
     /// The trade's own machine, for the three jobs `ai_work_10` ports.
     herd: Option<(crate::ai_work_10::HerdTrade, crate::ai_work_10::HerdAi)>,
@@ -841,8 +841,10 @@ impl Scene {
 /// (`BasicStateMachine.java:66-70`). A caller that has to explain a citizen needs
 /// both halves: the state now in force ([`Outcome::state`] — the goal), the rule
 /// that put it there ([`Outcome::fired`]), and the reason it did not move
-/// ([`Outcome::refusal`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// ([`Outcome::refusal`]). A service tick also leaves its effects on the
+/// outcome ([`Outcome::effects`]) for the caller that owns a host; carrying
+/// the list executes nothing.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
     /// The state the machine is in after this tick: the goal in progress.
     pub state: WorkerState,
@@ -850,6 +852,10 @@ pub struct Outcome {
     pub fired: Option<Fired<WorkerState>>,
     /// The refusal recorded during this tick, if any.
     pub refusal: Option<Refusal>,
+    /// The effects this tick left, for the caller to execute. Only the
+    /// service branch fills it (the `ai_work_12` list it just consumed);
+    /// every other branch leaves it empty.
+    pub effects: Vec<crate::ai_work_12::Effect>,
 }
 
 impl Outcome {
@@ -2005,6 +2011,7 @@ impl JobAi {
                 state: self.herd_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((trade, agri)) = self.agri.as_mut() {
@@ -2044,6 +2051,7 @@ impl JobAi {
                 state: self.agri_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((_, ai)) = self.gather.as_mut() {
@@ -2058,6 +2066,7 @@ impl JobAi {
                 state: self.gather_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((_, ai)) = self.trade.as_mut() {
@@ -2087,6 +2096,7 @@ impl JobAi {
                 state: self.trade_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((trade, ai)) = self.work.as_mut() {
@@ -2114,6 +2124,7 @@ impl JobAi {
                 state: self.work_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((_, ai)) = self.work03.as_mut() {
@@ -2138,6 +2149,7 @@ impl JobAi {
                 state: self.work03_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((_, ai)) = self.edu.as_mut() {
@@ -2159,6 +2171,7 @@ impl JobAi {
                 state: self.edu_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((_, ai)) = self.production.as_mut() {
@@ -2172,6 +2185,7 @@ impl JobAi {
                 state: self.production_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((trade, ai)) = self.craft.as_mut() {
@@ -2187,13 +2201,15 @@ impl JobAi {
                 state: self.craft_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
-        if self.tick_service_branch(scene).is_some() {
+        if let Some(service_outcome) = self.tick_service_branch(scene) {
             return Outcome {
                 state: self.service_base,
                 fired: None,
                 refusal: None,
+                effects: service_outcome.effects,
             };
         }
         if let Some((_, ai)) = self.work07.as_mut() {
@@ -2207,6 +2223,7 @@ impl JobAi {
                 state: self.work07_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((_, ai)) = self.work04.as_mut() {
@@ -2276,6 +2293,7 @@ impl JobAi {
                 state: self.work04_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((_, ai)) = self.work05.as_mut() {
@@ -2292,6 +2310,7 @@ impl JobAi {
                 state: self.work05_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((_, ai)) = self.guard.as_mut() {
@@ -2305,6 +2324,7 @@ impl JobAi {
                 state: self.guard_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some((_, ai)) = self.training.as_mut() {
@@ -2318,6 +2338,7 @@ impl JobAi {
                 state: self.training_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some(ai) = self.concrete.as_mut() {
@@ -2330,6 +2351,7 @@ impl JobAi {
                 state: self.concrete_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some(ai) = self.study.as_mut() {
@@ -2347,6 +2369,7 @@ impl JobAi {
                 state: self.study_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some(ai) = self.pupil.as_mut() {
@@ -2366,6 +2389,7 @@ impl JobAi {
                 state: self.pupil_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         if let Some(ai) = self.quarrier.as_mut() {
@@ -2378,6 +2402,7 @@ impl JobAi {
                 state: self.quarrier_base,
                 fired: None,
                 refusal: None,
+                effects: Vec::new(),
             };
         }
         scene.memory.refusal = None;
@@ -2389,6 +2414,7 @@ impl JobAi {
             state: self.machine.state(),
             fired,
             refusal: scene.memory.refusal,
+            effects: Vec::new(),
         }
     }
 
@@ -2580,7 +2606,8 @@ impl JobAi {
     /// keeping its [`crate::ai_work_12::ServiceOutcome`] — the tick
     /// [`JobAi::tick`] runs (kept scene, the [`JobAi::set_service_players`]
     /// hand-in applied, effect xp and books included), instead of the
-    /// base-only [`Outcome`] that discards the service outcome.
+    /// base [`Outcome`] [`JobAi::tick`] returns, whose `effects` now carry
+    /// the same list.
     ///
     /// `None` for every other job: their machine is [`JobAi::tick`]'s.
     pub fn tick_service(
@@ -3376,6 +3403,96 @@ mod service_effects_tests {
             ai.patient_book.get(11),
             Some(PatientState::Requested),
             "`Patient.setState(REQUESTED)` (`EntityAIWorkHealer.java:289-292`) lu dans le livre"
+        );
+    }
+
+    /// **Le tick payant de l'enchanteur laisse ses effets sur l'`Outcome`.**
+    /// Même drain armé que le cas ci-dessus (`resetDraining`,
+    /// `EntityAIWorkEnchanter.java:441-445`) : le tick qui fait monter le
+    /// compteur doit porter `ActionsDone { count: 1 }` dans
+    /// `outcome.effects`, la liste que la branche vient de consommer
+    /// (T-0361). Porter la liste n'exécute rien : seul l'xp et les livres
+    /// restent appliqués par la branche, comme avant.
+    #[test]
+    fn a_service_drain_carries_its_effects_on_the_outcome() {
+        use crate::ai_work_12::facts::{DrainWorker, EnchanterFacts, ServiceJob, ServiceScene};
+
+        let at = Pos::new(4, 64, 4);
+        let mut ai = JobAi::for_job(Job::Enchanter).expect("porté par ai_work_12");
+        let facts = EnchanterFacts {
+            past_six_thousand: true,
+            building_level: 1,
+            drain_stations: vec![at],
+            drainable: vec![at],
+            books_in_inventory: 1,
+            drain_building_exists: true,
+            at_drain_building: true,
+            workers: vec![DrainWorker::present(3, Pos::new(1, 64, 1))],
+            book_in_hand: true,
+            ..EnchanterFacts::default()
+        };
+        ai.service_scene = Some(ServiceScene::new(
+            WorldFacts::new(),
+            ServiceJob::Enchanter(facts),
+        ));
+        let mut memory = ai.service_memory();
+        memory.enchanter.drain_target = Some(at);
+        memory.enchanter.drain_citizen = Some(3);
+        memory.enchanter.progress_ticks =
+            crate::ai_work_12::enchanter::MAX_PROGRESS_TICKS - 1;
+        ai.set_service_memory(memory);
+
+        let mut scene = ai.scene(WorldFacts::new());
+        let mut paid = None;
+        for _ in 0..500 {
+            let outcome = ai.tick(&mut scene);
+            if scene.facts.inventory.actions_done >= 1 {
+                paid = Some(outcome);
+                break;
+            }
+        }
+        let outcome = paid.expect("le drain ne paie jamais son action");
+        assert!(
+            !outcome.effects.is_empty(),
+            "le tick payant laisse sa liste sur l'Outcome (T-0361)"
+        );
+        assert!(
+            outcome.effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    crate::ai_work_12::Effect::ActionsDone { count: 1 }
+                )
+            }),
+            "`ActionsDone {{ count: 1 }}` (`EntityAIWorkEnchanter.java:445`) \
+             dans la liste portée : {:?}",
+            outcome.effects
+        );
+    }
+
+    /// **Un tick non-service laisse la liste vide.** La branche `edu` de
+    /// l'instituteur (même scène prouvée que le cas éducation ci-dessus)
+    /// construit son `Outcome` sans effets : seul le service remplit le
+    /// champ (T-0361).
+    #[test]
+    fn a_non_service_tick_carries_no_effects_on_the_outcome() {
+        use crate::ai::facts::Pos;
+        use crate::ai_work_06::facts::{EduJob, EduScene, Pupil, TeacherFacts};
+
+        let mut ai = JobAi::for_job(Job::Teacher).expect("porté par ai_work_06");
+        let job = EduJob::Teacher(TeacherFacts {
+            paper_in_inventory: 1,
+            pupils: vec![Pupil::seated(9, Pos::new(5, 65, 5))],
+            mana_level: 99,
+            teacher_seated: true,
+            ..TeacherFacts::default()
+        });
+        ai.edu_scene = Some(EduScene::new(WorldFacts::new(), job));
+        let mut scene = ai.scene(WorldFacts::new());
+        let outcome = ai.tick(&mut scene);
+        assert!(
+            outcome.effects.is_empty(),
+            "branche non-service : liste vide, lu {:?}",
+            outcome.effects
         );
     }
 }
