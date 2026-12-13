@@ -254,3 +254,93 @@ impl Trade {
         }
     }
 }
+
+/// Le plafond journalier du crible pour une hutte de niveau `hut_level`
+/// (`Saved.hut_level`, lu dans `wire_tick/citizen.rs`) : la formule de la hutte
+/// ([`max_daily_quantity`], `BuildingSifter.java:80-90` — niveau² × 64,
+/// `Integer.MAX_VALUE` dès le niveau 5, lu par `hasWorkToDo`
+/// (`EntityAIWorkSifter.java:99`) et par `sift` (`:110`, `:192`)).
+///
+/// Sans niveau connu (`None`, ou niveau non positif d'un compound ancien ou
+/// retouché à la main), le plancher documenté des faits reste en place : la
+/// valeur de [`SiftFacts::default()`] (64, le quota d'une hutte de niveau 1),
+/// pas un zéro qui arrêterait net un crible dont la hutte n'a pas été lue.
+pub fn sifter_max_daily_quantity(hut_level: Option<i32>) -> u32 {
+    match hut_level {
+        Some(level) if level > 0 => {
+            max_daily_quantity(u32::try_from(level).unwrap_or(u32::MAX))
+        }
+        _ => SiftFacts::default().max_daily_quantity,
+    }
+}
+
+#[cfg(test)]
+mod hut_quota_tests {
+    use super::sifter::{Sift, has_work_to_do, sift};
+    use super::{Trade, sifter_max_daily_quantity};
+    use crate::ai::facts::JobFacts;
+    use crate::ai_work_04::facts::{SiftFacts, SiftRecipe};
+
+    /// Les faits du crible tels que le poste de `wire_tick/citizen.rs` les
+    /// synchronise : ceux de [`Trade::job_facts_with_levels`] (compétences à
+    /// zéro, donc 51 frappes par sortie), l'arrivée à la hutte, une recette
+    /// complète et le quota lu sur le niveau de la hutte.
+    fn sifter_facts(hut_level: Option<i32>) -> SiftFacts {
+        let mut facts = match Trade::Sifter.job_facts_with_levels(&[0; 11]) {
+            JobFacts::Sifter(facts) => facts,
+            other => panic!("le crible rend ses faits, pas {other:?}"),
+        };
+        facts.craft.at_building = true;
+        facts.recipe = Some(SiftRecipe::complete());
+        // Compétence secondaire 0 : la 51e frappe produit (`:188`), comme
+        // `progress: 50` dans les tests de `sifter.rs`.
+        facts.progress = 50;
+        facts.max_daily_quantity = sifter_max_daily_quantity(hut_level);
+        facts
+    }
+
+    #[test]
+    fn sifter_of_level_3_hut_quotas_576_and_stops_after_576() {
+        // `BuildingSifter.java:80-90` : 3² × 64 = 576 (`EntityAIWorkSifter.java:99,110,192`).
+        let mut facts = sifter_facts(Some(3));
+        assert_eq!(facts.max_daily_quantity, 576);
+        facts.daily_quantity = 575;
+        assert!(has_work_to_do(&facts), "il reste une sortie dans le quota");
+        assert_eq!(
+            sift(&facts),
+            Sift::Produced {
+                dump: true,
+                failed: false
+            },
+            "la 576e sortie vide l'inventaire (`:192`)"
+        );
+        facts.daily_quantity = 576;
+        assert_eq!(sift(&facts), Sift::QuotaReached, "quota épuisé (`:110`)");
+        assert!(
+            !has_work_to_do(&facts),
+            "file vide et quota épuisé : plus de travail (`:97-100`)"
+        );
+    }
+
+    #[test]
+    fn sifter_of_level_5_hut_quotas_i32_max() {
+        // `BuildingSifter.java:82-85` : `Integer.MAX_VALUE` dès le niveau 5.
+        assert_eq!(sifter_max_daily_quantity(Some(5)), i32::MAX as u32);
+        let mut facts = sifter_facts(Some(5));
+        facts.daily_quantity = 576;
+        assert_ne!(sift(&facts), Sift::QuotaReached);
+        assert!(has_work_to_do(&facts));
+    }
+
+    #[test]
+    fn sifter_without_known_hut_level_keeps_the_documented_floor() {
+        // Le plancher documenté : sans niveau connu, le défaut des faits (64).
+        assert_eq!(
+            sifter_max_daily_quantity(None),
+            SiftFacts::default().max_daily_quantity
+        );
+        assert_eq!(sifter_max_daily_quantity(None), 64);
+        assert_eq!(sifter_max_daily_quantity(Some(0)), 64);
+        assert_eq!(sifter_facts(None).max_daily_quantity, 64);
+    }
+}
