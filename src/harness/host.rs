@@ -23,8 +23,8 @@ use mod_api::prelude::*;
 use mod_api::{
     AttachmentStore, Attachments, Backend, BackendMut, BackendMutRef, BackendRef,
     BlockEntityError, BlockEntityRef, BlockKey, Compound, Commands, EntityJoinLevelEvent,
-    EntityRef, Host, LevelHost, LevelRef, Levels, MobGoalEntry, MobRef, PlayerRef, Players,
-    ServerHost, SpawnReason, Text, TextFormError, WorldEpoch,
+    EntityRef, Host, LevelHost, LevelRef, Levels, LivingRef, MobGoalEntry, MobRef, PlayerRef,
+    Players, ServerHost, SpawnReason, Text, TextFormError, WorldEpoch,
 };
 
 use crate::citizen;
@@ -60,6 +60,11 @@ pub struct FakeHost {
     /// the index. A level has one, so a fake that stands in for a level needs one
     /// too, or the index write panics in the SDK's default.
     attachments: Attachments,
+    /// Health a mob was healed to, by entity id. A `FakeMob` carries no health
+    /// (`level.rs` is not this ticket's to extend), so the host keeps the one
+    /// value the citizen tick reads and writes back (`living_health` /
+    /// `living_heal`); an absent id reads as a citizen at full health.
+    health: RefCell<std::collections::BTreeMap<u32, f32>>,
 }
 
 impl Default for FakeHost {
@@ -78,6 +83,7 @@ impl FakeHost {
             handles: RefCell::default(),
             next_entity: 1,
             attachments: Attachments::default(),
+            health: RefCell::default(),
         }
     }
 
@@ -170,6 +176,52 @@ impl MobsHost for FakeHost {
     fn mob(&self, entity: EntityRef) -> Option<MobRef> {
         self.record(Call::Mob(entity.id()));
         self.level.mob(entity.id()).map(|_| MobRef::new(entity))
+    }
+}
+
+impl LivingHost for FakeHost {
+    /// The entity as a living entity, when this level holds it as a mob: the
+    /// citizen tick reads its health through this handle every tick
+    /// (`wire_tick::citizen::host_facts`). No `Call` variant names this read, so
+    /// nothing is recorded, as for `level_online_players`.
+    fn living(&self, entity: EntityRef) -> Option<LivingRef> {
+        self.level.mob(entity.id()).map(|_| LivingRef::new(entity))
+    }
+}
+
+impl LivingBackend for FakeHost {
+    /// The mob's health: what `living_heal` last wrote, or full health
+    /// (`citizens::needs::MAX_HEALTH`) for a mob never healed here.
+    fn living_health(&self, living: LivingRef) -> Option<f32> {
+        let id = living.entity().id();
+        self.level.mob(id)?;
+        Some(
+            *self
+                .health
+                .borrow()
+                .get(&id)
+                .unwrap_or(&crate::citizens::MAX_HEALTH),
+        )
+    }
+}
+
+impl LivingBackendMut for FakeHost {
+    /// `LivingRef::heal`: the gain of a tick's heal pass, written back so the
+    /// next tick reads the higher health instead of healing again from the same
+    /// base (`wire_tick::citizen::entity_tick`). Capped at full health, as
+    /// `Needs::heal` caps it.
+    fn living_heal(&mut self, living: LivingRef, amount: f32) -> bool {
+        let id = living.entity().id();
+        if !amount.is_finite() || self.level.mob(id).is_none() {
+            return false;
+        }
+        let mut health = self.health.borrow_mut();
+        let current = *health.get(&id).unwrap_or(&crate::citizens::MAX_HEALTH);
+        health.insert(
+            id,
+            (current + amount).min(crate::citizens::MAX_HEALTH),
+        );
+        true
     }
 }
 
@@ -285,6 +337,14 @@ impl MobsBackend for FakeHost {
         self.record(Call::Goals(id));
         self.level.mob(id).map(|mob| mob.goals.clone())
     }
+
+    /// `PathNavigation.isDone`: no walk ordered is done; a walk `move_to`
+    /// sent (`FakeMob::path`) reads not done, the fake never walks it home.
+    /// No `Call` variant names this read, so nothing is recorded, as for
+    /// `level_online_players`.
+    fn mob_is_done(&self, mob: MobRef) -> Option<bool> {
+        self.level.mob(mob.entity().id()).map(|mob| mob.path.is_none())
+    }
 }
 
 impl PlayersBackend for FakeHost {
@@ -299,6 +359,10 @@ impl PlayersBackend for FakeHost {
 /// `impl_backend_areas!` drops both `players` reads at once, so `Backend` needs this
 /// one named even though nothing calls it.
 impl PlayersClientBackend for FakeHost {}
+
+/// Empty, as `PlayersClientBackend`: no client read is reachable from a server
+/// hook, and the `living` backend the tick reads needs its client half named.
+impl LivingClientBackend for FakeHost {}
 
 impl BlockEntitiesBackendMut for FakeHost {
     /// `entity.merge_data(host, payload)`: the write a hire makes. Merging keeps every
@@ -443,11 +507,14 @@ impl ModStateHost for FakeHost {
 // made it, naming the method.
 mod_api::impl_host_areas!(
     FakeHost,
-    except(block_entities, entities, keys, mobs, mod_state)
+    except(block_entities, entities, keys, living, mobs, mod_state)
 );
 mod_api::impl_server_host_areas!(FakeHost, except(services));
-mod_api::impl_backend_areas!(FakeHost, except(block_entities, entities, levels, mobs, players));
+mod_api::impl_backend_areas!(
+    FakeHost,
+    except(block_entities, entities, levels, living, mobs, players)
+);
 mod_api::impl_backend_mut_areas!(
     FakeHost,
-    except(block_entities, entities, levels, mobs, players)
+    except(block_entities, entities, levels, living, mobs, players)
 );

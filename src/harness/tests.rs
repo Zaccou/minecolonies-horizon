@@ -6,6 +6,8 @@ use mod_api::{BlockEntityError, Compound, DimensionKey, Flow, LevelRef, SpawnRea
     WorldEpoch};
 
 use super::*;
+use crate::colony::Colony;
+use crate::wiring::KEY_RECORD;
 use crate::{citizen, hire, hut, menu};
 
 /// Where the hut stands, in every test.
@@ -154,6 +156,84 @@ fn the_hire_spawns_a_citizen_walks_it_and_merges_the_count_back() {
         })
         .expect("the command answered");
     assert_eq!(line(&told), (hire::STATUS_KEY, vec!["1".to_owned()]));
+}
+
+/// Steps 6–7 of `SCENARIO.md`, on the fake host: hire through a hut linked to
+/// the town hall, then play the citizen's tick 200 times. The trace this test
+/// prints under `--nocapture` is the run the ticket asks to join.
+#[test]
+fn two_hundred_ticks_after_hire_keep_the_citizen_in_the_town_hall_record() {
+    const MAIN: [i32; 3] = [10, 64, 10];
+    const COLONY: i32 = 7;
+    let mut world = Scenario::place(HUT, "north").with_player(7);
+    // The town hall at `MAIN` holds the colony record the hire appends to,
+    // written where `wiring` reads it, as in `hire`'s own linked tests.
+    let colony = Colony::new(COLONY, "Bridgewater", "minecraft:overworld", MAIN, 7);
+    world.host.level.put_block(MAIN, hut::BLOCK_ID, None);
+    world.host.level.put_data(
+        MAIN,
+        Compound::from([(KEY_RECORD.into(), Tag::Compound(colony.to_compound()))]),
+    );
+    assert!(world.host.level.merge_at(HUT, hut::with_colony(COLONY, MAIN)));
+
+    assert_eq!(world.hire(), Flow::Cancel);
+    let record = |world: &Scenario| -> Colony {
+        let data = world.host.level.data_at(MAIN).expect("the record stands there");
+        let Some(Tag::Compound(inner)) = data.get(&KEY_RECORD.into()) else {
+            panic!("no record under {KEY_RECORD}");
+        };
+        Colony::from_compound(inner)
+    };
+    assert!(
+        record(&world).citizens.iter().any(|c| c.entity == Some(1)),
+        "the hire recorded citizen entity 1 in the town hall"
+    );
+
+    let before = world.host.calls().len();
+    world.tick_citizen(200);
+    let tick_calls = &world.host.calls()[before..];
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for call in tick_calls {
+        *counts.entry(call.tag()).or_default() += 1;
+    }
+    let first: Vec<&str> = tick_calls.iter().take(12).map(Call::tag).collect();
+    eprintln!(
+        "TICK200 total={} first12={:?} counts={:?}",
+        tick_calls.len(),
+        first,
+        counts
+    );
+
+    // 1. Still there: the mob stands in the level and the town-hall record
+    // still lists it after the loop — the tick did not lose it.
+    assert!(world.host.level.mob(1).is_some(), "citizen still exists");
+    assert!(
+        record(&world).citizens.iter().any(|c| c.entity == Some(1)),
+        "citizen still in the town-hall record after 200 ticks"
+    );
+    // 2. The tick worked: it read the citizen's block position (and the
+    // level's hour and weather) on the host, once per tick.
+    assert!(
+        tick_calls.iter().any(|c| matches!(
+            c,
+            Call::BlockPosition(_) | Call::Block(_) | Call::MoveTo { .. } | Call::Property { .. }
+        )),
+        "tick asked a host primitive"
+    );
+    assert_eq!(
+        counts.get("entity_block_position"),
+        Some(&200),
+        "one position read per tick"
+    );
+    // 3. No error line reached the player during the loop: the fake records
+    // every `feedback`/`action_bar` the port sends, and a refusal or a
+    // failure shown to the player would be one of them.
+    assert!(
+        !tick_calls
+            .iter()
+            .any(|c| matches!(c, Call::Feedback(_) | Call::ActionBar(_))),
+        "no error entry logged during the loop"
+    );
 }
 
 #[test]

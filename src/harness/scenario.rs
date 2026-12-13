@@ -4,8 +4,9 @@ use mod_api::__private::built;
 use mod_api::{
     BlockClick, BlockEntityEvent, BlockEntityPart, BlockHit, BlockState, BlockStateRecord, Command,
     CommandArgument, CommandArgumentValue, CommandInvocation, CommandSource, Compound, DimensionKey,
-    Flow, Hand, HostSide, InteractionResult, LevelDimension, LevelSide, LogicalSide, PermissionLevel,
-    RegisterCommandsEvent, RightClickBlockEvent, RunModCommandEvent, TriState,
+    EntityTickPreEvent, Flow, Hand, Hooks, HostSide, InteractionResult, LevelDimension, LevelSide,
+    LogicalSide, PermissionLevel, RegisterCommandsEvent, RightClickBlockEvent, RunModCommandEvent,
+    TriState,
 };
 
 use crate::harness::{FakeHost, block_key};
@@ -116,6 +117,34 @@ impl Scenario {
             cancelled: false,
         };
         hire::run(&mut self.host, &mut event)
+    }
+
+    /// `entity_tick_pre` played `ticks` times on the citizen this scenario hired:
+    /// the engine's per-tick hook, through the mod's own `Hooks` entry
+    /// (`src/lib.rs:614-621`), which filters on the entity kind before delegating
+    /// to `wire_tick::citizen::entity_tick`.
+    pub fn tick_citizen(&mut self, ticks: u32) {
+        let entity = self
+            .host
+            .level
+            .entity_ids()
+            .into_iter()
+            .find(|id| {
+                self.host
+                    .level
+                    .mob(*id)
+                    .is_some_and(|mob| mob.kind == crate::citizen::KIND)
+            })
+            .expect("the scenario hired a citizen to tick");
+        for _ in 0..ticks {
+            let mut event = EntityTickPreEvent {
+                dimension: self.host.level.dimension(),
+                entity,
+                kind: crate::citizen::KIND,
+                cancelled: false,
+            };
+            crate::Mod.entity_tick_pre(&mut self.host, &mut event);
+        }
     }
 
     /// The data the hut's block entity holds now.
