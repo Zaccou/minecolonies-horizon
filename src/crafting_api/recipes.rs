@@ -40,9 +40,10 @@
 //! before any of those: which inputs remain, what one craft costs, and whether an
 //! output is the classic one or one of several.
 
-use crate::crafting::{ItemId, StorageType};
+use crate::crafting::{CrafterRecipe, ItemId, StorageType};
 use crate::jobs::ToolKind;
 use crate::network::common::{self, ItemStack};
+use crate::recipe_utils::{ResearchTree, Restriction};
 use mod_api::{Compound, Identifier, Tag};
 
 use super::grid::Requirement;
@@ -364,9 +365,14 @@ impl RecipeStorage {
     }
 
     /// The read-only view JEI and the teaching screen get
-    /// (`GenericRecipe.java:294-309`).
-    pub fn generic(&self) -> GenericRecipe {
-        GenericRecipe::from_storage(self)
+    /// (`GenericRecipe.java:294-309`), carrying the custom recipe's
+    /// restrictions and sort level: `GenericRecipeUtils.create`
+    /// (`:61-68`), the builder plus its two `with…` calls. The storage
+    /// carries neither the custom recipe nor the research tree, so both
+    /// are arguments — Java reads the tree from a global
+    /// (`IGlobalResearchTree.getInstance()`), and no such global exists here.
+    pub fn generic(&self, custom: &CrafterRecipe, tree: &dyn ResearchTree) -> GenericRecipe {
+        crate::recipe_utils::create(custom, self, tree).recipe
     }
 
     /// Whether `output` is one of this recipe's results, primary included
@@ -910,6 +916,10 @@ pub struct GenericRecipe {
     pub required_tool: ToolKind,
     /// Java's sort hint, `-1` when nothing set it (`GenericRecipe.java:53`).
     pub level_sort: i32,
+    /// The lines printed under the card (`GenericRecipe.java:52`, `:422-426`):
+    /// empty until a custom recipe's restrictions are attached, which is
+    /// what `recipe_utils::create` does (`GenericRecipeUtils.java:61-68`).
+    pub restrictions: Vec<Restriction>,
 }
 
 impl GenericRecipe {
@@ -938,6 +948,9 @@ impl GenericRecipe {
             loot_table: storage.loot_table.clone(),
             required_tool: storage.required_tool,
             level_sort: -1,
+            // `:52` — the supplier's default is the empty list; only
+            // `withRestrictions` (`:226`, `:239`) replaces it.
+            restrictions: Vec::new(),
         }
     }
 
@@ -1106,6 +1119,40 @@ mod tests {
             .with_grid_size(2)
             .build()
             .expect("a valid recipe")
+    }
+
+    /// A tree that knows nothing: every research id stays unresolved.
+    struct NoResearch;
+
+    impl ResearchTree for NoResearch {
+        fn by_id(&self, _id: &Identifier) -> Option<String> {
+            None
+        }
+
+        fn by_effect(&self, _id: &Identifier) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    fn custom(min_level: i32, max_level: i32) -> CrafterRecipe {
+        CrafterRecipe {
+            id: None,
+            crafter: "baker".to_owned(),
+            inputs: Vec::new(),
+            result: Some(item("minecraft:bread")),
+            count: 1,
+            loot_table: None,
+            tool: ToolKind::None,
+            additional_output: Vec::new(),
+            alternate_output: Vec::new(),
+            intermediate: id("minecraft:air"),
+            research_ids: Vec::new(),
+            excluded_research_ids: Vec::new(),
+            min_level,
+            max_level,
+            must_exist: false,
+            show_tooltip: true,
+        }
     }
 
     #[test]
@@ -1351,7 +1398,7 @@ mod tests {
             .with_source(Some(id("minecraft:oak_slab")))
             .build()
             .expect("a valid recipe");
-        let generic = recipe.generic();
+        let generic = recipe.generic(&custom(0, 5), &NoResearch);
         assert_eq!(
             generic.primary_output().map(|output| output.item().name().as_str()),
             Some("minecraft:oak_slab")
@@ -1362,13 +1409,38 @@ mod tests {
         assert_eq!(generic.inputs[0].len(), 1);
         assert_eq!(generic.additional_outputs.len(), 1);
         assert_eq!(generic.grid_size, 2);
-        assert_eq!(generic.level_sort, -1);
+        // Not `-1` any more: `generic()` routes through `create`, which sets the
+        // sort hint to the custom recipe's minimum level
+        // (`GenericRecipeUtils.java:66`); 0 is this test's minimum.
+        assert_eq!(generic.level_sort, 0, "the custom minimum, through `create`");
+    }
+
+    #[test]
+    fn a_restricted_custom_recipe_needs_its_level_range_on_the_generic_view() {
+        // `GenericRecipeUtils.java:61-68` : `create` pose les restrictions sur la
+        // recette ; la vue générique les porte désormais en champ.
+        let generic = wooden_pickaxe().generic(&custom(4, 5), &NoResearch);
+        assert_eq!(
+            generic.restrictions,
+            vec![Restriction::LevelRange { min: 4, max: 5 }]
+        );
+        assert_eq!(generic.level_sort, 4, "the custom minimum sets the sort hint");
+    }
+
+    #[test]
+    fn a_free_custom_recipe_leaves_the_generic_view_without_restrictions() {
+        // `GenericRecipeUtils.java:36-45` : 0..5 est l'exception qui ne produit
+        // aucune ligne ; `from_storage` seul laisse aussi le champ vide (le
+        // défaut du supplier, `GenericRecipe.java:52`).
+        let generic = wooden_pickaxe().generic(&custom(0, 5), &NoResearch);
+        assert!(generic.restrictions.is_empty(), "0..5 needs no line");
+        assert!(GenericRecipe::from_storage(&wooden_pickaxe()).restrictions.is_empty());
     }
 
     #[test]
     fn matching_the_output_is_the_predicates_own_answer_and_nothing_more() {
         // `:433-437`.
-        let generic = wooden_pickaxe().generic();
+        let generic = wooden_pickaxe().generic(&custom(0, 5), &NoResearch);
         assert_eq!(generic.matches_output(&|_: &ItemStorage| Some(true)), Some(true));
         assert_eq!(generic.matches_output(&|_: &ItemStorage| Some(false)), Some(false));
         assert_eq!(generic.matches_output(&|_: &ItemStorage| None), None);
@@ -1378,7 +1450,7 @@ mod tests {
             .with_loot_table(Some(id("minecolonies:adventure")))
             .build()
             .expect("a valid recipe")
-            .generic();
+            .generic(&custom(0, 5), &NoResearch);
         assert!(loot.primary_output().is_none());
         assert_eq!(loot.matches_output(&|_| Some(true)), None);
     }
@@ -1390,7 +1462,7 @@ mod tests {
             .with_inputs(vec![planks(), stick()])
             .build()
             .expect("a valid recipe")
-            .generic();
+            .generic(&custom(0, 5), &NoResearch);
         let planks_fail = |storage: &ItemStorage| -> Option<bool> {
             if storage.item().name().as_str() == "minecraft:oak_planks" {
                 Some(false)
