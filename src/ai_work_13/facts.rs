@@ -23,6 +23,7 @@
 //! l'embarque ; ce fichier n'en recopie aucun champ.
 
 use crate::ai::Pos;
+use crate::ai::facts::WorldFacts;
 use crate::ai::worker::Memory;
 use crate::ai_build::crafter::{CraftFacts, CraftState};
 
@@ -190,6 +191,59 @@ impl Default for ConcreteFacts {
             mine_succeeded: false,
             primary_output: None,
             max_concrete_placed: 0,
+        }
+    }
+}
+
+impl ConcreteFacts {
+    /// Les faits du bétonnier pour `world` — ce que [`WorldFacts`] porte déjà, et
+    /// le défaut partout ailleurs.
+    ///
+    /// Extraits, chacun avec sa source Java :
+    ///
+    /// - `craft.building_exists` ← `building.exists`
+    ///   (`citizenData.getWorkBuilding() != null`) ;
+    /// - `craft.at_building` ← `worker.at` à [`crate::ai::worker::BUILDING_REACH_DIST`]
+    ///   de `building.position`, inclusif (`walkToBuilding`) ;
+    /// - `craft.navigation_done` ← `worker.navigation_done`
+    ///   (`getNavigation().isDone()`) ;
+    /// - `craft.actions_done` ← `inventory.actions_done` (`job.getActionsDone()`) ;
+    /// - `craft.craft_speed_level` ← le niveau de la compétence primaire du
+    ///   bétonnier (`Stamina`, `src/jobs/employment.rs:353`), borné à `0..=99` :
+    ///   `getCraftSpeedSkill()` vaut la compétence primaire par défaut
+    ///   (`CraftingWorkerBuildingModule.java:43`), lue dans
+    ///   `AbstractEntityAICrafting.java:736`.
+    ///
+    /// Tout le reste reste au défaut, faute de source dans `WorldFacts` — rien
+    /// n'est inventé : `block_to_place` / `block_to_mine` / `block_to_mine_after` /
+    /// `max_concrete_placed` dérivent de la liste `waterPos` de la hutte
+    /// (`BuildingConcreteMixer.java:51`, remplie aux positions d'eau coulante
+    /// d'épaisseur ≤ 5, `:66-77`) relue contre l'état des blocs (`:154`, `:170`,
+    /// `:193`), que ni `Blocks` (aucune énumération) ni la production ne portent ;
+    /// `powder_in_building`, les emplacements de poudre et `slot_block` exigent le
+    /// contenu des piles, que `InventoryFacts` ne porte pas (son `dump` ne donne
+    /// qu'index, compte et voulu) ; recette, requête, sortie et résultat du minage
+    /// n'ont aucun producteur. Détail dans `.bureau/questions.md`.
+    pub fn from_world(world: &WorldFacts) -> ConcreteFacts {
+        let craft_speed_level = crate::jobs::kinds::skills_of(crate::jobs::Job::ConcreteMixer)
+            .map(|(primary, _)| {
+                world.worker.skill_levels[crate::entity::data::Skills::index(primary)]
+                    .clamp(0, crate::jobs::MAX_CITIZEN_LEVEL)
+            })
+            .unwrap_or(0);
+        ConcreteFacts {
+            craft: CraftFacts {
+                building_exists: world.building.exists,
+                at_building: world.worker.at.is_within_reach(
+                    world.building.position,
+                    crate::ai::worker::BUILDING_REACH_DIST,
+                ),
+                navigation_done: world.worker.navigation_done,
+                actions_done: world.inventory.actions_done,
+                craft_speed_level,
+                ..CraftFacts::default()
+            },
+            ..ConcreteFacts::default()
         }
     }
 }

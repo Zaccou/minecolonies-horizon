@@ -2,6 +2,7 @@
 //! `EntityAIConcreteMixer.java` a son test, sans monde et sans API de mod.
 
 use crate::ai::Pos;
+use crate::ai::facts::{Block, DumpSlot, WorldFacts};
 use crate::ai_build::crafter::CraftState;
 
 use super::*;
@@ -370,4 +371,108 @@ fn the_powder_predicate_needs_a_block_item_of_concrete_powder() {
     assert!(!is_concrete(&HeldItem::item()));
     assert!(!is_concrete(&HeldItem::block()));
     assert!(is_concrete(&HeldItem::powder()));
+}
+
+#[test]
+fn scene_from_world_reads_the_world_facts_it_carries() {
+    // `walkToBuilding` inclusif (`BUILDING_REACH_DIST` = 4) : à 4 blocs de la
+    // hutte, le citoyen est arrivé ; `getCraftSpeedSkill()` vaut la primaire
+    // (`Stamina`, `employment.rs:353`), pas la secondaire (`Dexterity`).
+    let stamina = crate::entity::data::Skills::index(crate::jobs::Skill::Stamina);
+    let dexterity = crate::entity::data::Skills::index(crate::jobs::Skill::Dexterity);
+    let mut world = WorldFacts::new();
+    world.building.exists = false;
+    world.building.position = at(10);
+    world.worker.at = Pos::new(14, 64, 0);
+    world.worker.navigation_done = false;
+    world.inventory.actions_done = 3;
+    world.worker.skill_levels[stamina] = 42;
+    world.worker.skill_levels[dexterity] = 7;
+    let scene = ConcreteAi::new().scene_from_world(&world);
+    assert!(!scene.facts.craft.building_exists);
+    assert!(scene.facts.craft.at_building);
+    assert!(!scene.facts.craft.navigation_done);
+    assert_eq!(scene.facts.craft.actions_done, 3);
+    assert_eq!(scene.facts.craft.craft_speed_level, 42);
+}
+
+#[test]
+fn scene_from_world_measures_arrival_and_clamps_the_skill() {
+    // Diagonal (3,3) = 4.24 > 4 : pas arrivé. Le niveau est borné à `0..=99`
+    // (`MAX_CITIZEN_LEVEL`), comme chez les voisins (`ai_work_04`).
+    let stamina = crate::entity::data::Skills::index(crate::jobs::Skill::Stamina);
+    let mut world = WorldFacts::new();
+    world.worker.at = Pos::new(3, 64, 3);
+    world.worker.skill_levels[stamina] = 250;
+    assert_eq!(
+        ConcreteFacts::from_world(&world).craft.craft_speed_level,
+        99
+    );
+    world.worker.skill_levels[stamina] = -2;
+    let facts = ConcreteFacts::from_world(&world);
+    assert!(!facts.craft.at_building);
+    assert_eq!(facts.craft.craft_speed_level, 0);
+}
+
+#[test]
+fn scene_from_world_invents_no_water_recipe_or_powder_fact() {
+    // Rien dans `WorldFacts` ne nomme une position d'eau de la hutte, une
+    // recette ni le contenu d'une pile : même un bloc d'eau déclaré et un
+    // emplacement plein dans `dump` ne créent ni `block_to_place` (Java :
+    // `BuildingConcreteMixer.java:193`, depuis `waterPos`) ni emplacement de
+    // poudre. Le reste reste au défaut, nommé dans `.bureau/questions.md`.
+    let mut world = WorldFacts::new();
+    world.blocks.set(at(2), Block::Water);
+    world.inventory.dump.push(DumpSlot {
+        index: 0,
+        count: 64,
+        wanted: 64,
+    });
+    let facts = ConcreteFacts::from_world(&world);
+    assert_eq!(facts.block_to_place, None);
+    assert_eq!(facts.block_to_mine, None);
+    assert_eq!(facts.block_to_mine_after, None);
+    assert_eq!(facts.max_concrete_placed, 0);
+    assert_eq!(facts.powder_in_building, 0);
+    assert_eq!(facts.first_powder_slot, None);
+    assert_eq!(facts.recipe_powder_slot, None);
+    assert_eq!(facts.recipe_input, None);
+    assert_eq!(facts.slot_block, BlockKind::default());
+    assert!(!facts.powder_reduced);
+    assert_eq!(facts.primary_output, None);
+    assert_eq!(facts.mined_block, None);
+    assert!(!facts.mine_succeeded);
+    assert!(!facts.craft.has_recipe);
+    assert!(!facts.craft.has_request);
+    assert!(facts.at_work_pos);
+}
+
+#[test]
+fn a_world_scene_ticks_and_carries_the_extracted_level() {
+    // Le site de tick de `JobAi` passe par `scene_from_world` : sans recette
+    // (fait que le monde ne porte pas), `executeCraftingAction` rend
+    // `START_WORKING` (`:169-172`), et le niveau extrait survit dans la scène
+    // tiquée. Une fois la recette déposée par l'appelant, la même scène prend
+    // la branche mélange (`:173-179`, `:195-198`).
+    let stamina = crate::entity::data::Skills::index(crate::jobs::Skill::Stamina);
+    let mut world = WorldFacts::new();
+    world.worker.skill_levels[stamina] = 20;
+    let mut ai = ConcreteAi::new();
+    let mut scene = ai.scene_from_world(&world);
+    let outcome = ai.tick(&mut scene);
+    assert_eq!(
+        outcome.goal(),
+        ConcreteState::Base(CraftState::StartWorking)
+    );
+    assert_eq!(outcome.why_not(), Some(Refusal::NoRecipe));
+    assert_eq!(scene.facts.craft.craft_speed_level, 20);
+
+    let mut ai = ConcreteAi::new();
+    let mut scene = ai.scene_from_world(&world);
+    scene.facts.craft.has_recipe = true;
+    scene.facts.recipe_output = HeldItem::block();
+    scene.facts.block_to_mine = Some(at(2));
+    let outcome = ai.tick(&mut scene);
+    assert_eq!(outcome.goal(), ConcreteState::Harvesting);
+    assert_eq!(scene.facts.craft.craft_speed_level, 20);
 }
