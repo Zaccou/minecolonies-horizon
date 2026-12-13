@@ -18,6 +18,7 @@
 //! | may this recipe be added | `canRecipeBeAdded` (`:137-140`) | [`RecipeBook::can_learn`] |
 //! | compatible with this module | `isRecipeCompatibleWithCraftingModule` (`:185-190`) | the `compatible` predicate [`RecipeBook::learn`] takes |
 //! | switch a recipe off/on | `toggle` (`:939-957`), `isDisabled` (`:1007-1010`) | [`RecipeBook::disable`], [`RecipeBook::enable`], [`RecipeBook::is_disabled`] |
+//! | the first recipe that can be filled | `getFirstFulfillableRecipe` (`:770-795`) | [`RecipeBook::first_fulfillable`] |
 //! | the two lists on disk | `serializeNBT`/`deserializeNBT` (`:217-265`) | [`RecipeBook::to_compound`], [`RecipeBook::from_compound`] |
 //!
 //! **The ceiling is read, not recounted.** [`RecipeBook::max_recipes`] picks
@@ -48,6 +49,8 @@
 use mod_api::{Compound, Tag};
 
 use crate::colony_requests::Token;
+use crate::crafting::StorageType;
+use crate::crafting_api::{ItemStorage, RecipeStorage};
 use crate::network::common;
 
 use super::capacity::Capacity;
@@ -196,6 +199,78 @@ impl RecipeBook {
         true
     }
 
+    /// The first learned recipe this hut can fill right now, in learn order:
+    /// Java's `getFirstFulfillableRecipe`
+    /// (`AbstractCraftingBuildingModule.java:770-795`).
+    ///
+    /// The walk is Java's, step for step: a disabled token is skipped
+    /// (`:774-777`), a token `resolve` does not know is skipped (`:779`), and a
+    /// recipe whose primary output and alternate outputs all fail `stack` is
+    /// skipped (`:780`). For a multi-output recipe the storage handed on is
+    /// the classic retargeting of `getClassicForMultiOutput(stackPredicate)`
+    /// (`:787`, ported by [`RecipeStorage::classic_for`]); `can_fulfill` then
+    /// stands for `canFullFillRecipe(count, reserved, handlers, building)`
+    /// (`:788`), which needs the world and so stays the caller's — this book
+    /// resolves no token and checks no inventory itself. The first storage
+    /// `can_fulfill` accepts is returned (`:790-791`), or `None` when none
+    /// does (`:794`): the book itself never changes here.
+    ///
+    /// Two shapes differ from the Java text, both forced by the port's types.
+    /// The predicate is over [`ItemStorage`], the type
+    /// [`RecipeStorage::primary_output`] and [`RecipeStorage::alternate_outputs`]
+    /// already answer in — the same translation `classic_for` makes for Java's
+    /// `Predicate<ItemStack>` (`RecipeStorage.java:836`) — not over a live
+    /// stack a stored output cannot be turned into without losing its item id.
+    /// And the answer is owned, because the multi-output retargeting builds
+    /// the storage it hands back (`:787-790`). A recipe with no primary output
+    /// (`None`, Java's empty stack) is judged on its alternates alone, again
+    /// as `classic_for` judges it.
+    pub fn first_fulfillable<'a>(
+        &self,
+        resolve: impl Fn(Token) -> Option<&'a RecipeStorage>,
+        stack: impl Fn(&ItemStorage) -> bool,
+        mut can_fulfill: impl FnMut(&RecipeStorage) -> bool,
+    ) -> Option<RecipeStorage> {
+        for token in &self.recipes {
+            // `:774-777` — a disabled recipe is passed over.
+            if self.is_disabled(*token) {
+                continue;
+            }
+            // `:779` — an unresolvable token is passed over, never fatal.
+            let Some(storage) = resolve(*token) else {
+                continue;
+            };
+            // `:780` — the primary output, or else any alternate, must pass.
+            let output_matches = storage
+                .primary_output()
+                .is_some_and(|primary| stack(primary))
+                || storage
+                    .alternate_outputs()
+                    .iter()
+                    .any(|alternate| stack(alternate));
+            if !output_matches {
+                continue;
+            }
+            // `:787` — a multi-output recipe is tested (and returned) as the
+            // classic retargeted at the output that matched.
+            let to_test = if storage.storage_type() == StorageType::MultiOutput {
+                match storage.classic_for(&stack) {
+                    Some(classic) => classic,
+                    // Unreachable for a predicate that answers the same twice:
+                    // `output_matches` just found such an output.
+                    None => continue,
+                }
+            } else {
+                storage.clone()
+            };
+            // `:788-791` — the first storage the world can fill wins.
+            if can_fulfill(&to_test) {
+                return Some(to_test);
+            }
+        }
+        None
+    }
+
     /// The book as Java writes it (`serializeNBT`, `:217-230`): both lists
     /// under [`TAG_RECIPES`] and [`TAG_DISABLED_RECIPES`], each token as the
     /// factory record Java writes (`{NType, Data: {Id_MSB, Id_LSB}}`,
@@ -326,6 +401,47 @@ mod tests {
 
     fn tok(n: u128) -> Token {
         Token::new(n)
+    }
+
+    fn out(name: &str) -> ItemStorage {
+        ItemStorage::new(
+            crate::crafting::ItemId::of(
+                crate::inventory::ItemName::new(name).expect("a valid item name"),
+            ),
+            1,
+        )
+    }
+
+    fn recipe_with_primary(name: &str) -> RecipeStorage {
+        RecipeStorage::builder()
+            .with_primary_output(Some(out(name)))
+            .build()
+            .expect("a valid recipe")
+    }
+
+    fn primary_name(recipe: &RecipeStorage) -> Option<String> {
+        recipe
+            .primary_output()
+            .map(|output| output.item().name().as_str().to_owned())
+    }
+
+    fn book_with(tokens: &[u128]) -> RecipeBook {
+        let mut book = RecipeBook::new();
+        for &n in tokens {
+            book.learn(tok(n), 3, false, |_| true).unwrap();
+        }
+        book
+    }
+
+    fn lookup<'a>(
+        recipes: &'a [(Token, RecipeStorage)],
+    ) -> impl Fn(Token) -> Option<&'a RecipeStorage> + 'a {
+        move |token| {
+            recipes
+                .iter()
+                .find(|entry| entry.0 == token)
+                .map(|entry| &entry.1)
+        }
     }
 
     #[test]
@@ -535,5 +651,176 @@ mod tests {
                 assert_ne!(refusal.name(), other.name(), "two refusals share a name");
             }
         }
+    }
+
+    #[test]
+    fn the_first_fulfillable_recipe_wins_over_a_later_one() {
+        // The walk returns the first storage `canFullFillRecipe` accepts
+        // (`:786-793`): a later fulfilable recipe is never tested.
+        let recipes = vec![
+            (tok(1), recipe_with_primary("minecraft:zebra_first")),
+            (tok(2), recipe_with_primary("minecraft:apple_second")),
+        ];
+        let book = book_with(&[1, 2]);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let found = book
+            .first_fulfillable(
+                lookup(&recipes),
+                |_| true,
+                |candidate| {
+                    seen.borrow_mut()
+                        .push(primary_name(candidate).unwrap_or_default());
+                    true
+                },
+            )
+            .expect("the first recipe is fulfilable");
+        assert_eq!(
+            primary_name(&found).as_deref(),
+            Some("minecraft:zebra_first")
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec!["minecraft:zebra_first".to_owned()],
+            "the second recipe was never tested (`:790-791`)"
+        );
+    }
+
+    #[test]
+    fn a_non_fulfillable_first_recipe_yields_to_the_second_learned_one() {
+        // `canFullFillRecipe` false → continue (`:786-791`); the next recipe
+        // that passes is returned (`:793`). The outputs are named so that
+        // learn order (`zebra`, then `apple`) is not alphabetical order.
+        let recipes = vec![
+            (tok(1), recipe_with_primary("minecraft:zebra_first")),
+            (tok(2), recipe_with_primary("minecraft:apple_second")),
+        ];
+        let book = book_with(&[1, 2]);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let found = book
+            .first_fulfillable(
+                lookup(&recipes),
+                |_| true,
+                |candidate| {
+                    let name = primary_name(candidate).unwrap_or_default();
+                    let fulfilable = name == "minecraft:apple_second";
+                    seen.borrow_mut().push(name);
+                    fulfilable
+                },
+            )
+            .expect("the second learned recipe is fulfilable");
+        assert_eq!(
+            primary_name(&found).as_deref(),
+            Some("minecraft:apple_second")
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                "minecraft:zebra_first".to_owned(),
+                "minecraft:apple_second".to_owned(),
+            ],
+            "tried in learn order, not content order (`:770-774`)"
+        );
+    }
+
+    #[test]
+    fn a_disabled_recipe_is_skipped_even_when_first_and_fulfillable() {
+        // A token in `disabledRecipes` is passed over (`:774-777`), before
+        // `canFullFillRecipe` is ever asked about it (`:786-789`).
+        let recipes = vec![
+            (tok(1), recipe_with_primary("minecraft:disabled_first")),
+            (tok(2), recipe_with_primary("minecraft:active_second")),
+        ];
+        let mut book = book_with(&[1, 2]);
+        assert!(book.disable(tok(1)));
+        let seen = std::cell::RefCell::new(Vec::new());
+        let found = book
+            .first_fulfillable(
+                lookup(&recipes),
+                |_| true,
+                |candidate| {
+                    seen.borrow_mut()
+                        .push(primary_name(candidate).unwrap_or_default());
+                    true
+                },
+            )
+            .expect("the enabled second recipe is fulfilable");
+        assert_eq!(
+            primary_name(&found).as_deref(),
+            Some("minecraft:active_second")
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec!["minecraft:active_second".to_owned()],
+            "the disabled recipe was never tested"
+        );
+    }
+
+    #[test]
+    fn an_unresolvable_token_is_skipped_without_panicking() {
+        // `get(token)` answers `null` → the token is passed over (`:779-780`).
+        let recipes = vec![(tok(2), recipe_with_primary("minecraft:known_second"))];
+        let book = book_with(&[1, 2]);
+        let found = book
+            .first_fulfillable(lookup(&recipes), |_| true, |_| true)
+            .expect("the resolvable second recipe is fulfilable");
+        assert_eq!(
+            primary_name(&found).as_deref(),
+            Some("minecraft:known_second")
+        );
+    }
+
+    #[test]
+    fn a_recipe_whose_alternate_output_passes_is_retained() {
+        // `stackPredicate.test(primary) || anyMatch(alternate)` (`:780`): the
+        // primary fails, an alternate passes, and the multi-output recipe is
+        // handed on as its classic retargeting (`:787`).
+        let multi = RecipeStorage::builder()
+            .with_primary_output(Some(out("minecraft:primary")))
+            .with_alternate_outputs(vec![out("minecraft:alternate_wanted")])
+            .build()
+            .expect("a valid recipe");
+        let recipes = vec![(tok(1), multi)];
+        let book = book_with(&[1]);
+        let found = book
+            .first_fulfillable(
+                lookup(&recipes),
+                |storage| storage.item().name().as_str() == "minecraft:alternate_wanted",
+                |_| true,
+            )
+            .expect("the alternate output passes the predicate");
+        assert_eq!(
+            primary_name(&found).as_deref(),
+            Some("minecraft:alternate_wanted"),
+            "retargeted on the alternate that matched (`:787`)"
+        );
+        assert!(
+            found.alternate_outputs().is_empty(),
+            "the classic form drops the alternates"
+        );
+    }
+
+    #[test]
+    fn no_acceptable_recipe_answers_none_and_the_book_is_unchanged() {
+        // Nothing passes `canFullFillRecipe` → `null` (`:770-794`), and the
+        // search itself does not touch the learned list.
+        let recipes = vec![
+            (tok(1), recipe_with_primary("minecraft:first")),
+            (tok(2), recipe_with_primary("minecraft:second")),
+        ];
+        let book = book_with(&[1, 2]);
+        let before = book.recipes().to_vec();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let found = book.first_fulfillable(
+            lookup(&recipes),
+            |_| true,
+            |candidate| {
+                seen.borrow_mut()
+                    .push(primary_name(candidate).unwrap_or_default());
+                false
+            },
+        );
+        assert!(found.is_none());
+        assert_eq!(seen.borrow().len(), 2, "both recipes were tested");
+        assert_eq!(book.recipes(), before.as_slice());
     }
 }
