@@ -158,7 +158,6 @@ pub mod camps;
 pub mod combat_threat;
 pub mod compat_mods;
 pub mod registries;
-pub mod building_events_api;
 pub mod util_api;
 pub mod buildings_core;
 pub mod crafting_api;
