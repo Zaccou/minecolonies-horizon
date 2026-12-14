@@ -317,6 +317,9 @@ impl BlockEntityTickSlot for HutTick {
                         &*building_present,
                         &mut draw,
                     );
+                    // La sonde emprunte `tick.game` ; elle a fini de servir, on la
+                    // rend avant que la boucle n ecrive dans les block entities.
+                    drop(building_present);
                     // Refus de la taverne : rien n'est réputé écrit, le monde
                     // garde ses compounds et les mêmes tranches seront dues
                     // au passage suivant.
@@ -370,7 +373,7 @@ impl BlockEntityTickSlot for HutTick {
                             for (write_at, compound) in &writes {
                                 if *write_at == other_at && other.nbt != *compound {
                                     other.nbt = compound.clone();
-                                    changed.push(other_pos);
+                                    changed.push(*other_pos);
                                 }
                             }
                         }
