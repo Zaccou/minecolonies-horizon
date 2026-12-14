@@ -8,9 +8,14 @@ Original work:
   Copyright the LDT Team and contributors.
   Licensed under the GNU General Public License, version 3.
 
-All blocks, items, textures, recipes, loot tables, advancements, structure blueprints and the
-original design are theirs. This port reimplements their code in Rust for Horizon and keeps their
-licence: GPL-3.0-or-later.
+The original code, the data files and the design are theirs. This port reimplements their code in
+Rust for Horizon and keeps their licence: GPL-3.0-or-later.
+
+This repository does NOT redistribute MineColonies' art. Everything under
+assets/minecolonies/ — textures, models, blockstates, sounds and language files — carries its own
+notice upstream, "All Rights Reserved", and is deliberately absent here. The files under
+data/minecolonies/ (structure blueprints, recipes, loot tables, advancements, tags) sit outside that
+reserved folder and are covered by the repository's GPL-3.0.
 
 It is not made, endorsed or supported by the LDT Team. Report problems with this port here, not to
 them.
